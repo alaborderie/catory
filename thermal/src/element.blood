@@ -17,6 +17,7 @@ pub struct Simplex { g: [[f64; 3]; 4], measure: f64, size: f64 }
 pub enum ElementError {
     Degenerate { element: u64 },
     TooSmall { element: u64 },
+    ConductivityRange { element: u64 },
 }
 
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -82,32 +83,60 @@ pub fn geometry(model: Model) -> Vec<Simplex> fails { ElementError } {
     out
 }
 
-/// The global conductance is `k * thickness * k_matrix` in 2D and
-/// `k * length * k_matrix` in 3D, `length` (m) being the largest element size
-/// rounded down to a power of two.
-pub struct Assembly { k: fem.Csr, length: f64 }
+/// The global conductance is `reference * thickness * k_matrix` in 2D and
+/// `reference * length * k_matrix` in 3D, `reference` (W/(m K)) the largest
+/// element conductivity and `length` (m) the largest element size rounded down
+/// to a power of two. Each element's matrix is scaled by its conductivity over
+/// `reference`, so the local conductivities stay out of the wide factor.
+pub struct Assembly { k: fem.Csr, length: f64, reference: f64 }
 
 /// Global conductance over all nodes, prescribed ones included.
 pub fn assemble(model: Model, simplices: Vec<Simplex>) -> Assembly fails { ElementError } {
     let corners = model.corners()
     let largest = 0.0
-    for e in 0..model.elements() { largest = std.num.max(largest, simplices[e].size) }
+    let reference = 0.0
+    let varied = false
+    for e in 0..model.elements() {
+        largest = std.num.max(largest, simplices[e].size)
+        reference = std.num.max(reference, model.element_conductivity[e])
+        if model.element_conductivity[e] != model.conductivity { varied = true }
+    }
     let length = f64.from_bits(largest.to_bits() & 0x7ff0_0000_0000_0000)
     let k = fem.pattern(model.nodes(), model.conn.view_of(), corners, 1)
     for e in 0..model.elements() {
         // A triangle's conductance does not depend on its size.
         let ratio = if model.dim == 2 { 1.0 } else { simplices[e].size / length }
         if !(ratio > MIN_SIZE_RATIO) { fail ElementError.TooSmall { element: e } }
+        // A single material keeps the exact homogeneous arithmetic.
+        let material = if varied {
+            let value = fem.wide(model.element_conductivity[e]).over(fem.wide(reference))
+            let scale = value.value()
+            if !std.f64.is_finite(scale) || !(scale >= std.f64.MIN_POSITIVE) {
+                fail ElementError.ConductivityRange { element: e }
+            }
+            value
+        } else {
+            fem.wide(1.0)
+        }
+        let unit = material.value() == 1.0
         for i in 0..corners {
             let gi = simplices[e].g[i]
             for j in 0..corners {
                 let gj = simplices[e].g[j]
-                let value = (gi[0] * gj[0] + gi[1] * gj[1] + gi[2] * gj[2]) * simplices[e].measure
-                k.add(model.conn[corners * e + i], model.conn[corners * e + j], value * ratio)
+                let value = ((gi[0] * gj[0] + gi[1] * gj[1] + gi[2] * gj[2]) * simplices[e].measure) * ratio
+                let entry = if unit { value } else if value == 0.0 { 0.0 } else {
+                    let scaled = fem.wide(value).times(material)
+                    let out = scaled.value()
+                    if !std.f64.is_finite(out) || (scaled.mantissa != 0.0 && std.f64.abs(out) < std.f64.MIN_POSITIVE) {
+                        fail ElementError.ConductivityRange { element: e }
+                    }
+                    out
+                }
+                k.add(model.conn[corners * e + i], model.conn[corners * e + j], entry)
             }
         }
     }
-    Assembly { k, length }
+    Assembly { k, length, reference }
 }
 
 /// Below this share of the terms it is summed from, a value is rounding noise.
@@ -133,7 +162,7 @@ pub fn heat_flux(model: Model, s: Simplex, element: u64, field: Field) -> Option
     // One power of two, so that the gradient sums stay in range.
     let exponent = fem.wide(top).exponent
     let unit = fem.Wide { mantissa: 1.0, exponent }
-    let factor = fem.wide(model.conductivity).times(unit).over(fem.wide(s.size))
+    let factor = fem.wide(model.element_conductivity[element]).times(unit).over(fem.wide(s.size))
     let q = [0.0f64; 3]
     for a in 0..model.dim {
         let gradient = 0.0

@@ -140,11 +140,53 @@ class PlaneModel(_Mechanical):
     def __init__(self, mesh, young, poisson, thickness):
         super().__init__(mesh, young, poisson, 2)
         self.thickness = _check.number(thickness, "thickness")
+        self._thermal = None
+
+    def thermal_expansion(self, result, *, alpha, reference, unit="K"):
+        """Adds isotropic thermal strain alpha * (T - reference) to the solve.
+
+        `result` is the result of `ThermalModel.solve()` on the same mesh with
+        the same ordered nodes and cells. `alpha` is in 1/K; `reference` is in
+        `unit` ("K" or "degC") and the temperature field is converted to that
+        unit when needed. Invalid input raises ModelError and leaves the model
+        unchanged.
+        """
+        if not isinstance(result, results.ThermalResult):
+            raise ModelError("thermal_expansion needs the result of ThermalModel.solve()")
+        if unit not in ("K", "degC"):
+            raise ModelError("unit must be 'K' or 'degC'")
+        if getattr(result, "temperature_unit", None) not in ("K", "degC"):
+            raise ModelError("thermal result has an unknown temperature unit")
+        mesh = result.mesh
+        if (not isinstance(mesh, Mesh) or mesh.dim != self.mesh.dim
+                or mesh.points != self.mesh.points or mesh.cells != self.mesh.cells):
+            raise ModelError("thermal result mesh does not match the model mesh "
+                             "(same points and cells in order are required)")
+        values = result.temperature
+        if not isinstance(values, (list, tuple)) or len(values) != len(self.mesh.points):
+            raise ModelError("thermal result does not have one temperature per mesh node")
+        alpha = _check.number(alpha, "alpha")
+        reference = _check.number(reference, "reference")
+        field = []
+        for value in values:
+            temperature = _check.number(value, "temperature")
+            if result.temperature_unit == "K" and unit == "degC":
+                temperature = temperature - 273.15
+            elif result.temperature_unit == "degC" and unit == "K":
+                temperature = temperature + 273.15
+            field.append(_check.number(temperature, "converted temperature"))
+        self._thermal = (alpha, reference, tuple(field))
 
     def _lines(self):
         yield f"thickness {self.thickness!r}"
         yield f"material {self.young!r} {self.poisson!r}"
+        if self._thermal is not None:
+            alpha, reference, _ = self._thermal
+            yield f"expansion {alpha!r} {reference!r}"
         yield from self._mesh_lines()
+        if self._thermal is not None:
+            for i, value in enumerate(self._thermal[2], 1):
+                yield f"temperature {i} {value!r}"
         yield from self._load_lines()
 
 

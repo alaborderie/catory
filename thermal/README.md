@@ -21,14 +21,16 @@ make example               # examples/plate.txt and examples/bar.txt
 ## Model file
 
 One statement per line, fields separated by spaces or tabs, `#` starts a comment.
-`dimension` must come before any `node`, `element` or `flux`; other statements
-come in any order. SI units. Temperatures may be in K or degrees C: conduction
-only depends on differences, and results use the scale of the input.
+`dimension` must come before any `node`, `element` or `flux`; other statements,
+including `conductivity_element`, come in any order. SI units. Temperatures may
+be in K or degrees C: conduction only depends on differences, and results use
+the scale of the input.
 
 | Statement | Meaning |
 | --- | --- |
 | `dimension 2` or `3` | once |
-| `conductivity k` | once, W/(m K), `k > 0`, one material |
+| `conductivity k` | once, W/(m K), `k > 0`, default for elements without an override |
+| `conductivity_element element k` | optional, W/(m K), `k > 0`; replaces the conductivity of that 1-based element; at most once per element, the element must exist |
 | `thickness t` | once, m, required in 2D, refused in 3D |
 | `node id x y [z]` | ids are 1, 2, 3, ... in file order |
 | `element id n1 n2 n3 [n4]` | ids are 1, 2, 3, ... in file order; either orientation |
@@ -55,9 +57,10 @@ node id x_m y_m [z_m] T reaction_W
 element id qx_W_m2 qy_W_m2 [qz_W_m2]
 ```
 
-- `element` lines give the heat flux density vector `q = -k grad T`, constant per
-  element, pointing from hot to cold. It is not the input sign convention: on a
-  face with outward normal `n`, the entering flux is `-q . n`.
+- `element` lines give the heat flux density vector `q = -k grad T`, using the
+  element's local `k`, constant per element, pointing from hot to cold. It is
+  not the input sign convention: on a face with outward normal `n`, the entering
+  flux is `-q . n`.
 - `reaction_W` is `K T - F`: on a prescribed node, the heat the support must
   supply to the body (negative: it removes heat). On a free node it is the
   residual, near zero.
@@ -83,8 +86,11 @@ leave partial output, with status 1.
 
 ## Method
 
-- CSR conductance assembled for `k = 1`, conjugate gradient with Jacobi
-  preconditioner from `../fem`, with its acceptance rule per independent system.
+- CSR conductance assembled for each element's local conductivity over the
+  largest element conductivity used by the mesh (exactly `k = 1` when uniform),
+  with that largest conductivity applied in wide precision; conjugate gradient
+  with Jacobi preconditioner from `../fem`, with its acceptance rule per
+  independent system and the same local conductances in reactions and balances.
 - Each free system (free nodes linked by non-zero conductances) is solved on its
   own, for `T` minus the middle of the prescribed temperatures it touches, with
   its own scale, residual test and heat balance. A large common offset does not
@@ -99,6 +105,16 @@ leave partial output, with status 1.
   element, edge or face receives an equal share.
 - An element is degenerate when the determinant of its edge matrix is below
   `1e-10 * longest_edge^dim`.
+
+## Heat balance at high conductivity contrast
+
+For each connected free system, the absolute imbalance must be at most
+`1e-6` times the sum of absolute nodal loads and absolute heat flows between
+free and prescribed nodes. A small algebraic residual alone can hide a lost
+temperature drop. For example, two equal layers with conductivities 1 and
+1e20 W/(m K) between 0 and 1 °C need an interface temperature indistinguishable
+from 1 °C in binary64. The solver rejects the resulting open balance with
+status 1. This check cannot detect every local flux error that cancels globally.
 
 ## Limits
 
@@ -128,7 +144,13 @@ leave partial output, with status 1.
   no error estimate.
 - Not detected: overlapping elements, hanging nodes (their facets then count as
   boundary), duplicate coincident nodes (they stay disconnected).
-- Single thread (`CATORY_THREADS` is not read). No transient, anisotropy, multiple materials, temperature
-  dependent properties, convection, radiation, nodal point sources or mesh import.
+- Element conductivities are isotropic and constant per element. Their ratio to
+  the largest conductivity used by the mesh must be a normal f64 value, and each
+  assembled entry must be representable; an unrepresentable contrast or entry is
+  refused (status 2), and an unrepresentable solve result is refused (status 1).
+  The global `conductivity` is still required even when every element is overridden.
+- Single thread (`CATORY_THREADS` is not read). No transient, anisotropy,
+  temperature dependent properties, convection, radiation, nodal point sources or
+  mesh import.
 - No coupling with the mechanical solvers: temperatures do not produce thermal
   strain in `plane` or `solid`.

@@ -35,12 +35,25 @@ repeated studies both retain this negative verdict.
 
 ## Build and run
 
+### Run a coupled calculation
+
+```sh
+make -C thermal thermal && make -C plane plane
+PYTHONPATH=python python3 python/examples/thermoelastic.py plate.vtu
+```
+
+The [plate example](python/examples/thermoelastic.py) transfers nodal temperatures
+to a plane-stress model on the same mesh. Heating from 20 to 70 °C with both
+ends held in the axial direction produces 126 MPa of compression and 0.156 mm
+of transverse expansion. See the [validation](plane/validation/thermoelastic/README.md)
+and [French scripting guide](python/SCENARIOS.md).
+
 ### Check all four programs
 
 Run `python3 -I portability/run.py --out my-report.json` with a new output file.
 The [portability bench](portability/README.md) builds the programs, checks their
 results against analytical solutions and records timing and peak memory.
-The four cases passed on Linux x86-64. Apple Silicon remains untested on hardware.
+The four cases passed on Linux x86-64. Published measurements cover Linux only.
 
 ### Compare Catory and Cast3M on Apple Silicon
 
@@ -196,6 +209,7 @@ make -C thermal check test                        # heat conduction
 make -C fem check test                            # direct solver
 python3 -m unittest discover -s perf/pcg -v       # parallel PCG, after the plane and solid builds
 (cd comparisons && python3 -m unittest -v)        # needs NumPy and GNU time, not Cast3M
+python3 -m unittest discover -s plane/validation/thermoelastic -v
 python3 -m unittest discover -s plane/validation/le1 -v
 python3 -m unittest discover -s solid/validation/scale3d -v
 python3 -m unittest discover -s portability -v
@@ -270,21 +284,22 @@ sequential finite element part stays near 90 ms at every thread count. See
 
 ## Limitations
 
-- Linear elasticity only. Meshes are written by hand or by a script in the text format of each program; no mesher and no mesh import.
-- 2D mechanics is plane stress only; no body forces or thermal loads in 2D or 3D. See each README.
-- Heat conduction is steady and isotropic, with one material, and is not coupled to the mechanics.
+- The Python mesh generators cover rectangles and boxes. Custom meshes require explicit points and connectivity.
+- Mechanics uses linear elasticity. Thermal strain is available for plane stress on T3 elements, with one isotropic mechanical material. There is no deformation feedback into conduction.
+- Conduction is steady and isotropic. The thermal text format accepts a conductivity per element.
 - Assembly, checks, stresses and text output are sequential. The direct solver is
   single-threaded, its skyline storage grows fast on compact 3D meshes, and its memory limit
   does not cover the model or the sparse matrix. `thermal` has no parallel solve.
-- The one-million-dof case is a 2D structured mesh, run once per configuration on a loaded
-  machine. No 3D model of that size was solved, and no timing on an idle machine exists.
+- Million-dof tests cover [2D bending](plane/validation/bending-ny512-t4.json) and
+  [3D traction](solid/validation/scale3d/README.md) on a shared Linux machine.
+  Neither test exercises thermal coupling.
 
 The points below concern the 1D bar.
 
 - Uniform 1D bar, one end load. No mesh input.
 - The element stiffness `E*A*n/L` must be a normal `f64`, and with `n > 1` twice that value too, even if `u` itself would be representable.
 - Assembly and solution of the bar are sequential.
-- Measured on Linux only. macOS and Apple Silicon are untested.
+- Measured on Linux only. No Mac measurement is included.
 
 ## Multicore performance
 

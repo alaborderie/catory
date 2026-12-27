@@ -15,6 +15,10 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
         thickness: 0.0,
         young: 0.0,
         poisson: 0.0,
+        has_expansion: false,
+        alpha: 0.0,
+        reference: 0.0,
+        temperature: Vec.new(),
         coords: Vec.new(),
         conn: Vec.new(),
         fixed: Vec.new(),
@@ -23,6 +27,7 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
     }
     let fixes: Vec<fem.Load> = Vec.new()
     let forces: Vec<fem.Load> = Vec.new()
+    let temperatures: Vec<fem.Load> = Vec.new()
     let element_lines: Vec<u64> = Vec.new()
     let has_thickness = false
     let has_material = false
@@ -48,6 +53,12 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
                 fail fem.InputError.Line { line, reason: "invalid material: nu must satisfy -1 < nu < 0.5" }
             }
             has_material = true
+        } else if f[0] == "expansion" {
+            fem.expect(line, f, 3, "expansion alpha_per_K T_ref")?
+            if model.has_expansion { fail fem.InputError.Line { line, reason: "expansion is given twice" } }
+            model.alpha = fem.number(line, f[1])?
+            model.reference = fem.number(line, f[2])?
+            model.has_expansion = true
         } else if f[0] == "node" {
             fem.expect(line, f, 4, "node id x_m y_m")?
             let next = model.nodes() + 1
@@ -68,6 +79,9 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
         } else if f[0] == "force" {
             fem.expect(line, f, 4, "force node x|y force_N")?
             forces.push(fem.Load { line, node: fem.id(line, f[1])? - 1, axis: axis(line, f[2])?, value: fem.number(line, f[3])? })
+        } else if f[0] == "temperature" {
+            fem.expect(line, f, 3, "temperature node T")?
+            temperatures.push(fem.Load { line, node: fem.id(line, f[1])? - 1, axis: 0, value: fem.number(line, f[2])? })
         } else {
             let word = f[0].clone()
             fail fem.InputError.Line { line, reason: "unknown keyword '$word'" }
@@ -78,6 +92,25 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
     if model.elements() == 0 { fail fem.InputError.Model { reason: "the mesh has no element" } }
 
     let nodes = model.nodes()
+    if model.has_expansion {
+        for _ in 0..nodes { model.temperature.push(0.0) }
+        let seen: Vec<bool> = Vec.new()
+        for _ in 0..nodes { seen.push(false) }
+        for t in temperatures {
+            if t.node >= nodes { fail fem.InputError.Line { line: t.line, reason: "node does not exist" } }
+            if seen[t.node] { fail fem.InputError.Line { line: t.line, reason: "the temperature of this node is already given" } }
+            seen[t.node] = true
+            model.temperature[t.node] = t.value
+        }
+        for node in 0..nodes {
+            if !seen[node] {
+                let shown = node + 1
+                fail fem.InputError.Model { reason: "missing temperature for node $shown (thermal expansion needs every node)" }
+            }
+        }
+    } else if !temperatures.is_empty() {
+        fail fem.InputError.Model { reason: "'temperature' requires an 'expansion' line" }
+    }
     for e in 0..model.elements() {
         for k in 0..3u64 {
             let node = model.conn[3 * e + k]

@@ -142,3 +142,92 @@ pub fn stress(model: Model, t: Triangle, element: u64, v: [f64], unit: fem.Wide)
     if !std.f64.is_finite(von_mises) { return .None }
     .Some(Stress { xx, yy, xy, von_mises })
 }
+
+pub fn wide_abs(a: fem.Wide) -> fem.Wide {
+    if a.mantissa < 0.0 { fem.Wide { mantissa: 0.0 - a.mantissa, exponent: a.exponent } } else { a }
+}
+
+pub fn wide_neg(a: fem.Wide) -> fem.Wide {
+    fem.Wide { mantissa: 0.0 - a.mantissa, exponent: a.exponent }
+}
+
+/// Sum of two wide values, rounded to one f64 mantissa; at least one is
+/// expected to have an exponent within the f64 range of the other, otherwise
+/// the smaller term is below rounding.
+pub fn wide_add(a: fem.Wide, b: fem.Wide) -> fem.Wide {
+    if a.mantissa == 0.0 { return b }
+    if b.mantissa == 0.0 { return a }
+    let e = std.num.max(a.exponent, b.exponent)
+    let ma = fem.Wide { mantissa: a.mantissa, exponent: a.exponent - e }.value()
+    let mb = fem.Wide { mantissa: b.mantissa, exponent: b.exponent - e }.value()
+    let s = fem.wide(ma + mb)
+    if s.mantissa == 0.0 { return s }
+    fem.Wide { mantissa: s.mantissa, exponent: s.exponent + e }
+}
+
+/// True when |a| > factor * |scale|, compared in a common power of two.
+fn exceeds(a: fem.Wide, scale: fem.Wide, factor: f64) -> bool {
+    if a.mantissa == 0.0 { return false }
+    if scale.mantissa == 0.0 { return true }
+    let aw = wide_abs(a)
+    let sw = wide_abs(scale)
+    let e = std.num.max(aw.exponent, sw.exponent)
+    let va = fem.Wide { mantissa: aw.mantissa, exponent: aw.exponent - e }.value()
+    let vs = fem.Wide { mantissa: sw.mantissa, exponent: sw.exponent - e }.value()
+    std.f64.abs(va) > factor * std.f64.abs(vs)
+}
+
+fn from_wide(value: fem.Wide, significant: bool) -> Option<f64> {
+    let y = value.value()
+    if !std.f64.is_finite(y) || (significant && std.f64.abs(y) < std.f64.MIN_POSITIVE) { return .None }
+    .Some(y)
+}
+
+/// Constant stress of one element with isotropic thermal strain `eps`: the
+/// mechanical stress minus `E eps / (1 - nu)` on xx and yy. Both parts stay in
+/// wide range until their sum, so a tiny thermal strain still gives its stress
+/// and a free expansion cancels its terms instead of refusing them.
+pub fn stress_expanded(
+    model: Model, t: Triangle, element: u64, v: [f64], unit: fem.Wide, eps: fem.Wide,
+) -> Option<Stress> {
+    let first = model.conn[3 * element]
+    let exx = 0.0
+    let eyy = 0.0
+    let gxy = 0.0
+    let terms = 0.0
+    for i in 1..3u64 {
+        let node = model.conn[3 * element + i]
+        let dux = v[DIM * node] - v[DIM * first]
+        let duy = v[DIM * node + 1] - v[DIM * first + 1]
+        exx = exx + t.gx[i] * dux
+        eyy = eyy + t.gy[i] * duy
+        gxy = gxy + t.gy[i] * dux + t.gx[i] * duy
+        terms = terms + (std.f64.abs(t.gx[i]) + std.f64.abs(t.gy[i])) * (std.f64.abs(dux) + std.f64.abs(duy))
+    }
+    let d = elasticity(model.poisson)
+    let factor = fem.wide(model.young).times(unit).over(fem.wide(t.size))
+    let mxx = factor.times(fem.wide(d.d11 * exx + d.d12 * eyy))
+    let myy = factor.times(fem.wide(d.d12 * exx + d.d11 * eyy))
+    let mxy = factor.times(fem.wide(d.d33 * gxy))
+    let thermal = fem.wide(model.young).times(eps).times(fem.wide(1.0 / (1.0 - model.poisson)))
+    let net_xx = wide_add(mxx, wide_neg(thermal))
+    let net_yy = wide_add(myy, wide_neg(thermal))
+    let net_xy = mxy
+    let mechanical_terms = factor.times(fem.wide(terms))
+    let normal_terms = wide_add(wide_abs(mechanical_terms), wide_abs(thermal))
+    let shear_terms = wide_abs(mechanical_terms)
+    let xx = from_wide(net_xx, exceeds(net_xx, normal_terms, NOISE))?
+    let yy = from_wide(net_yy, exceeds(net_yy, normal_terms, NOISE))?
+    let xy = from_wide(net_xy, exceeds(net_xy, shear_terms, NOISE))?
+    let scale = std.num.max(std.num.max(std.f64.abs(xx), std.f64.abs(yy)), std.f64.abs(xy))
+    let von_mises = if scale > 0.0 {
+        let a = xx / scale
+        let b = yy / scale
+        let s = xy / scale
+        scale * std.f64.sqrt(a * a - a * b + b * b + 3.0 * s * s)
+    } else {
+        scale
+    }
+    if !std.f64.is_finite(von_mises) { return .None }
+    .Some(Stress { xx, yy, xy, von_mises })
+}

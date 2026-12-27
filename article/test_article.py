@@ -236,6 +236,29 @@ class Update(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "résultat absent"):
             build.render(self.root)
 
+    def test_a_failed_thermoelastic_measurement_stops_the_build(self):
+        self.refused("thermo", lambda d: d.update(passed=False))
+        self.refused("thermo", lambda d: d.update(failures=["controle"]))
+        self.refused("thermo", lambda d: d["free"]["levels"][0]["cg"].update(
+            displacement_error_scaled=1.0))
+        self.refused("thermo", lambda d: d["uniform_summary"].update(
+            max_stress_error_scaled=0.0))
+        self.refused("thermo", lambda d: d["uniform_summary"].update(
+            max_face_reaction_N=0.0))
+        self.refused("thermo", lambda d: d["unit_checks"].update(
+            max_reaction_gap_scaled=0.0))
+        for value in (-1.0, 1.0):
+            with self.subTest(value=value):
+                self.refused("thermo", lambda d: d["free"]["levels"][0]["thermal"].update(
+                    energy_imbalance_W=value))
+                self.refused("thermo", lambda d: d["gradient"]["levels"][0]["thermal"].update(
+                    energy_imbalance_W=value))
+
+    def test_thermoelastic_gradient_orders_are_rechecked(self):
+        self.refused("thermo", lambda d: d["gradient"]["levels"][-1].update(order_u=2.0))
+        self.refused("thermo", lambda d: d["gradient"]["levels"][-1]["cg"].update(
+            displacement_l2_relative=d["gradient"]["levels"][-2]["cg"]["displacement_l2_relative"]))
+
     def test_le1_cannot_hide_a_changed_stress_or_verdict(self):
         build.render(self.root)
         self.refused("public0", lambda d: d["levels"][-1].update(sigma_yy_D_Pa=0.0))

@@ -25,6 +25,8 @@ of `solve`, then `$CATORY_PLANE` / `$CATORY_SOLID` / `$CATORY_THERMAL`, then
 
 ## Use
 
+See the [French guide to scripting and field exchange](SCENARIOS.md).
+
 ```python
 import catory
 
@@ -109,6 +111,25 @@ node's summed load (see the [thermal README](../thermal/README.md)).
 
 `temperature_unit` is only a label: conduction depends on temperature
 differences, so nothing is converted.
+
+### Thermal expansion in plane stress
+
+Use the [coupled plate example](examples/thermoelastic.py) to pass a solved
+temperature field directly to a T3 mechanical model.
+
+```python
+field = heat.solve()
+plane.thermal_expansion(field, alpha=12e-6, reference=293.15, unit="K")
+response = plane.solve()
+```
+
+The two models must have identical ordered points and cells. Supply the
+same plate thickness to both models and set the mechanical supports explicitly.
+The reference is the stress-free temperature in K (default) or degC. The
+transfer converts the field to that unit and copies its values. A later
+call replaces the previous field. The expansion coefficient is in 1/K.
+The mechanical solve uses the mean temperature of each triangle. Deformation
+does not feed back into conduction.
 
 ## Errors
 

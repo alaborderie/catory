@@ -12,6 +12,10 @@ fn describe_element(error: ElementError) -> str {
             let shown = element + 1
             "element $shown is too small compared with the largest element"
         },
+        .ConductivityRange { element } => {
+            let shown = element + 1
+            "the conductivity contrast of element $shown is outside the f64 range"
+        },
     }
 }
 
@@ -131,7 +135,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     }
 
     let length = if model.dim == 2 { model.thickness } else { assembly.length }
-    let factor = fem.wide(model.conductivity).times(fem.wide(length))
+    let factor = fem.wide(assembly.reference).times(fem.wide(length))
     let field = try { solve_systems(model, assembly.k, factor, method)? } catch {
         e => { std.sys.Stdio.eprintln("thermal: ${describe_system(e)}"); return 1 },
     }

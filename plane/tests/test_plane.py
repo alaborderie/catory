@@ -20,19 +20,26 @@ BINARY = Path(os.environ.get("PLANE_BINARY", ROOT / "build" / "plane"))
 REL = 1e-7
 
 
-def run(text):
+def run(text, options=()):
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "model.txt"
         path.write_text(text)
-        return subprocess.run([str(BINARY), str(path)], capture_output=True, text=True, timeout=120)
+        return subprocess.run([str(BINARY), *options, str(path)],
+                              capture_output=True, text=True, timeout=120)
 
 
-def model_text(nodes, elements, fixes, forces, e=210e9, nu=0.3, t=0.01):
+def model_text(nodes, elements, fixes, forces, e=210e9, nu=0.3, t=0.01,
+               expansion=None, temperatures=None):
     """`nodes` [(x, y)], `elements` [(i, j, k)], `fixes` and `forces`
-    {(node, axis): value}; indices from 0 here, from 1 in the file."""
+    {(node, axis): value}; indices from 0 here, from 1 in the file.
+    `expansion` is (alpha, reference), `temperatures` is one value per node."""
     lines = [f"thickness {t!r}", f"material {e!r} {nu!r}"]
+    if expansion is not None:
+        lines.append(f"expansion {expansion[0]!r} {expansion[1]!r}")
     lines += [f"node {i + 1} {x!r} {y!r}" for i, (x, y) in enumerate(nodes)]
     lines += [f"element {i + 1} {a + 1} {b + 1} {c + 1}" for i, (a, b, c) in enumerate(elements)]
+    if temperatures is not None:
+        lines += [f"temperature {i + 1} {value!r}" for i, value in enumerate(temperatures)]
     lines += [f"fix {n + 1} {'xy'[a]} {v!r}" for (n, a), v in fixes.items()]
     lines += [f"force {n + 1} {'xy'[a]} {v!r}" for (n, a), v in forces.items()]
     return "\n".join(lines) + "\n"
@@ -392,6 +399,209 @@ class Scales(Base):
         lines = result.stdout.splitlines()
         self.assertEqual(lines[0], "# catory plane: nodes 3 elements 1 dofs 6")
         self.assertEqual(lines[1], "# dofs total 6 free 3")
+
+
+class ThermalCoupling(Base):
+    E, NU, T = 210e9, 0.3, 0.01
+    TRIANGLE = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]
+    ALL_FIXED = {(0, 0): 0.0, (0, 1): 0.0, (1, 0): 0.0, (1, 1): 0.0,
+                 (2, 0): 0.0, (2, 1): 0.0}
+
+    def force_of(self, nodes, t, eps, e, nu):
+        """Equivalent nodal thermal force of one element from the formula."""
+        (x1, y1), (x2, y2), (x3, y3) = nodes
+        det = (x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1)
+        area = abs(det) / 2
+        grad = [((y2 - y3), (x3 - x2)), ((y3 - y1), (x1 - x3)), ((y1 - y2), (x2 - x1))]
+        grad = [(gx / det, gy / det) for gx, gy in grad]
+        s = e * eps / (1 - nu) * t
+        return [(s * gx * area, s * gy * area) for gx, gy in grad]
+
+    def test_free_expansion_and_contraction(self):
+        nx, ny = 4, 3
+        nodes, elements = grid(nx, ny, 2.0, 1.0, distort=0.2)
+        left_bottom, left_top = 0, nx
+        fixes = {(left_bottom, 0): 0.0, (left_bottom, 1): 0.0, (left_top, 1): 0.0}
+        ref = 300.0
+        for alpha, delta in ((2.3e-5, 10.0), (2.3e-5, -10.0), (-1.2e-5, 33.0)):
+            eps = alpha * delta
+            temperatures = [ref + delta] * len(nodes)
+            out, out_elements, info = self.solve(
+                nodes, elements, fixes, {}, self.E, self.NU, self.T,
+                expansion=(alpha, ref), temperatures=temperatures)
+            for (x, y), row in zip(nodes, out):
+                self.close(row[2], eps * x, abs(eps) * 2.0)
+                self.close(row[3], eps * y, abs(eps) * 1.0)
+            scale = self.E * abs(eps)
+            for sxx, syy, sxy, vm in out_elements:
+                self.close(sxx, 0.0, scale)
+                self.close(syy, 0.0, scale)
+                self.close(sxy, 0.0, scale)
+                self.close(vm, 0.0, scale)
+            for value in info["equilibrium"]:
+                self.close(value, 0.0, self.E * self.T * abs(eps))
+            self.assertLessEqual(info["residual"], 1e-8)
+
+    def test_uniform_temperature_fully_clamped(self):
+        e, nu, t, alpha, ref, delta = 1000.0, 0.25, 0.1, 1e-4, 20.0, 10.0
+        nodes, elements = [(0.0, 0.0), (2.0, 0.0), (0.0, 1.0)], [(0, 1, 2)]
+        fixes = {(n, a): 0.0 for n in range(3) for a in (0, 1)}
+        out, out_elements, info = self.solve(
+            nodes, elements, fixes, {}, e, nu, t, expansion=(alpha, ref),
+            temperatures=[ref + delta] * 3)
+        eps = alpha * delta
+        sigma = -e * eps / (1 - nu)
+        for row in out:
+            self.exact(row[2], 0.0)
+            self.exact(row[3], 0.0)
+        sxx, syy, sxy, vm = out_elements[0]
+        self.close(sxx, sigma, abs(sigma))
+        self.close(syy, sigma, abs(sigma))
+        self.exact(sxy, 0.0)
+        self.close(vm, abs(sigma), abs(sigma))
+        expected = self.force_of(nodes, t, eps, e, nu)
+        for (row, (fx, fy)) in zip(out, expected):
+            self.close(row[4], -fx, max(abs(fx), abs(fy), abs(sigma) * t))
+            self.close(row[5], -fy, max(abs(fx), abs(fy), abs(sigma) * t))
+        for value in info["equilibrium"]:
+            self.close(value, 0.0, abs(sigma) * t)
+        self.assertEqual(info["iterations"], 0)
+
+    def exact(self, got, want):
+        self.close(got, want, abs(want), 1e-12)
+
+    def test_element_average_temperature(self):
+        # Two triangles with different nodal averages: every element sees its own.
+        e, nu, t, alpha, ref = 1000.0, 0.2, 0.5, 2e-4, 10.0
+        nodes = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+        elements = [(0, 1, 2), (0, 2, 3)]
+        temperatures = [11.0, 13.0, 17.0, 19.0]
+        fixes = {(n, a): 0.0 for n in range(4) for a in (0, 1)}
+        out, out_elements, _ = self.solve(
+            nodes, elements, fixes, {}, e, nu, t, expansion=(alpha, ref),
+            temperatures=temperatures)
+        for tri, row in zip(elements, out_elements):
+            mean = sum(temperatures[n] for n in tri) / 3.0
+            eps = alpha * (mean - ref)
+            sigma = -e * eps / (1 - nu)
+            self.close(row[0], sigma, abs(sigma))
+            self.close(row[1], sigma, abs(sigma))
+            self.close(row[2], 0.0, abs(sigma))
+            self.close(row[3], abs(sigma), abs(sigma))
+        # Sum of all reactions is zero and the thermal load itself balances.
+        sx = sum(row[4] for row in out)
+        sy = sum(row[5] for row in out)
+        mx = sum(nodes[n][0] * out[n][5] - nodes[n][1] * out[n][4] for n in range(4))
+        scale = e * t * alpha * 10.0
+        self.close(sx, 0.0, scale)
+        self.close(sy, 0.0, scale)
+        self.close(mx, 0.0, scale)
+
+    def test_thermal_plus_mechanical_reactions_and_direct(self):
+        e, nu, t = 210e9, 0.3, 0.01
+        nx, ny = 4, 2
+        nodes, elements = grid(nx, ny, 2.0, 1.0, distort=0.1)
+        left = [j * (nx + 1) for j in range(ny + 1)]
+        fixes = {(n, a): 0.0 for n in left for a in (0, 1)}
+        forces = {(ny * (nx + 1) + 2, 1): -1000.0, (ny * (nx + 1) + nx, 1): -500.0}
+        temperatures = [300.0 + 20.0 * x for x, _ in nodes]
+        kwargs = dict(expansion=(1.2e-5, 300.0), temperatures=temperatures)
+        cg = run(model_text(nodes, elements, fixes, forces, e, nu, t, **kwargs))
+        direct = run(model_text(nodes, elements, fixes, forces, e, nu, t, **kwargs), ("--direct",))
+        self.assertEqual(cg.returncode, 0, cg.stderr)
+        self.assertEqual(direct.returncode, 0, direct.stderr)
+        cg_out, cg_el, cg_info = parse(cg.stdout)
+        d_out, d_el, d_info = parse(direct.stdout)
+        for a, b in zip(cg_out, d_out):
+            for x, y in zip(a[2:], b[2:]):
+                self.close(x, y, 1000.0, 1e-8)
+        for a, b in zip(cg_el, d_el):
+            for x, y in zip(a, b):
+                self.close(x, y, e * 1e-4, 1e-8)
+        for value in cg_info["equilibrium"]:
+            self.close(value, 0.0, 1500.0)
+        # Reactions oppose the applied forces plus the self-equilibrated thermal load.
+        fx = sum(cg_out[n][4] for n, a in fixes if a == 0)
+        fy = sum(cg_out[n][5] for n, a in fixes if a == 1)
+        self.close(fx, 0.0, 1500.0)
+        self.close(fy, 1500.0, 1500.0)
+
+    def test_thermal_extreme_scales(self):
+        # E t alpha dT = 1e200: E t overflows f64, but stress and reactions fit.
+        e, nu, t = 1e200, 0.25, 1e200
+        alpha, delta = 1e-200, 1.0
+        fixes = {(0, 0): 0.0, (0, 1): 0.0, (1, 1): 0.0}
+        out, out_elements, _ = self.solve(
+            self.TRIANGLE, [(0, 1, 2)], fixes, {}, e, nu, t,
+            expansion=(alpha, 0.0), temperatures=[delta] * 3)
+        eps = alpha * delta
+        for (x, y), row in zip(self.TRIANGLE, out):
+            self.close(row[2], eps * x, eps)
+            self.close(row[3], eps * y, eps)
+        for row in out_elements:
+            self.close(row[0], 0.0, e * eps)
+        # A thermal strain below the f64 range still gives its stress.
+        e, nu, t = 1e200, 0.0, 1.0
+        alpha, delta = 1e-200, 1e-200
+        fixes = {(n, a): 0.0 for n in range(3) for a in (0, 1)}
+        out, out_elements, _ = self.solve(
+            self.TRIANGLE, [(0, 1, 2)], fixes, {}, e, nu, t,
+            expansion=(alpha, 0.0), temperatures=[delta] * 3)
+        want = -e * alpha * delta
+        self.close(out_elements[0][0], want, abs(want), 1e-12)
+        self.close(out_elements[0][1], want, abs(want), 1e-12)
+
+    def test_extreme_scaled_thermal_load_keeps_reactions(self):
+        # Uniform heating and the applied forces cancel exactly. Near
+        # E t = 2^518 the solver's scaled stiffness makes the old reaction
+        # conversion leave the f64 range, although physical reactions fit.
+        for k in (517, 600):
+            a = 2.0 ** -k
+            fixes = {(i, j): 0.001 if (i, j) == (1, 0) else 0.0
+                     for i in range(3) for j in range(2) if (i, j) != (2, 1)}
+            forces = {(0, 0): a, (0, 1): a, (1, 0): -a, (2, 1): -a}
+            plain = run(model_text(self.TRIANGLE, [(0, 1, 2)], fixes, {},
+                                   2.0 ** (k + 1), 0.0, 1.0))
+            self.assertEqual(plain.returncode, 0, plain.stderr)
+            want, _, _ = parse(plain.stdout)
+            for options in ((), ("--direct",)):
+                with self.subTest(k=k, options=options):
+                    result = run(model_text(
+                        self.TRIANGLE, [(0, 1, 2)], fixes, forces,
+                        2.0 ** (k + 1), 0.0, 1.0,
+                        expansion=(a, 0.0), temperatures=[a] * 3), options)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr, "")
+                    out, _, info = parse(result.stdout)
+                    for want_row, got_row in zip(want, out):
+                        for reference, value in zip(want_row[2:], got_row[2:]):
+                            self.close(value, reference,
+                                       max(abs(reference), 1e-300), 1e-12)
+                    self.assertLessEqual(info["residual"], 1e-8)
+
+    def test_thermal_input_rejections(self):
+        nodes = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]
+        base = model_text(nodes, [(0, 1, 2)], self.ALL_FIXED, {}, 1.0, 0.0, 1.0,
+                          expansion=(1e-5, 0.0), temperatures=[1.0, 1.0, 1.0])
+        good = run(base)
+        self.assertEqual(good.returncode, 0, good.stderr)
+        cases = (
+            (base.replace("expansion 1e-05 0.0\n", "expansion 1e-05 0.0\nexpansion 1e-05 0.0\n"),
+             "expansion is given twice"),
+            (base.replace("expansion 1e-05 0.0\n", "expansion 1e-05\n"), "expected: expansion"),
+            (base.replace("expansion 1e-05 0.0\n", ""), "'temperature' requires"),
+            (base.replace("temperature 3 1.0\n", ""), "missing temperature for node 3"),
+            (base.replace("temperature 3 1.0\n", "temperature 3 1.0\ntemperature 3 1.0\n"),
+             "already given"),
+            (base.replace("temperature 3 1.0\n", "temperature 4 1.0\n"), "node does not exist"),
+            (base.replace("expansion 1e-05 0.0", "expansion nan 0.0"), "not finite"),
+            (base.replace("expansion 1e-05 0.0", "expansion 1e-05 inf"), "not finite"),
+        )
+        for text, message in cases:
+            with self.subTest(message=message):
+                result = run(text)
+                self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
+                self.assertIn(message, result.stderr)
 
 
 class Rejections(Base):

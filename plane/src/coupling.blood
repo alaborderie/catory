@@ -1,0 +1,86 @@
+namespace plane;
+
+/// Mean thermal strain `alpha * (T - T_ref)` of one element, with the nodal
+/// differences taken before averaging. Kept in wide range so that a strain
+/// below the f64 range, or a difference above it, still gives its stress and
+/// load.
+pub fn thermal_strain(model: Model, element: u64) -> fem.Wide {
+    let reference = fem.wide(model.reference)
+    let a = model.conn[3 * element]
+    let b = model.conn[3 * element + 1]
+    let c = model.conn[3 * element + 2]
+    let da = wide_add(fem.wide(model.temperature[a]), wide_neg(reference))
+    let db = wide_add(fem.wide(model.temperature[b]), wide_neg(reference))
+    let dc = wide_add(fem.wide(model.temperature[c]), wide_neg(reference))
+    let mean = wide_add(wide_add(da, db), dc).over(fem.wide(3.0))
+    fem.wide(model.alpha).times(mean)
+}
+
+/// One nodal component of the equivalent thermal force of an element, in N:
+/// E t alpha (T - T_ref) / (1 - nu) * dN/dx * area * size. Kept in wide range.
+fn element_force(
+    t: Triangle, stiffness: fem.Wide, eps: fem.Wide, poisson: f64, corner: u64, axis: u64,
+) -> fem.Wide {
+    let g = if axis == 0 { t.gx[corner] } else { t.gy[corner] }
+    if g == 0.0 { return fem.wide(0.0) }
+    stiffness
+        .times(eps)
+        .times(fem.wide(1.0 / (1.0 - poisson)))
+        .times(fem.wide(g))
+        .times(fem.wide(t.area))
+        .times(fem.wide(t.size))
+}
+
+fn scaled_term(term: fem.Wide, scale: fem.Wide) -> f64 fails { fem.SolveError } {
+    if term.mantissa == 0.0 { return 0.0 }
+    let value = term.times(scale).value()
+    if !std.f64.is_finite(value) || value == 0.0 { fail fem.SolveError.Range }
+    value
+}
+
+/// Equivalent nodal force of the thermal strain plus the applied forces, and the
+/// stiffness scalar, both multiplied by one power of two so that the largest
+/// term is near 1. The factor is exact in binary, so the solved displacement is
+/// unchanged; pass the scaled stiffness as `effective` and the physical one as
+/// `stiffness` to fem.solve_scaled_planned. `stiffness` is E t. Fails when a
+/// term leaves the f64 range after scaling.
+pub fn thermal_load(model: Model, triangles: [Triangle], stiffness: fem.Wide) -> (Vec<f64>, fem.Wide) fails { fem.SolveError } {
+    let dofs = model.nodes() * DIM
+    let top: Option<i64> = .None
+
+    for i in 0..dofs {
+        let term = fem.wide(model.force[i])
+        if term.mantissa != 0.0 { top = .Some(std.num.max(top ?? term.exponent, term.exponent)) }
+    }
+    for e in 0..model.elements() {
+        let eps = thermal_strain(model, e)
+        if eps.mantissa == 0.0 { continue }
+        let t = triangles[e]
+        for p in 0..3 * DIM {
+            let term = element_force(t, stiffness, eps, model.poisson, p / DIM, p % DIM)
+            if term.mantissa != 0.0 { top = .Some(std.num.max(top ?? term.exponent, term.exponent)) }
+        }
+    }
+
+    let shift = if top is .Some(high) { 0 - high } else { 0i64 }
+    let scale = fem.Wide { mantissa: 1.0, exponent: shift }
+    let force = fem.zeros(dofs)
+    for i in 0..dofs {
+        let term = fem.wide(model.force[i])
+        if term.mantissa != 0.0 { force[i] = force[i] + scaled_term(term, scale)? }
+    }
+    for e in 0..model.elements() {
+        let eps = thermal_strain(model, e)
+        if eps.mantissa == 0.0 { continue }
+        let t = triangles[e]
+        for p in 0..3 * DIM {
+            let corner = p / DIM
+            let axis = p % DIM
+            let node = model.conn[3 * e + corner]
+            let row = DIM * node + axis
+            let term = element_force(t, stiffness, eps, model.poisson, corner, axis)
+            force[row] = force[row] + scaled_term(term, scale)?
+        }
+    }
+    (force, stiffness.times(scale))
+}

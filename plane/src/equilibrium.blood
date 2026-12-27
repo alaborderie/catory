@@ -5,7 +5,7 @@ namespace plane;
 @derive(Copy)
 pub struct Balance { fx: f64, fy: f64, mz: f64 }
 
-pub fn equilibrium(model: Model, k: fem.Csr, solution: fem.Solution) -> Balance fails { fem.BalanceError } {
+pub fn equilibrium(model: Model, k: fem.Csr, solution: fem.Solution, force_unit: fem.Wide) -> Balance fails { fem.BalanceError } {
     let nodes = model.nodes()
     let reach = 0.0
     for c in model.coords { reach = std.num.max(reach, std.f64.abs(c)) }
@@ -28,8 +28,8 @@ pub fn equilibrium(model: Model, k: fem.Csr, solution: fem.Solution) -> Balance 
         mz = mz.add(x * py, std.f64.abs(x) * ny).add(0.0 - y * px, std.f64.abs(y) * nx)
     }
     Balance {
-        fx: fx.close(solution.force_unit)?,
-        fy: fy.close(solution.force_unit)?,
-        mz: mz.close(solution.force_unit.times(fem.wide(reach)))?,
+        fx: fx.close(force_unit)?,
+        fy: fy.close(force_unit)?,
+        mz: mz.close(force_unit.times(fem.wide(reach)))?,
     }
 }

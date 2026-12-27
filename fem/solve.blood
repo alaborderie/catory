@@ -145,7 +145,7 @@ pub fn solve(k: Csr, fixed: [bool], prescribed: [f64], force: [f64], stiffness: 
 /// direct method a restart is one step of iterative refinement, and `iterations`
 /// counts the substitutions.
 pub fn solve_with(k: Csr, fixed: [bool], prescribed: [f64], force: [f64], stiffness: Wide, method: Method) -> Solution fails { SolveError } {
-    solve_on<SolveError>(k, fixed, prescribed, force, stiffness, method, |r, target, limit| conjugate_gradient(k, fixed, mut r, target, limit)?)?
+    solve_on<SolveError>(k, fixed, prescribed, force, stiffness, stiffness, method, |r, target, limit| conjugate_gradient(k, fixed, mut r, target, limit)?)?
 }
 
 /// `solve_with` with the conjugate gradient split over tasks as `plan` says. The
@@ -153,28 +153,40 @@ pub fn solve_with(k: Csr, fixed: [bool], prescribed: [f64], force: [f64], stiffn
 /// read the plan: it runs on the calling thread.
 pub fn solve_planned(k: Csr, fixed: [bool], prescribed: [f64], force: [f64], stiffness: Wide, method: Method, plan: Plan) -> Solution needs { std.tasks.Tasks } fails { SolveError } {
     let tasks = plan.tasks(force.len())
-    solve_on<SolveError>(k, fixed, prescribed, force, stiffness, method, |r, target, limit| conjugate_gradient_split(k, fixed, mut r, target, limit, tasks)?)?
+    solve_on<SolveError>(k, fixed, prescribed, force, stiffness, stiffness, method, |r, target, limit| conjugate_gradient_split(k, fixed, mut r, target, limit, tasks)?)?
 }
 
-/// `inner` is the conjugate gradient used when `method` asks for it.
-fn solve_on<E>(k: Csr, fixed: [bool], prescribed: [f64], force: [f64], stiffness: Wide, method: Method, inner: (mut Vec<f64>, f64, u64) -> (Vec<f64>, u64) fails E) -> Solution fails { SolveError, E } {
+/// `solve_planned` for a load multiplied by an exact power of two: `force` is
+/// already scaled, `effective` is the physical `stiffness` times the same
+/// power, and `stiffness` stays physical. Loads are normalised with
+/// `effective`; `solution.force_unit` and the reactions use `stiffness`.
+pub fn solve_scaled_planned(k: Csr, fixed: [bool], prescribed: [f64], force: [f64], effective: Wide, stiffness: Wide, method: Method, plan: Plan) -> Solution needs { std.tasks.Tasks } fails { SolveError } {
+    let tasks = plan.tasks(force.len())
+    solve_on<SolveError>(k, fixed, prescribed, force, effective, stiffness, method, |r, target, limit| conjugate_gradient_split(k, fixed, mut r, target, limit, tasks)?)?
+}
+
+/// `effective` normalises the scaled `force` (see `solve_scaled_planned`);
+/// `stiffness` converts `solution.force_unit` and the reactions. `inner` is the
+/// conjugate gradient used when `method` asks for it.
+fn solve_on<E>(k: Csr, fixed: [bool], prescribed: [f64], force: [f64], effective: Wide, stiffness: Wide, method: Method, inner: (mut Vec<f64>, f64, u64) -> (Vec<f64>, u64) fails E) -> Solution fails { SolveError, E } {
     let n = force.len()
 
     let top: Option<i64> = .None
     for i in 0..n {
-        let f = wide(force[i]).over(stiffness)
+        let f = wide(force[i]).over(effective)
         if f.mantissa != 0.0 { top = .Some(std.num.max(top ?? f.exponent, f.exponent)) }
         let p = wide(prescribed[i])
         if p.mantissa != 0.0 { top = .Some(std.num.max(top ?? p.exponent, p.exponent)) }
     }
     let exponent = top ?? 0
     let unit = Wide { mantissa: 1.0, exponent }
+    let load_unit = effective.times(unit)
     let force_unit = stiffness.times(unit)
 
     let load = zeros(n)
     let v = zeros(n)
     for i in 0..n {
-        load[i] = wide(force[i]).over(force_unit).value()
+        load[i] = wide(force[i]).over(load_unit).value()
         if force[i] != 0.0 && std.f64.abs(load[i]) < std.f64.MIN_POSITIVE { fail SolveError.Range }
         if fixed[i] {
             v[i] = shifted(prescribed[i], 0 - exponent)

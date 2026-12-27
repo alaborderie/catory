@@ -27,10 +27,18 @@ Statements may come in any order. SI units: m, N, Pa.
 | --- | --- |
 | `thickness t` | once, `t > 0` |
 | `material E nu` | once, `E > 0`, `-1 < nu < 0.5` |
+| `expansion alpha T_ref` | optional, once; `alpha` in 1/K, `T_ref` in the same unit as the temperatures |
 | `node id x y` | ids are 1, 2, 3, ... in file order |
 | `element id n1 n2 n3` | ids are 1, 2, 3, ... in file order; either orientation |
+| `temperature id T` | nodal temperature, required once for every node when `expansion` is given |
 | `fix node x\|y u` | prescribed displacement, once per node and axis |
 | `force node x\|y f` | total nodal force in N; repeated lines add up (exact sum, rounded once) |
+
+With `expansion`, each element carries the isotropic thermal strain
+`alpha * (mean(T) - T_ref)`, where `mean(T)` is the average of its three nodal
+temperatures. Temperatures and `T_ref` may use K or degC as long as they share
+the same unit; only differences enter. Without `expansion` and `temperature`
+the model is purely mechanical, unchanged.
 
 Distributed loads must be converted to nodal forces by the user. For a uniform
 traction on a straight T3 edge, each end node gets `traction * length * t / 2`.
@@ -50,10 +58,14 @@ node id x_m y_m ux_m uy_m rx_N ry_N
 element id sxx_Pa syy_Pa sxy_Pa von_mises_Pa
 ```
 
-`free` counts the dofs without a `fix`. `rx`, `ry` are `K u - f`: the support reaction
-on a fixed dof, the force residual (near zero) on a free one. Stresses are constant per
-element; `szz = sxz = syz = 0`. `sum_fx`, `sum_fy`, `sum_mz` are the resultants of
-applied forces and support reactions, the moment taken about the origin.
+`free` counts the dofs without a `fix`. `rx`, `ry` are `K u - f` (where `f`
+is the applied force plus the equivalent thermal nodal force): the support
+reaction on a fixed dof, the force residual (near zero) on a free one.
+Stresses are constant per element and corrected for the thermal strain,
+`sigma = D (epsilon(u) - alpha (T - T_ref) I)`; `szz = sxz = syz = 0`.
+`sum_fx`, `sum_fy`, `sum_mz` are the resultants of applied forces and support
+reactions, the moment taken about the origin; the thermal equivalent nodal
+forces are self-equilibrated per element and do not change them.
 
 Exit status: 0 solved, 2 input or model rejected, 1 the solve, an equilibrium or range
 check, or the output failed. Nothing is written to stdout on a rejection or a failed
@@ -64,6 +76,14 @@ closed pipe ends the program with SIGPIPE.
 
 - Sparse CSR stiffness assembled for `E = 1`, `t = 1`, both triangles stored
   (`src/element.blood`, `../fem/sparse.blood`).
+- With `expansion`, the element-average isotropic thermal strain adds the
+  equivalent nodal force `E t alpha (T - T_ref) / (1 - nu) * grad(N) * area * size`
+  (`src/coupling.blood`), and stresses subtract `E alpha (T - T_ref) / (1 - nu)`
+  on `sxx` and `syy`. The thermal strain, loads and stresses stay in wide range,
+  so a strain below the f64 range still contributes; the solve scales forces and
+  stiffness by one common power of two and converts reactions and equilibrium
+  back with the physical `E t`, keeping the mechanical scaling rules below.
+  Both PCG and `--direct` use the same load and correction.
 - Conjugate gradient with Jacobi preconditioner, restarted from the recomputed residual
   (`../fem/solve.blood`).
 - **Physical scales.** Loads and prescribed values are divided by one power of two
@@ -118,7 +138,10 @@ matters when the right-hand side is only noise (a prescribed rigid motion).
 - The support check refuses meshes with more than 300 rigid parts (dense algebra).
 - On the mesh family below, measured CG iterations about double at each uniform
   refinement. No statement is made for other meshes.
-- No plane strain, body forces, thermal loads, multiple materials or thicknesses.
+- No plane strain, body forces, multiple materials or thicknesses. Thermal
+  expansion is isotropic with one `alpha` and one `T_ref` for all elements,
+  constant per element (the average of its nodal temperatures); multi-material
+  expansion is not supported.
 
 ## Validation: pure bending
 
@@ -195,7 +218,7 @@ convergence order.
 
 Measured with `blood build` of the sources listed in `results.json`: `workspace.blood`,
 `fem/` and `plane/src/`, with the direct solver and the parallel PCG merged (SHA-256 of
-paths, lengths and contents `8b6b6c4e1e027e2d...`). A test fails when the sources no
+paths, lengths and contents `f388ada6c1c683b8...`). A test fails when the sources no
 longer match the recorded hash. These runs use the default PCG on one thread. Full data,
 hardware and versions are in [`validation/results.json`](validation/results.json). All
 criteria pass.
@@ -224,12 +247,12 @@ from 0.9502 to 0.99995 of the exact value.
 
 | dofs | CG iterations | solver residual | global residual (Python) | wall s, median (min to max) | CPU s | peak MiB |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 306 | 173 | 3.8e-11 | 3.8e-11 | below 0.01 | below 0.01 | 2.5 |
-| 1,122 | 369 | 4.6e-11 | 4.6e-11 | 0.02 (0.02 to 0.02) | 0.01 | 3.0 |
-| 4,290 | 763 | 5.0e-11 | 5.0e-11 | 0.14 (0.12 to 0.14) | 0.12 | 4.8 |
-| 16,770 | 1,545 | 4.9e-11 | 4.9e-11 | 0.87 (0.86 to 0.98) | 0.86 | 12.3 |
-| 66,306 | 3,107 | 5.8e-11 | 5.8e-11 | 8.53 (7.67 to 8.58) | 8.23 | 38.6 |
-| 263,682 | 6,239 | 1.3e-10 | 1.3e-10 | 61.45 (60.03 to 62.80) | 61.03 | 139.4 |
+| 306 | 173 | 3.8e-11 | 3.8e-11  | below 0.01 | below 0.01 | 2.4 |
+| 1,122 | 369 | 4.6e-11 | 4.6e-11  | 0.01 (0.01 to 0.01) | below 0.01 | 3.0 |
+| 4,290 | 763 | 5.0e-11 | 5.0e-11  | 0.08 (0.07 to 0.10) | 0.08 | 4.9 |
+| 16,770 | 1,545 | 4.9e-11 | 4.9e-11  | 0.64 (0.57 to 0.66) | 0.61 | 12.3 |
+| 66,306 | 3,107 | 5.8e-11 | 5.8e-11  | 12.74 (12.46 to 13.33) | 12.40 | 38.6 |
+| 263,682 | 6,239 | 1.3e-10 | 1.3e-10  | 42.55 (41.81 to 63.82) | 42.37 | 139.4 |
 
 On the largest mesh the residual is above the `1e-10` target and below the accepted
 `1e-8`. GNU time reports hundredths of a second: "below 0.01" means under its resolution,
@@ -245,13 +268,19 @@ solving and writing results.
 
 - One smooth problem on one structured, uniformly diagonal mesh family, one material.
   It says nothing about distorted meshes, singularities, `nu` near 0.5 or slender parts.
-- Timings come from a shared machine with a 1-minute load average of 13.9 before and
-  10.6 after, on 16 logical CPUs. They are not a performance benchmark.
-- 1,051,650 dofs (`ny = 512`) is not part of these six meshes. It was solved separately,
-  on the sources before the merge with the direct solver: see
-  [../perf/pcg/README.md](../perf/pcg/README.md).
+- Timings come from a shared machine with a 1-minute load average of 16.2 before and
+  11.9 after, on 16 logical CPUs. They are not a performance benchmark.
+- A separate [four-thread regression](validation/bending-ny512-t4.json)
+  reached 1,051,647 free dofs with a recomputed relative residual of 4.63e-10.
+  The executable has the same SHA-256 as the six-level run. The source hash
+  differs because of a trailing blank line removed after the large run.
+  To repeat from the repository root, build plane and run
+  `CATORY_THREADS=4 BLOOD_THREADS=4 nice -n 10 python3 -I plane/validation/bending.py --ny 256 512 --repeat 1 --json new.json`.
 
 ### Earlier figures
+
+The [six-level study before thermal expansion](validation/history/results-8b6b6c4e.json)
+gave identical physical indicators on all six meshes.
 
 The [previous integrated run](validation/history/results-2451be83.json) predates the
 correction for cancellation of multiple forces at one degree of freedom. All six

@@ -2,7 +2,9 @@ namespace thermal;
 
 /// Nodes and elements are indexed from 0 here; files and messages count from 1.
 /// `dim` is 2 (T3) or 3 (T4). `coords` holds `dim` values per node and `conn`
-/// `dim + 1` node indices per element. `fixed` marks prescribed temperatures,
+/// `dim + 1` node indices per element. `element_conductivity` holds the local
+/// conductivity of each element (W/(m K)), the global `conductivity` by default.
+/// `fixed` marks prescribed temperatures,
 /// whose value is in `temperature`. `load` is the heat input of each node (W)
 /// from volume sources and boundary fluxes, whose totals are `source` and
 /// `boundary`. `load` is rounded once per node; `shares` keeps the terms it is
@@ -12,6 +14,7 @@ namespace thermal;
 pub struct Model {
     dim: u64,
     conductivity: f64,
+    element_conductivity: Vec<f64>,
     thickness: f64,
     coords: Vec<f64>,
     conn: Vec<u64>,

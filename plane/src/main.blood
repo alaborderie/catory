@@ -90,10 +90,17 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         e => { std.sys.Stdio.eprintln("plane: ${describe_support(e)}"); return 2 },
     }
     let checked = std.perf.now_ns()
+    let factor = fem.wide(model.young).times(fem.wide(model.thickness))
     let solution = try {
-        let factor = fem.wide(model.young).times(fem.wide(model.thickness))
-        provide { std.tasks.PoolTasks } {
-            fem.solve_planned(stiffness, model.fixed.view_of(), model.prescribed.view_of(), model.force.view_of(), factor, method, plan)?
+        if model.has_expansion {
+            let (force, effective) = thermal_load(model, triangles.view_of(), factor)?
+            provide { std.tasks.PoolTasks } {
+                fem.solve_scaled_planned(stiffness, model.fixed.view_of(), model.prescribed.view_of(), force.view_of(), effective, factor, method, plan)?
+            }
+        } else {
+            provide { std.tasks.PoolTasks } {
+                fem.solve_planned(stiffness, model.fixed.view_of(), model.prescribed.view_of(), model.force.view_of(), factor, method, plan)?
+            }
         }
     } catch {
         e => { std.sys.Stdio.eprintln("plane: ${fem.describe_solve(e)}"); return 1 },
@@ -101,13 +108,18 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let solved = std.perf.now_ns()
     let stresses: Vec<Stress> = Vec.new()
     for e in 0..model.elements() {
-        let Some(s) = stress(model, triangles[e], e, solution.v.view_of(), solution.unit) else {
+        let found = if model.has_expansion {
+            stress_expanded(model, triangles[e], e, solution.v.view_of(), solution.unit, thermal_strain(model, e))
+        } else {
+            stress(model, triangles[e], e, solution.v.view_of(), solution.unit)
+        }
+        let Some(s) = found else {
             std.sys.Stdio.eprintln("plane: stresses leave the f64 range")
             return 1
         }
         stresses.push(s)
     }
-    let balance = try { equilibrium(model, stiffness, solution)? } catch {
+    let balance = try { equilibrium(model, stiffness, solution, solution.force_unit)? } catch {
         e => { std.sys.Stdio.eprintln("plane: ${fem.describe_balance(e)}"); return 1 },
     }
     try { write(model, method, solution, stresses, balance)? } catch {

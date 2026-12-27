@@ -17,14 +17,14 @@ ROOT = Path(__file__).resolve().parent.parent
 BINARY = Path(os.environ.get("THERMAL_BINARY", ROOT / "build" / "thermal"))
 
 
-def run(text):
+def run(text, *args):
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "model.txt"
         path.write_text(text)
-        return subprocess.run([str(BINARY), str(path)], capture_output=True, text=True, timeout=120)
+        return subprocess.run([str(BINARY), *args, str(path)], capture_output=True, text=True, timeout=120)
 
 
-def model_text(nodes, elements, temperatures, k=3.0, t=0.2, sources=None, fluxes=()):
+def model_text(nodes, elements, temperatures, k=3.0, t=0.2, sources=None, fluxes=(), element_k=None):
     """Indices from 0 here, from 1 in the file."""
     dim = len(nodes[0])
     lines = [f"dimension {dim}", f"conductivity {k!r}"]
@@ -32,6 +32,7 @@ def model_text(nodes, elements, temperatures, k=3.0, t=0.2, sources=None, fluxes
         lines.append(f"thickness {t!r}")
     lines += [f"node {i + 1} " + " ".join(repr(v) for v in p) for i, p in enumerate(nodes)]
     lines += [f"element {i + 1} " + " ".join(str(n + 1) for n in e) for i, e in enumerate(elements)]
+    lines += [f"conductivity_element {e + 1} {value!r}" for e, value in (element_k or {}).items()]
     lines += [f"temperature {n + 1} {v!r}" for n, v in temperatures.items()]
     lines += [f"source {e + 1} {q!r}" for e, q in (sources or {}).items()]
     lines += [f"flux {' '.join(str(n + 1) for n in face)} {q!r}" for face, q in fluxes]
@@ -53,6 +54,8 @@ def parse(output, dim):
             info.update({f[i]: float(f[i + 1]) for i in range(2, len(f), 2)})
         elif f[1] == "catory":
             info["parts"] = int(f[-1])
+        elif f[1] == "solver":
+            info["solver"] = f[2]
     return T, reaction, flux, info
 
 
@@ -119,8 +122,8 @@ def boundary_facets(elements):
 
 
 class Base(unittest.TestCase):
-    def solve(self, dim, text):
-        result = run(text)
+    def solve(self, dim, text, args=()):
+        result = run(text, *args)
         self.assertEqual(result.returncode, 0, result.stderr)
         return parse(result.stdout, dim)
 
@@ -273,6 +276,98 @@ class Analytic(Base):
         self.assertAlmostEqual(info["reaction_W"], -1000.0, delta=1e-6)
 
 
+class MultiMaterial(Base):
+    def series_bar(self, dim, args):
+        counts = (4, 2) if dim == 2 else (4, 2, 2)
+        size = (2.0, 1.0) if dim == 2 else (2.0, 1.0, 1.0)
+        nodes, elements = grid(counts, size)
+        k1, k2, q, t, t0 = 2.0, 7.0, 30.0, 0.3, 280.0
+        fixed = {i: t0 for i, p in enumerate(nodes) if p[0] == 0.0}
+        faces = [f for f in boundary_facets(elements)
+                 if all(abs(nodes[i][0] - size[0]) < 1e-12 for i in f)]
+        k_element = {}
+        for e, element in enumerate(elements):
+            center = sum(nodes[i][0] for i in element) / len(element)
+            k_element[e] = k1 if center < 1.0 else k2
+        text = model_text(nodes, elements, fixed, k=1.0, t=t,
+                          fluxes=[(f, q) for f in faces], element_k=k_element)
+        T, reaction, flux, info = self.solve(dim, text, args)
+        self.assertEqual(info["solver"], "ldlt" if args else "cg")
+
+        def exact(x):
+            if x <= 1.0:
+                return t0 + q * x / k1
+            return t0 + q * (1.0 / k1 + (x - 1.0) / k2)
+
+        interface = t0 + q / k1
+        self.close(T, [exact(p[0]) for p in nodes], 1e-9 + 1e-12 * t0)
+        self.close([T[i] for i, p in enumerate(nodes) if abs(p[0] - 1.0) < 1e-12],
+                   [interface] * sum(abs(p[0] - 1.0) < 1e-12 for p in nodes), 1e-9)
+        for values in flux:
+            self.close(values, [-q] + [0.0] * (dim - 1), 1e-8)
+        area = size[1] * (t if dim == 2 else size[2])
+        self.assertAlmostEqual(info["boundary_flux_W"], q * area, delta=1e-9 * q * area)
+        self.assertEqual(info["source_W"], 0.0)
+        self.assertAlmostEqual(info["reaction_W"], -q * area, delta=1e-7 * q * area)
+        self.balanced(info, reaction, fixed, q * area)
+
+    def test_series_layers_t3_pcg_and_ldlt(self):
+        for args in ((), ("--direct",)):
+            with self.subTest(args=args):
+                self.series_bar(2, args)
+
+    def test_series_layers_t4_pcg_and_ldlt(self):
+        for args in ((), ("--direct",)):
+            with self.subTest(args=args):
+                self.series_bar(3, args)
+
+    def test_unresolved_temperature_drop_is_rejected(self):
+        for dim in (2, 3):
+            nodes, elements = grid((2,) + (1,) * (dim - 1), (2.,) + (1.,) * (dim - 1))
+            fixed = {i: p[0] / 2 for i, p in enumerate(nodes) if p[0] != 1}
+            local = {i: 1e20 for i, cell in enumerate(elements)
+                     if min(nodes[j][0] for j in cell) == 1}
+            text = model_text(nodes, elements, fixed, k=1, t=1, element_k=local)
+            for args in ((), ("--direct",)):
+                with self.subTest(dim=dim, args=args):
+                    result = run(text, *args)
+                    self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+                    self.assertIn("balance", result.stderr)
+
+    def test_element_conductivity_order_and_uniform_override(self):
+        extra = "conductivity_element 2 4\n"
+        uniform = "conductivity 1\nconductivity_element 1 1\nconductivity_element 2 1\n"
+        driven = TRIANGLE + "temperature 4 1\n"
+        base = run(driven)
+        same = run(driven.replace("conductivity 1\n", uniform))
+        self.assertEqual(base.returncode, 0, base.stderr)
+        self.assertEqual(same.returncode, 0, same.stderr)
+        self.assertEqual(base.stdout, same.stdout)
+        outputs = []
+        for text in (extra + driven, driven + extra,
+                     driven.replace("conductivity 1\n", extra + "conductivity 1\n")):
+            result = run(text)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            outputs.append(result.stdout)
+        self.assertEqual(len(set(outputs)), 1)
+        self.assertNotEqual(base.stdout, outputs[0])
+
+    def test_all_overridden_elements_ignore_the_unused_global_scale(self):
+        base = TRIANGLE.replace("conductivity 1\n", "conductivity 2\n")
+        huge = TRIANGLE.replace(
+            "conductivity 1\n",
+            "conductivity 1e300\nconductivity_element 1 2\nconductivity_element 2 2\n")
+        tiny = TRIANGLE.replace(
+            "conductivity 1\n",
+            "conductivity 1e-300\nconductivity_element 1 2\nconductivity_element 2 2\n")
+        expected = run(base)
+        self.assertEqual(expected.returncode, 0, expected.stderr)
+        for text in (huge, tiny):
+            result = run(text)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, expected.stdout)
+
+
 TRIANGLE = """dimension 2
 conductivity 1
 thickness 1
@@ -302,6 +397,19 @@ class Rejected(Base):
             ("conductivity 1\n", "conductivity nan\n", "not finite"),
             ("conductivity 1\n", "", "missing 'conductivity'"),
             ("conductivity 1\n", "conductivity 1\nconductivity 1\n", "given twice"),
+            ("conductivity 1\n", "conductivity 1\nconductivity_element 1\n",
+             "expected: conductivity_element element k_W_per_mK"),
+            ("conductivity 1\n", "conductivity 1\nconductivity_element 1 2 3\n",
+             "expected: conductivity_element element k_W_per_mK"),
+            ("conductivity 1\n", "conductivity 1\nconductivity_element 1 0\n", "greater than zero"),
+            ("conductivity 1\n", "conductivity 1\nconductivity_element 1 -2\n", "greater than zero"),
+            ("conductivity 1\n", "conductivity 1\nconductivity_element 1 nan\n", "not finite"),
+            ("conductivity 1\n", "conductivity 1\nconductivity_element 1 2\nconductivity_element 1 3\n",
+             "given twice"),
+            ("conductivity 1\n", "conductivity 1\nconductivity_element 3 2\n", "element does not exist"),
+            ("conductivity 1\n", "conductivity 1\nconductivity_element 0 2\n", "identifiers start at 1"),
+            ("conductivity 1\n", "conductivity 1\nconductivity_element x 2\n", "positive integer"),
+            ("conductivity 1\n", "conductivity_element 1 2\n", "missing 'conductivity'"),
             ("thickness 1\n", "", "missing 'thickness'"),
             ("thickness 1\n", "thickness 0\n", "greater than zero"),
             ("dimension 2\n", "", "'dimension' must come before"),
@@ -348,6 +456,16 @@ class Rejected(Base):
     def test_unrepresentable_result(self):
         text = TRIANGLE.replace("conductivity 1", "conductivity 1e-300") + "source 1 1e300\n"
         self.refused(text, "f64 range", status=1)
+
+    def test_unrepresentable_local_conductivity_contrast(self):
+        text = TRIANGLE.replace(
+            "conductivity 1\n", "conductivity 1\nconductivity_element 2 1e308\n")
+        self.refused(text, "f64 range")
+
+    def test_unrepresentable_local_conductivity_result(self):
+        text = TRIANGLE.replace(
+            "conductivity 1\n", "conductivity 1\nconductivity_element 1 1e-300\n")
+        self.refused(text + "source 1 1e300\n", "f64", status=1)
 
     def test_usage(self):
         result = subprocess.run([str(BINARY)], capture_output=True, text=True)

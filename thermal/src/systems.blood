@@ -143,12 +143,16 @@ pub fn solve_systems(model: Model, k: fem.Csr, factor: fem.Wide, method: fem.Met
         let balance = fem.Sum {}
         for i in 0..used.len() {
             if fixed[i] { continue }
-            let p = solution.load[i]
+            // Scale the check by heat exchanged, not by K times the absolute
+            // temperatures. High conductivity can hide a lost temperature drop.
+            balance = balance.add(solution.load[i], 0.0)
             for at in sub.start[i]..sub.start[i + 1] {
                 let j = sub.col[at]
-                if fixed[j] { p = p + sub.val[at] * (solution.v[i] - solution.v[j]) }
+                if fixed[j] {
+                    let flow = sub.val[at] * (solution.v[i] - solution.v[j])
+                    balance = balance.add(flow, 0.0)
+                }
             }
-            balance = balance.add(p, fem.magnitude(sub, solution.v.view_of(), i) + std.f64.abs(solution.load[i]))
         }
         let _imbalance = try { balance.close(solution.force_unit)? } catch {
             error => fail SystemError.Balance { error },

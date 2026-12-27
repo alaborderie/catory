@@ -27,6 +27,10 @@ CASES = "article/public_cases.json"
 SOURCES = {
     "bend": ("plane/validation/results.json",
              "make -C plane plane && (cd plane && python3 validation/bending.py --json validation/results.json)"),
+    "thermo": ("plane/validation/thermoelastic/results.json",
+               "make -C plane plane && make -C thermal thermal && "
+               "python3 -I plane/validation/thermoelastic/measure.py "
+               "--json plane/validation/thermoelastic/results.json"),
     "cmp": ("comparisons/results.json", "/usr/bin/python3 -B comparisons/run.py --repeat 5"),
     "c3m": ("comparisons/cast3m_results.json",
             "CAST3M=/path/to/launcher /usr/bin/python3 -B comparisons/cast3m.py run && "
@@ -267,6 +271,9 @@ def intro(d):
         ["Plus d'un million de DDL libres en 2D",
          f'{d.n("m2dv", "levels/1/free_dofs")} DDL libres sous Linux, avant la fusion avec le solveur direct',
          "non remesuré sur le moteur intégré"],
+        ["Couplage thermique vers mécanique T3",
+         "dilatation libre, empêchée et gradient homogène mesurés sur quatre niveaux",
+         "unidirectionnel, un matériau, T3 en contraintes planes seulement"],
         ["Mesures sur Mac (Apple Silicon)", "aucune", "rien n'est mesuré nativement"],
         ["GPU", "aucune", "aucun code, aucune mesure"],
         ["Non-linéaire", "aucune", "élasticité et conduction linéaires seulement"],
@@ -281,6 +288,9 @@ Sur des problèmes à solution connue, les ordres de convergence observés appro
 {d.n("s3d", f"stages/{last}/figures/free_dofs")} degrés de liberté libres a été résolu et contrôlé.
 La précision n'est pas acquise pour autant : en flexion 3D, l'erreur de contrainte vaut encore
 {d.n("c3m", c3, "f0", "pct")}&nbsp;% au niveau comparé avec Cast3M, qui commet la même.
+Le couplage thermoélastique stationnaire T3 transmet directement le champ thermique au modèle
+mécanique sur le même maillage. La dilatation uniforme libre ou empêchée est reproduite aux arrondis
+près ; le gradient thermique homogène, à déplacement quadratique, converge sous raffinement.
 Les mesures viennent d'une seule machine Linux, le plus souvent chargée, et de plusieurs
 constructions successives des sources. Elles ne classent aucun logiciel.</p>
 </section>
@@ -306,11 +316,22 @@ valeurs prescrites et écrit les réactions <em>K u − f</em>.</p>
 <p>Les éléments T3 et T4 ont des fonctions de forme linéaires : la déformation et la contrainte
 sont constantes par élément, avec <em>K<sub>e</sub> = V<sub>e</sub> Bᵀ D B</em> (le volume devient
 l'aire fois l'épaisseur en 2D). Les charges réparties sont converties en forces nodales par
-l'utilisateur. Il n'y a ni force de volume ni chargement thermique en mécanique.</p>
+l'utilisateur. Il n'y a ni force de volume ni chargement thermique en mécanique 3D.</p>
+<p>En contraintes planes T3, le mutateur <code>PlaneModel.thermal_expansion(result, alpha=, reference=, unit=)</code>
+ajoute une dilatation thermique isotrope unidirectionnelle issue du champ thermique stationnaire
+sur le même maillage, avec une seule constante <em>α</em> et une seule référence. La déformation
+thermique vaut <em>ε<sub>th</sub> = α (T − T<sub>ref</sub>) I</em>, la température élémentaire est
+la moyenne des trois températures nodales, le chargement nodal cohérent est
+<em>f<sub>th</sub> = ∫ Bᵀ D ε<sub>th</sub> t dA</em> et la contrainte suit
+<em>σ = D (ε − ε<sub>th</sub>)</em>. Les appuis restent explicites : le mutateur n'en ajoute aucun.
+Les températures et la référence sont converties entre kelvin et degrés Celsius avant de former
+l'écart.</p>
 <h3>Conduction</h3>
 <div class="eq">div(k ∇T) + Q = 0 &nbsp;·&nbsp; q = −k ∇T &nbsp;·&nbsp; K<sub>e</sub> = V<sub>e</sub> k Gᵀ G</div>
 <p>Température imposée, flux entrant positif sur une arête ou une face du bord, ailleurs paroi
-adiabatique. Ni convection, ni rayonnement, ni transitoire, ni couplage avec la mécanique.</p>
+adiabatique. Ni convection, ni rayonnement, ni transitoire. Le couplage thermique vers mécanique
+est unidirectionnel et limité aux T3 en contraintes planes : ni la mécanique 3D ni un retour
+thermique ne sont couplés.</p>
 <h3>Solveurs</h3>
 <p>Par défaut, gradient conjugué préconditionné par Jacobi (PCG, <em>M = diag K</em>), relancé à
 partir du résidu recalculé. En option, factorisation creuse <em>K = L D Lᵀ</em> sans pivotage, après
@@ -440,6 +461,277 @@ oracle, donne en contrainte {d.lit("cmpmd", "18.92")}, {d.lit("cmpmd", "14.43")}
 convergence : le solveur ne fournit aucun estimateur d'erreur.</p>
 </section>""")
     return "".join(out)
+
+
+def thermoelastic(d):
+    claim(d.get("thermo", "passed") is True and d.get("thermo", "failures") == [],
+          "la mesure thermoélastique couplée réussit tous ses contrôles")
+    claim(d.get("thermo", "case/level_count") == 4,
+          "la mesure thermoélastique couvre quatre niveaux")
+    limits = d.get("thermo", "thresholds/uniform")
+    uniform = {}
+    rows = []
+    for kind, label in (("free", "libre"), ("uniaxial", "empêché uniaxial"),
+                        ("biaxial", "empêché biaxial")):
+        levels = d.get("thermo", f"{kind}/levels")
+        claim(len(levels) == 4 and [l["ny"] for l in levels] == [4, 8, 16, 32],
+              f"niveaux thermoélastiques {kind} attendus : ny = 4, 8, 16, 32")
+        uniform[kind] = levels
+        for i, level in enumerate(levels):
+            p = f"{kind}/levels/{i}/"
+            for method in ("cg", "ldlt"):
+                metrics = level[method]
+                claim(metrics["residual"] <= limits["solver_residual"],
+                      f"{kind}/{method} : résidu du solveur")
+                for key in ("prescribed_error_scaled", "displacement_error_scaled",
+                            "stress_error_scaled", "von_mises_error_scaled",
+                            "reaction_error_scaled", "face_reaction_error_scaled",
+                            "stress_postprocess_gap_scaled",
+                            "reaction_force_balance_scaled",
+                            "reaction_moment_balance_scaled",
+                            "reported_equilibrium_force_scaled",
+                            "reported_equilibrium_moment_scaled"):
+                    claim(metrics[key] <= limits[key],
+                          f"{kind}/{method} : contrôle thermoélastique {key}")
+            thermal = level["thermal"]
+            claim(thermal["temperature_error_K"] <= limits["thermal_temperature_error_K"]
+                  and abs(thermal["energy_imbalance_W"]) <= limits["thermal_energy_imbalance_W"],
+                  f"{kind} : champ et bilan thermiques")
+            for field in ("displacement_gap_scaled", "stress_gap_scaled",
+                          "reaction_gap_scaled"):
+                claim(level["cg_ldlt"][field] <= limits["cg_ldlt_" + field],
+                      f"{kind} : accord PCG et LDLᵀ ({field})")
+            rows.append([label, d.n("thermo", p + "ny"), d.n("thermo", p + "free_dofs"),
+                         d.n("thermo", p + "cg/displacement_error_scaled", "s2"),
+                         d.n("thermo", p + "cg/stress_error_scaled", "s2"),
+                         d.n("thermo", p + "cg/reaction_error_scaled", "s2"),
+                         d.n("thermo", p + "cg/reaction_force_balance_scaled", "s2"),
+                         d.n("thermo", p + "cg/reaction_moment_balance_scaled", "s2")])
+
+    summary_sources = {
+        "max_displacement_error_scaled": "cg/displacement_error_scaled",
+        "max_stress_error_scaled": "cg/stress_error_scaled",
+        "max_reaction_error_scaled": "cg/reaction_error_scaled",
+        "max_face_reaction_N": "cg/max_face_reaction_N",
+        "max_face_reaction_error_scaled": "cg/face_reaction_error_scaled",
+        "max_reaction_force_balance_scaled": "cg/reaction_force_balance_scaled",
+        "max_reaction_moment_balance_scaled": "cg/reaction_moment_balance_scaled",
+        "max_reported_equilibrium_force_scaled": "cg/reported_equilibrium_force_scaled",
+        "max_reported_equilibrium_moment_scaled": "cg/reported_equilibrium_moment_scaled",
+        "max_ldlt_displacement_error_scaled": "ldlt/displacement_error_scaled",
+        "max_ldlt_stress_error_scaled": "ldlt/stress_error_scaled",
+        "max_ldlt_reaction_error_scaled": "ldlt/reaction_error_scaled",
+        "max_cg_ldlt_displacement_gap_scaled": "cg_ldlt/displacement_gap_scaled",
+        "max_cg_ldlt_stress_gap_scaled": "cg_ldlt/stress_gap_scaled",
+        "max_cg_ldlt_reaction_gap_scaled": "cg_ldlt/reaction_gap_scaled",
+    }
+    for key, path in summary_sources.items():
+        group, field = path.split("/", 1)
+        computed = max(level[group][field] for levels in uniform.values()
+                       for level in levels)
+        claim(math.isclose(d.get("thermo", "uniform_summary/" + key), computed,
+                           rel_tol=1e-12, abs_tol=1e-300),
+              f"résumé thermoélastique {key} cohérent avec les niveaux")
+    for key, field in (("max_thermal_temperature_error_K", "temperature_error_K"),
+                       ("max_thermal_energy_imbalance_W", "energy_imbalance_W")):
+        computed = max(abs(level["thermal"][field]) for levels in uniform.values()
+                       for level in levels)
+        claim(math.isclose(d.get("thermo", "uniform_summary/" + key), computed,
+                           rel_tol=1e-12, abs_tol=1e-300),
+              f"résumé thermique {key} cohérent avec les niveaux")
+
+    gradient_limits = d.get("thermo", "thresholds/gradient")
+    gradient = d.get("thermo", "gradient/levels")
+    claim(len(gradient) == 4 and [l["ny"] for l in gradient] == [4, 8, 16, 32],
+          "niveaux du gradient thermoélastique attendus : ny = 4, 8, 16, 32")
+    for i, level in enumerate(gradient):
+        for method in ("cg", "ldlt"):
+            metrics = level[method]
+            claim(metrics["residual"] <= gradient_limits["solver_residual"],
+                  f"gradient/{method} : résidu du solveur")
+            for key in ("prescribed_error_scaled", "stress_postprocess_gap_scaled",
+                        "reaction_force_balance_scaled",
+                        "reaction_moment_balance_scaled",
+                        "reported_equilibrium_force_scaled",
+                        "reported_equilibrium_moment_scaled"):
+                claim(metrics[key] <= gradient_limits[key],
+                      f"gradient/{method} : contrôle {key}")
+        thermal = level["thermal"]
+        claim(thermal["max_temperature_error_K"] <= gradient_limits["thermal_temperature_error_K"]
+              and thermal["flux_error_scaled"] <= gradient_limits["thermal_flux_error_scaled"],
+              "gradient : champ thermique linéaire et flux")
+        claim(abs(thermal["energy_imbalance_W"])
+              <= gradient_limits["thermal_energy_imbalance_W"],
+              "gradient : bilan thermique en valeur absolue")
+        for field in ("displacement_gap_scaled", "stress_gap_scaled",
+                      "reaction_gap_scaled"):
+            claim(level["cg_ldlt"][field] <= gradient_limits["cg_ldlt_" + field],
+                  f"gradient : accord PCG et LDLᵀ ({field})")
+        if i:
+            coarse = gradient[i - 1]
+            order_u = math.log2(coarse["cg"]["displacement_l2_relative"]
+                                / level["cg"]["displacement_l2_relative"])
+            order_s = math.log2(coarse["cg"]["stress_l2_norm_Pa_m"]
+                                / level["cg"]["stress_l2_norm_Pa_m"])
+            claim(math.isclose(level["order_u"], order_u, rel_tol=1e-12, abs_tol=1e-14)
+                  and math.isclose(level["order_s"], order_s, rel_tol=1e-12, abs_tol=1e-14),
+                  f"ordres du gradient recalculés au niveau {level['ny']}")
+            claim(level["cg"]["displacement_l2_relative"]
+                  < coarse["cg"]["displacement_l2_relative"]
+                  and level["cg"]["stress_l2_norm_Pa_m"]
+                  < coarse["cg"]["stress_l2_norm_Pa_m"],
+                  f"erreurs du gradient décroissantes au niveau {level['ny']}")
+    finest = gradient[-1]
+    claim(gradient_limits["order_u_finest_min"] <= finest["order_u"]
+          <= gradient_limits["order_u_finest_max"],
+          "ordre du déplacement au maillage le plus fin dans la plage attendue")
+    claim(gradient_limits["order_s_finest_min"] <= finest["order_s"]
+          <= gradient_limits["order_s_finest_max"],
+          "ordre de la contrainte au maillage le plus fin dans la plage attendue")
+
+    units = d.get("thermo", "unit_checks")
+    unit_limits = d.get("thermo", "thresholds/units")
+    for group in units["levels"]:
+        for variant in group["variants"]:
+            for key, source in (
+                ("max_displacement_gap_scaled", "displacement_gap_scaled"),
+                ("max_stress_gap_scaled", "stress_gap_scaled"),
+                ("max_reaction_gap_scaled", "reaction_gap_scaled"),
+                ("max_temperature_error_K", "temperature_error_K"),
+            ):
+                claim(variant[source] <= unit_limits[key],
+                      f"unités thermoélastiques : {source}")
+    for key, source in (
+        ("max_displacement_gap_scaled", "displacement_gap_scaled"),
+        ("max_stress_gap_scaled", "stress_gap_scaled"),
+        ("max_reaction_gap_scaled", "reaction_gap_scaled"),
+        ("max_temperature_error_K", "temperature_error_K"),
+    ):
+        computed = max(variant[source] for group in units["levels"]
+                       for variant in group["variants"])
+        claim(math.isclose(units[key], computed, rel_tol=1e-12, abs_tol=1e-300),
+              f"résumé des unités {key} cohérent avec les niveaux")
+
+    grow = []
+    for i, level in enumerate(gradient):
+        p = f"gradient/levels/{i}/"
+        grow.append([d.n("thermo", p + "ny"), d.n("thermo", p + "free_dofs"),
+                     d.n("thermo", p + "cg/displacement_l2_relative", "s3"),
+                     d.n("thermo", p + "order_u", "f3") if i else "–",
+                     d.n("thermo", p + "cg/stress_l2_norm_Pa_m", "s3"),
+                     d.n("thermo", p + "order_s", "f3") if i else "–",
+                     d.n("thermo", p + "cg/reaction_force_balance_scaled", "s2"),
+                     d.n("thermo", p + "cg/reaction_moment_balance_scaled", "s2")])
+
+    fine_path = "gradient/levels/3/"
+    return f"""
+<section id="thermoelastique"><h2>Couplage thermoélastique stationnaire (T3)</h2>
+<p>La plaque rectangulaire mesure L = {d.n("thermo", "case/length_m", "f1")}&nbsp;m et
+H = {d.n("thermo", "case/height_m", "f1")}&nbsp;m, pour une épaisseur
+t = {d.n("thermo", "case/thickness_m", "f2")}&nbsp;m. Le matériau est isotrope et homogène :
+E = {d.n("thermo", "case/young_Pa", "s3")}&nbsp;Pa, ν = {d.n("thermo", "case/poisson", "f2")},
+α = {d.n("thermo", "case/alpha_per_K", "s2")}&nbsp;K⁻¹, conductivité
+k = {d.n("thermo", "case/conductivity_W_mK", "f1")}&nbsp;W/(m·K). Pour la dilatation uniforme,
+le solveur thermique impose xmin à T = {d.n("thermo", "case/hot_K", "f1")}&nbsp;K et la référence
+vaut T_ref = {d.n("thermo", "case/reference_K", "f1")}&nbsp;K, soit
+ΔT = {d.n("thermo", "case/delta_T_K", "f1")}&nbsp;K. Pour le gradient homogène, tout le bord est
+imposé à T = T_ref + gx x + gy y avec gx = {d.n("thermo", "case/gx_K_m", "f1")}&nbsp;K/m et
+gy = {d.n("thermo", "case/gy_K_m", "f1")}&nbsp;K/m.</p>
+<p>Chaque niveau appelle réellement le solveur thermique stationnaire puis transmet son résultat à
+<code>PlaneModel.thermal_expansion(result, alpha=, reference=, unit=)</code> sur le même maillage,
+en PCG et en LDLᵀ. Les deux binaires Blood sont reconstruits depuis les sources dont les empreintes
+sont enregistrées. Les appuis sont explicites : trois composantes seulement en dilatation libre,
+<code>ux = 0</code> sur xmin et xmax plus <code>uy = 0</code> à l'origine en dilatation empêchée
+uniaxiale, tout le bord bloqué en biaxial, et deux nœuds pour le gradient. Le mutateur n'ajoute ni
+appui ni condition cachée ; un modèle muté sans appuis est refusé par le contrôle de mécanisme.
+La température élémentaire est la moyenne des trois valeurs nodales, conformément à l'intégration
+sur le T3. Les chiffres ci-dessous viennent de ce couplage et non des modèles de substitution
+préparatoires.</p>
+<p>Mesure sur {d.s("thermo", "environment/cpu")}, noyau {d.s("thermo", "environment/kernel")},
+Blood {d.s("thermo", "environment/blood")}, Python {d.s("thermo", "environment/python")}. Les
+erreurs, écarts et bilans normalisés sont sans dimension dans les tableaux. Pour la dilatation
+uniforme, les références sont</p>
+<div class="eq">u<sub>ref</sub> = α |ΔT| max(L, H) &nbsp;·&nbsp;
+σ<sub>ref</sub> = E α |ΔT| / (1 − ν) &nbsp;·&nbsp;
+F<sub>ref</sub> = σ<sub>ref</sub> t max(L, H) &nbsp;·&nbsp;
+M<sub>ref</sub> = F<sub>ref</sub> max(L, H)</div>
+<p>Pour le gradient homogène, les références sont</p>
+<div class="eq">u<sub>ref</sub> = α ‖∇T‖ L² &nbsp;·&nbsp;
+σ<sub>ref</sub> = E α ‖∇T‖ H &nbsp;·&nbsp;
+F<sub>ref</sub> = σ<sub>ref</sub> t L &nbsp;·&nbsp;
+M<sub>ref</sub> = F<sub>ref</sub> L</div>
+<p>La norme L² de la contrainte résiduelle du gradient garde son unité, Pa·m, dans son tableau.</p>
+<h3>Dilatation libre et empêchée</h3>
+<p>Les champs exacts sont linéaires, donc représentés exactement par les T3 : les erreurs mesurées
+sont des arrondis de résolution, sans ordre de convergence à interpréter.</p>
+{table("Dilatation uniforme couplée, PCG, quatre niveaux par cas",
+       ["cas", "ny", "DDL libres", "erreur u", "erreur σ", "erreur réaction", "bilan force",
+        "bilan moment"], rows, d.ref("thermo"))}
+<p>Sur les quatre niveaux et les trois cas, le maximum de l'erreur normalisée en déplacement vaut
+{d.n("thermo", "uniform_summary/max_displacement_error_scaled", "s2")}, en contrainte
+{d.n("thermo", "uniform_summary/max_stress_error_scaled", "s2")} et en réaction nodale
+{d.n("thermo", "uniform_summary/max_reaction_error_scaled", "s2")}. L'erreur normalisée de la
+réaction intégrée par face reste sous
+{d.n("thermo", "uniform_summary/max_face_reaction_error_scaled", "s2")} ; dans le cas biaxial, la
+réaction normale intégrée par face atteint
+{d.n("thermo", "uniform_summary/max_face_reaction_N", "s3")}&nbsp;N, soit F<sub>ref</sub>. Le bilan des
+résultantes de réaction vaut au plus
+{d.n("thermo", "uniform_summary/max_reaction_force_balance_scaled", "s2")} et celui des moments
+{d.n("thermo", "uniform_summary/max_reaction_moment_balance_scaled", "s2")} ; le bilan annoncé par
+le solveur reste sous
+{d.n("thermo", "uniform_summary/max_reported_equilibrium_force_scaled", "s2")} en force et
+{d.n("thermo", "uniform_summary/max_reported_equilibrium_moment_scaled", "s2")} en moment. Les
+maxima propres à LDLᵀ valent
+{d.n("thermo", "uniform_summary/max_ldlt_displacement_error_scaled", "s2")} en déplacement,
+{d.n("thermo", "uniform_summary/max_ldlt_stress_error_scaled", "s2")} en contrainte et
+{d.n("thermo", "uniform_summary/max_ldlt_reaction_error_scaled", "s2")} en réaction. L'écart
+maximal entre PCG et LDLᵀ vaut
+{d.n("thermo", "uniform_summary/max_cg_ldlt_displacement_gap_scaled", "s2")} en déplacement,
+{d.n("thermo", "uniform_summary/max_cg_ldlt_stress_gap_scaled", "s2")} en contrainte et
+{d.n("thermo", "uniform_summary/max_cg_ldlt_reaction_gap_scaled", "s2")} en réaction. Le bilan
+énergétique thermique est nul sur ces champs uniformes ; il est contrôlé en valeur absolue sous
+le seuil de {d.n("thermo", "thresholds/uniform/thermal_energy_imbalance_W", "s2")}&nbsp;W.</p>
+<h3>Gradient thermique homogène</h3>
+<p>La température linéaire est solution exacte de la conduction ; le déplacement exact est
+quadratique, donc hors de l'espace des T3. L'erreur L² relative du déplacement et la norme L² de
+la contrainte résiduelle décroissent avec le maillage.</p>
+{table("Gradient thermique homogène, PCG, quatre niveaux emboîtés",
+       ["ny", "DDL libres", "erreur L² relative de u", "ordre u", "norme L² de σ (Pa·m)",
+        "ordre σ", "bilan force", "bilan moment"], grow, d.ref("thermo"))}
+<p>Au maillage le plus fin, l'ordre observé vaut {d.n("thermo", fine_path + "order_u", "f3")}
+pour le déplacement et {d.n("thermo", fine_path + "order_s", "f3")} pour la contrainte, proches
+des valeurs asymptotiques attendues pour des T3. L'erreur relative de déplacement passe de
+{d.n("thermo", "gradient/levels/0/cg/displacement_l2_relative", "s3")} à
+{d.n("thermo", fine_path + "cg/displacement_l2_relative", "s3")} et la norme de contrainte de
+{d.n("thermo", "gradient/levels/0/cg/stress_l2_norm_Pa_m", "s3")} à
+{d.n("thermo", fine_path + "cg/stress_l2_norm_Pa_m", "s3")}&nbsp;Pa·m. Au niveau le plus fin,
+les bilans de réaction valent
+{d.n("thermo", fine_path + "cg/reaction_force_balance_scaled", "s2")} en force et
+{d.n("thermo", fine_path + "cg/reaction_moment_balance_scaled", "s2")} en moment ; l'écart entre
+la contrainte du solveur et le post-traitement thermique indépendant vaut
+{d.n("thermo", fine_path + "cg/stress_postprocess_gap_scaled", "s2")} en normalisé. Le champ
+thermique s'écarte de la température linéaire exacte d'au plus
+{d.n("thermo", fine_path + "thermal/max_temperature_error_K", "s2")}&nbsp;K ; le bilan thermique
+annoncé vaut {d.n("thermo", fine_path + "thermal/energy_imbalance_W", "s2")}&nbsp;W et reste
+contrôlé en valeur absolue sous le seuil de
+{d.n("thermo", "thresholds/gradient/thermal_energy_imbalance_W", "s2")}&nbsp;W.</p>
+<h3>Unités et limites</h3>
+<p>La conversion kelvin et degrés Celsius, les références croisées et l'unité par défaut sont
+mesurées sur le cas empêché uniaxial aux quatre niveaux. L'écart maximal par rapport au calcul en
+kelvin vaut {d.n("thermo", "unit_checks/max_displacement_gap_scaled", "s2")} en déplacement,
+{d.n("thermo", "unit_checks/max_stress_gap_scaled", "s2")} en contrainte et
+{d.n("thermo", "unit_checks/max_reaction_gap_scaled", "s2")} en réaction ; la température
+convertie reste exacte à {d.n("thermo", "unit_checks/max_temperature_error_K", "s2")}&nbsp;K près.</p>
+<p><strong>Hypothèses et limites.</strong> Petites déformations, élasticité linéaire isotrope et
+homogène, contraintes planes T3, coefficient α scalaire unique, conduction stationnaire et maillage
+structuré rectangulaire. Le couplage est unidirectionnel et sans retour du champ mécanique sur la
+température ; ni la mécanique 3D, ni les matériaux multiples, ni le transitoire ne sont couverts.
+Les champs uniformes ne donnent aucun ordre de convergence : leurs erreurs sont des arrondis. Le
+gradient quadratique est étudié sur quatre maillages emboîtés seulement : la tendance observée ne
+constitue pas une preuve de majoration d'erreur. Aucun million de DDL, aucune mesure native sur Mac
+et aucune comparaison Cast3M ne sont revendiqués pour ce couplage. Les seuils de résidu et de bilan
+contrôlent la résolution et l'équilibre, pas la discrétisation.</p>
+</section>"""
 
 
 CUBE_LIMITS = {
@@ -824,6 +1116,7 @@ des cas de référence : rien ici ne permet de le juger.</p>
 <section id="limites"><h2>Limites générales</h2>
 <ul>
 <li>Élasticité et conduction linéaires ; maillages écrits à la main ou par script, sans mailleur ni import.</li>
+<li>Couplage thermique stationnaire unidirectionnel limité aux T3 en contraintes planes, un seul matériau et une seule dilatation α ; rien en 3D, en transitoire ni en retour thermique.</li>
 <li>T3 et T4 rigides en flexion et proches du verrouillage quand ν approche un demi ; aucun estimateur d'erreur.</li>
 <li>Maillages structurés pour les études de convergence ; rien sur les singularités ni les maillages très distordus.</li>
 <li>Assemblage, contraintes et écriture séquentiels ; LDLᵀ monofil.</li>
@@ -838,7 +1131,13 @@ def reproduce(d):
     claim(d.get("s3d", "source/solver_sources_modified") is False, "le moteur 3D mesuré est sans modification")
     builds = [
         ("bend", "environment/solver_sources_sha256"), ("cmp", "sources_sha256"),
-        ("c3m", "catory_sources_sha256"), ("s3d", "source/engine_matches_commit"), ("s3d", "source/binary_sha256"),
+        ("c3m", "catory_sources_sha256"),
+        ("thermo", "environment/solver_sources_sha256"),
+        ("thermo", "environment/plane_sources_sha256"),
+        ("thermo", "environment/thermal_sources_sha256"),
+        ("thermo", "environment/plane_binary_sha256"),
+        ("thermo", "environment/thermal_binary_sha256"),
+        ("s3d", "source/engine_matches_commit"), ("s3d", "source/binary_sha256"),
         ("s3dh", "source/binary_sha256"),
         ("m2d", "environment/solver_sources_sha256"), ("m2dv", "environment/solver_sources_sha256"),
         ("t256", "environment/solver_sources_sha256"), ("thr", "environment/solver_sources_sha256"),
@@ -847,7 +1146,11 @@ def reproduce(d):
     labels = {"environment/solver_sources_sha256": "sources", "sources_sha256": "sources",
               "catory_sources_sha256": "sources", "source/engine_matches_commit": "commit public du moteur",
               "source/binary_sha256": "binaire", "versions/sources_sha256": "sources",
-              "meta/binary_sha256": "binaire"}
+              "meta/binary_sha256": "binaire",
+              "environment/plane_sources_sha256": "sources plan",
+              "environment/thermal_sources_sha256": "sources thermique",
+              "environment/plane_binary_sha256": "binaire plane",
+              "environment/thermal_binary_sha256": "binaire thermal"}
     rows = [[f"<code>{esc(SOURCES[k][0])}</code>", labels[p],
              f'<code><data value="{esc(d.get(k, p))}" data-s="{k}" data-p="{p}" data-op="str">'
              f"{esc(d.get(k, p))[:16]}</data></code>"] for k, p in builds]
@@ -904,8 +1207,8 @@ def render(root=ROOT):
     for key in [k for k in SOURCES if k.startswith("public")]:
         del SOURCES[key]
     # L'ordre des sections fixe la numérotation des sources.
-    sections = [intro(d), model(d), convergence(d), scale(d), costs(d), solvers(d), cast3m(d),
-                outlook(d)]
+    sections = [intro(d), model(d), convergence(d), thermoelastic(d), scale(d), costs(d),
+                solvers(d), cast3m(d), outlook(d)]
     sections.append(reproduce(d))
     toc = "".join(f'<li><a href="#{i}">{t}</a></li>' for i, t in
                   re.findall(r'<section id="([^"]+)"><h2>(.*?)</h2>', "".join(sections), re.S)

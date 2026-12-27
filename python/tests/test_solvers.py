@@ -134,6 +134,104 @@ class Thermal(Case):
         self.assertLess(errors[0], 0.1)
 
 
+class ThermalExpansion(Case):
+    E, NU, ALPHA = 210e9, 0.3, 1.2e-5
+
+    def thermal(self, mesh, values, unit="K", thickness=0.02):
+        thermal = catory.ThermalModel(mesh, 1.0, thickness=thickness, temperature_unit=unit)
+        if isinstance(values, (int, float)):
+            thermal.temperature(list(range(len(mesh.points))), values)
+        else:
+            for node, value in enumerate(values):
+                thermal.temperature(node, value)
+        return thermal.solve()
+
+    def test_free_expansion_from_a_thermal_result(self):
+        mesh = catory.Mesh([(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)], [(0, 1, 2)])
+        result = self.thermal(mesh, 310.0)
+        model = catory.PlaneModel(mesh, self.E, self.NU, thickness=0.02)
+        model.fix(0, ux=0, uy=0)
+        model.fix(1, uy=0)
+        model.thermal_expansion(result, alpha=self.ALPHA, reference=300.0)
+        solved = model.solve()
+        eps = self.ALPHA * 10.0
+        for (x, y), u in zip(mesh.points, solved.displacement):
+            self.close(u, (eps * x, eps * y), abs(eps))
+        for stress in solved.stress:
+            self.close(stress, (0.0, 0.0, 0.0), self.E * eps)
+        for reaction in solved.reaction:
+            self.close(reaction, (0.0, 0.0), self.E * 0.02 * eps)
+        self.assertIn("expansion", model.to_text())
+        self.assertIn("temperature 1 310.0", model.to_text())
+
+    def test_units_and_reference_conversion(self):
+        mesh = catory.Mesh([(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)], [(0, 1, 2)])
+        cases = (
+            (self.thermal(mesh, 30.0, "degC"), 20.0, "degC"),
+            (self.thermal(mesh, 30.0, "degC"), 293.15, "K"),
+            (self.thermal(mesh, 303.15, "K"), 20.0, "degC"),
+            (self.thermal(mesh, 310.0, "K"), 300.0, "K"),
+        )
+        sigma = -self.E * self.ALPHA * 10.0 / (1 - self.NU)
+        for result, reference, unit in cases:
+            with self.subTest(unit=unit, reference=reference, source=result.temperature_unit):
+                model = catory.PlaneModel(mesh, self.E, self.NU, thickness=0.02)
+                model.fix([0, 1, 2], ux=0.0, uy=0.0)
+                model.thermal_expansion(result, alpha=self.ALPHA, reference=reference, unit=unit)
+                solved = model.solve()
+                self.close(solved.stress[0], (sigma, sigma, 0.0), abs(sigma))
+                direct = model.solve(direct=True)
+                self.close(direct.stress[0], solved.stress[0], abs(sigma))
+
+    def test_negative_input_and_atomic_rejections(self):
+        mesh = catory.Mesh([(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)], [(0, 1, 2)])
+        result = self.thermal(mesh, 290.0)
+        model = catory.PlaneModel(mesh, 1000.0, 0.25, thickness=0.1)
+        model.fix([0, 1, 2], ux=0.0, uy=0.0)
+        # Negative temperature difference gives tensile thermal stress.
+        model.thermal_expansion(result, alpha=1e-4, reference=300.0)
+        solved = model.solve()
+        want = 1000.0 * 1e-4 * 10.0 / (1 - 0.25)
+        self.close(solved.stress[0], (want, want, 0.0), want)
+        before = model.to_text()
+
+        bad_mesh = catory.rectangle(2.0, 1.0, 2, 1)
+        bad_result = self.thermal(bad_mesh, 0.0)
+        reordered = catory.Mesh(mesh.points, [(0, 2, 1)])
+        reordered_result = self.thermal(reordered, 0.0)
+        for call in (
+                lambda: model.thermal_expansion(result, alpha=math.nan, reference=300.0),
+                lambda: model.thermal_expansion(result, alpha=math.inf, reference=300.0),
+                lambda: model.thermal_expansion(result, alpha="x", reference=300.0),
+                lambda: model.thermal_expansion(result, alpha=1e-5, reference=math.nan),
+                lambda: model.thermal_expansion(result, alpha=1e-5, reference=300.0, unit="C"),
+                lambda: model.thermal_expansion(bad_result, alpha=1e-5, reference=300.0),
+                lambda: model.thermal_expansion(reordered_result, alpha=1e-5, reference=300.0),
+                lambda: model.thermal_expansion(model.solve(), alpha=1e-5, reference=300.0),
+        ):
+            with self.subTest(call=call):
+                with self.assertRaises(catory.ModelError):
+                    call()
+                self.assertEqual(model.to_text(), before)
+        saved = result.temperature[0]
+        result.temperature[0] = math.nan
+        try:
+            with self.assertRaises(catory.ModelError):
+                model.thermal_expansion(result, alpha=1e-5, reference=300.0)
+            self.assertEqual(model.to_text(), before)
+        finally:
+            result.temperature[0] = saved
+
+    def test_mesh_mismatch_with_same_dimension(self):
+        mesh = catory.rectangle(1.0, 1.0, 1, 1)
+        other = catory.rectangle(1.0, 1.0, 2, 1)
+        result = self.thermal(other, 10.0)
+        model = catory.PlaneModel(mesh, 1000.0, 0.3, 0.1)
+        model.fix([0, 1, 2, 3], ux=0.0, uy=0.0)
+        with self.assertRaises(catory.ModelError):
+            model.thermal_expansion(result, alpha=1e-5, reference=0.0)
+
+
 class Direct(Case):
     """`direct=` against the closed forms, and the factor size it reports."""
 
