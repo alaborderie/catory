@@ -1,0 +1,103 @@
+namespace fem;
+
+/// Union-find root with path halving.
+pub fn root(mut parent: Vec<u64>, start: u64) -> u64 {
+    loop (i: u64 = start) {
+        if parent[i] == i { break i }
+        parent[i] = parent[parent[i]]
+        continue(parent[i])
+    }
+}
+
+/// Numbers the union-find classes from 0 in first-seen order. Returns the class
+/// of every item and the number of classes.
+pub fn classes(mut parent: Vec<u64>) -> (Vec<u64>, u64) {
+    let n = parent.len()
+    let number: Vec<u64> = Vec.new()
+    for _ in 0..n { number.push(n) }
+    let class: Vec<u64> = Vec.new()
+    let count: u64 = 0
+    for i in 0..n {
+        let r = root(mut parent, i)
+        if number[r] == n {
+            number[r] = count
+            count = count + 1
+        }
+        class.push(number[r])
+    }
+    (class, count)
+}
+
+/// Rows of a constraint matrix, reduced one at a time into an upper triangle
+/// by Givens rotations. Dense: `size * size` values.
+pub struct Triangular { size: u64, r: Vec<f64> }
+
+pub fn triangular(size: u64) -> Triangular { Triangular { size, r: zeros(size * size) } }
+
+pub fn Triangular.add_row(mut t: Triangular, mut row: Vec<f64>) {
+    for i in 0..t.size {
+        let b = row[i]
+        if b == 0.0 { continue }
+        let a = t.r[i * t.size + i]
+        let h = length(a, b)
+        let c = a / h
+        let s = b / h
+        for j in i..t.size {
+            let upper = t.r[i * t.size + j]
+            let lower = row[j]
+            t.r[i * t.size + j] = c * upper + s * lower
+            row[j] = c * lower - s * upper
+        }
+    }
+}
+
+/// None when every motion is constrained: the matrix has full rank above
+/// `tolerance`. Otherwise a column that takes part in an unconstrained
+/// combination. The diagonal of `r` alone does not show the rank (a rounded
+/// zero pivot can precede an ordinary one), so this orthogonalizes the columns
+/// of `r`, largest remaining one first.
+pub fn Triangular.free_column(t: Triangular, tolerance: f64) -> Option<u64> {
+    let n = t.size
+    let columns = zeros(n * n)
+    let name: Vec<u64> = Vec.new()
+    for j in 0..n {
+        name.push(j)
+        for i in 0..n { columns[j * n + i] = t.r[i * n + j] }
+    }
+    for k in 0..n {
+        let best = k
+        let size = 0.0
+        for j in k..n {
+            let sum = 0.0
+            for i in 0..n { sum = sum + columns[j * n + i] * columns[j * n + i] }
+            if sum > size {
+                size = sum
+                best = j
+            }
+        }
+        size = std.f64.sqrt(size)
+        if !(size > tolerance) { return .Some(name[k]) }
+        for i in 0..n {
+            let value = columns[best * n + i]
+            columns[best * n + i] = columns[k * n + i]
+            columns[k * n + i] = value / size
+        }
+        let label = name[best]
+        name[best] = name[k]
+        name[k] = label
+        for j in k + 1..n {
+            let along = 0.0
+            for i in 0..n { along = along + columns[k * n + i] * columns[j * n + i] }
+            for i in 0..n { columns[j * n + i] = columns[j * n + i] - along * columns[k * n + i] }
+        }
+    }
+    .None
+}
+
+/// sqrt(a^2 + b^2) without underflow of the squares. `b` must not be zero.
+fn length(a: f64, b: f64) -> f64 {
+    let top = std.num.max(std.f64.abs(a), std.f64.abs(b))
+    let x = a / top
+    let y = b / top
+    top * std.f64.sqrt(x * x + y * y)
+}

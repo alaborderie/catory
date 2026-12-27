@@ -1,0 +1,23 @@
+namespace plane;
+
+/// Degrees of freedom per node: dof `DIM * node + axis`, axis 0 = x, 1 = y.
+pub const DIM: u64 = 2
+
+/// Nodes and elements are indexed from 0 here; files and messages count from 1.
+/// `coords` and `force` hold `DIM` values per node; `fixed` marks prescribed dofs,
+/// whose value is in `prescribed`. `conn` holds three node indices per element.
+/// SI units.
+pub struct Model {
+    thickness: f64,
+    young: f64,
+    poisson: f64,
+    coords: Vec<f64>,
+    conn: Vec<u64>,
+    fixed: Vec<bool>,
+    prescribed: Vec<f64>,
+    force: Vec<f64>,
+}
+
+pub fn Model.nodes(m: Model) -> u64 { m.coords.len() / DIM }
+
+pub fn Model.elements(m: Model) -> u64 { m.conn.len() / 3 }

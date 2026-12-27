@@ -1,0 +1,65 @@
+namespace fem;
+
+/// Independent systems of the solve: free dofs linked by non-zero coefficients
+/// of K restricted to free dofs. A support shared by two bodies does not link
+/// them, and each system is judged on its own residual: a norm over several
+/// would hide a lightly loaded one behind a heavily loaded one. `of_dof` is
+/// `count` or more on prescribed dofs, which belong to no system.
+pub struct Components { of_dof: Vec<u64>, count: u64 }
+
+pub fn components(k: Csr, fixed: [bool]) -> Components {
+    let dofs = fixed.len()
+    let parent: Vec<u64> = Vec.new()
+    for dof in 0..dofs { parent.push(dof) }
+    for row in 0..dofs {
+        if fixed[row] { continue }
+        for at in k.start[row]..k.start[row + 1] {
+            let col = k.col[at]
+            if fixed[col] || k.val[at] == 0.0 { continue }
+            let a = root(mut parent, row)
+            let b = root(mut parent, col)
+            parent[a] = b
+        }
+    }
+    let number: Vec<u64> = Vec.new()
+    for _ in 0..dofs { number.push(dofs) }
+    let of_dof: Vec<u64> = Vec.new()
+    let count: u64 = 0
+    for dof in 0..dofs {
+        if fixed[dof] {
+            of_dof.push(dofs)
+            continue
+        }
+        let r = root(mut parent, dof)
+        if number[r] == dofs {
+            number[r] = count
+            count = count + 1
+        }
+        of_dof.push(number[r])
+    }
+    Components { of_dof, count }
+}
+
+/// Euclidean norm of `v` over the free dofs of each component, scaled like `norm`.
+pub fn Components.norms(c: Components, v: [f64]) -> Vec<f64> {
+    let top = zeros(c.count)
+    for i in 0..v.len() {
+        let k = c.of_dof[i]
+        if k >= c.count { continue }
+        let size = if std.f64.is_finite(v[i]) { std.f64.abs(v[i]) } else { std.f64.INFINITY }
+        top[k] = std.num.max(top[k], size)
+    }
+    let sum = zeros(c.count)
+    for i in 0..v.len() {
+        let k = c.of_dof[i]
+        if k >= c.count { continue }
+        if top[k] > 0.0 {
+            let s = v[i] / top[k]
+            sum[k] = sum[k] + s * s
+        }
+    }
+    for k in 0..c.count {
+        if std.f64.is_finite(top[k]) { top[k] = top[k] * std.f64.sqrt(sum[k]) }
+    }
+    top
+}

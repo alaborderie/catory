@@ -1,0 +1,176 @@
+namespace solid;
+
+/// Smallest accepted 6*volume / (longest edge)^3. A regular tetrahedron has 0.71.
+const MIN_SHAPE: f64 = 1e-10
+
+/// Smallest accepted element size relative to the largest one. Below this the
+/// stiffness entries of the small element would lose precision.
+const MIN_SIZE_RATIO: f64 = 1e-100
+
+/// Shape-function gradients of a T4, scaled by the element size `size`:
+/// dN_i/dx_a = g[i][a] / size. `volume` is volume / size^3, always positive.
+pub struct Tetrahedron { g: [[f64; 3]; 4], volume: f64, size: f64 }
+
+@derive(Copy)
+pub enum ElementError {
+    Degenerate { element: u64 },
+    TooSmall { element: u64 },
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+fn length2(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let x = a[0] - b[0]
+    let y = a[1] - b[1]
+    let z = a[2] - b[2]
+    x * x + y * y + z * z
+}
+
+/// Either node orientation is accepted. Built from edge vectors divided by the
+/// largest edge component, so no coordinate scale overflows or underflows.
+pub fn tetrahedron(model: Model, element: u64) -> Tetrahedron fails { ElementError } {
+    let first = model.conn[CORNERS * element]
+    let edge = [[0.0f64; 3]; 3]
+    let size = 0.0
+    for i in 0..3u64 {
+        let node = model.conn[CORNERS * element + i + 1]
+        for a in 0..DIM {
+            edge[i][a] = model.coords[DIM * node + a] - model.coords[DIM * first + a]
+            size = std.num.max(size, std.f64.abs(edge[i][a]))
+        }
+    }
+    if !(size >= std.f64.MIN_POSITIVE && std.f64.is_finite(size)) { fail ElementError.Degenerate { element } }
+    for i in 0..3u64 {
+        for a in 0..DIM { edge[i][a] = edge[i][a] / size }
+    }
+    let origin = [0.0f64; 3]
+    let longest = 0.0
+    for i in 0..3u64 {
+        longest = std.num.max(longest, length2(edge[i], origin))
+        longest = std.num.max(longest, length2(edge[i], edge[(i + 1) % 3]))
+    }
+    // The rows of the inverse of the edge matrix are the gradients of N1..N3.
+    let faces = [cross(edge[1], edge[2]), cross(edge[2], edge[0]), cross(edge[0], edge[1])]
+    let six = edge[0][0] * faces[0][0] + edge[0][1] * faces[0][1] + edge[0][2] * faces[0][2]
+    if !(std.f64.abs(six) > MIN_SHAPE * longest * std.f64.sqrt(longest)) { fail ElementError.Degenerate { element } }
+    let g = [[0.0f64; 3]; 4]
+    for i in 0..3u64 {
+        for a in 0..DIM {
+            g[i + 1][a] = faces[i][a] / six
+            g[0][a] = g[0][a] - g[i + 1][a]
+        }
+    }
+    Tetrahedron { g, volume: std.f64.abs(six) / 6.0, size }
+}
+
+/// Lame constants for E = 1.
+@derive(Copy)
+pub struct Elasticity { lambda: f64, mu: f64 }
+
+pub fn elasticity(poisson: f64) -> Elasticity {
+    Elasticity {
+        lambda: poisson / ((1.0 + poisson) * (1.0 - 2.0 * poisson)),
+        mu: 0.5 / (1.0 + poisson),
+    }
+}
+
+/// Entry (row, col) of the element stiffness for E = 1, divided by the element
+/// size. Local dof = DIM * corner + axis.
+pub fn unit_stiffness(t: Tetrahedron, d: Elasticity, row: u64, col: u64) -> f64 {
+    let gi = t.g[row / DIM]
+    let gj = t.g[col / DIM]
+    let a = row % DIM
+    let b = col % DIM
+    let value = d.lambda * gi[a] * gj[b] + d.mu * gi[b] * gj[a]
+    let diagonal = if a == b { d.mu * (gi[0] * gj[0] + gi[1] * gj[1] + gi[2] * gj[2]) } else { 0.0 }
+    (value + diagonal) * t.volume
+}
+
+/// The global stiffness is `E * length * k`. `length` (m) is the largest element
+/// size rounded down to a power of two.
+pub struct Assembly { k: fem.Csr, tetrahedra: Vec<Tetrahedron>, length: f64 }
+
+/// Global stiffness over all dofs, prescribed ones included, and the element
+/// geometry in element order.
+pub fn assemble(model: Model) -> Assembly fails { ElementError } {
+    let tetrahedra: Vec<Tetrahedron> = Vec.new()
+    let largest = 0.0
+    for e in 0..model.elements() {
+        let t = tetrahedron(model, e)?
+        largest = std.num.max(largest, t.size)
+        tetrahedra.push(move t)
+    }
+    let length = f64.from_bits(largest.to_bits() & 0x7ff0_0000_0000_0000)
+    let k = fem.pattern(model.nodes(), model.conn.view_of(), CORNERS, DIM)
+    let d = elasticity(model.poisson)
+    for e in 0..model.elements() {
+        let ratio = tetrahedra[e].size / length
+        if !(ratio > MIN_SIZE_RATIO) { fail ElementError.TooSmall { element: e } }
+        for p in 0..CORNERS * DIM {
+            let row = DIM * model.conn[CORNERS * e + p / DIM] + p % DIM
+            for q in 0..CORNERS * DIM {
+                let column = DIM * model.conn[CORNERS * e + q / DIM] + q % DIM
+                k.add(row, column, unit_stiffness(tetrahedra[e], d, p, q) * ratio)
+            }
+        }
+    }
+    Assembly { k, tetrahedra, length }
+}
+
+/// Constant stress of one element, in Pa.
+@derive(Copy)
+pub struct Stress { xx: f64, yy: f64, zz: f64, xy: f64, yz: f64, zx: f64, von_mises: f64 }
+
+/// Below this share of the terms it is summed from, a value is rounding noise.
+const NOISE: f64 = 1e-12
+
+fn component(x: f64, factor: fem.Wide, cut: f64) -> Option<f64> {
+    fem.scaled(x, factor, std.f64.abs(x) > cut)
+}
+
+fn von_mises(xx: f64, yy: f64, zz: f64, xy: f64, yz: f64, zx: f64) -> f64 {
+    let scale = 0.0
+    for value in [xx, yy, zz, xy, yz, zx] { scale = std.num.max(scale, std.f64.abs(value)) }
+    if scale == 0.0 { return 0.0 }
+    let a = xx / scale - yy / scale
+    let b = yy / scale - zz / scale
+    let c = zz / scale - xx / scale
+    let p = xy / scale
+    let q = yz / scale
+    let r = zx / scale
+    scale * std.f64.sqrt(0.5 * (a * a + b * b + c * c) + 3.0 * (p * p + q * q + r * r))
+}
+
+/// `v` holds displacements in units of `unit` metres. Strains use differences to
+/// corner 0, so a rigid translation does not cancel digits. `E unit / size` is
+/// applied last and in wide range. None when a stress cannot be held.
+pub fn stress(model: Model, t: Tetrahedron, element: u64, v: [f64], unit: fem.Wide) -> Option<Stress> {
+    let first = model.conn[CORNERS * element]
+    let gradient = [[0.0f64; 3]; 3]
+    let terms = 0.0
+    for i in 1..CORNERS {
+        let node = model.conn[CORNERS * element + i]
+        for a in 0..DIM {
+            let du = v[DIM * node + a] - v[DIM * first + a]
+            for b in 0..DIM {
+                gradient[a][b] = gradient[a][b] + du * t.g[i][b]
+                terms = terms + std.f64.abs(du * t.g[i][b])
+            }
+        }
+    }
+    let d = elasticity(model.poisson)
+    let factor = fem.wide(model.young).times(unit).over(fem.wide(t.size))
+    let cut = NOISE * terms * std.num.max(1.0, std.f64.abs(d.lambda))
+    let volumetric = d.lambda * (gradient[0][0] + gradient[1][1] + gradient[2][2])
+    let xx = component(volumetric + 2.0 * d.mu * gradient[0][0], factor, cut)?
+    let yy = component(volumetric + 2.0 * d.mu * gradient[1][1], factor, cut)?
+    let zz = component(volumetric + 2.0 * d.mu * gradient[2][2], factor, cut)?
+    let xy = component(d.mu * (gradient[0][1] + gradient[1][0]), factor, cut)?
+    let yz = component(d.mu * (gradient[1][2] + gradient[2][1]), factor, cut)?
+    let zx = component(d.mu * (gradient[2][0] + gradient[0][2]), factor, cut)?
+    let equivalent = von_mises(xx, yy, zz, xy, yz, zx)
+    if !std.f64.is_finite(equivalent) { return .None }
+    .Some(Stress { xx, yy, zz, xy, yz, zx, von_mises: equivalent })
+}

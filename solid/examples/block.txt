@@ -1,0 +1,63 @@
+# Steel cantilever 1 m x 0.1 m x 0.1 m, clamped at x = 0, 1 kN downward at x = 1.
+# SI units. Node and element ids count from 1. Coarse mesh: shows the format, not converged.
+material 210e9 0.3
+node 1 0 0 0
+node 2 0.25 0 0
+node 3 0.5 0 0
+node 4 0.75 0 0
+node 5 1 0 0
+node 6 0 0.1 0
+node 7 0.25 0.1 0
+node 8 0.5 0.1 0
+node 9 0.75 0.1 0
+node 10 1 0.1 0
+node 11 0 0 0.1
+node 12 0.25 0 0.1
+node 13 0.5 0 0.1
+node 14 0.75 0 0.1
+node 15 1 0 0.1
+node 16 0 0.1 0.1
+node 17 0.25 0.1 0.1
+node 18 0.5 0.1 0.1
+node 19 0.75 0.1 0.1
+node 20 1 0.1 0.1
+element 1 1 2 7 17
+element 2 1 2 12 17
+element 3 1 6 7 17
+element 4 1 6 16 17
+element 5 1 11 12 17
+element 6 1 11 16 17
+element 7 2 3 8 18
+element 8 2 3 13 18
+element 9 2 7 8 18
+element 10 2 7 17 18
+element 11 2 12 13 18
+element 12 2 12 17 18
+element 13 3 4 9 19
+element 14 3 4 14 19
+element 15 3 8 9 19
+element 16 3 8 18 19
+element 17 3 13 14 19
+element 18 3 13 18 19
+element 19 4 5 10 20
+element 20 4 5 15 20
+element 21 4 9 10 20
+element 22 4 9 19 20
+element 23 4 14 15 20
+element 24 4 14 19 20
+fix 1 x 0
+fix 1 y 0
+fix 1 z 0
+fix 6 x 0
+fix 6 y 0
+fix 6 z 0
+fix 11 x 0
+fix 11 y 0
+fix 11 z 0
+fix 16 x 0
+fix 16 y 0
+fix 16 z 0
+force 5 z -250
+force 10 z -250
+force 15 z -250
+force 20 z -250

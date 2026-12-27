@@ -1,0 +1,6 @@
+Package {
+    name: "plane"
+    version: "0.1.0"
+    entry: "plane.main"
+    deps: [ Dep { name: "fem", source: .Path { path: "../../fem" } } ]
+}

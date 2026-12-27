@@ -1,0 +1,25 @@
+namespace solid;
+
+/// Degrees of freedom per node: dof `DIM * node + axis`, axis 0 = x, 1 = y, 2 = z.
+pub const DIM: u64 = 3
+
+/// Nodes per element.
+pub const CORNERS: u64 = 4
+
+/// Nodes and elements are indexed from 0 here; files and messages count from 1.
+/// `coords` and `force` hold `DIM` values per node; `fixed` marks prescribed dofs,
+/// whose value is in `prescribed`. `conn` holds `CORNERS` node indices per
+/// element. SI units.
+pub struct Model {
+    young: f64,
+    poisson: f64,
+    coords: Vec<f64>,
+    conn: Vec<u64>,
+    fixed: Vec<bool>,
+    prescribed: Vec<f64>,
+    force: Vec<f64>,
+}
+
+pub fn Model.nodes(m: Model) -> u64 { m.coords.len() / DIM }
+
+pub fn Model.elements(m: Model) -> u64 { m.conn.len() / CORNERS }

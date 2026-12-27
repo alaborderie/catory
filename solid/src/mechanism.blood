@@ -1,0 +1,136 @@
+namespace solid;
+
+/// Largest number of rigid parts the rank test accepts (dense in 6 * parts).
+const MAX_PARTS: u64 = 150
+
+/// Below this, a pivot of the unit-scaled constraint matrix counts as zero.
+const RANK_TOLERANCE: f64 = 1e-9
+
+/// Rigid-body unknowns of one part: three translations, three rotations.
+const MOTIONS: u64 = 6
+
+@derive(Copy)
+pub enum SupportError {
+    Orphan { node: u64 },
+    TooManyParts { parts: u64 },
+    Mechanism { element: u64, parts: u64 },
+}
+
+/// Tetrahedra sharing a face move as one rigid part under zero strain. Returns
+/// the part of each element, numbered from 0, and the number of parts.
+fn rigid_parts(model: Model) -> (Vec<u64>, u64) {
+    let nodes = model.nodes()
+    let parent: Vec<u64> = Vec.new()
+    for e in 0..model.elements() { parent.push(e) }
+    let faces: Map<u64, u64> = Map.new()
+    for e in 0..model.elements() {
+        for skipped in 0..CORNERS {
+            let corner: Vec<u64> = Vec.new()
+            for i in 0..CORNERS {
+                if i != skipped { corner.push(model.conn[CORNERS * e + i]) }
+            }
+            corner.sort()
+            // Fits in u64: the parser accepts at most 1,000,000 nodes.
+            let key = (corner[0] * nodes + corner[1]) * nodes + corner[2]
+            if faces.lookup(key) is .Some(other) {
+                let left = fem.root(mut parent, e)
+                let right = fem.root(mut parent, other)
+                parent[left] = right
+            } else {
+                faces.insert(key, e)
+            }
+        }
+    }
+    fem.classes(mut parent)
+}
+
+/// Centre and half-width of one rigid part. Each part is measured in its own
+/// frame, so a small part far from a large one keeps order-1 rotation arms. This
+/// rescales the rotation unknowns and leaves the rank unchanged.
+@derive(Copy)
+struct Frame { low: [f64; 3], high: [f64; 3] }
+
+/// Position of `node` along `axis`, relative to the part.
+fn Frame.arm(f: Frame, model: Model, node: u64, axis: u64) -> f64 {
+    let span = 0.0
+    for a in 0..DIM { span = std.num.max(span, f.high[a] * 0.5 - f.low[a] * 0.5) }
+    (model.coords[DIM * node + axis] - (f.low[axis] * 0.5 + f.high[axis] * 0.5)) / span
+}
+
+fn frames(model: Model, part: [u64], parts: u64) -> Vec<Frame> {
+    let out: Vec<Frame> = Vec.new()
+    for _ in 0..parts {
+        out.push(Frame { low: [std.f64.INFINITY; 3], high: [std.f64.NEG_INFINITY; 3] })
+    }
+    for e in 0..model.elements() {
+        let p = part[e]
+        for i in 0..CORNERS {
+            let node = model.conn[CORNERS * e + i]
+            let f = out[p]
+            for a in 0..DIM {
+                f.low[a] = std.num.min(f.low[a], model.coords[DIM * node + a])
+                f.high[a] = std.num.max(f.high[a], model.coords[DIM * node + a])
+            }
+            out[p] = f
+        }
+    }
+    out
+}
+
+/// Adds `sign` times the displacement along `axis` of `node` moved by part `p`:
+/// u = translation + rotation x arm.
+fn add_motion(mut row: Vec<f64>, p: u64, f: Frame, model: Model, node: u64, axis: u64, sign: f64) {
+    let b = (axis + 1) % DIM
+    let c = (axis + 2) % DIM
+    let base = MOTIONS * p
+    row[base + axis] = row[base + axis] + sign
+    row[base + DIM + b] = row[base + DIM + b] + sign * f.arm(model, node, c)
+    row[base + DIM + c] = row[base + DIM + c] - sign * f.arm(model, node, b)
+}
+
+/// Fails unless the supports leave no zero-strain motion, i.e. the stiffness
+/// restricted to free dofs is positive definite. Parts joined along a single
+/// edge or at a single node (hinges) and unused nodes are covered.
+pub fn check_supports(model: Model) -> () fails { SupportError } {
+    let nodes = model.nodes()
+    let (part, parts) = rigid_parts(model)
+    if parts > MAX_PARTS { fail .TooManyParts { parts } }
+
+    let owners: Vec<Vec<u64>> = Vec.new()
+    for _ in 0..nodes { owners.push(Vec.new()) }
+    for e in 0..model.elements() {
+        for i in 0..CORNERS {
+            let node = model.conn[CORNERS * e + i]
+            if !owners[node].contains(part[e]) { owners[node].push(part[e]) }
+        }
+    }
+    for node in 0..nodes {
+        if owners[node].is_empty() { fail SupportError.Orphan { node } }
+    }
+    let frames = frames(model, part.view_of(), parts)
+
+    let size = MOTIONS * parts
+    let t = fem.triangular(size)
+    for node in 0..nodes {
+        let first = owners[node][0]
+        for axis in 0..DIM {
+            if model.fixed[DIM * node + axis] {
+                let row = fem.zeros(size)
+                add_motion(mut row, first, frames[first], model, node, axis, 1.0)
+                t.add_row(mut row)
+            }
+            for k in 1..owners[node].len() {
+                let other = owners[node][k]
+                let row = fem.zeros(size)
+                add_motion(mut row, first, frames[first], model, node, axis, 1.0)
+                add_motion(mut row, other, frames[other], model, node, axis, -1.0)
+                t.add_row(mut row)
+            }
+        }
+    }
+    if t.free_column(RANK_TOLERANCE) is .Some(column) {
+        for e in 0..model.elements() {
+            if part[e] == column / MOTIONS { fail SupportError.Mechanism { element: e, parts } }
+        }
+    }
+}

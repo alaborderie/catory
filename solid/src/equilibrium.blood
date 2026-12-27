@@ -1,0 +1,40 @@
+namespace solid;
+
+/// Resultant of loads and support reactions (N), and its moment about the
+/// origin (N m).
+@derive(Copy)
+pub struct Balance { force: [f64; 3], moment: [f64; 3] }
+
+pub fn equilibrium(model: Model, k: fem.Csr, solution: fem.Solution) -> Balance fails { fem.BalanceError } {
+    let reach = 0.0
+    for c in model.coords { reach = std.num.max(reach, std.f64.abs(c)) }
+    let force = [fem.Sum {}; 3]
+    let moment = [fem.Sum {}; 3]
+    for i in 0..model.nodes() {
+        let p = [0.0f64; 3]
+        let noise = [0.0f64; 3]
+        let x = [0.0f64; 3]
+        for a in 0..DIM {
+            let dof = DIM * i + a
+            // On a prescribed dof, load plus reaction is the internal force K u.
+            p[a] = if model.fixed[dof] { solution.internal[dof] } else { solution.load[dof] }
+            noise[a] = fem.magnitude(k, solution.v.view_of(), dof) + std.f64.abs(solution.load[dof])
+            x[a] = model.coords[dof] / reach
+        }
+        for a in 0..DIM {
+            let b = (a + 1) % DIM
+            let c = (a + 2) % DIM
+            force[a] = force[a].add(p[a], noise[a])
+            moment[a] = moment[a]
+                .add(x[b] * p[c], std.f64.abs(x[b]) * noise[c])
+                .add(0.0 - x[c] * p[b], std.f64.abs(x[c]) * noise[b])
+        }
+    }
+    let arm = solution.force_unit.times(fem.wide(reach))
+    let out = Balance { force: [0.0f64; 3], moment: [0.0f64; 3] }
+    for a in 0..DIM {
+        out.force[a] = force[a].close(solution.force_unit)?
+        out.moment[a] = moment[a].close(arm)?
+    }
+    out
+}

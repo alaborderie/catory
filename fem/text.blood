@@ -1,0 +1,82 @@
+namespace fem;
+
+pub enum InputError {
+    Line { line: u64, reason: str },
+    Model { reason: str },
+}
+
+/// A `fix` or `force` statement, resolved once every node is known.
+@derive(Copy)
+pub struct Load { line: u64, node: u64, axis: u64, value: f64 }
+
+/// Fields of one line: separated by blanks, up to a `#` comment.
+pub fn fields(line: str) -> Vec<str> {
+    let clean = line.replace("\t", " ").replace("\r", " ")
+    let out: Vec<str> = Vec.new()
+    for part in clean.split(" ") {
+        if part.starts_with("#") { break }
+        if !part.is_empty() { out.push(part.clone()) }
+    }
+    out
+}
+
+/// True when the mantissa has a non-zero digit, so the text does not mean zero.
+fn has_nonzero_mantissa(text: str) -> bool {
+    for c in text.chars() {
+        if c == 'e' || c == 'E' { break }
+        if c >= '1' && c <= '9' { return true }
+    }
+    false
+}
+
+pub fn number(line: u64, text: str) -> f64 fails { InputError } {
+    let value = try { std.num.parse_f64(text)? } catch {
+        std.Malformed { .. } => fail InputError.Line { line, reason: "'$text' is not a number" },
+    }
+    // Below the smallest normal f64 the parsed value may be far from the text.
+    let underflow = std.f64.abs(value) < std.f64.MIN_POSITIVE && has_nonzero_mantissa(text)
+    if !std.f64.is_finite(value) || underflow {
+        fail InputError.Line { line, reason: "'$text' is not finite or is outside the normal f64 range" }
+    }
+    value
+}
+
+/// A 1-based identifier.
+pub fn id(line: u64, text: str) -> u64 fails { InputError } {
+    let value = try { std.num.parse_u64(text)? } catch {
+        std.Malformed { .. } => fail InputError.Line { line, reason: "'$text' is not a positive integer" },
+        std.Overflow { .. } => fail InputError.Line { line, reason: "'$text' is too large" },
+    }
+    if value == 0 { fail InputError.Line { line, reason: "identifiers start at 1" } }
+    value
+}
+
+pub fn expect(line: u64, fields: [str], count: u64, usage: str) -> () fails { InputError } {
+    if fields.len() != count { fail .Line { line, reason: "expected: $usage" } }
+}
+
+/// Places the `fix` and `force` statements on the dofs, `dim` per node. `fixed`,
+/// `prescribed` and `force` arrive empty.
+pub fn apply_loads(
+    nodes: u64, dim: u64, fixes: Vec<Load>, forces: Vec<Load>,
+    mut fixed: Vec<bool>, mut prescribed: Vec<f64>, mut force: Vec<f64>,
+) -> () fails { InputError } {
+    for _ in 0..dim * nodes {
+        fixed.push(false)
+        prescribed.push(0.0)
+        force.push(0.0)
+    }
+    for fix in fixes {
+        if fix.node >= nodes { fail InputError.Line { line: fix.line, reason: "node does not exist" } }
+        let dof = dim * fix.node + fix.axis
+        if fixed[dof] { fail InputError.Line { line: fix.line, reason: "this degree of freedom is already fixed" } }
+        fixed[dof] = true
+        prescribed[dof] = fix.value
+    }
+    for load in forces {
+        if load.node >= nodes { fail InputError.Line { line: load.line, reason: "node does not exist" } }
+        let dof = dim * load.node + load.axis
+        force[dof] = force[dof] + load.value
+        if !std.f64.is_finite(force[dof]) { fail InputError.Line { line: load.line, reason: "summed force overflows" } }
+    }
+}

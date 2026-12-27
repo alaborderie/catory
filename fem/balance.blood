@@ -1,0 +1,28 @@
+namespace fem;
+
+/// Accepted resultant, relative to the sum of the absolute terms.
+const CLOSURE: f64 = 1e-6
+
+/// Resultant rounding may leave, relative to |K||u| + |f|. It dominates when the
+/// reactions are only noise, as under a prescribed rigid motion.
+const RESULTANT_NOISE: f64 = 1e-12
+
+@derive(Copy)
+pub enum BalanceError { Open, Range }
+
+/// One resultant: the signed sum, the sum of absolute terms and the noise level.
+@derive(Copy)
+pub struct Sum { value: f64 = 0.0, size: f64 = 0.0, noise: f64 = 0.0 }
+
+pub fn Sum.add(s: Sum, term: f64, noise: f64) -> Sum {
+    Sum { value: s.value + term, size: s.size + std.f64.abs(term), noise: s.noise + noise }
+}
+
+/// Converts to physical units. The size of the terms must be representable too:
+/// otherwise the closure cannot be expressed, and no number is printed.
+pub fn Sum.close(s: Sum, factor: Wide) -> f64 fails { BalanceError } {
+    if !(std.f64.abs(s.value) <= CLOSURE * s.size + RESULTANT_NOISE * s.noise) { fail BalanceError.Open }
+    if !std.f64.is_finite(wide(s.size).times(factor).value()) { fail BalanceError.Range }
+    let Some(value) = scaled(s.value, factor, false) else { fail BalanceError.Range }
+    value
+}

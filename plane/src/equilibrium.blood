@@ -1,0 +1,35 @@
+namespace plane;
+
+/// Resultant of loads and support reactions (N), and its moment about the
+/// origin (N m).
+@derive(Copy)
+pub struct Balance { fx: f64, fy: f64, mz: f64 }
+
+pub fn equilibrium(model: Model, k: fem.Csr, solution: fem.Solution) -> Balance fails { fem.BalanceError } {
+    let nodes = model.nodes()
+    let reach = 0.0
+    for c in model.coords { reach = std.num.max(reach, std.f64.abs(c)) }
+    let none = fem.Sum {}
+    let fx = none
+    let fy = none
+    let mz = none
+    for i in 0..nodes {
+        // On a prescribed dof, load plus reaction is the internal force K u.
+        let dx = DIM * i
+        let dy = DIM * i + 1
+        let px = if model.fixed[dx] { solution.internal[dx] } else { solution.load[dx] }
+        let py = if model.fixed[dy] { solution.internal[dy] } else { solution.load[dy] }
+        let nx = fem.magnitude(k, solution.v.view_of(), dx) + std.f64.abs(solution.load[dx])
+        let ny = fem.magnitude(k, solution.v.view_of(), dy) + std.f64.abs(solution.load[dy])
+        let x = model.coords[dx] / reach
+        let y = model.coords[dy] / reach
+        fx = fx.add(px, nx)
+        fy = fy.add(py, ny)
+        mz = mz.add(x * py, std.f64.abs(x) * ny).add(0.0 - y * px, std.f64.abs(y) * nx)
+    }
+    Balance {
+        fx: fx.close(solution.force_unit)?,
+        fy: fy.close(solution.force_unit)?,
+        mz: mz.close(solution.force_unit.times(fem.wide(reach)))?,
+    }
+}

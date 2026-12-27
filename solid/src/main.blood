@@ -1,0 +1,122 @@
+namespace solid;
+
+const USAGE: str = "usage: solid MODEL_FILE"
+
+fn describe_element(error: ElementError) -> str {
+    match error {
+        .Degenerate { element } => {
+            let shown = element + 1
+            "element $shown is degenerate (zero or near-zero volume)"
+        },
+        .TooSmall { element } => {
+            let shown = element + 1
+            "element $shown is too small compared with the largest element"
+        },
+    }
+}
+
+fn describe_support(error: SupportError) -> str {
+    match error {
+        .Orphan { node } => {
+            let shown = node + 1
+            "node $shown belongs to no element"
+        },
+        .TooManyParts { parts } => "mesh has $parts parts not joined by faces; too many to check the supports",
+        .Mechanism { element, parts } => {
+            let shown = element + 1
+            "mechanism: the supports leave a rigid or hinge motion free on the part containing element $shown ($parts part(s) joined by faces)"
+        },
+    }
+}
+
+/// Stresses and equilibrium are computed by the caller so that nothing is
+/// written on failure.
+fn write(model: Model, solution: fem.Solution, stresses: Vec<Stress>, balance: Balance) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    let nodes = model.nodes()
+    let elements = model.elements()
+    let entries = nodes * DIM
+    let iterations = solution.iterations
+    let residual = solution.residual
+    let free = 0u64
+    for i in 0..entries {
+        if !model.fixed[i] { free = free + 1 }
+    }
+    let fx = balance.force[0]
+    let fy = balance.force[1]
+    let fz = balance.force[2]
+    let mx = balance.moment[0]
+    let my = balance.moment[1]
+    let mz = balance.moment[2]
+    out.push_str("# catory solid: nodes $nodes elements $elements dofs $entries\n")
+    out.push_str("# dofs total $entries free $free\n")
+    out.push_str("# solver cg jacobi iterations $iterations relative_residual $residual\n")
+    out.push_str("# equilibrium sum_fx_N $fx sum_fy_N $fy sum_fz_N $fz sum_mx_Nm $mx sum_my_Nm $my sum_mz_Nm $mz\n")
+    out.push_str("# node id x_m y_m z_m ux_m uy_m uz_m rx_N ry_N rz_N\n")
+    for i in 0..nodes {
+        let id = i + 1
+        out.push_str("node $id")
+        for values in [model.coords.view_of(), solution.u.view_of(), solution.reaction.view_of()] {
+            for a in 0..DIM {
+                let value = values[DIM * i + a]
+                out.push_str(" $value")
+            }
+        }
+        out.push_str("\n")
+        fem.flush(mut out, false)?
+    }
+    out.push_str("# element id sxx_Pa syy_Pa szz_Pa sxy_Pa syz_Pa szx_Pa von_mises_Pa\n")
+    for e in 0..elements {
+        let id = e + 1
+        let s = stresses[e]
+        out.push_str("element $id")
+        for value in [s.xx, s.yy, s.zz, s.xy, s.yz, s.zx, s.von_mises] { out.push_str(" $value") }
+        out.push_str("\n")
+        fem.flush(mut out, false)?
+    }
+    fem.flush(mut out, true)?
+}
+
+/// Exit status: 0 solved, 1 the solve or the output failed, 2 the input was rejected.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("solid: $USAGE")
+        return 2
+    }
+    let path = args[0].clone()
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("solid: cannot read '$path'"); return 2 },
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("solid: '$path' is not UTF-8 text"); return 2 },
+    }
+    let model = try { parse(text)? } catch {
+        e => { std.sys.Stdio.eprintln("solid: ${fem.describe_input(e)}"); return 2 },
+    }
+    let assembly = try { assemble(model)? } catch {
+        e => { std.sys.Stdio.eprintln("solid: ${describe_element(e)}"); return 2 },
+    }
+    try { check_supports(model)? } catch {
+        e => { std.sys.Stdio.eprintln("solid: ${describe_support(e)}"); return 2 },
+    }
+    let solution = try {
+        let factor = fem.wide(model.young).times(fem.wide(assembly.length))
+        fem.solve(assembly.k, model.fixed.view_of(), model.prescribed.view_of(), model.force.view_of(), factor)?
+    } catch {
+        e => { std.sys.Stdio.eprintln("solid: ${fem.describe_solve(e)}"); return 1 },
+    }
+    let stresses: Vec<Stress> = Vec.new()
+    for e in 0..model.elements() {
+        let Some(s) = stress(model, assembly.tetrahedra[e], e, solution.v.view_of(), solution.unit) else {
+            std.sys.Stdio.eprintln("solid: stresses leave the f64 range")
+            return 1
+        }
+        stresses.push(s)
+    }
+    let balance = try { equilibrium(model, assembly.k, solution)? } catch {
+        e => { std.sys.Stdio.eprintln("solid: ${fem.describe_balance(e)}"); return 1 },
+    }
+    try { write(model, solution, stresses, balance)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("solid: cannot write results"); return 1 },
+    }
+    0
+}

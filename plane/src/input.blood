@@ -1,0 +1,92 @@
+namespace plane;
+
+const MAX_NODES: u64 = 1000000
+const MAX_ELEMENTS: u64 = 2000000
+
+fn axis(line: u64, text: str) -> u64 fails { fem.InputError } {
+    if text == "x" { return 0 }
+    if text == "y" { return 1 }
+    fail fem.InputError.Line { line, reason: "axis '$text' is not x or y" }
+}
+
+/// Reads the text format documented in the README.
+pub fn parse(text: str) -> Model fails { fem.InputError } {
+    let model = Model {
+        thickness: 0.0,
+        young: 0.0,
+        poisson: 0.0,
+        coords: Vec.new(),
+        conn: Vec.new(),
+        fixed: Vec.new(),
+        prescribed: Vec.new(),
+        force: Vec.new(),
+    }
+    let fixes: Vec<fem.Load> = Vec.new()
+    let forces: Vec<fem.Load> = Vec.new()
+    let element_lines: Vec<u64> = Vec.new()
+    let has_thickness = false
+    let has_material = false
+    let line: u64 = 0
+    for raw in text.split("\n") {
+        line = line + 1
+        let fields = fem.fields(raw)
+        if fields.is_empty() { continue }
+        let f = fields.view_of()
+        if f[0] == "thickness" {
+            fem.expect(line, f, 2, "thickness t_m")?
+            if has_thickness { fail fem.InputError.Line { line, reason: "thickness is given twice" } }
+            model.thickness = fem.number(line, f[1])?
+            if !(model.thickness > 0.0) { fail fem.InputError.Line { line, reason: "thickness must be greater than zero" } }
+            has_thickness = true
+        } else if f[0] == "material" {
+            fem.expect(line, f, 3, "material E_Pa nu")?
+            if has_material { fail fem.InputError.Line { line, reason: "material is given twice" } }
+            model.young = fem.number(line, f[1])?
+            model.poisson = fem.number(line, f[2])?
+            if !(model.young > 0.0) { fail fem.InputError.Line { line, reason: "invalid material: E must be greater than zero" } }
+            if !(model.poisson > -1.0 && model.poisson < 0.5) {
+                fail fem.InputError.Line { line, reason: "invalid material: nu must satisfy -1 < nu < 0.5" }
+            }
+            has_material = true
+        } else if f[0] == "node" {
+            fem.expect(line, f, 4, "node id x_m y_m")?
+            let next = model.nodes() + 1
+            if next > MAX_NODES { fail fem.InputError.Line { line, reason: "more than $MAX_NODES nodes" } }
+            if fem.id(line, f[1])? != next { fail fem.InputError.Line { line, reason: "node ids must be 1, 2, 3, ... in order; expected $next" } }
+            model.coords.push(fem.number(line, f[2])?)
+            model.coords.push(fem.number(line, f[3])?)
+        } else if f[0] == "element" {
+            fem.expect(line, f, 5, "element id n1 n2 n3")?
+            let next = model.elements() + 1
+            if next > MAX_ELEMENTS { fail fem.InputError.Line { line, reason: "more than $MAX_ELEMENTS elements" } }
+            if fem.id(line, f[1])? != next { fail fem.InputError.Line { line, reason: "element ids must be 1, 2, 3, ... in order; expected $next" } }
+            for k in 2..5u64 { model.conn.push(fem.id(line, f[k])? - 1) }
+            element_lines.push(line)
+        } else if f[0] == "fix" {
+            fem.expect(line, f, 4, "fix node x|y displacement_m")?
+            fixes.push(fem.Load { line, node: fem.id(line, f[1])? - 1, axis: axis(line, f[2])?, value: fem.number(line, f[3])? })
+        } else if f[0] == "force" {
+            fem.expect(line, f, 4, "force node x|y force_N")?
+            forces.push(fem.Load { line, node: fem.id(line, f[1])? - 1, axis: axis(line, f[2])?, value: fem.number(line, f[3])? })
+        } else {
+            let word = f[0].clone()
+            fail fem.InputError.Line { line, reason: "unknown keyword '$word'" }
+        }
+    }
+    if !has_thickness { fail fem.InputError.Model { reason: "missing 'thickness' line" } }
+    if !has_material { fail fem.InputError.Model { reason: "missing 'material' line" } }
+    if model.elements() == 0 { fail fem.InputError.Model { reason: "the mesh has no element" } }
+
+    let nodes = model.nodes()
+    for e in 0..model.elements() {
+        for k in 0..3u64 {
+            let node = model.conn[3 * e + k]
+            if node >= nodes {
+                let shown = node + 1
+                fail fem.InputError.Line { line: element_lines[e], reason: "node $shown does not exist" }
+            }
+        }
+    }
+    fem.apply_loads(nodes, DIM, fixes, forces, mut model.fixed, mut model.prescribed, mut model.force)?
+    model
+}

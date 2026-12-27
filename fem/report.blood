@@ -1,0 +1,33 @@
+namespace fem;
+
+pub fn describe_input(error: InputError) -> str {
+    match error {
+        .Line { line, reason } => "line $line: $reason",
+        .Model { reason } => "$reason",
+    }
+}
+
+pub fn describe_solve(error: SolveError) -> str {
+    match error {
+        .Range => "values leave the f64 range",
+        .Underflow => "stiffness times displacement underflows f64: the result is not reliable",
+        .Breakdown => "conjugate gradient breakdown: the system is too ill-conditioned for f64",
+        .NotConverged { iterations, residual } =>
+            "not converged after $iterations iterations, relative residual $residual",
+    }
+}
+
+pub fn describe_balance(error: BalanceError) -> str {
+    match error {
+        .Open => "loads and reactions do not balance: the result is not reliable",
+        .Range => "equilibrium resultant or moment leaves the f64 range",
+    }
+}
+
+/// Writes `out` to stdout once it is large, or when `all` is set.
+pub fn flush(mut out: std.bytes.Bytes, all: bool) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if all || out.len() >= 65536 {
+        std.sys.Stdio.write_out(out.view_of())?
+        out.clear()
+    }
+}

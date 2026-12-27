@@ -6,9 +6,13 @@ Catory is a finite element solver under development in Blood. Its first problem 
 
 ## Development status
 
-This repository publishes milestones as snapshots, with their tests and benchmarks. There is no tagged release. It handles only the uniform 1D bar. Assembly, solution and the equilibrium check are sequential; only the formatting of the output rows can use several threads (see [Threads](#threads)).
+This repository publishes milestones as snapshots, with their tests and benchmarks. There is no tagged release. It has three programs: the uniform 1D bar, 2D plane-stress elasticity with linear triangles ([plane](plane/README.md)) and 3D isotropic elasticity with linear tetrahedra ([solid](solid/README.md)). The last two share the engine in `fem/`. Assembly and solution are sequential everywhere; only the formatting of the bar's output rows can use several threads (see [Threads](#threads)).
+
+Milestones so far: the sequential 1D bar, parallel formatting of its output, then 2D and 3D mechanics. The sections on the bar below, including its measurements, are unchanged records of the first two.
 
 ## Build and run
+
+### 1D bar
 
 Needs Blood at `~/.local/bin/blood` (override with `make bar BLOOD=/path/to/blood`) and Clang.
 
@@ -35,7 +39,27 @@ If the reader closes the pipe early, as in `./build/bar 1 1 1 1 100000 | head -1
 program is ended by SIGPIPE (shell status 141) without a diagnostic. A write error such as
 a full device exits 1 with a diagnostic, and stdout may then hold partial data.
 
+## 2D and 3D mechanics
+
+Run from the repository root. `workspace.blood` links the `fem`, `plane` and `solid`
+packages. Same requirements as the bar.
+
+```sh
+make -C plane plane      # plane/build/plane
+make -C solid solid      # solid/build/solid
+./plane/build/plane plane/examples/cantilever.txt
+./solid/build/solid solid/examples/block.txt
+./plane/build/plane MODEL_FILE > results.txt
+./solid/build/solid MODEL_FILE > results.txt
+```
+
+Model and output formats, method and limits: [plane/README.md](plane/README.md) and
+[solid/README.md](solid/README.md). Only the plane solver has a convergence study
+([pure bending](plane/README.md#validation-pure-bending)); the solid solver has none.
+
 ## Threads
+
+These settings apply to the 1D bar only.
 
 Formatting the rows is the dominant cost of a large run and can use several threads. It is
 output work: the finite element computation is not parallel and does not get faster.
@@ -68,11 +92,14 @@ Method, raw results and load are in [perf/README.md](perf/README.md). `perf/benc
 make check                                        # type check and lint
 make bar && python3 -m unittest discover -s tests -v
 python3 -m unittest discover -s benchmarks -v
+make -C plane check test                          # 2D
+make -C solid check test                          # 3D
+(cd plane && python3 -m unittest discover -s validation -v)  # bending checker, after the 2D build
 make tsan                                         # parallel path under ThreadSanitizer
 make clean bar && python3 -I perf/validate_load.py  # loads of +/-1e308 N up to 1e6 elements
 ```
 
-The tests compare the real binary with the analytical solution. Python 3.9+, standard library only.
+The tests run the real binaries and compare them with analytical solutions or with values recomputed in Python. Python 3.9+, standard library only. The bending checker also needs Linux and GNU `/usr/bin/time`.
 
 ## Measurements
 
@@ -108,7 +135,12 @@ sequential finite element part stays near 90 ms at every thread count. See
 
 ## Limitations
 
-- Uniform 1D bar, linear elasticity, one end load. No mesh input.
+- Linear elasticity only. Meshes are written by hand or by a script in the text format of each program; no mesher and no mesh import.
+- 2D is plane stress only; no body forces or thermal loads in 2D or 3D. See each README.
+
+The points below concern the 1D bar.
+
+- Uniform 1D bar, one end load. No mesh input.
 - The element stiffness `E*A*n/L` must be a normal `f64`, and with `n > 1` twice that value too, even if `u` itself would be representable.
 - Assembly and solution are sequential. No speedup of the finite element computation exists.
 - Measured on Linux only. macOS and Apple Silicon are untested.
@@ -122,4 +154,4 @@ counts on the same hardware, with the two phases measured separately.
 
 ## Roadmap
 
-Sparse systems, 2D and 3D mechanics, heat transfer and a Python interface. One million degrees of freedom is a benchmark target: the 1D bar above reaches that size, which says nothing yet about sparse 2D or 3D problems.
+Heat transfer, meshing, visualisation export and a Python interface. One million degrees of freedom is a benchmark target: the 1D bar above reaches that size, which says nothing about sparse 2D or 3D problems; no published run solves a 2D or 3D model of that size.

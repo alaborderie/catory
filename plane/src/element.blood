@@ -1,0 +1,144 @@
+namespace plane;
+
+/// Smallest accepted 2*area / (longest edge)^2. An equilateral triangle has 0.87.
+const MIN_SHAPE: f64 = 1e-10
+
+/// Shape-function gradients of a T3, scaled by the element size `size`:
+/// dN_i/dx = gx[i] / size. `area` is area / size^2, always positive.
+@derive(Copy)
+pub struct Triangle { gx: [f64; 3], gy: [f64; 3], area: f64, size: f64 }
+
+@derive(Copy)
+pub struct Degenerate { element: u64 }
+
+/// Either node orientation is accepted. Built from edge vectors divided by the
+/// longest edge component, so no coordinate scale overflows or underflows.
+pub fn triangle(model: Model, element: u64) -> Triangle fails { Degenerate } {
+    let a = model.conn[3 * element]
+    let b = model.conn[3 * element + 1]
+    let c = model.conn[3 * element + 2]
+    let x1 = model.coords[DIM * b] - model.coords[DIM * a]
+    let y1 = model.coords[DIM * b + 1] - model.coords[DIM * a + 1]
+    let x2 = model.coords[DIM * c] - model.coords[DIM * a]
+    let y2 = model.coords[DIM * c + 1] - model.coords[DIM * a + 1]
+    let size = std.num.max(
+        std.num.max(std.f64.abs(x1), std.f64.abs(y1)),
+        std.num.max(std.f64.abs(x2), std.f64.abs(y2)),
+    )
+    if !(size >= std.f64.MIN_POSITIVE && std.f64.is_finite(size)) { fail Degenerate { element } }
+    let ux = x1 / size
+    let uy = y1 / size
+    let vx = x2 / size
+    let vy = y2 / size
+    let twice = ux * vy - uy * vx
+    let edge = std.num.max(
+        std.num.max(ux * ux + uy * uy, vx * vx + vy * vy),
+        (vx - ux) * (vx - ux) + (vy - uy) * (vy - uy),
+    )
+    if !(std.f64.abs(twice) > MIN_SHAPE * edge) { fail Degenerate { element } }
+    Triangle {
+        gx: [(uy - vy) / twice, vy / twice, (0.0 - uy) / twice],
+        gy: [(vx - ux) / twice, (0.0 - vx) / twice, ux / twice],
+        area: std.f64.abs(twice) * 0.5,
+        size,
+    }
+}
+
+/// Plane-stress matrix for E = 1: sxx = d11 exx + d12 eyy, sxy = d33 gamma_xy.
+@derive(Copy)
+pub struct Elasticity { d11: f64, d12: f64, d33: f64 }
+
+pub fn elasticity(poisson: f64) -> Elasticity {
+    let d11 = 1.0 / (1.0 - poisson * poisson)
+    Elasticity { d11, d12: poisson * d11, d33: 0.5 / (1.0 + poisson) }
+}
+
+/// Entry (row, col) of the element stiffness for E = 1 and thickness 1. It does
+/// not depend on the element size. Local dof = DIM * corner + axis.
+pub fn unit_stiffness(t: Triangle, d: Elasticity, row: u64, col: u64) -> f64 {
+    let i = row / DIM
+    let j = col / DIM
+    let value = if row % DIM == 0 {
+        if col % DIM == 0 {
+            t.gx[i] * d.d11 * t.gx[j] + t.gy[i] * d.d33 * t.gy[j]
+        } else {
+            t.gx[i] * d.d12 * t.gy[j] + t.gy[i] * d.d33 * t.gx[j]
+        }
+    } else {
+        if col % DIM == 0 {
+            t.gy[i] * d.d12 * t.gx[j] + t.gx[i] * d.d33 * t.gy[j]
+        } else {
+            t.gy[i] * d.d11 * t.gy[j] + t.gx[i] * d.d33 * t.gx[j]
+        }
+    }
+    value * t.area
+}
+
+/// Global stiffness for E = 1 and thickness 1, over all dofs, prescribed ones
+/// included. Also returns the element geometry, in element order.
+pub fn assemble(model: Model) -> (fem.Csr, Vec<Triangle>) fails { Degenerate } {
+    let k = fem.pattern(model.nodes(), model.conn.view_of(), 3, DIM)
+    let d = elasticity(model.poisson)
+    let triangles: Vec<Triangle> = Vec.new()
+    for e in 0..model.elements() {
+        let t = triangle(model, e)?
+        for p in 0..3 * DIM {
+            let row = DIM * model.conn[3 * e + p / DIM] + p % DIM
+            for q in 0..3 * DIM {
+                let column = DIM * model.conn[3 * e + q / DIM] + q % DIM
+                k.add(row, column, unit_stiffness(t, d, p, q))
+            }
+        }
+        triangles.push(t)
+    }
+    (k, triangles)
+}
+
+/// Constant stress of one element, in Pa. `von_mises` is for plane stress.
+@derive(Copy)
+pub struct Stress { xx: f64, yy: f64, xy: f64, von_mises: f64 }
+
+/// Below this share of the terms it is summed from, a value is rounding noise.
+const NOISE: f64 = 1e-12
+
+fn component(x: f64, factor: fem.Wide, cut: f64) -> Option<f64> {
+    fem.scaled(x, factor, std.f64.abs(x) > cut)
+}
+
+/// `v` holds displacements in units of `unit` metres. Strains use differences to
+/// corner 0, so a rigid translation does not cancel digits. `E unit / size` is
+/// applied last and in wide range: a strain below the f64 range still gives its
+/// stress. None when a stress cannot be held.
+pub fn stress(model: Model, t: Triangle, element: u64, v: [f64], unit: fem.Wide) -> Option<Stress> {
+    let first = model.conn[3 * element]
+    let exx = 0.0
+    let eyy = 0.0
+    let gxy = 0.0
+    let terms = 0.0
+    for i in 1..3u64 {
+        let node = model.conn[3 * element + i]
+        let dux = v[DIM * node] - v[DIM * first]
+        let duy = v[DIM * node + 1] - v[DIM * first + 1]
+        exx = exx + t.gx[i] * dux
+        eyy = eyy + t.gy[i] * duy
+        gxy = gxy + t.gy[i] * dux + t.gx[i] * duy
+        terms = terms + (std.f64.abs(t.gx[i]) + std.f64.abs(t.gy[i])) * (std.f64.abs(dux) + std.f64.abs(duy))
+    }
+    let d = elasticity(model.poisson)
+    let factor = fem.wide(model.young).times(unit).over(fem.wide(t.size))
+    let cut = NOISE * terms
+    let xx = component(d.d11 * exx + d.d12 * eyy, factor, cut)?
+    let yy = component(d.d12 * exx + d.d11 * eyy, factor, cut)?
+    let xy = component(d.d33 * gxy, factor, cut)?
+    let scale = std.num.max(std.num.max(std.f64.abs(xx), std.f64.abs(yy)), std.f64.abs(xy))
+    let von_mises = if scale > 0.0 {
+        let a = xx / scale
+        let b = yy / scale
+        let s = xy / scale
+        scale * std.f64.sqrt(a * a - a * b + b * b + 3.0 * s * s)
+    } else {
+        scale
+    }
+    if !std.f64.is_finite(von_mises) { return .None }
+    .Some(Stress { xx, yy, xy, von_mises })
+}

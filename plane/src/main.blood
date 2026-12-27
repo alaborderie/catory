@@ -1,0 +1,108 @@
+namespace plane;
+
+const USAGE: str = "usage: plane MODEL_FILE"
+
+fn describe_support(error: SupportError) -> str {
+    match error {
+        .Orphan { node } => {
+            let shown = node + 1
+            "node $shown belongs to no element"
+        },
+        .TooManyParts { parts } => "mesh has $parts parts not joined by edges; too many to check the supports",
+        .Mechanism => "mechanism: the supports leave a rigid or hinge motion free",
+    }
+}
+
+/// Stresses and equilibrium are computed by the caller so that nothing is
+/// written on failure.
+fn write(model: Model, solution: fem.Solution, stresses: Vec<Stress>, balance: Balance) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    let nodes = model.nodes()
+    let elements = model.elements()
+    let entries = nodes * DIM
+    let iterations = solution.iterations
+    let residual = solution.residual
+    let free = 0u64
+    for i in 0..entries {
+        if !model.fixed[i] { free = free + 1 }
+    }
+    let fx = balance.fx
+    let fy = balance.fy
+    let mz = balance.mz
+    out.push_str("# catory plane: nodes $nodes elements $elements dofs $entries\n")
+    out.push_str("# dofs total $entries free $free\n")
+    out.push_str("# solver cg jacobi iterations $iterations relative_residual $residual\n")
+    out.push_str("# equilibrium sum_fx_N $fx sum_fy_N $fy sum_mz_Nm $mz\n")
+    out.push_str("# node id x_m y_m ux_m uy_m rx_N ry_N\n")
+    for i in 0..nodes {
+        let id = i + 1
+        let x = model.coords[DIM * i]
+        let y = model.coords[DIM * i + 1]
+        let ux = solution.u[DIM * i]
+        let uy = solution.u[DIM * i + 1]
+        let rx = solution.reaction[DIM * i]
+        let ry = solution.reaction[DIM * i + 1]
+        out.push_str("node $id $x $y $ux $uy $rx $ry\n")
+        fem.flush(mut out, false)?
+    }
+    out.push_str("# element id sxx_Pa syy_Pa sxy_Pa von_mises_Pa\n")
+    for e in 0..elements {
+        let id = e + 1
+        let s = stresses[e]
+        let sxx = s.xx
+        let syy = s.yy
+        let sxy = s.xy
+        let vm = s.von_mises
+        out.push_str("element $id $sxx $syy $sxy $vm\n")
+        fem.flush(mut out, false)?
+    }
+    fem.flush(mut out, true)?
+}
+
+/// Exit status: 0 solved, 1 the solve or the output failed, 2 the input was rejected.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("plane: $USAGE")
+        return 2
+    }
+    let path = args[0].clone()
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot read '$path'"); return 2 },
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("plane: '$path' is not UTF-8 text"); return 2 },
+    }
+    let model = try { parse(text)? } catch {
+        e => { std.sys.Stdio.eprintln("plane: ${fem.describe_input(e)}"); return 2 },
+    }
+    let (stiffness, triangles) = try { assemble(model)? } catch {
+        Degenerate { element } => {
+            let shown = element + 1
+            std.sys.Stdio.eprintln("plane: element $shown is degenerate (zero or near-zero area)")
+            return 2
+        },
+    }
+    try { check_supports(model)? } catch {
+        e => { std.sys.Stdio.eprintln("plane: ${describe_support(e)}"); return 2 },
+    }
+    let solution = try {
+        let factor = fem.wide(model.young).times(fem.wide(model.thickness))
+        fem.solve(stiffness, model.fixed.view_of(), model.prescribed.view_of(), model.force.view_of(), factor)?
+    } catch {
+        e => { std.sys.Stdio.eprintln("plane: ${fem.describe_solve(e)}"); return 1 },
+    }
+    let stresses: Vec<Stress> = Vec.new()
+    for e in 0..model.elements() {
+        let Some(s) = stress(model, triangles[e], e, solution.v.view_of(), solution.unit) else {
+            std.sys.Stdio.eprintln("plane: stresses leave the f64 range")
+            return 1
+        }
+        stresses.push(s)
+    }
+    let balance = try { equilibrium(model, stiffness, solution)? } catch {
+        e => { std.sys.Stdio.eprintln("plane: ${fem.describe_balance(e)}"); return 1 },
+    }
+    try { write(model, solution, stresses, balance)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot write results"); return 1 },
+    }
+    0
+}
