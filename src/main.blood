@@ -3,8 +3,14 @@ namespace bar;
 const MAX_ELEMENTS: u64 = 1000000
 const USAGE: str = "usage: bar L_m A_m2 E_Pa F_N n"
 
+/// Meshes under this many nodes are formatted sequentially, see `perf/README.md`.
+const DEFAULT_MIN_ROWS: u64 = 50000
+const DEFAULT_THREADS: u64 = 4
+const MAX_THREADS: u64 = 4096
+
 enum InputError {
     Count { got: u64 },
+    Setting { name: str, text: str },
     Number { name: str, text: str },
     NotPositive { name: str, text: str },
     Elements { text: str },
@@ -57,8 +63,30 @@ fn parse(args: [str]) -> Problem fails { InputError } {
     }
 }
 
+/// Integer read from the environment variable `name`, or `default` when unset.
+fn setting(name: str, default: u64, low: u64, high: u64) -> u64
+    needs { std.sys.Env }
+    fails { InputError }
+{
+    let text = std.sys.Env.var(name) ?? return default
+    let value = try { std.num.parse_u64(text)? } catch {
+        std.Malformed { .. } => fail InputError.Setting { name: name.clone(), text: text.clone() },
+        std.Overflow { .. } => fail InputError.Setting { name: name.clone(), text: text.clone() },
+    }
+    if value < low || value > high { fail InputError.Setting { name: name.clone(), text: text.clone() } }
+    value
+}
+
+fn output_plan() -> OutputPlan needs { std.sys.Env } fails { InputError } {
+    OutputPlan {
+        threads: setting("CATORY_THREADS", DEFAULT_THREADS, 1, MAX_THREADS)?,
+        min_rows: setting("CATORY_PARALLEL_MIN", DEFAULT_MIN_ROWS, 0, std.u64.MAX)?,
+    }
+}
+
 fn describe(error: InputError) -> str {
     match error {
+        .Setting { name, text } => "$name: '$text' is not an accepted integer",
         .Count { got } => "expected 5 arguments, got $got\n$USAGE",
         .Number { name, text } => "$name: '$text' is not a finite decimal number within the normal f64 range",
         .NotPositive { name, text } => "$name: '$text' must be greater than zero",
@@ -74,32 +102,27 @@ fn explain(error: SolveError) -> str {
     }
 }
 
-fn write(solution: Solution) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let out = std.bytes.Bytes.new()
-    for i in 0..solution.x.len() {
-        let x = solution.x[i]
-        let u = solution.u[i]
-        let r = solution.reaction[i]
-        out.push_str("$i $x $u $r\n")
-        if out.len() >= 65536 {
-            std.sys.Stdio.write_out(out.view_of())?
-            out.clear()
-        }
-    }
-    std.sys.Stdio.write_out(out.view_of())?
-}
-
 /// Exit status: 0 solved, 1 the solve or the output failed, 2 the input was rejected.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let start = std.perf.now_ns()
     let args = std.os.args()
-    let problem = try { parse(args.view_of())? } catch {
+    let (problem, plan) = try { (parse(args.view_of())?, output_plan()?) } catch {
         e => { std.sys.Stdio.eprintln("bar: ${describe(e)}"); return 2 },
     }
     let solution = try { solve(problem)? } catch {
         e => { std.sys.Stdio.eprintln("bar: ${explain(e)}"); return 1 },
     }
-    try { write(solution)? } catch {
-        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("bar: cannot write results"); return 1 },
+    let output = provide { std.tasks.PoolTasks } {
+        try { write(solution, plan)? } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("bar: cannot write results"); return 1 },
+        }
+    }
+    if std.sys.Env.var("CATORY_TIMING") is .Some(_) {
+        let t = solution.times
+        let total = std.perf.now_ns() - start
+        std.sys.Stdio.eprintln(
+            "timing threads=${output.threads} assembly_ns=${t.assembly} solve_ns=${t.solve} check_ns=${t.check} format_ns=${output.format} write_ns=${output.write} total_ns=$total",
+        )
     }
     0
 }

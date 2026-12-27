@@ -7,7 +7,11 @@ pub struct Problem { length: f64, area: f64, young: f64, force: f64, n: u64 }
 
 /// Nodal values, one entry per node from the clamp to the loaded end.
 /// `reaction` is K u - f: the support reaction at node 0, the force residual elsewhere.
-pub struct Solution { x: Vec<f64>, u: Vec<f64>, reaction: Vec<f64> }
+pub struct Solution { x: Vec<f64>, u: Vec<f64>, reaction: Vec<f64>, times: SolveTimes }
+
+/// Wall time of each phase of `solve`, in nanoseconds.
+@derive(Copy)
+pub struct SolveTimes { assembly: u64, solve: u64, check: u64 }
 
 /// Symmetric tridiagonal global stiffness: `diag` per node, `off[e]` couples nodes e and e + 1.
 struct Stiffness { diag: Vec<f64>, off: Vec<f64> }
@@ -112,14 +116,18 @@ pub fn solve(p: Problem) -> Solution fails { SolveError } {
     // Only an interior node sums two element stiffnesses.
     if p.n > 1 && !std.f64.is_finite(k + k) { fail .Stiffness }
 
+    let start = std.perf.now_ns()
     let load: Vec<f64> = Vec.new()
     for _ in 0..p.n { load.push(0.0) }
     load.push(p.force)
 
-    let u = solve_clamped(assemble(p.n, k), load.view_of())
+    let stiffness = assemble(p.n, k)
+    let assembled = std.perf.now_ns()
+    let u = solve_clamped(stiffness, load.view_of())
     for value in u {
         if !std.f64.is_finite(value) { fail .Displacement }
     }
+    let solved = std.perf.now_ns()
 
     let reaction = out_of_balance(k, u.view_of(), load.view_of())
     // Free nodes must be in equilibrium, and the support must balance the applied force.
@@ -131,5 +139,6 @@ pub fn solve(p: Problem) -> Solution fails { SolveError } {
 
     let x: Vec<f64> = Vec.new()
     for i in 0..=p.n { x.push(p.length * (i.to_f64() / p.n.to_f64())) }
-    Solution { x, u, reaction }
+    let times = SolveTimes { assembly: assembled - start, solve: solved - assembled, check: std.perf.now_ns() - solved }
+    Solution { x, u, reaction, times }
 }

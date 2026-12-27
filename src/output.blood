@@ -1,0 +1,69 @@
+namespace bar;
+
+// Text output of a solution, one line per node: `index x_m u_m reaction_N`.
+//
+// Formatting is the dominant cost of a large run, and each line depends on its
+// node only, so blocks of lines can be formatted by separate tasks. Each task
+// reads the solution and fills its own buffer; this module's caller writes the
+// buffers in node order. `threads == 1` formats in the calling thread and is
+// the sequential reference: any thread count gives the same bytes.
+
+// Lines per block: one write, and one unit of parallel work.
+const BLOCK_ROWS: u64 = 4096
+
+@derive(Copy)
+pub struct OutputPlan {
+    /// Largest number of blocks formatted at once.
+    threads: u64,
+    /// Meshes with fewer nodes are formatted sequentially.
+    min_rows: u64,
+}
+
+/// Wall time spent formatting and writing, in nanoseconds, and the threads used.
+@derive(Copy)
+pub struct OutputTimes { format: u64, write: u64, threads: u64 }
+
+fn format_block(x: [f64], u: [f64], reaction: [f64], block: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let first = block * BLOCK_ROWS
+    let end = std.num.min(first + BLOCK_ROWS, x.len())
+    for i in first..end {
+        let xi = x[i]
+        let ui = u[i]
+        let ri = reaction[i]
+        out.push_str("$i $xi $ui $ri\n")
+    }
+    out
+}
+
+pub fn write(solution: Solution, plan: OutputPlan) -> OutputTimes
+    needs { std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError }
+{
+    let x = solution.x.view_of()
+    let u = solution.u.view_of()
+    let reaction = solution.reaction.view_of()
+    let rows = x.len()
+    let blocks = (rows + BLOCK_ROWS - 1) / BLOCK_ROWS
+    let threads = if rows < plan.min_rows { 1 } else {
+        std.num.max(1, std.num.min(plan.threads, std.num.min(blocks, std.tasks.Tasks.width())))
+    }
+    loop (first: u64 = 0, format_ns: u64 = 0, write_ns: u64 = 0) {
+        if first >= blocks {
+            break OutputTimes { format: format_ns, write: write_ns, threads }
+        }
+        // One round holds at most `threads` blocks, so memory does not grow with the mesh.
+        let count = std.num.min(threads, blocks - first)
+        let start = std.perf.now_ns()
+        let round: Vec<std.bytes.Bytes> = Vec.new()
+        if count == 1 {
+            round.push(format_block(x, u, reaction, first))
+        } else {
+            round = std.tasks.for_n_bounded(count, count, |i| format_block(x, u, reaction, first + i))
+        }
+        let formatted = std.perf.now_ns()
+        for block in round { std.sys.Stdio.write_out(block.view_of())? }
+        let written = std.perf.now_ns()
+        continue(first + count, format_ns + (formatted - start), write_ns + (written - formatted))
+    }
+}
