@@ -1,0 +1,331 @@
+{
+ "schema": "catory-portability-1",
+ "date_utc": "2026-12-27",
+ "system": {
+  "os": "Linux",
+  "release": "7.0.0-48-generic",
+  "reported_machine": "x86_64",
+  "hardware": "x86_64",
+  "python_translated": null,
+  "note": "emulation of the whole userland is not detected on Linux",
+  "libc": "glibc 2.43"
+ },
+ "hardware": {
+  "logical_cpus": 16,
+  "cpu": "AMD Ryzen 7 3700X 8-Core Processor",
+  "memory_bytes": 32480301056,
+  "virtual_machine": "none",
+  "usable_cpus": 16
+ },
+ "versions": {
+  "git_commit": "c9d62d26e63832df97bb17b811868bed9a371915",
+  "git_sources_modified": false,
+  "sources_sha256": "67a33ba889e9b2ffbe03b6ce15f41d2d8835606d5c7358b46b192485c137ea68",
+  "harness_sha256": "09445fe8dcbe6913d068c42f3122135da19392eaea018a7ac75eee7333173e7a",
+  "blood": "blood 0.0.22 (#22a8a91f, store vintage #97d9c993)",
+  "clang": "Homebrew clang version 23.1.7",
+  "python": "3.15.3"
+ },
+ "solver_environment": {},
+ "protocol": {
+  "repeat": 2,
+  "discarded_warmups": 1,
+  "tolerance": 1e-06,
+  "programs": [
+   "bar",
+   "plane",
+   "solid",
+   "thermal"
+  ],
+  "complete": true,
+  "build_commands": [
+   "make bar",
+   "make -C plane plane",
+   "make -C solid solid",
+   "make -C thermal thermal"
+  ],
+  "wall_s": "whole process: start, input, assembly, solution, text output",
+  "rss_bytes": "peak of the solver process from wait4 (KiB converted to bytes)",
+  "rss_floor_bytes": 11649024
+ },
+ "cases": {
+  "bar": {
+   "status": "verified",
+   "analytic": "u(x) = F x / (E A)",
+   "elements": 1000000,
+   "nodes": 1000001,
+   "dofs": 1000001,
+   "L_m": "2",
+   "A_m2": "1e-4",
+   "E_Pa": "210e9",
+   "F_N": "1000",
+   "solver": [],
+   "errors": {
+    "max_u_error": 2.5198755842364973e-12,
+    "max_x_error": 0.0,
+    "max_free_residual": 1.423014737156336e-10,
+    "max_free_residual_from_u": 1.423014737156336e-10,
+    "reaction_N": -999.9999999999999,
+    "reaction_error": 1.1368683772161603e-16
+   },
+   "command": "build/bar 2 1e-4 210e9 1000 1000000",
+   "wall_s": {
+    "median": 0.30406189046334475,
+    "min": 0.23705505498219281,
+    "max": 0.3710687259444967
+   },
+   "user_s": {
+    "median": 0.3837665,
+    "min": 0.365739,
+    "max": 0.401794
+   },
+   "sys_s": {
+    "median": 0.092429,
+    "min": 0.084642,
+    "max": 0.100216
+   },
+   "rss_bytes": {
+    "median": 53319680.0,
+    "min": 52760576,
+    "max": 53878784
+   },
+   "rss_is_upper_bound": false,
+   "outputs_identical": true,
+   "runs": [
+    {
+     "wall_s": 0.23705505498219281,
+     "user_s": 0.365739,
+     "sys_s": 0.100216,
+     "rss_bytes": 52760576
+    },
+    {
+     "wall_s": 0.3710687259444967,
+     "user_s": 0.401794,
+     "sys_s": 0.084642,
+     "rss_bytes": 53878784
+    }
+   ],
+   "binary": {
+    "architectures": [
+     "x86_64"
+    ],
+    "execution": "native",
+    "bytes": 507272,
+    "sha256": "18919fd9ccbe11c02a3bef8aef7bb6e88c16d2dff2eb8792e8e666b6702a7b36"
+   }
+  },
+  "plane": {
+   "status": "verified",
+   "analytic": "uniaxial tension, linear displacement",
+   "divisions": [
+    128,
+    64
+   ],
+   "nodes": 8385,
+   "elements": 16384,
+   "dofs": 16770,
+   "solver": [
+    "# solver cg jacobi iterations 1100 relative_residual 4.908902910339663e-11"
+   ],
+   "errors": {
+    "max_displacement_error": 3.750271577659947e-12,
+    "max_stress_error": 5.3686052560806276e-11,
+    "max_free_residual": 1.8756053838959313e-13,
+    "max_support_error": 2.7859794549459083e-13,
+    "reaction_error": 4.71482053399086e-12
+   },
+   "command": "plane/build/plane plane.txt",
+   "wall_s": {
+    "median": 0.7720167780062184,
+    "min": 0.7569049310404807,
+    "max": 0.787128624971956
+   },
+   "user_s": {
+    "median": 0.712556,
+    "min": 0.697187,
+    "max": 0.7279249999999999
+   },
+   "sys_s": {
+    "median": 0.0178865,
+    "min": 0.014976999999999999,
+    "max": 0.020796
+   },
+   "rss_bytes": {
+    "median": 12945408.0,
+    "min": 12849152,
+    "max": 13041664
+   },
+   "rss_is_upper_bound": false,
+   "outputs_identical": true,
+   "runs": [
+    {
+     "wall_s": 0.7569049310404807,
+     "user_s": 0.7279249999999999,
+     "sys_s": 0.014976999999999999,
+     "rss_bytes": 13041664
+    },
+    {
+     "wall_s": 0.787128624971956,
+     "user_s": 0.697187,
+     "sys_s": 0.020796,
+     "rss_bytes": 12849152
+    }
+   ],
+   "binary": {
+    "architectures": [
+     "x86_64"
+    ],
+    "execution": "native",
+    "bytes": 638344,
+    "sha256": "9aa61316cecfe1df0e470ae8a63cf29e91df6e55d8026f0739dfce557204e412"
+   }
+  },
+  "solid": {
+   "status": "verified",
+   "analytic": "uniaxial tension, linear displacement",
+   "divisions": [
+    32,
+    16,
+    16
+   ],
+   "nodes": 9537,
+   "elements": 49152,
+   "dofs": 28611,
+   "solver": [
+    "# solver cg jacobi iterations 351 relative_residual 4.8349612923552726e-11"
+   ],
+   "errors": {
+    "max_displacement_error": 6.068932791210291e-12,
+    "max_stress_error": 2.910494804382324e-11,
+    "max_free_residual": 9.115758519834532e-14,
+    "max_support_error": 8.660371372775754e-14,
+    "reaction_error": 7.492750883102417e-12
+   },
+   "command": "solid/build/solid solid.txt",
+   "wall_s": {
+    "median": 1.1057099844911136,
+    "min": 1.0981820919550955,
+    "max": 1.1132378770271316
+   },
+   "user_s": {
+    "median": 1.0596335,
+    "min": 1.049204,
+    "max": 1.070063
+   },
+   "sys_s": {
+    "median": 0.0450055,
+    "min": 0.042002,
+    "max": 0.048008999999999996
+   },
+   "rss_bytes": {
+    "median": 44197888.0,
+    "min": 44089344,
+    "max": 44306432
+   },
+   "rss_is_upper_bound": false,
+   "outputs_identical": true,
+   "runs": [
+    {
+     "wall_s": 1.1132378770271316,
+     "user_s": 1.070063,
+     "sys_s": 0.042002,
+     "rss_bytes": 44089344
+    },
+    {
+     "wall_s": 1.0981820919550955,
+     "user_s": 1.049204,
+     "sys_s": 0.048008999999999996,
+     "rss_bytes": 44306432
+    }
+   ],
+   "binary": {
+    "architectures": [
+     "x86_64"
+    ],
+    "execution": "native",
+    "bytes": 642440,
+    "sha256": "efffa1af574c574d564c153b03acffe32009761ecb96ec61cc9ea5fe385ae058"
+   }
+  },
+  "thermal": {
+   "status": "verified",
+   "analytic": "one-dimensional conduction, linear temperature",
+   "divisions": [
+    48,
+    24,
+    24
+   ],
+   "nodes": 30625,
+   "elements": 165888,
+   "dofs": 30625,
+   "solver": [
+    "# solver cg jacobi iterations 256 relative_residual 4.339059196045074e-11"
+   ],
+   "errors": {
+    "max_temperature_error": 1.2144951710979511e-12,
+    "max_flux_error": 2.419676548015559e-11,
+    "max_free_residual": 5.2944315598324465e-14,
+    "max_support_error": 3.645417301356702e-14,
+    "heat_balance_error": 4.765752237290144e-13
+   },
+   "command": "thermal/build/thermal thermal.txt",
+   "wall_s": {
+    "median": 0.7497782164718956,
+    "min": 0.7289458829909563,
+    "max": 0.7706105499528348
+   },
+   "user_s": {
+    "median": 0.648125,
+    "min": 0.63028,
+    "max": 0.66597
+   },
+   "sys_s": {
+    "median": 0.096943,
+    "min": 0.09489099999999999,
+    "max": 0.098995
+   },
+   "rss_bytes": {
+    "median": 66455552.0,
+    "min": 66396160,
+    "max": 66514944
+   },
+   "rss_is_upper_bound": false,
+   "outputs_identical": true,
+   "runs": [
+    {
+     "wall_s": 0.7706105499528348,
+     "user_s": 0.66597,
+     "sys_s": 0.098995,
+     "rss_bytes": 66514944
+    },
+    {
+     "wall_s": 0.7289458829909563,
+     "user_s": 0.63028,
+     "sys_s": 0.09489099999999999,
+     "rss_bytes": 66396160
+    }
+   ],
+   "binary": {
+    "architectures": [
+     "x86_64"
+    ],
+    "execution": "native",
+    "bytes": 384392,
+    "sha256": "71a2f85312a373e1a4d0db7d481fb8f799ecc55ba06cb72c78e50bc987654ed5"
+   }
+  }
+ },
+ "load_average": {
+  "before": [
+   12.18310546875,
+   12.015625,
+   12.7607421875
+  ],
+  "after": [
+   11.44287109375,
+   11.84130859375,
+   12.66943359375
+  ]
+ },
+ "status": "verified"
+}

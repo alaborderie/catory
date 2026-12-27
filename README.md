@@ -12,6 +12,13 @@ Milestones so far: the sequential 1D bar, parallel formatting of its output, the
 
 ## Build and run
 
+### Check all four programs
+
+Run `python3 -I portability/run.py --out my-report.json` with a new output file.
+The [portability bench](portability/README.md) builds the programs, checks their
+results against analytical solutions and records timing and peak memory.
+The four cases passed on Linux x86-64. Apple Silicon remains untested on hardware.
+
 ### 1D bar
 
 Needs Blood at `~/.local/bin/blood` (override with `make bar BLOOD=/path/to/blood`) and Clang.
