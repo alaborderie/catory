@@ -1,0 +1,106 @@
+namespace plastic;
+
+/// What the text file states: one validated material and a prescribed total
+/// strain for each step of the history.
+pub struct Input {
+    material: Material,
+    strains: Vec<f64>,
+}
+
+pub enum InputError {
+    Line { line: u64, reason: str },
+    Model { reason: str },
+}
+
+pub fn describe_input(error: InputError) -> str {
+    match error {
+        .Line { line, reason } => "line $line: $reason",
+        .Model { reason } => "$reason",
+    }
+}
+
+/// Split a line on blanks, dropping a `#` comment and empty fields.
+fn fields(line: str) -> Vec<str> {
+    let clean = line.replace("\t", " ").replace("\r", " ")
+    let out: Vec<str> = Vec.new()
+    for part in clean.split(" ") {
+        if part.starts_with("#") { break }
+        if !part.is_empty() { out.push(part.clone()) }
+    }
+    out
+}
+
+fn has_nonzero_mantissa(text: str) -> bool {
+    for c in text.chars() {
+        if c == 'e' || c == 'E' { break }
+        if c >= '1' && c <= '9' { return true }
+    }
+    false
+}
+
+/// Finite f64 in the normal range; rejects NaN, infinities and non-zero text
+/// that would underflow to zero.
+fn number(line: u64, text: str) -> f64 fails { InputError } {
+    let value = try { std.num.parse_f64(text)? } catch {
+        std.Malformed { .. } => fail InputError.Line { line, reason: "'$text' is not a number" },
+    }
+    let underflow = std.f64.abs(value) < std.f64.MIN_POSITIVE && has_nonzero_mantissa(text)
+    if !std.f64.is_finite(value) || underflow {
+        fail InputError.Line { line, reason: "'$text' is not finite or is outside the normal f64 range" }
+    }
+    value
+}
+
+fn expect(line: u64, f: [str], count: u64, usage: str) -> () fails { InputError } {
+    if f.len() != count { fail InputError.Line { line, reason: "expected: $usage" } }
+}
+
+/// Reads the documented text format:
+///   material E_Pa yield_Pa hardening_Pa
+///   strain eps_total
+/// `strain` gives the total axial strain at the end of each step; the first
+/// step starts from zero strain and each increment is the difference from the
+/// previous prescribed total strain.
+pub fn parse(text: str) -> Input fails { InputError } {
+    let has_material = false
+    let young = 0.0
+    let yield_stress = 0.0
+    let hardening = 0.0
+    let strains: Vec<f64> = Vec.new()
+    let line: u64 = 0
+    for raw in text.split("\n") {
+        line = line + 1
+        let parts = fields(raw)
+        if parts.is_empty() { continue }
+        let f = parts.view_of()
+        if f[0] == "material" {
+            expect(line, f, 4, "material E_Pa yield_Pa hardening_Pa")?
+            if has_material { fail InputError.Line { line, reason: "material is given twice" } }
+            young = number(line, f[1])?
+            yield_stress = number(line, f[2])?
+            hardening = number(line, f[3])?
+            if !(young > 0.0) {
+                fail InputError.Line { line, reason: "invalid material: E must be greater than zero" }
+            }
+            if !(yield_stress > 0.0) {
+                fail InputError.Line { line, reason: "invalid material: yield stress must be greater than zero" }
+            }
+            if !(hardening >= 0.0) {
+                fail InputError.Line { line, reason: "invalid material: hardening modulus must be non-negative" }
+            }
+            has_material = true
+        } else if f[0] == "strain" {
+            expect(line, f, 2, "strain eps_total")?
+            strains.push(number(line, f[1])?)
+        } else {
+            let word = f[0].clone()
+            fail InputError.Line { line, reason: "unknown keyword '$word'" }
+        }
+    }
+    if !has_material { fail InputError.Model { reason: "missing 'material' line" } }
+    if strains.is_empty() { fail InputError.Model { reason: "no 'strain' step" } }
+    let material = try { Material.new(young, yield_stress, hardening)? } catch {
+        e => fail InputError.Model { reason: describe(e) },
+    }
+    Input { material, strains }
+}

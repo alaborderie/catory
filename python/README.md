@@ -1,9 +1,10 @@
 # catory (Python)
 
-Builds plane stress, 3D elasticity and steady conduction models, runs the Catory
-Blood solvers on them and exports the results for ParaView. No dependency beyond
-Python 3.9+. The package does no finite element computation itself: it writes
-the solvers' text model files and reads their text output.
+Builds plane stress, 3D elasticity and steady conduction models, exposes the
+uniaxial elastoplastic material point, runs the Catory Blood binaries on them and
+exports finite element results for ParaView. No dependency beyond Python 3.9+.
+The package does no finite element or constitutive computation itself: it writes
+the binaries' text model files and reads their text output.
 
 ## Install
 
@@ -12,16 +13,18 @@ From the repository root:
 
 ```sh
 make -C plane plane && make -C solid solid && make -C thermal thermal
+make -C plastic plastic          # uniaxial material point binary
 python3 -m venv .venv
 .venv/bin/pip install ./python
 export CATORY_HOME="$PWD"
 .venv/bin/python python/examples/thermal_plate.py plate.vtu
 ```
 
-The wheel contains no binary. Each solver is looked up as: the `binary=` argument
-of `solve`, then `$CATORY_PLANE` / `$CATORY_SOLID` / `$CATORY_THERMAL`, then
-`$CATORY_HOME/<name>/build/<name>`, then the source tree (editable install, or
-`PYTHONPATH=python`). `PATH` and the current directory are not searched.
+The wheel contains no binary. Each binary is looked up as: the `binary=` argument
+of `solve` or `PlasticMaterial.history`, then `$CATORY_PLANE` / `$CATORY_SOLID` /
+`$CATORY_THERMAL` / `$CATORY_PLASTIC`, then `$CATORY_HOME/<name>/build/<name>`,
+then the source tree (editable install, or `PYTHONPATH=python`). `PATH` and the
+current directory are not searched.
 
 ## Use
 
@@ -199,6 +202,63 @@ the global `expansion` line. `expansion_element id alpha` lines appear only
 after `thermal_expansion` has been called; assigning materials alone never
 emits them.
 
+### Uniaxial elastoplastic point
+
+`PlasticMaterial` wraps the Blood `plastic` point operator (small strain,
+linear isotropic hardening). It is a single material point, not a finite element
+model: it has no mesh, equilibrium solve or coupling with `PlaneModel` or
+`SolidModel`. All constitutive calculations run in the Blood binary; Python only
+writes the text model and reads the records.
+
+```python
+import catory
+
+material = catory.PlasticMaterial(
+    young_pa=210e9,          # E, Pa
+    initial_yield_pa=250e6,  # initial yield stress, Pa
+    hardening_pa=2e9,        # linear isotropic hardening H >= 0, Pa
+)
+history = material.history([0.001, 0.002, 0.0015, 0.001])
+last = history[-1]
+print(last.regime, last.stress_pa / 1e6, last.state.accumulated_plastic_strain)
+```
+
+The material is immutable and accepts finite SI values: `young_pa > 0`,
+`initial_yield_pa > 0` and `hardening_pa >= 0` (`0` is perfect plasticity).
+Values outside the normal f64 range are refused before running the binary.
+`material.to_text(strains)` returns the model file text.
+
+`strains` is an iterable of prescribed total axial strains at the end of each
+step, dimensionless (m/m). At least one value is required. The initial state is
+zero strain, zero stress and zero plastic state; the first increment is the first
+strain and each later increment is `strain_n - strain_{n-1}`. Negative strain
+and unloading are accepted. `material.history(strains, binary=None, workdir=None,
+timeout=None)` runs `plastic MODEL_FILE` and returns an immutable `PlasticHistory`;
+with `workdir`, `model.txt` and `results.txt` stay there.
+
+`PlasticHistory` holds the material and a tuple of `PlasticStep`, supports
+`len`, iteration, indexing and slicing, and exposes `strains`, `initial_state`,
+`final_step` and `final_state`. All values are frozen dataclasses; every call
+returns new states and never modifies a previous history.
+
+| Type | Fields |
+| --- | --- |
+| `PlasticState` | `total_strain`, `plastic_strain` dimensionless; `accumulated_plastic_strain` dimensionless >= 0; `cumulative_dissipation_j_m3` J/m3 |
+| `PlasticStep` | `number` (1-based), `strain_increment`, `stress_pa`, `state`, `current_yield_pa`, `consistent_tangent_pa`, `dissipation_increment_j_m3`, `stored_energy_j_m3`, `is_plastic` |
+| Step properties | `total_strain`, `plastic_strain`, `accumulated_plastic_strain`, `cumulative_dissipation_j_m3`, `regime` (`"elastic"` or `"plastic"`) |
+
+`PlasticState.initial()` returns the zero state. Stored energy density is
+`sigma^2/(2 E) + H alpha^2/2`; step dissipation is `yield_0 * d_alpha` and
+cumulative dissipation is `yield_0 * alpha`.
+
+The [cycle example](examples/plastic_cycle.py) prints a loading, unloading and
+reverse-loading history; an optional argument writes a one-point VTU snapshot of
+the final state:
+
+```sh
+PYTHONPATH=python python3 python/examples/plastic_cycle.py cycle.vtu
+```
+
 ## Errors
 
 All derive from `catory.CatoryError`.
@@ -210,17 +270,22 @@ All derive from `catory.CatoryError`.
 | `InputRejected` | solver exit 2: material, degenerate element, mechanism, no temperature reference, ... |
 | `SolveFailed` | solver exit 1: no convergence, values outside the f64 range, ... |
 | `SolverError` | base of the two above; also timeout (`returncode` None) or signal |
-| `OutputError` | exit 0 but incomplete or unexpected output |
+| `OutputError` | exit 0 but incomplete or inconsistent output: wrong step count or order, non-finite or unexpected values, mismatched strain echo, invalid regime |
 
 Solver errors keep `returncode`, `stderr` and, when the message names a line of
-the model file, `input_line`.
+the model file, `input_line`. `PlasticMaterial` raises the same errors; malformed
+`plastic` output with exit status 0 raises `OutputError`.
 
 ## Limits
 
 The limits of each solver apply ([plane](../plane/README.md),
-[solid](../solid/README.md), [thermal](../thermal/README.md)). In particular
-first-order elements are stiff in bending and there is no error estimate:
-refine and compare. Meshes and results are held in Python lists and passed as
+[solid](../solid/README.md), [thermal](../thermal/README.md)). The plastic point
+is uniaxial small strain with linear isotropic hardening only: no triaxial or
+plane stress/strain state, kinematic hardening, softening, rate dependence,
+damage, thermal strain or stress-controlled steps. Its history is prescribed
+total strain only and it does not feed a nonlinear structural solver. In
+particular, first-order elements are stiff in bending and there is no error
+estimate: refine and compare. Meshes and results are held in Python lists and passed as
 text, which suits small and medium models.
 
 ## Tests
@@ -230,3 +295,6 @@ The tests run the real binaries against analytical solutions:
 ```sh
 cd python && python3 -m unittest discover -s tests -v
 ```
+
+Set `CATORY_PLASTIC` (or `CATORY_HOME`) so the plastic tests find the built
+`plastic` binary; they never skip when a binary is missing.

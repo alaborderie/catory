@@ -1,0 +1,15 @@
+# Two-element bar in series, reference cycle.
+# Left element: E=200 GPa, yield=200 MPa, H=20 GPa.
+# Right element: E=200 GPa, yield=400 MPa, H=20 GPa, elastic on this path.
+# Both elements: L=1 m, A=1e-4 m^2. Prescribed right displacement in m.
+material left 200e9 200e6 20e9
+material right 200e9 400e6 20e9
+element 1.0 1e-4 left
+element 1.0 1e-4 right
+displacement 0.0
+displacement 0.002
+displacement 0.0044
+displacement 0.002
+displacement -0.0004
+displacement -0.0028
+displacement 0.0

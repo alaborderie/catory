@@ -1,0 +1,422 @@
+namespace plastic;
+
+// Linear isotropic hardening, uniaxial small-strain elastoplasticity.
+// Stress, strain, moduli and energies are per unit volume (Pa, m/m, J/m^3).
+// All values are immutable after construction; every update returns new values.
+
+/// Validation tolerance, relative to the terms involved.
+const TOL: f64 = 1e-9
+
+/// IEEE-754 f64 machine epsilon, 2^-52. Used to size the roundoff band around
+/// the yield surface: computing E*(eps - eps_p) and yield + H*alpha rounds
+/// both sides by a few units in the last place.
+const MACHINE_EPS: f64 = 2.220446049250313e-16
+
+/// Width of the yield-roundoff band in machine epsilons. The absolute error
+/// in |trial stress| - yield is bounded by about 2 machine epsilons of the
+/// larger of E*(|eps| + |eps_p|) and the current yield; 4 keeps a factor-two
+/// margin while staying far below any plastic increment above roundoff.
+const YIELD_ROUNDOFF: f64 = 4.0
+
+@derive(Show)
+pub enum Error {
+    Material { reason: str },
+    State { reason: str },
+    Strain { reason: str },
+    Range { what: str },
+    Validation { reason: str },
+}
+
+pub fn describe(error: Error) -> str {
+    match error {
+        .Material { reason } => "material: $reason",
+        .State { reason } => "state: $reason",
+        .Strain { reason } => "strain: $reason",
+        .Range { what } => "value out of the finite f64 range: $what",
+        .Validation { reason } => "state validation failed: $reason",
+    }
+}
+
+/// Young's modulus `E`, initial yield stress `sy` and linear hardening
+/// modulus `H`. `E > 0`, `sy > 0`, `H >= 0`.
+@derive(Copy)
+pub struct Material {
+    E: f64,
+    sy: f64,
+    H: f64,
+}
+
+/// Internal variables of the material point, plus the prescribed total strain
+/// and the cumulative dissipation. `eps_p` is signed, `alpha >= 0` is the
+/// accumulated plastic strain, `dissipation >= 0` is in J/m^3.
+@derive(Copy)
+pub struct State {
+    eps: f64,
+    eps_p: f64,
+    alpha: f64,
+    dissipation: f64,
+}
+
+/// Candidate update before validation. Built only by `trial`.
+pub struct Trial {
+    previous: State,
+    increment: f64,
+    state: State,
+    stress: f64,
+    yield_value: f64,
+    tangent_value: f64,
+    ddiss: f64,
+    energy: f64,
+    plastic: bool,
+}
+
+/// Validated update. Returned only by `validate` or `update`.
+pub struct Step {
+    state: State,
+    stress: f64,
+    yield_value: f64,
+    tangent_value: f64,
+    ddiss: f64,
+    energy: f64,
+    plastic: bool,
+}
+
+fn finite(x: f64) -> bool { std.f64.is_finite(x) }
+
+fn close(a: f64, b: f64, scale: f64) -> bool {
+    if !finite(a) || !finite(b) || !finite(scale) { return false }
+    let diff = std.f64.abs(a - b)
+    let size = std.num.max(std.num.max(std.f64.abs(a), std.f64.abs(b)), std.f64.abs(scale))
+    diff <= TOL * size
+}
+
+/// E*H/(E+H) without intermediate overflow; zero when H is zero.
+fn parallel(young: f64, hardening: f64) -> f64 {
+    if hardening == 0.0 { return 0.0 }
+    if hardening > young {
+        let ratio = young / hardening
+        young / (1.0 + ratio)
+    } else {
+        let ratio = hardening / young
+        hardening / (1.0 + ratio)
+    }
+}
+
+/// f/(E+H) without overflowing E+H.
+fn plastic_multiplier(force: f64, young: f64, hardening: f64) -> f64 {
+    if young >= hardening {
+        let ratio = hardening / young
+        (force / young) / (1.0 + ratio)
+    } else {
+        let ratio = young / hardening
+        (force / hardening) / (1.0 + ratio)
+    }
+}
+
+fn material_reason(young: f64, yield_stress: f64, hardening: f64) -> Option<str> {
+    if !finite(young) || !finite(yield_stress) || !finite(hardening) {
+        return .Some("E, yield stress and hardening must be finite")
+    }
+    if !(young > 0.0) { return .Some("E must be greater than zero") }
+    if !(yield_stress > 0.0) { return .Some("yield stress must be greater than zero") }
+    if !(hardening >= 0.0) { return .Some("hardening modulus must be non-negative") }
+    .None
+}
+
+pub fn Material.new(young: f64, yield_stress: f64, hardening: f64) -> Material fails { Error } {
+    match material_reason(young, yield_stress, hardening) {
+        .Some(reason) => fail Error.Material { reason },
+        .None => Material { E: young, sy: yield_stress, H: hardening },
+    }
+}
+
+pub fn Material.young_modulus(m: Material) -> f64 { m.E }
+pub fn Material.initial_yield(m: Material) -> f64 { m.sy }
+pub fn Material.hardening_modulus(m: Material) -> f64 { m.H }
+
+/// Zero strain, zero plastic strain, zero hardening variable and dissipation.
+pub fn initial_state() -> State {
+    State { eps: 0.0, eps_p: 0.0, alpha: 0.0, dissipation: 0.0 }
+}
+
+pub fn State.total_strain(s: State) -> f64 { s.eps }
+pub fn State.plastic_strain(s: State) -> f64 { s.eps_p }
+pub fn State.accumulated_plastic_strain(s: State) -> f64 { s.alpha }
+pub fn State.cumulative_dissipation(s: State) -> f64 { s.dissipation }
+
+pub fn Step.updated_state(s: Step) -> State { s.state }
+pub fn Step.axial_stress(s: Step) -> f64 { s.stress }
+pub fn Step.current_yield(s: Step) -> f64 { s.yield_value }
+pub fn Step.consistent_tangent(s: Step) -> f64 { s.tangent_value }
+pub fn Step.step_dissipation(s: Step) -> f64 { s.ddiss }
+pub fn Step.stored_energy_density(s: Step) -> f64 { s.energy }
+pub fn Step.is_plastic(s: Step) -> bool { s.plastic }
+
+/// Roundoff band on |E*(eps_new - eps_p_old)| - yield_old. Scales with the
+/// strain magnitude as well as the yield stress so cancellation between a
+/// large total strain and its plastic part does not create false yielding.
+fn yield_roundoff(young: f64, eps_new: f64, eps_p_old: f64, yield_old: f64) -> f64 {
+    let strain_scale = std.f64.abs(eps_new) + std.f64.abs(eps_p_old)
+    let stress_scale = young * strain_scale
+    let scale = std.num.max(stress_scale, yield_old)
+    YIELD_ROUNDOFF * MACHINE_EPS * scale
+}
+
+fn check_previous(material: Material, previous: State) -> () fails { Error } {
+    let sy = material.sy
+    if !finite(previous.eps) || !finite(previous.eps_p) || !finite(previous.alpha) || !finite(previous.dissipation) {
+        fail Error.State { reason: "previous state contains a non-finite value" }
+    }
+    if !(previous.alpha >= 0.0) { fail Error.State { reason: "accumulated plastic strain must be non-negative" } }
+    if !(previous.dissipation >= 0.0) { fail Error.State { reason: "cumulative dissipation must be non-negative" } }
+    if previous.dissipation > 0.0 {
+        if !close(previous.dissipation, sy * previous.alpha, std.num.max(previous.alpha * sy, previous.dissipation)) {
+            fail Error.State { reason: "cumulative dissipation does not match initial yield times accumulated plastic strain" }
+        }
+        let size = std.num.max(previous.alpha, std.f64.abs(previous.eps_p))
+        if !(previous.alpha + TOL * size >= std.f64.abs(previous.eps_p)) {
+            fail Error.State { reason: "accumulated plastic strain is smaller than the plastic strain magnitude" }
+        }
+    } else {
+        if previous.alpha != 0.0 || previous.eps_p != 0.0 {
+            fail Error.State { reason: "zero dissipation with non-zero plastic state" }
+        }
+    }
+}
+
+/// Elastic predictor and, if the trial stress lies outside the current yield
+/// surface, radial return with linear isotropic hardening. Checks the input
+/// state and all finite-range conditions, but does not accept the result.
+pub fn trial(material: Material, previous: State, strain_increment: f64) -> Trial fails { Error } {
+    match material_reason(material.E, material.sy, material.H) {
+        .Some(reason) => fail Error.Material { reason },
+        .None => {},
+    }
+    check_previous(material, previous)?
+    if !finite(strain_increment) {
+        fail Error.Strain { reason: "strain increment must be finite" }
+    }
+    let eps_new = previous.eps + strain_increment
+    if !finite(eps_new) { fail Error.Range { what: "total strain" } }
+    build_trial(material, previous, eps_new, strain_increment)?
+}
+
+/// Same predictor with the prescribed total strain given directly. Avoids
+/// losing a small total strain to cancellation in previous.eps + increment.
+pub fn trial_total(material: Material, previous: State, total_strain: f64) -> Trial fails { Error } {
+    match material_reason(material.E, material.sy, material.H) {
+        .Some(reason) => fail Error.Material { reason },
+        .None => {},
+    }
+    check_previous(material, previous)?
+    if !finite(total_strain) {
+        fail Error.Strain { reason: "total strain must be finite" }
+    }
+    let increment = total_strain - previous.eps
+    if !finite(increment) { fail Error.Range { what: "strain increment" } }
+    build_trial(material, previous, total_strain, increment)?
+}
+
+fn build_trial(material: Material, previous: State, eps_new: f64, strain_increment: f64) -> Trial fails { Error } {
+    let E = material.E
+    let sy = material.sy
+    let H = material.H
+    let stress_trial = E * (eps_new - previous.eps_p)
+    if !finite(stress_trial) { fail Error.Range { what: "trial stress" } }
+    let hardening_old = H * previous.alpha
+    if !finite(hardening_old) { fail Error.Range { what: "hardening stress" } }
+    let yield_old = sy + hardening_old
+    if !finite(yield_old) { fail Error.Range { what: "current yield stress" } }
+    let magnitude = std.f64.abs(stress_trial)
+    let excess = magnitude - yield_old
+    if !finite(excess) { fail Error.Range { what: "yield function" } }
+    let roundoff = yield_roundoff(E, eps_new, previous.eps_p, yield_old)
+    let outside = excess > roundoff
+    if !outside {
+        let stress = if excess > 0.0 {
+            if stress_trial > 0.0 { yield_old } else { 0.0 - yield_old }
+        } else {
+            stress_trial
+        }
+        let energy = energy_of(stress, previous.alpha, H, E)?
+        let step = State { eps: eps_new, eps_p: previous.eps_p, alpha: previous.alpha, dissipation: previous.dissipation }
+        Trial {
+            previous,
+            increment: strain_increment,
+            state: step,
+            stress,
+            yield_value: yield_old,
+            tangent_value: E,
+            ddiss: 0.0,
+            energy,
+            plastic: false,
+        }
+    } else {
+        let multiplier = plastic_multiplier(excess, E, H)
+        if !finite(multiplier) || !(multiplier > 0.0) {
+            fail Error.Range { what: "plastic multiplier" }
+        }
+        let sign = if stress_trial > 0.0 { 1.0 } else { -1.0 }
+        let alpha_new = previous.alpha + multiplier
+        if !finite(alpha_new) || !(alpha_new > previous.alpha) {
+            fail Error.Range { what: "accumulated plastic strain" }
+        }
+        let eps_p_new = previous.eps_p + sign * multiplier
+        if !finite(eps_p_new) { fail Error.Range { what: "plastic strain" } }
+        let hardening_new = H * alpha_new
+        if !finite(hardening_new) { fail Error.Range { what: "hardening stress" } }
+        let yield_new = sy + hardening_new
+        if !finite(yield_new) { fail Error.Range { what: "current yield stress" } }
+        let stress = if sign > 0.0 { yield_new } else { 0.0 - yield_new }
+        let ddiss = sy * multiplier
+        if !finite(ddiss) { fail Error.Range { what: "dissipation increment" } }
+        let dissipation = previous.dissipation + ddiss
+        if !finite(dissipation) { fail Error.Range { what: "cumulative dissipation" } }
+        let energy = energy_of(stress, alpha_new, H, E)?
+        let tangent = parallel(E, H)
+        if !finite(tangent) { fail Error.Range { what: "consistent tangent" } }
+        let step = State { eps: eps_new, eps_p: eps_p_new, alpha: alpha_new, dissipation }
+        Trial {
+            previous,
+            increment: strain_increment,
+            state: step,
+            stress,
+            yield_value: yield_new,
+            tangent_value: tangent,
+            ddiss,
+            energy,
+            plastic: true,
+        }
+    }
+}
+
+fn energy_of(stress: f64, alpha: f64, H: f64, E: f64) -> f64 fails { Error } {
+    let elastic = 0.5 * stress * (stress / E)
+    let hardening = 0.5 * (H * alpha) * alpha
+    let total = elastic + hardening
+    if !finite(elastic) || !finite(hardening) || !finite(total) {
+        fail Error.Range { what: "stored energy" }
+    }
+    total
+}
+
+/// Independent acceptance check of a candidate update. Verifies the finite
+/// range, elastic law, yield condition, flow and hardening evolution, initial
+/// energy and dissipation accounting, and the consistent tangent. Returns the
+/// accepted step or rejects the candidate.
+pub fn validate(material: Material, candidate: Trial) -> Step fails { Error } {
+    match material_reason(material.E, material.sy, material.H) {
+        .Some(reason) => fail Error.Material { reason },
+        .None => {},
+    }
+    let E = material.E
+    let sy = material.sy
+    let H = material.H
+    let old = candidate.previous
+    let new = candidate.state
+    if !finite(old.eps) || !finite(old.eps_p) || !finite(old.alpha) || !finite(old.dissipation) {
+        fail Error.Validation { reason: "previous state contains a non-finite value" }
+    }
+    if !finite(candidate.increment) || !finite(new.eps) || !finite(new.eps_p)
+        || !finite(new.alpha) || !finite(new.dissipation) || !finite(candidate.stress)
+        || !finite(candidate.yield_value) || !finite(candidate.tangent_value)
+        || !finite(candidate.ddiss) || !finite(candidate.energy) {
+        fail Error.Validation { reason: "candidate contains a non-finite value" }
+    }
+    if !(old.alpha >= 0.0) || !(old.dissipation >= 0.0) || !(new.alpha >= old.alpha) {
+        fail Error.Validation { reason: "accumulated plastic strain decreased or is negative" }
+    }
+    if !(new.dissipation >= old.dissipation) || !(candidate.ddiss >= 0.0) {
+        fail Error.Validation { reason: "dissipation decreased or is negative" }
+    }
+    if !close(new.eps, old.eps + candidate.increment, std.f64.abs(old.eps)) {
+        fail Error.Validation { reason: "total strain does not equal previous strain plus increment" }
+    }
+    if !close(new.dissipation - old.dissipation, candidate.ddiss, new.dissipation) {
+        fail Error.Validation { reason: "cumulative dissipation does not advance by the step dissipation" }
+    }
+    if !close(new.dissipation, sy * new.alpha, std.num.max(new.dissipation, sy * new.alpha)) {
+        fail Error.Validation { reason: "cumulative dissipation does not equal initial yield times accumulated plastic strain" }
+    }
+
+    let yield_expected = sy + H * new.alpha
+    if !finite(yield_expected) || !close(candidate.yield_value, yield_expected, yield_expected) {
+        fail Error.Validation { reason: "yield stress does not follow linear isotropic hardening" }
+    }
+    let magnitude = std.f64.abs(candidate.stress)
+    let tolerance = TOL * yield_expected
+    if !finite(magnitude) || !(magnitude <= yield_expected + tolerance) {
+        fail Error.Validation { reason: "stress violates the yield condition" }
+    }
+    let law = E * (new.eps - new.eps_p)
+    // Subtracting nearly equal strains loses relative precision. Limit the
+    // extra allowance to the propagated rounding error and one ppm of stress.
+    let propagated = yield_roundoff(E, new.eps, new.eps_p, magnitude)
+    let allowance = std.num.min(propagated, 1e-6 * magnitude)
+    if !finite(law) || (!close(law, candidate.stress, std.num.max(std.f64.abs(law), magnitude))
+        && std.f64.abs(law - candidate.stress) > allowance) {
+        fail Error.Validation { reason: "stress does not satisfy the uniaxial elastic law" }
+    }
+    let energy_expected = 0.5 * candidate.stress * (candidate.stress / E) + 0.5 * (H * new.alpha) * new.alpha
+    if !finite(energy_expected) || !close(candidate.energy, energy_expected, energy_expected) {
+        fail Error.Validation { reason: "stored energy does not match elastic and hardening parts" }
+    }
+
+    if candidate.plastic {
+        if !(candidate.ddiss > 0.0) || !(new.alpha > old.alpha) {
+            fail Error.Validation { reason: "plastic step without plastic evolution" }
+        }
+        let dalpha = new.alpha - old.alpha
+        let deps_p = std.f64.abs(new.eps_p - old.eps_p)
+        if !close(dalpha, deps_p, new.alpha) {
+            fail Error.Validation { reason: "plastic strain increment does not match accumulated plastic strain" }
+        }
+        if !close(candidate.ddiss, sy * dalpha, new.dissipation) {
+            fail Error.Validation { reason: "step dissipation does not equal initial yield times plastic increment" }
+        }
+        if !close(magnitude, yield_expected, yield_expected) {
+            fail Error.Validation { reason: "plastic step does not end on the yield surface" }
+        }
+        let tangent_expected = parallel(E, H)
+        if !close(candidate.tangent_value, tangent_expected, tangent_expected) {
+            fail Error.Validation { reason: "consistent tangent does not equal E*H/(E+H)" }
+        }
+    } else {
+        if new.alpha != old.alpha || new.eps_p != old.eps_p || candidate.ddiss != 0.0
+            || new.dissipation != old.dissipation {
+            fail Error.Validation { reason: "elastic step changed plastic state or dissipation" }
+        }
+        if !close(candidate.stress, old_elastic_stress(E, old) + E * candidate.increment,
+            std.num.max(magnitude, std.f64.abs(E * old.eps))) {
+            fail Error.Validation { reason: "elastic stress increment does not equal E times strain increment" }
+        }
+        if !close(candidate.tangent_value, E, E) {
+            fail Error.Validation { reason: "elastic tangent does not equal E" }
+        }
+    }
+    Step {
+        state: new,
+        stress: candidate.stress,
+        yield_value: candidate.yield_value,
+        tangent_value: candidate.tangent_value,
+        ddiss: candidate.ddiss,
+        energy: candidate.energy,
+        plastic: candidate.plastic,
+    }
+}
+
+fn old_elastic_stress(E: f64, s: State) -> f64 {
+    E * (s.eps - s.eps_p)
+}
+
+/// Trial then validation: the immutable update of the material point.
+pub fn update(material: Material, previous: State, strain_increment: f64) -> Step fails { Error } {
+    let candidate = trial(material, previous, strain_increment)?
+    validate(material, candidate)?
+}
+
+/// Trial then validation from a prescribed total strain target.
+pub fn update_total(material: Material, previous: State, total_strain: f64) -> Step fails { Error } {
+    let candidate = trial_total(material, previous, total_strain)?
+    validate(material, candidate)?
+}

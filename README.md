@@ -2,8 +2,8 @@
 
 # Catory
 
-Catory is a finite element solver written in Blood for linear elasticity and steady
-heat conduction. The [scientific article in French](article/catory.html) presents the
+Catory is a finite element solver written in Blood for linear elasticity, steady
+heat conduction and uniaxial elastoplasticity. The [scientific article in French](article/catory.html) presents the
 equations, validation results and limitations. Download the HTML and open it locally
 to view its figures and tables offline.
 
@@ -17,12 +17,15 @@ This repository publishes tested snapshots. There is no tagged release.
 | [plane](plane/README.md) | Plane stress with linear triangles |
 | [solid](solid/README.md) | 3D elasticity with linear tetrahedra |
 | [thermal](thermal/README.md) | Steady conduction with triangles or tetrahedra |
+| [plastic](plastic/README.md) | Uniaxial small-strain elastoplastic point with linear isotropic hardening |
+| [plastic chain](plastic/CHAIN.md) | Displacement-controlled elastoplastic bar with heterogeneous sections |
 
-The [Python package](python/README.md) builds models for the last three programs,
-runs them and exports VTU files. They share the sparse engine in `fem/` and support
-conjugate gradients and direct factorization. Assembly is sequential. The mechanical
-PCG kernels can use several threads on request. The bar has separate parallel output
-formatting.
+The [Python package](python/README.md) runs Blood models and exports results
+for visualization. The plane, solid and thermal programs share the sparse engine
+in `fem/` and support conjugate gradients and direct factorization. Assembly is
+sequential. The mechanical PCG kernels can use several threads on request.
+The elastic bar has separate parallel output formatting. The elastoplastic
+bar solves a tridiagonal system at each Newton iteration.
 
 The current mechanical solvers preserve small forces during cancellation. Earlier
 versions could lose the 1 N remainder when adding 10¹⁶ N, 1 N and −10¹⁶ N at the
@@ -62,7 +65,41 @@ python3 -m unittest discover -s plane/validation/bilayer -v
 PYTHONPATH=python python3 python/examples/bilayer.py bilayer.vtu
 ```
 
-### Check all four programs
+The [plastic cycle example](python/examples/plastic_cycle.py) drives the Blood `plastic`
+point material through the Python API `catory.PlasticMaterial.history(strains)`. It is a
+single material point, not a finite element model or a global plastic FE solver. The
+[validation notice](plastic/validation/README.md) records eight cases, exact rational work
+references split at yield thresholds, the stored and dissipated balance, null and positive
+hardening, tangent, normalized errors, limits and negative checks; the generated French
+article has a [plastic point section](article/catory.html#plastique). Reproduce it from the
+repository root with:
+
+```sh
+make -C plastic plastic
+python3 -I plastic/validation/measure.py --json plastic/validation/results.json
+python3 -m unittest discover -s plastic/validation -v
+PYTHONPATH=python python3 python/examples/plastic_cycle.py cycle.vtu
+```
+
+### Load, unload and reverse an elastoplastic bar
+
+The [two-section bar](plastic/examples/chain_cycle.txt) has a fixed left end.
+The prescribed right displacement reaches 4.4 mm, reverses to −2.8 mm and
+returns to zero. The [chain solver](plastic/CHAIN.md) finds the displacement
+of the interface and the reactions at both ends.
+
+```sh
+make -C plastic check test
+plastic/build/plastic chain plastic/examples/chain_cycle.txt
+```
+
+At 4.4 mm the force is 24 kN. At the end of the cycle the force vanishes,
+but 16 J remain stored and 80 J have dissipated. The 96 J of external work
+computed by the trapezoidal rule is exact for this history because it
+includes each change of slope. For other histories, refine the increments
+before using this quadrature to check the energy balance.
+
+### Check the four linear programs
 
 Run `python3 -I portability/run.py --out my-report.json` with a new output file.
 The [portability bench](portability/README.md) builds the programs, checks their
@@ -135,10 +172,11 @@ Python 3.9+, standard library only. The package runs the solvers built above and
 `.vtu` files for ParaView. From the repository root, without installing:
 
 ```sh
-make -C plane plane && make -C solid solid && make -C thermal thermal
+make -C plane plane && make -C solid solid && make -C thermal thermal && make -C plastic plastic
 PYTHONPATH=python python3 python/examples/plane_cantilever.py beam.vtu
 PYTHONPATH=python python3 python/examples/solid_tension.py block.vtu
 PYTHONPATH=python python3 python/examples/thermal_plate.py plate.vtu
+PYTHONPATH=python python3 python/examples/plastic_cycle.py cycle.vtu
 ```
 
 Installation and API: [python/README.md](python/README.md).
@@ -227,6 +265,7 @@ python3 -m unittest discover -s plane/validation/thermoelastic -v
 python3 -m unittest discover -s plane/validation/bilayer -v
 python3 -m unittest discover -s plane/validation/le1 -v
 python3 -m unittest discover -s solid/validation/scale3d -v
+python3 -m unittest discover -s plastic/validation -v
 python3 -m unittest discover -s portability -v
 python3 -m unittest discover -s article -v
 python3 -I article/build.py --check

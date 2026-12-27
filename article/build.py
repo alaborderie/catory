@@ -38,6 +38,9 @@ SOURCES = {
     "bilayer_note": ("plane/validation/bilayer/README.md",
                      "make -C plane plane && make -C thermal thermal && "
                      "python3 -m unittest discover -s plane/validation/bilayer -v"),
+    "plastic": ("plastic/validation/results.json",
+                "make -C plastic plastic && "
+                "python3 -I plastic/validation/measure.py --json plastic/validation/results.json"),
     "cmp": ("comparisons/results.json", "/usr/bin/python3 -B comparisons/run.py --repeat 5"),
     "c3m": ("comparisons/cast3m_results.json",
             "CAST3M=/path/to/launcher /usr/bin/python3 -B comparisons/cast3m.py run && "
@@ -154,6 +157,8 @@ class Doc:
             value = value / 1e6
         elif op == "mm":
             value = value * 1e3
+        elif op == "giga":
+            value = value / 1e9
         self.ref(key)
         return (f'<data value="{value!r}" data-s="{key}" data-p="{esc(path)}" data-op="{op}">'
                 f"{fmt(value, kind)}</data>")
@@ -285,7 +290,8 @@ def intro(d):
          "unidirectionnel, T3 en contraintes planes seulement"],
         ["Mesures sur Mac (Apple Silicon)", "aucune", "rien n'est mesuré nativement"],
         ["GPU", "aucune", "aucun code, aucune mesure"],
-        ["Non-linéaire", "aucune", "élasticité et conduction linéaires seulement"],
+        ["Non-linéaire", "point matériel plastique uniaxial seul, sans maillage ni équilibre",
+         "étude limitée au point matériel, hors assemblage et plasticité plane ou 3D"],
     ])
     return f"""
 <section id="resume"><h2>Résumé</h2>
@@ -1318,6 +1324,966 @@ bicouche, et aucun lancement différé n'a été effectué.</p>
 </section>"""
 
 
+
+PLASTIC_CASE_NAMES = (
+    "cycle_sept_pas", "trajet_grossier", "palier_00317", "palier_00121",
+    "palier_parfait", "inversion_ecrouissage_positif", "inversion_ecrouissage_nul",
+    "subdivision_branches",
+)
+PLASTIC_ERROR_METRICS = (
+    "strain_target_error_scaled", "strain_increment_error_scaled",
+    "stress_error_scaled", "plastic_strain_error_scaled",
+    "accumulated_plastic_strain_error_scaled", "current_yield_error_scaled",
+    "tangent_error_scaled", "dissipation_increment_error_scaled",
+    "cumulative_dissipation_error_scaled", "stored_energy_error_scaled",
+    "work_incremental_error_scaled", "work_cumulative_error_scaled",
+)
+PLASTIC_THRESHOLDS = {
+    "accumulated_plastic_strain_error_scaled": 1e-12,
+    "cumulative_dissipation_error_scaled": 1e-12,
+    "current_yield_error_scaled": 1e-12,
+    "dissipation_increment_error_scaled": 1e-12,
+    "plastic_strain_error_scaled": 1e-12,
+    "plateau_dissipation_J_m3": 0.0,
+    "plateau_energy_change_scaled": 1e-12,
+    "plateau_state_change_scaled": 1e-12,
+    "plateau_stress_change_scaled": 1e-12,
+    "regime_mismatch_count_max": 0,
+    "stored_energy_error_scaled": 1e-12,
+    "strain_increment_error_scaled": 1e-12,
+    "strain_target_error_scaled": 1e-12,
+    "stress_error_scaled": 1e-12,
+    "subdivision_energy_gap_scaled": 1e-12,
+    "subdivision_state_gap_scaled": 1e-12,
+    "subdivision_stress_gap_scaled": 1e-12,
+    "subdivision_tangent_gap_scaled": 1e-12,
+    "tangent_error_scaled": 1e-12,
+    "work_cumulative_error_scaled": 1e-12,
+    "work_incremental_error_scaled": 1e-12,
+}
+PLASTIC_COMMANDS = [
+    "make -C plastic plastic",
+    "python3 -I plastic/validation/measure.py --json plastic/validation/results.json",
+    "python3 -m unittest discover -s plastic/validation -v",
+]
+PLASTIC_PLATEAUS = {
+    "palier_00317": (1, 2),
+    "palier_00121": (1, 2),
+    "palier_parfait": (2, 3),
+}
+
+
+def plastic_chart(ident, steps):
+    """Cycle contrainte-déformation : repères numérotés, flèches et unités."""
+    strains = [step["engine"]["strain_target"] * 1e4 for step in steps]
+    stresses = [step["engine"]["stress_Pa"] / 1e6 for step in steps]
+    height, left, right, top, bottom = 340, 74, 620, 26, 270
+    xlo, xhi = min(strains), max(strains)
+    ylo, yhi = min(stresses), max(stresses)
+    xpad = 0.12 * (xhi - xlo) or 1.0
+    ypad = 0.14 * (yhi - ylo) or 1.0
+    xlo, xhi, ylo, yhi = xlo - xpad, xhi + xpad, ylo - ypad, yhi + ypad
+
+    def px(x):
+        return left + (x - xlo) / (xhi - xlo) * (right - left)
+
+    def py(y):
+        return bottom - (y - ylo) / (yhi - ylo) * (bottom - top)
+
+    def ticks(lo, hi, target=5):
+        span = hi - lo
+        raw = span / target
+        mag = 10.0 ** math.floor(math.log10(raw))
+        step = next(m * mag for m in (1.0, 2.0, 2.5, 5.0, 10.0) if m * mag >= raw)
+        value = math.ceil(lo / step) * step
+        result = []
+        while value <= hi + step * 1e-9:
+            result.append(0.0 if abs(value) < step * 1e-9 else value)
+            value += step
+        return result
+
+    body = []
+    for value in ticks(ylo, yhi):
+        y = py(value)
+        body.append(f'<line class="grid" x1="{left}" y1="{y:.1f}" x2="{right}" y2="{y:.1f}"/>'
+                    f'<text x="{left - 8}" y="{y + 4:.1f}" text-anchor="end">{short(value)}</text>')
+    for value in ticks(xlo, xhi):
+        x = px(value)
+        body.append(f'<line class="grid" x1="{x:.1f}" y1="{top}" x2="{x:.1f}" y2="{bottom}"/>'
+                    f'<text x="{x:.1f}" y="{bottom + 18}" text-anchor="middle">{short(value)}</text>')
+    body.append(f'<text x="{(left + right) / 2:.0f}" y="{height - 8}" text-anchor="middle">'
+                f'déformation ε (10⁻⁴ m/m)</text>'
+                f'<text transform="translate(14 {(top + bottom) / 2:.0f}) rotate(-90)" '
+                f'text-anchor="middle">contrainte σ (MPa)</text>')
+    line = " ".join(f"{px(x):.1f},{py(y):.1f}" for x, y in zip(strains, stresses))
+    body.append(f'<polyline class="line s1" points="{line}"/>')
+    for (x0, y0), (x1, y1) in zip(zip(strains, stresses), zip(strains[1:], stresses[1:])):
+        xa, ya, xb, yb = px(x0), py(y0), px(x1), py(y1)
+        dx, dy = xb - xa, yb - ya
+        length = math.hypot(dx, dy)
+        if length < 1e-6:
+            continue
+        ux, uy = dx / length, dy / length
+        mx, my = xa + 0.58 * dx, ya + 0.58 * dy
+        px_perp, py_perp = -uy, ux
+        body.append(
+            f'<polygon class="arrow" points="{mx + 5 * ux:.1f},{my + 5 * uy:.1f} '
+            f'{mx - 4 * ux + 3 * px_perp:.1f},{my - 4 * uy + 3 * py_perp:.1f} '
+            f'{mx - 4 * ux - 3 * px_perp:.1f},{my - 4 * uy - 3 * py_perp:.1f}"/>')
+    for index, (x, y) in enumerate(zip(strains, stresses), 1):
+        cx, cy = px(x), py(y)
+        if index == 1:
+            lx, ly, anchor = cx + 8, cy - 7, "start"
+        elif index == len(strains):
+            lx, ly, anchor = cx - 8, cy + 15, "end"
+        else:
+            lx, ly, anchor = cx + 8, cy - 7, "start"
+        body.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="4.5" class="mark s1" '
+                    f'data-y="{y!r}"><title>étape {index} : σ = {short(y)} MPa à ε = '
+                    f'{short(strains[index - 1])}·10⁻⁴</title></circle>'
+                    f'<text x="{lx:.1f}" y="{ly:.1f}" text-anchor="{anchor}">{index}</text>')
+    return figure(
+        ident,
+        "Cycle contrainte-déformation : sept étapes numérotées dans l'ordre",
+        "Courbe contrainte-déformation du cycle à sept pas ; les repères numérotés "
+        "et les flèches donnent l'ordre, les axes portent la déformation en 10⁻⁴ m/m "
+        "et la contrainte en MPa.",
+        "".join(body), height)
+
+
+def plastic(d):
+    try:
+        return _plastic(d)
+    except (KeyError, TypeError, IndexError, ValueError) as exc:
+        raise SystemExit("les résultats plastiques ne soutiennent plus cette phrase : " + repr(exc))
+
+
+def _plastic(d):
+    key = "plastic"
+    raw = d.data(key)
+
+    def close(a, b, where, rel=1e-12, abs_tol=1e-9):
+        claim(isinstance(a, (int, float)) and not isinstance(a, bool)
+              and isinstance(b, (int, float)) and not isinstance(b, bool)
+              and math.isfinite(a) and math.isfinite(b)
+              and abs(a - b) <= abs_tol + rel * max(abs(a), abs(b)),
+              f"{where} : {a!r} et {b!r} doivent coïncider")
+
+    def finite(node, where):
+        if isinstance(node, dict):
+            for name, value in node.items():
+                finite(value, where + "/" + str(name))
+        elif isinstance(node, list):
+            for index, value in enumerate(node):
+                finite(value, f"{where}/{index}")
+        elif isinstance(node, (bool, str)) or node is None:
+            return
+        elif isinstance(node, (int, float)):
+            claim(math.isfinite(node), f"{where} : nombre fini attendu")
+        else:
+            claim(False, f"{where} : type JSON inattendu")
+
+    claim(isinstance(raw, dict), "le rapport plastique est un objet JSON")
+    for field in ("study", "verdict", "passed", "failures", "units", "thresholds",
+                  "cases", "case_summary", "summary", "hardening_comparison", "provenance"):
+        claim(field in raw, f"le rapport plastique contient le champ {field}")
+    finite(raw, "plastic")
+    claim(raw["study"] == "point_materiel_plastique_uniaxial",
+          "l'étude plastique est le point matériel uniaxial")
+    claim(raw["verdict"] == "PASS" and raw["passed"] is True and raw["failures"] == [],
+          "la validation du point plastique réussit sans échec")
+    claim(raw["units"] == {"energy_density": "J/m^3", "modulus": "Pa",
+                           "strain": "1", "stress": "Pa"},
+          "les unités du rapport plastique sont SI (Pa, J/m^3, sans dimension)")
+    thresholds = raw["thresholds"]
+    claim(thresholds == PLASTIC_THRESHOLDS,
+          "les seuils du rapport plastique correspondent au banc de validation")
+    cases = raw["cases"]
+    claim(isinstance(cases, list) and len(cases) == len(PLASTIC_CASE_NAMES),
+          "le rapport plastique contient les huit cas attendus")
+    for case, name in zip(cases, PLASTIC_CASE_NAMES):
+        claim(isinstance(case, dict) and case.get("name") == name,
+              f"le cas plastique {name} est présent dans l'ordre attendu")
+    by_name = {case["name"]: case for case in cases}
+    all_max = {metric: 0.0 for metric in PLASTIC_ERROR_METRICS}
+    all_regimes = 0
+
+    ref_keys = {
+        "step", "strain_target", "strain_increment", "stress_Pa", "plastic_strain",
+        "accumulated_plastic_strain", "current_yield_Pa", "consistent_tangent_Pa",
+        "dissipation_increment_J_m3", "cumulative_dissipation_J_m3",
+        "stored_energy_J_m3", "work_increment_J_m3", "cumulative_work_J_m3",
+        "regime", "internal_breakpoints_strain", "yield_thresholds_strain",
+        "work_identity_exact", "work_segments",
+    }
+    eng_keys = {
+        "strain_target", "strain_increment", "stress_Pa", "plastic_strain",
+        "accumulated_plastic_strain", "current_yield_Pa", "consistent_tangent_Pa",
+        "dissipation_increment_J_m3", "cumulative_dissipation_J_m3",
+        "stored_energy_J_m3", "cumulative_work_J_m3", "regime",
+    }
+    for case in cases:
+        name = case["name"]
+        for field in ("name", "description", "material", "strains", "reference_method",
+                      "scales", "steps", "metrics", "reference_identities_exact"):
+            claim(field in case, f"{name} : champ {field} présent")
+        mat = case["material"]
+        claim(isinstance(mat, dict) and {"young_Pa", "initial_yield_Pa", "hardening_Pa"} <= set(mat),
+              f"{name} : matériau (E, Y, H) présent")
+        young, yield0, hardening = (mat["young_Pa"], mat["initial_yield_Pa"],
+                                    mat["hardening_Pa"])
+        claim(young > 0 and yield0 > 0 and hardening >= 0,
+              f"{name} : module positif, limite initiale positive, écrouissage positif ou nul")
+        claim(isinstance(case["description"], str) and case["description"]
+              and isinstance(case["reference_method"], str) and case["reference_method"],
+              f"{name} : description et méthode de référence renseignées")
+        claim(case["reference_identities_exact"] is True,
+              f"{name} : toutes les identités rationnelles du travail sont exactes")
+        strains, steps = case["strains"], case["steps"]
+        claim(isinstance(strains, list) and isinstance(steps, list)
+              and len(strains) == len(steps) and len(steps) > 0,
+              f"{name} : un pas au moins et une déformation cible par pas")
+        metrics = case["metrics"]
+        claim(isinstance(metrics, dict)
+              and set(PLASTIC_ERROR_METRICS) | {"regime_mismatch_count"} <= set(metrics),
+              f"{name} : métriques complètes")
+        prev_strain = prev_plastic = prev_alpha = prev_stored = prev_work = 0.0
+        maxerr = {metric: 0.0 for metric in PLASTIC_ERROR_METRICS}
+        mismatches = 0
+        for index, (step, target) in enumerate(zip(steps, strains)):
+            where = f"{name}/pas {index + 1}"
+            claim(isinstance(step, dict) and isinstance(target, (int, float))
+                  and not isinstance(target, bool), f"{where} : pas et cible numériques")
+            for field in ("step", "reference", "engine", "errors_scaled", "regime_match"):
+                claim(field in step, f"{where} : champ {field} présent")
+            ref, engine, err = step["reference"], step["engine"], step["errors_scaled"]
+            claim(isinstance(ref, dict) and ref_keys <= set(ref),
+                  f"{where} : référence complète")
+            claim(isinstance(engine, dict) and eng_keys <= set(engine),
+                  f"{where} : mesure moteur complète")
+            claim(isinstance(err, dict) and set(PLASTIC_ERROR_METRICS) <= set(err),
+                  f"{where} : écarts normalisés complets")
+            claim(step["step"] == index + 1, f"{where} : numérotation séquentielle")
+            close(engine["strain_target"], target, where + " cible moteur")
+            close(ref["strain_target"], target, where + " cible référence")
+            increment = target - prev_strain
+            close(engine["strain_increment"], increment, where + " incrément moteur")
+            close(ref["strain_increment"], increment, where + " incrément référence")
+            sigma, plastic = ref["stress_Pa"], ref["plastic_strain"]
+            alpha = ref["accumulated_plastic_strain"]
+            sysy = yield0 + hardening * alpha
+            close(ref["current_yield_Pa"], sysy, where + " limite courante",
+                  abs_tol=1e-6)
+            close(ref["stored_energy_J_m3"],
+                  sigma * sigma / (2.0 * young) + 0.5 * hardening * alpha * alpha,
+                  where + " énergie stockée", abs_tol=1e-6)
+            close(ref["cumulative_dissipation_J_m3"], yield0 * alpha,
+                  where + " dissipation cumulée", abs_tol=1e-6)
+            close(ref["dissipation_increment_J_m3"],
+                  yield0 * (alpha - prev_alpha), where + " dissipation incrémentale",
+                  abs_tol=1e-6)
+            close(ref["cumulative_work_J_m3"],
+                  ref["stored_energy_J_m3"] + ref["cumulative_dissipation_J_m3"],
+                  where + " bilan travail = stockée + dissipée", abs_tol=1e-6)
+            close(ref["cumulative_work_J_m3"], prev_work + ref["work_increment_J_m3"],
+                  where + " cumul du travail", abs_tol=1e-6)
+            claim(ref["work_identity_exact"] is True,
+                  f"{where} : identité exacte du travail par segments")
+            segments = ref["work_segments"]
+            claim(isinstance(segments, list), f"{where} : segments de travail")
+            close(ref["work_increment_J_m3"],
+                  sum(seg["work_J_m3"] for seg in segments),
+                  where + " somme des segments", abs_tol=1e-6)
+            if segments:
+                close(segments[0]["strain_start"], prev_strain,
+                      where + " début du premier segment")
+                close(segments[-1]["strain_end"], target,
+                      where + " fin du dernier segment")
+            else:
+                claim(increment == 0.0, f"{where} : pas sans incrément sans segment")
+            breaks = ref["internal_breakpoints_strain"]
+            claim(isinstance(breaks, list) and len(breaks) == max(len(segments) - 1, 0),
+                  f"{where} : un seuil interne entre segments consécutifs")
+            direction = 1 if increment > 0 else -1
+            threshold = prev_plastic + direction * (yield0 + hardening * prev_alpha) / young
+            start_stress = young * (prev_strain - prev_plastic)
+            for j, seg in enumerate(segments):
+                for field in ("regime", "strain_start", "strain_end",
+                              "stress_start_Pa", "stress_end_Pa", "work_J_m3"):
+                    claim(field in seg, f"{where} : segment {j + 1} champ {field}")
+                delta = seg["strain_end"] - seg["strain_start"]
+                claim(direction * delta > 0, f"{where} : sens du segment {j + 1}")
+                close(seg["stress_start_Pa"], start_stress,
+                      where + f" continuité de contrainte {j + 1}", abs_tol=1e-6)
+                flowing = direction * (seg["strain_end"] - threshold) > 1e-15
+                expected = ("plastic_positive" if direction > 0 else "plastic_negative") if flowing else "elastic"
+                claim(seg["regime"] == expected, f"{where} : régime du segment {j + 1}")
+                if flowing:
+                    close(seg["strain_start"], max(prev_strain, threshold) if direction > 0
+                          else min(prev_strain, threshold), where + " entrée en plasticité",
+                          abs_tol=1e-15)
+                slope = young * hardening / (young + hardening) if flowing else young
+                start_stress += slope * delta
+                close(seg["stress_end_Pa"], start_stress,
+                      where + f" contrainte finale du segment {j + 1}", abs_tol=1e-6)
+                close(seg["work_J_m3"],
+                      0.5 * (seg["stress_start_Pa"] + seg["stress_end_Pa"])
+                      * (seg["strain_end"] - seg["strain_start"]),
+                      where + f" travail affine segment {j + 1}", abs_tol=1e-6)
+                if j:
+                    close(segments[j - 1]["strain_end"], seg["strain_start"],
+                          where + f" continuité segment {j}")
+                    close(breaks[j - 1], seg["strain_start"],
+                          where + f" seuil interne {j}")
+            close(start_stress, sigma, where + " contrainte en fin de pas", abs_tol=1e-6)
+            thresholds_strain = ref["yield_thresholds_strain"]
+            claim(isinstance(thresholds_strain, dict)
+                  and {"compression", "tension"} <= set(thresholds_strain),
+                  f"{where} : seuils de déformation élastique présents")
+            trial_yield = yield0 + hardening * prev_alpha
+            close(thresholds_strain["tension"],
+                  prev_plastic + trial_yield / young, where + " seuil en traction",
+                  abs_tol=1e-12)
+            close(thresholds_strain["compression"],
+                  prev_plastic - trial_yield / young, where + " seuil en compression",
+                  abs_tol=1e-12)
+            regime = ref["regime"]
+            claim(regime in ("elastic", "plastic"), f"{where} : régime de référence")
+            expected_tangent = young if regime == "elastic" else young * hardening / (young + hardening)
+            close(ref["consistent_tangent_Pa"], expected_tangent,
+                  where + " tangente cohérente", abs_tol=1e-6)
+            close(engine["cumulative_work_J_m3"],
+                  engine["stored_energy_J_m3"] + engine["cumulative_dissipation_J_m3"],
+                  where + " bilan moteur", abs_tol=1e-6)
+            claim(engine["dissipation_increment_J_m3"] >= 0.0,
+                  f"{where} : dissipation incrémentale positive ou nulle")
+            regime_ok = (engine["regime"] == regime and regime in ("elastic", "plastic"))
+            claim(regime_ok and step["regime_match"] is True,
+                  f"{where} : régimes moteur et référence identiques")
+            mismatches += 0 if regime_ok else 1
+            scale = case["scales"]
+            engine_work_increment = (engine["stored_energy_J_m3"] - prev_stored
+                                     + engine["dissipation_increment_J_m3"])
+            engine_work = (engine["stored_energy_J_m3"]
+                           + engine["cumulative_dissipation_J_m3"])
+            expected_errors = {
+                "strain_target_error_scaled": abs(engine["strain_target"] - ref["strain_target"]) / scale["strain"],
+                "strain_increment_error_scaled": abs(engine["strain_increment"] - ref["strain_increment"]) / scale["strain"],
+                "stress_error_scaled": abs(engine["stress_Pa"] - ref["stress_Pa"]) / scale["stress_Pa"],
+                "plastic_strain_error_scaled": abs(engine["plastic_strain"] - ref["plastic_strain"]) / scale["strain"],
+                "accumulated_plastic_strain_error_scaled": abs(engine["accumulated_plastic_strain"] - ref["accumulated_plastic_strain"]) / scale["strain"],
+                "current_yield_error_scaled": abs(engine["current_yield_Pa"] - ref["current_yield_Pa"]) / scale["stress_Pa"],
+                "tangent_error_scaled": abs(engine["consistent_tangent_Pa"] - ref["consistent_tangent_Pa"]) / scale["tangent_Pa"],
+                "dissipation_increment_error_scaled": abs(engine["dissipation_increment_J_m3"] - ref["dissipation_increment_J_m3"]) / scale["energy_J_m3"],
+                "cumulative_dissipation_error_scaled": abs(engine["cumulative_dissipation_J_m3"] - ref["cumulative_dissipation_J_m3"]) / scale["energy_J_m3"],
+                "stored_energy_error_scaled": abs(engine["stored_energy_J_m3"] - ref["stored_energy_J_m3"]) / scale["energy_J_m3"],
+                "work_incremental_error_scaled": abs(engine_work_increment - ref["work_increment_J_m3"]) / scale["energy_J_m3"],
+                "work_cumulative_error_scaled": abs(engine_work - ref["cumulative_work_J_m3"]) / scale["energy_J_m3"],
+            }
+            for metric in PLASTIC_ERROR_METRICS:
+                claim(err[metric] >= 0.0, f"{where} : écart {metric} positif ou nul")
+                close(err[metric], expected_errors[metric], where + " " + metric,
+                      rel=1e-9, abs_tol=1e-18)
+                claim(err[metric] <= thresholds[metric],
+                      f"{where} : écart {metric} sous son seuil")
+                maxerr[metric] = max(maxerr[metric], err[metric])
+            prev_strain, prev_plastic = target, plastic
+            prev_alpha = alpha
+            prev_stored, prev_work = engine["stored_energy_J_m3"], ref["cumulative_work_J_m3"]
+        for metric in PLASTIC_ERROR_METRICS:
+            close(metrics[metric], maxerr[metric], f"{name} métrique {metric}",
+                  rel=1e-9, abs_tol=1e-18)
+            all_max[metric] = max(all_max[metric], metrics[metric])
+        claim(metrics["regime_mismatch_count"] == mismatches == 0
+              and mismatches <= thresholds["regime_mismatch_count_max"],
+              f"{name} : aucun désaccord de régime")
+        all_regimes += mismatches
+
+        ref_steps = [step["reference"] for step in steps]
+        computed_scales = {
+            "stress_Pa": max([abs(x["stress_Pa"]) for x in ref_steps]
+                             + [abs(x["current_yield_Pa"]) for x in ref_steps]
+                             + [abs(yield0)]),
+            "strain": max([abs(x["strain_target"]) for x in ref_steps]
+                          + [abs(x["plastic_strain"]) for x in ref_steps]
+                          + [abs(x["accumulated_plastic_strain"]) for x in ref_steps]
+                          + [1e-12]),
+            "tangent_Pa": max(abs(young), abs(hardening), 1.0),
+            "energy_J_m3": max([abs(x["stored_energy_J_m3"]) for x in ref_steps]
+                               + [abs(x["cumulative_dissipation_J_m3"]) for x in ref_steps]
+                               + [abs(x["cumulative_work_J_m3"]) for x in ref_steps]
+                               + [abs(x["work_increment_J_m3"]) for x in ref_steps]
+                               + [1e-12]),
+        }
+        claim(isinstance(case["scales"], dict)
+              and set(case["scales"]) == set(computed_scales),
+              f"{name} : échelles de normalisation complètes")
+        for field, value in computed_scales.items():
+            close(case["scales"][field], value, f"{name} échelle {field}",
+                  rel=1e-10, abs_tol=1e-12)
+
+        if name in PLASTIC_PLATEAUS:
+            claim("plateau_check" in case, f"{name} : contrôle de palier présent")
+            plateau = case["plateau_check"]
+            required = {"first_step", "repeated_step", "stress_change_scaled",
+                        "state_change_scaled", "energy_change_scaled",
+                        "dissipation_increment_J_m3", "regime", "tangent_Pa",
+                        "expected_tangent_Pa", "tangent_error_scaled"}
+            claim(isinstance(plateau, dict) and required <= set(plateau),
+                  f"{name} : contrôle de palier complet")
+            first_no, repeated_no = PLASTIC_PLATEAUS[name]
+            claim(plateau["first_step"] == first_no
+                  and plateau["repeated_step"] == repeated_no,
+                  f"{name} : pas de palier attendus")
+            first = steps[first_no - 1]["engine"]
+            repeated = steps[repeated_no - 1]["engine"]
+            scale = case["scales"]
+            stress_change = abs(repeated["stress_Pa"] - first["stress_Pa"]) / scale["stress_Pa"]
+            state_change = max(
+                abs(repeated["plastic_strain"] - first["plastic_strain"]),
+                abs(repeated["accumulated_plastic_strain"]
+                    - first["accumulated_plastic_strain"])) / scale["strain"]
+            energy_change = max(
+                abs(repeated["stored_energy_J_m3"] - first["stored_energy_J_m3"]),
+                abs(repeated["cumulative_dissipation_J_m3"]
+                    - first["cumulative_dissipation_J_m3"])) / scale["energy_J_m3"]
+            close(plateau["stress_change_scaled"], stress_change,
+                  f"{name} variation de contrainte au palier", rel=1e-9, abs_tol=1e-18)
+            close(plateau["state_change_scaled"], state_change,
+                  f"{name} variation d'état au palier", rel=1e-9, abs_tol=1e-18)
+            close(plateau["energy_change_scaled"], energy_change,
+                  f"{name} variation d'énergie au palier", rel=1e-9, abs_tol=1e-18)
+            close(plateau["dissipation_increment_J_m3"],
+                  repeated["dissipation_increment_J_m3"],
+                  f"{name} dissipation au palier", abs_tol=1e-9)
+            close(plateau["dissipation_increment_J_m3"],
+                  thresholds["plateau_dissipation_J_m3"],
+                  f"{name} dissipation nulle au palier", abs_tol=1e-12)
+            claim(plateau["regime"] == repeated["regime"] == "elastic",
+                  f"{name} : pas répété élastique")
+            close(plateau["tangent_Pa"], repeated["consistent_tangent_Pa"],
+                  f"{name} tangente au palier", abs_tol=1e-6)
+            close(plateau["expected_tangent_Pa"], young,
+                  f"{name} tangente attendue au palier", abs_tol=1e-6)
+            tangent_error = abs(repeated["consistent_tangent_Pa"] - young) / scale["tangent_Pa"]
+            close(plateau["tangent_error_scaled"], tangent_error,
+                  f"{name} erreur de tangente au palier", rel=1e-9, abs_tol=1e-18)
+            for field, threshold_key in (
+                    ("stress_change_scaled", "plateau_stress_change_scaled"),
+                    ("state_change_scaled", "plateau_state_change_scaled"),
+                    ("energy_change_scaled", "plateau_energy_change_scaled"),
+                    ("tangent_error_scaled", "tangent_error_scaled")):
+                claim(plateau[field] <= thresholds[threshold_key],
+                      f"{name} : contrôle de palier {field} sous seuil")
+        else:
+            claim("plateau_check" not in case, f"{name} : pas de contrôle de palier inattendu")
+
+        if name == "subdivision_branches":
+            claim("subdivision_invariance" in case, "subdivision : invariance présente")
+            inv = case["subdivision_invariance"]
+            required = {"source_case", "source_vertex_steps", "vertex_steps",
+                        "stress_gap_scaled", "tangent_gap_scaled",
+                        "state_gap_scaled", "energy_gap_scaled"}
+            claim(isinstance(inv, dict) and required <= set(inv),
+                  "subdivision : contrôle d'invariance complet")
+            claim(case.get("subdivision_of") == inv["source_case"] == "cycle_sept_pas",
+                  "subdivision : cas source cycle à sept pas")
+            claim(case.get("vertex_steps") == inv["vertex_steps"]
+                  == [1, 3, 5, 7, 9, 11, 13],
+                  "subdivision : sommets attendus dans le cas subdivisé")
+            claim(case.get("source_vertex_steps") == inv["source_vertex_steps"]
+                  == [1, 2, 3, 4, 5, 6, 7],
+                  "subdivision : sommets attendus dans le cycle source")
+            source = by_name["cycle_sept_pas"]
+            scales_source = source["scales"]
+            stress_gap = tangent_gap = state_gap = energy_gap = 0.0
+            for vertex_step, source_step in zip(inv["vertex_steps"],
+                                                inv["source_vertex_steps"]):
+                left = steps[vertex_step - 1]["engine"]
+                right = source["steps"][source_step - 1]["engine"]
+                stress_gap = max(
+                    stress_gap,
+                    abs(left["stress_Pa"] - right["stress_Pa"]) / scales_source["stress_Pa"],
+                    abs(left["current_yield_Pa"] - right["current_yield_Pa"]) / scales_source["stress_Pa"])
+                tangent_gap = max(
+                    tangent_gap,
+                    abs(left["consistent_tangent_Pa"] - right["consistent_tangent_Pa"])
+                    / scales_source["tangent_Pa"])
+                state_gap = max(
+                    state_gap,
+                    abs(left["plastic_strain"] - right["plastic_strain"]) / scales_source["strain"],
+                    abs(left["accumulated_plastic_strain"]
+                        - right["accumulated_plastic_strain"]) / scales_source["strain"])
+                energy_gap = max(
+                    energy_gap,
+                    abs(left["stored_energy_J_m3"] - right["stored_energy_J_m3"])
+                    / scales_source["energy_J_m3"],
+                    abs(left["cumulative_dissipation_J_m3"]
+                        - right["cumulative_dissipation_J_m3"]) / scales_source["energy_J_m3"],
+                    abs(left["cumulative_work_J_m3"]
+                        - right["cumulative_work_J_m3"]) / scales_source["energy_J_m3"])
+            for field, value in (("stress_gap_scaled", stress_gap),
+                                 ("tangent_gap_scaled", tangent_gap),
+                                 ("state_gap_scaled", state_gap),
+                                 ("energy_gap_scaled", energy_gap)):
+                close(inv[field], value, "subdivision " + field,
+                      rel=1e-9, abs_tol=1e-18)
+                claim(inv[field] <= thresholds["subdivision_" + field],
+                      f"subdivision : écart {field} sous son seuil")
+        else:
+            claim("subdivision_invariance" not in case and "subdivision_of" not in case,
+                  f"{name} : pas de contrôle de subdivision inattendu")
+
+    summaries = raw["case_summary"]
+    claim(isinstance(summaries, list) and len(summaries) == len(cases),
+          "résumé par cas : un élément par cas")
+    summary_keys = {"name", "description", "step_count", "material", "strains",
+                    "elastic_steps", "plastic_steps", "final_stress_Pa",
+                    "final_accumulated_plastic_strain", "final_stored_energy_J_m3",
+                    "final_cumulative_dissipation_J_m3", "final_cumulative_work_J_m3",
+                    "max_stress_error_scaled", "max_tangent_error_scaled",
+                    "max_stored_energy_error_scaled",
+                    "max_cumulative_dissipation_error_scaled",
+                    "max_work_incremental_error_scaled", "max_work_cumulative_error_scaled"}
+    for item, case in zip(summaries, cases):
+        name = case["name"]
+        claim(isinstance(item, dict) and summary_keys <= set(item),
+              f"résumé {name} : champs complets")
+        claim(item["name"] == name and item["description"] == case["description"]
+              and item["material"] == case["material"] and item["strains"] == case["strains"],
+              f"résumé {name} : identité du cas")
+        elastic = sum(1 for step in case["steps"] if step["engine"]["regime"] == "elastic")
+        plastic_steps = sum(1 for step in case["steps"] if step["engine"]["regime"] == "plastic")
+        claim(item["step_count"] == len(case["steps"]) == elastic + plastic_steps
+              and item["elastic_steps"] == elastic and item["plastic_steps"] == plastic_steps,
+              f"résumé {name} : comptage des pas")
+        final = case["steps"][-1]["engine"]
+        for field, source_field in (
+                ("final_stress_Pa", "stress_Pa"),
+                ("final_accumulated_plastic_strain", "accumulated_plastic_strain"),
+                ("final_stored_energy_J_m3", "stored_energy_J_m3"),
+                ("final_cumulative_dissipation_J_m3", "cumulative_dissipation_J_m3"),
+                ("final_cumulative_work_J_m3", "cumulative_work_J_m3")):
+            close(item[field], final[source_field], f"résumé {name} {field}",
+                  abs_tol=1e-6)
+        for field, metric in (
+                ("max_stress_error_scaled", "stress_error_scaled"),
+                ("max_tangent_error_scaled", "tangent_error_scaled"),
+                ("max_stored_energy_error_scaled", "stored_energy_error_scaled"),
+                ("max_cumulative_dissipation_error_scaled",
+                 "cumulative_dissipation_error_scaled"),
+                ("max_work_incremental_error_scaled", "work_incremental_error_scaled"),
+                ("max_work_cumulative_error_scaled", "work_cumulative_error_scaled")):
+            close(item[field], case["metrics"][metric], f"résumé {name} {field}",
+                  rel=1e-9, abs_tol=1e-18)
+
+    summary = raw["summary"]
+    claim(isinstance(summary, dict), "résumé global présent")
+    claim(summary.get("case_count") == len(cases) == 8,
+          "résumé global : huit cas")
+    total_steps = sum(len(case["steps"]) for case in cases)
+    claim(summary.get("step_count") == total_steps == 40,
+          "résumé global : quarante pas")
+    claim(summary.get("regime_mismatch_count") == all_regimes == 0
+          and all_regimes <= thresholds["regime_mismatch_count_max"],
+          "résumé global : aucun désaccord de régime")
+    summary_metric_map = {
+        "max_accumulated_plastic_strain_error_scaled": "accumulated_plastic_strain_error_scaled",
+        "max_cumulative_dissipation_error_scaled": "cumulative_dissipation_error_scaled",
+        "max_dissipation_increment_error_scaled": "dissipation_increment_error_scaled",
+        "max_plastic_strain_error_scaled": "plastic_strain_error_scaled",
+        "max_stored_energy_error_scaled": "stored_energy_error_scaled",
+        "max_strain_increment_error_scaled": "strain_increment_error_scaled",
+        "max_strain_target_error_scaled": "strain_target_error_scaled",
+        "max_stress_error_scaled": "stress_error_scaled",
+        "max_tangent_error_scaled": "tangent_error_scaled",
+        "max_work_cumulative_error_scaled": "work_cumulative_error_scaled",
+        "max_work_incremental_error_scaled": "work_incremental_error_scaled",
+    }
+    for field, metric in summary_metric_map.items():
+        claim(field in summary, f"résumé global : champ {field}")
+        close(summary[field], all_max[metric], f"résumé global {field}",
+              rel=1e-9, abs_tol=1e-18)
+        claim(summary[field] <= thresholds[metric],
+              f"résumé global : {field} sous son seuil")
+    current_yield_max = max(
+        step["errors_scaled"]["current_yield_error_scaled"]
+        for case in cases for step in case["steps"])
+    close(summary["max_current_yield_error_scaled"], current_yield_max,
+          "résumé global max_current_yield_error_scaled", rel=1e-9, abs_tol=1e-18)
+    claim(summary["max_current_yield_error_scaled"] <= thresholds["current_yield_error_scaled"],
+          "résumé global : erreur de limite courante sous seuil")
+    subdiv = by_name["subdivision_branches"]["subdivision_invariance"]
+    for field, source_field in (
+            ("max_subdivision_stress_gap_scaled", "stress_gap_scaled"),
+            ("max_subdivision_tangent_gap_scaled", "tangent_gap_scaled"),
+            ("max_subdivision_state_gap_scaled", "state_gap_scaled"),
+            ("max_subdivision_energy_gap_scaled", "energy_gap_scaled")):
+        close(summary[field], subdiv[source_field], f"résumé global {field}",
+              rel=1e-9, abs_tol=1e-18)
+        claim(summary[field] <= thresholds["subdivision_" + source_field],
+              f"résumé global : {field} sous son seuil")
+    seven = summary["seven_step_final"]
+    claim(isinstance(seven, dict) and isinstance(seven.get("engine"), dict)
+          and isinstance(seven.get("reference"), dict)
+          and set(seven["engine"]) == set(seven["reference"])
+          == {"stress_Pa", "accumulated_plastic_strain", "stored_energy_J_m3",
+              "cumulative_dissipation_J_m3", "cumulative_work_J_m3"},
+          "résumé global : fin du cycle à sept pas")
+    cycle_final = by_name["cycle_sept_pas"]["steps"][-1]
+    for side in ("engine", "reference"):
+        for field in seven[side]:
+            close(seven[side][field], cycle_final[side][field],
+                  f"résumé global sept pas {side} {field}", abs_tol=1e-6)
+
+    hc = raw["hardening_comparison"]
+    claim(isinstance(hc, dict)
+          and {"path", "with_hardening", "without_hardening",
+               "differences_with_minus_without"} <= set(hc),
+          "comparaison d'écrouissage complète")
+    claim(isinstance(hc["path"], list) and len(hc["path"]) == 4
+          and all(math.isclose(a, b, rel_tol=1e-12, abs_tol=1e-15)
+                  for a, b in zip(hc["path"], [0.002, 0.0, -0.002, 0.0])),
+          "comparaison d'écrouissage : même trajet d'inversion")
+    record_keys = {"case", "final_accumulated_plastic_strain",
+                   "final_cumulative_dissipation_J_m3", "final_cumulative_work_J_m3",
+                   "final_stored_energy_J_m3", "final_stress_Pa",
+                   "max_abs_stress_Pa", "max_accumulated_plastic_strain",
+                   "plastic_tangents_Pa"}
+
+    def record(case):
+        final = case["steps"][-1]["engine"]
+        tangents = sorted({step["engine"]["consistent_tangent_Pa"]
+                           for step in case["steps"]
+                           if step["engine"]["regime"] == "plastic"})
+        return {
+            "case": case["name"],
+            "final_accumulated_plastic_strain": final["accumulated_plastic_strain"],
+            "final_cumulative_dissipation_J_m3": final["cumulative_dissipation_J_m3"],
+            "final_cumulative_work_J_m3": final["cumulative_work_J_m3"],
+            "final_stored_energy_J_m3": final["stored_energy_J_m3"],
+            "final_stress_Pa": final["stress_Pa"],
+            "max_abs_stress_Pa": max(abs(step["engine"]["stress_Pa"])
+                                     for step in case["steps"]),
+            "max_accumulated_plastic_strain": max(
+                step["engine"]["accumulated_plastic_strain"] for step in case["steps"]),
+            "plastic_tangents_Pa": tangents,
+        }
+
+    expected_records = {
+        "without_hardening": record(by_name["inversion_ecrouissage_nul"]),
+        "with_hardening": record(by_name["inversion_ecrouissage_positif"]),
+    }
+    for side, expected in expected_records.items():
+        got = hc[side]
+        claim(isinstance(got, dict) and record_keys <= set(got),
+              f"comparaison d'écrouissage {side} : champs complets")
+        claim(got["case"] == expected["case"],
+              f"comparaison d'écrouissage {side} : cas attendu")
+        for field in record_keys - {"case", "plastic_tangents_Pa"}:
+            close(got[field], expected[field], f"comparaison {side} {field}",
+                  abs_tol=1e-6)
+        claim(isinstance(got["plastic_tangents_Pa"], list)
+              and len(got["plastic_tangents_Pa"]) == len(expected["plastic_tangents_Pa"]),
+              f"comparaison {side} : tangentes plastiques")
+        for a, b in zip(got["plastic_tangents_Pa"], expected["plastic_tangents_Pa"]):
+            close(a, b, f"comparaison {side} tangente plastique", abs_tol=1e-6)
+    differences = hc["differences_with_minus_without"]
+    diff_keys = {"final_stress_Pa", "max_abs_stress_Pa",
+                 "final_accumulated_plastic_strain", "final_stored_energy_J_m3",
+                 "final_cumulative_dissipation_J_m3", "final_cumulative_work_J_m3"}
+    claim(isinstance(differences, dict) and diff_keys <= set(differences),
+          "comparaison d'écrouissage : différences complètes")
+    for field in diff_keys:
+        close(differences[field],
+              hc["with_hardening"][field] - hc["without_hardening"][field],
+              f"comparaison différence {field}", abs_tol=1e-6)
+
+    prov = raw["provenance"]
+    claim(isinstance(prov, dict), "provenance plastique présente")
+    for field in ("binary", "binary_sha256", "blood_version", "commands",
+                  "point_sources", "point_sources_sha256", "python_version"):
+        claim(field in prov, f"provenance plastique : champ {field}")
+    claim(prov["binary"] == "plastic/build/plastic",
+          "provenance plastique : binaire plastic attendu")
+    for field in ("binary_sha256", "point_sources_sha256"):
+        claim(isinstance(prov[field], str)
+              and re.fullmatch(r"[0-9a-f]{64}", prov[field]) is not None,
+              f"provenance plastique : empreinte {field} SHA-256")
+    claim(prov["commands"] == PLASTIC_COMMANDS,
+          "provenance plastique : commandes de reproduction attendues")
+    expected_sources = {
+        "plastic/src/chain_main.blood",
+        "plastic/workspace.blood", "plastic/src/constitutive.blood",
+        "plastic/src/input.blood", "plastic/src/main.blood",
+        "plastic/src/package.blood",
+    }
+    claim(isinstance(prov["point_sources"], list)
+          and len(prov["point_sources"]) == len(expected_sources)
+          and set(prov["point_sources"]) == expected_sources,
+          "provenance plastique : sources du point listées")
+    claim(isinstance(prov["blood_version"], str) and prov["blood_version"]
+          and isinstance(prov["python_version"], str) and prov["python_version"],
+          "provenance plastique : versions renseignées")
+
+    cycle_steps = cases[0]["steps"]
+    cycle_rows = []
+    for i in range(len(cycle_steps)):
+        p = f"cases/0/steps/{i}/"
+        cycle_rows.append([
+            d.n(key, p + "step", "int"),
+            d.n(key, p + "engine/strain_target", "g"),
+            d.n(key, p + "engine/stress_Pa", "g", "mega"),
+            d.n(key, p + "engine/plastic_strain", "g"),
+            d.n(key, p + "engine/accumulated_plastic_strain", "g"),
+            d.n(key, p + "engine/consistent_tangent_Pa", "f2", "giga"),
+            d.s(key, p + "engine/regime"),
+            d.n(key, p + "engine/stored_energy_J_m3", "f3", "mega"),
+            d.n(key, p + "engine/cumulative_dissipation_J_m3", "f3", "mega"),
+            d.n(key, p + "engine/cumulative_work_J_m3", "f3", "mega"),
+        ])
+    work_rows = []
+    for step_number in (2, 4):
+        idx = step_number - 1
+        count = len(d.get(key, f"cases/1/steps/{idx}/reference/work_segments"))
+        for j in range(count):
+            p = f"cases/1/steps/{idx}/reference/work_segments/{j}/"
+            work_rows.append([
+                d.n(key, f"cases/1/steps/{idx}/step", "int"),
+                d.s(key, p + "regime"),
+                f'{d.n(key, p + "strain_start", "g")} → {d.n(key, p + "strain_end", "g")}',
+                f'{d.n(key, p + "stress_start_Pa", "f1", "mega")} → '
+                f'{d.n(key, p + "stress_end_Pa", "f1", "mega")}',
+                d.n(key, p + "work_J_m3", "f3", "mega"),
+            ])
+        work_rows.append([
+            d.n(key, f"cases/1/steps/{idx}/step", "int"),
+            "total",
+            "–", "–",
+            d.n(key, f"cases/1/steps/{idx}/reference/work_increment_J_m3", "f3", "mega"),
+        ])
+    case_rows = []
+    for i, name in enumerate(PLASTIC_CASE_NAMES):
+        p = f"cases/{i}/"
+        case_rows.append([
+            f"<code>{esc(name)}</code>",
+            d.n(key, p + "material/young_Pa", "g", "giga"),
+            d.n(key, p + "material/initial_yield_Pa", "g", "mega"),
+            d.n(key, p + "material/hardening_Pa", "g", "giga"),
+            d.n(key, f"case_summary/{i}/step_count", "int"),
+            d.n(key, f"case_summary/{i}/elastic_steps", "int") + " / "
+            + d.n(key, f"case_summary/{i}/plastic_steps", "int"),
+            d.n(key, f"case_summary/{i}/final_accumulated_plastic_strain", "f5"),
+            d.n(key, f"case_summary/{i}/final_stress_Pa", "f1", "mega"),
+        ])
+    plateau_rows = []
+    for i, name in enumerate(PLASTIC_CASE_NAMES):
+        if name not in PLASTIC_PLATEAUS:
+            continue
+        p = f"cases/{i}/plateau_check/"
+        plateau_rows.append([
+            f"<code>{esc(name)}</code>",
+            d.n(key, p + "first_step", "int") + " → " + d.n(key, p + "repeated_step", "int"),
+            d.s(key, p + "regime"),
+            d.n(key, p + "dissipation_increment_J_m3", "f0"),
+            d.n(key, p + "tangent_Pa", "f2", "giga"),
+            d.n(key, p + "expected_tangent_Pa", "f2", "giga"),
+            f'{d.n(key, p + "stress_change_scaled", "s1")} / '
+            f'{d.n(key, p + "state_change_scaled", "s1")} / '
+            f'{d.n(key, p + "energy_change_scaled", "s1")}',
+        ])
+    hardening_rows = []
+    for label, case_index, side in (
+            ("sans écrouissage", 6, "without_hardening"),
+            ("écrouissage positif", 5, "with_hardening")):
+        p = f"hardening_comparison/{side}/"
+        hardening_rows.append([
+            label,
+            d.n(key, f"cases/{case_index}/material/hardening_Pa", "g", "giga"),
+            d.n(key, p + "max_abs_stress_Pa", "f3", "mega"),
+            d.n(key, p + "final_accumulated_plastic_strain", "f6"),
+            d.n(key, p + "final_stored_energy_J_m3", "f3", "mega"),
+            d.n(key, p + "final_cumulative_dissipation_J_m3", "f3", "mega"),
+            d.n(key, p + "final_cumulative_work_J_m3", "f3", "mega"),
+            d.n(key, p + "plastic_tangents_Pa/0", "f2", "giga"),
+            d.n(key, p + "final_stress_Pa", "f2", "mega"),
+        ])
+    diff = "hardening_comparison/differences_with_minus_without/"
+    hardening_rows.append([
+        "écart (positif − nul)", "–",
+        d.n(key, diff + "max_abs_stress_Pa", "f3", "mega"),
+        d.n(key, diff + "final_accumulated_plastic_strain", "f6"),
+        d.n(key, diff + "final_stored_energy_J_m3", "f3", "mega"),
+        d.n(key, diff + "final_cumulative_dissipation_J_m3", "f3", "mega"),
+        d.n(key, diff + "final_cumulative_work_J_m3", "f3", "mega"),
+        "–",
+        d.n(key, diff + "final_stress_Pa", "f2", "mega"),
+    ])
+    error_rows = []
+    for label, field, threshold_key, kind in (
+            ("contrainte σ", "max_stress_error_scaled", "stress_error_scaled", "s2"),
+            ("limite courante σ_y", "max_current_yield_error_scaled",
+             "current_yield_error_scaled", "s2"),
+            ("tangente cohérente", "max_tangent_error_scaled", "tangent_error_scaled", "s2"),
+            ("déformation plastique p", "max_plastic_strain_error_scaled",
+             "plastic_strain_error_scaled", "s2"),
+            ("déformation plastique cumulée α",
+             "max_accumulated_plastic_strain_error_scaled",
+             "accumulated_plastic_strain_error_scaled", "s2"),
+            ("déformation cible", "max_strain_target_error_scaled",
+             "strain_target_error_scaled", "s2"),
+            ("incrément de déformation", "max_strain_increment_error_scaled",
+             "strain_increment_error_scaled", "s2"),
+            ("dissipation incrémentale", "max_dissipation_increment_error_scaled",
+             "dissipation_increment_error_scaled", "s2"),
+            ("dissipation cumulée", "max_cumulative_dissipation_error_scaled",
+             "cumulative_dissipation_error_scaled", "s2"),
+            ("énergie stockée", "max_stored_energy_error_scaled",
+             "stored_energy_error_scaled", "s2"),
+            ("travail incrémental", "max_work_incremental_error_scaled",
+             "work_incremental_error_scaled", "s2"),
+            ("travail cumulé", "max_work_cumulative_error_scaled",
+             "work_cumulative_error_scaled", "s2"),
+            ("désaccords de régime", "regime_mismatch_count",
+             "regime_mismatch_count_max", "int"),
+            ("subdivision : contrainte", "max_subdivision_stress_gap_scaled",
+             "subdivision_stress_gap_scaled", "s2"),
+            ("subdivision : tangente", "max_subdivision_tangent_gap_scaled",
+             "subdivision_tangent_gap_scaled", "s2"),
+            ("subdivision : état", "max_subdivision_state_gap_scaled",
+             "subdivision_state_gap_scaled", "s2"),
+            ("subdivision : énergie", "max_subdivision_energy_gap_scaled",
+             "subdivision_energy_gap_scaled", "s2")):
+        error_rows.append([
+            label,
+            d.n(key, "summary/" + field, kind),
+            d.n(key, "thresholds/" + threshold_key, kind),
+        ])
+    path = "[" + ", ".join(d.n(key, f"hardening_comparison/path/{i}", "g")
+                           for i in range(4)) + "]"
+    chart = plastic_chart("fig-plastique", cycle_steps)
+    return f"""
+<section id="plastique"><h2>Point matériel plastique uniaxial piloté par Python</h2>
+<p>Le point matériel uniaxial à petites déformations et écrouissage isotrope linéaire est
+calculé par le binaire Blood <code>plastic</code>. Le client Python
+<code>catory.PlasticMaterial.history(strains)</code> écrit le modèle texte et lit les
+enregistrements du moteur ; les références sont des formules fermées indépendantes en
+arithmétique rationnelle exacte. Cette étude isole la loi de comportement.
+La barre élastoplastique 1D de Catory utilise cette loi dans un calcul d’équilibre global
+distinct, décrit dans <code>plastic/CHAIN.md</code>. Pour un module d'Young <em>E</em> strictement positif, une limite initiale
+<em>Y</em> strictement positive, un écrouissage <em>H</em> positif ou nul et une déformation
+totale imposée <em>ε</em> :</p>
+<div class="eq">σ_tr = E (ε − p⁰) &nbsp;·&nbsp; σ_y = Y + H α⁰ &nbsp;·&nbsp;
+si |σ_tr| ≤ σ_y : élastique, p = p⁰, α = α⁰, σ = σ_tr, tangente = E</div>
+<div class="eq">sinon, s = signe(σ_tr), dγ = (|σ_tr| − σ_y)/(E + H) &nbsp;·&nbsp;
+p = p⁰ + s dγ, α = α⁰ + dγ, σ = s (Y + H α), tangente = E H/(E + H) (0 si H = 0)</div>
+<div class="eq">énergie stockée = σ²/(2 E) + H α²/2 &nbsp;·&nbsp; dissipation cumulée = Y α
+&nbsp;·&nbsp; travail cumulé = énergie stockée + dissipation cumulée</div>
+<p>L'étude enregistrée contient {d.n(key, "summary/case_count")} cas et
+{d.n(key, "summary/step_count")} pas. Le cycle à sept pas, tracé ci-dessous avec des repères
+numérotés et des flèches dans l'ordre, part de la déformation nulle, atteint le seuil en
+traction, passe en plasticité, recharge en compression puis revient à déformation nulle.</p>
+{chart}
+{table("Cycle à sept pas : déformation, contrainte, état plastique, tangente et énergies",
+       ["pas", "ε (m/m)", "σ (MPa)", "p (m/m)", "α (m/m)", "tangente (GPa)",
+        "régime", "stockée (MJ/m³)", "dissipation (MJ/m³)", "travail (MJ/m³)"],
+       cycle_rows, d.ref(key))}
+<p>Au retour final à déformation nulle, la contrainte s'annule, la déformation plastique
+cumulée vaut {d.n(key, "summary/seven_step_final/engine/accumulated_plastic_strain", "g")},
+l'énergie stockée {d.n(key, "summary/seven_step_final/engine/stored_energy_J_m3", "f2", "mega")}&nbsp;MJ/m³,
+la dissipation {d.n(key, "summary/seven_step_final/engine/cumulative_dissipation_J_m3", "f2", "mega")}&nbsp;MJ/m³
+et le travail cumulé {d.n(key, "summary/seven_step_final/engine/cumulative_work_J_m3", "f2", "mega")}&nbsp;MJ/m³,
+somme exacte des deux précédents. La tangente vaut <em>E</em> sur les pas élastiques et
+<em>E H</em>/(<em>E</em> + <em>H</em>) sur les pas plastiques ; elle est nulle lorsque
+<em>H</em> est nul.</p>
+<h3>Travail découpé aux seuils exacts</h3>
+<p>Quand une branche franchit un seuil de plasticité, la contrainte n'est pas affine entre
+ses extrémités : le travail de référence est intégré séparément sur chaque segment élastique
+ou plastique, aux seuils exacts. Le trajet grossier qui saute les seuils donne ainsi, pour
+ses deux branches concernées :</p>
+{table("Trajet grossier : segments de travail aux seuils exacts",
+       ["pas", "segment", "déformation ε", "contrainte σ (MPa)", "travail (MJ/m³)"],
+       work_rows, d.ref(key))}
+<p>La somme des segments égale le travail incrémental de chaque pas ; la règle du trapèze
+appliquée directement entre les deux extrémités d'une branche qui saute un seuil serait
+fausse. Les identités rationnelles exactes du travail sont vérifiées sur les
+{d.n(key, "summary/step_count")} pas.</p>
+<h3>Huit cas, paliers et invariance de subdivision</h3>
+{table("Cas étudiés : matériau, nombre de pas et valeurs finales",
+       ["cas", "E (GPa)", "Y (MPa)", "H (GPa)", "pas", "élastiques / plastiques",
+        "α final", "σ final (MPa)"], case_rows, d.ref(key))}
+<p>Les paliers répétés au voisinage de la surface de charge restent élastiques, sans
+dissipation ni variation d'état, d'énergie ou de contrainte. Le palier parfait à écrouissage
+nul garde une contrainte plastique constante
+{d.n(key, "cases/4/steps/1/engine/stress_Pa", "f1", "mega")}&nbsp;MPa, une tangente plastique
+nulle et une énergie stockée constante
+{d.n(key, "cases/4/steps/1/engine/stored_energy_J_m3", "f3", "mega")}&nbsp;MJ/m³.</p>
+{table("Paliers répétés : dissipation, tangente et variations normalisées",
+       ["cas", "premier → répété", "régime", "dissipation incrémentale (J/m³)",
+        "tangente (GPa)", "tangente attendue (GPa)", "contrainte / état / énergie"],
+       plateau_rows, d.ref(key))}
+<p>La subdivision de chaque branche du cycle en deux sous-pas retrouve les sept sommets
+d'origine avec des écarts normalisés maximaux de
+{d.n(key, "summary/max_subdivision_stress_gap_scaled", "s2")} en contrainte,
+{d.n(key, "summary/max_subdivision_tangent_gap_scaled", "s2")} en tangente,
+{d.n(key, "summary/max_subdivision_state_gap_scaled", "s2")} en état et
+{d.n(key, "summary/max_subdivision_energy_gap_scaled", "s2")} en énergie.</p>
+<h3>Écrouissage nul et écrouissage positif</h3>
+<p>Sur le même trajet d'inversion <code>{path}</code>, l'écrouissage positif augmente la
+contrainte maximale en valeur absolue de
+{d.n(key, "hardening_comparison/differences_with_minus_without/max_abs_stress_Pa", "f2", "mega")}&nbsp;MPa
+et l'énergie stockée finale de
+{d.n(key, "hardening_comparison/differences_with_minus_without/final_stored_energy_J_m3", "f2", "mega")}&nbsp;MJ/m³.
+Les écarts signés (avec écrouissage moins sans écrouissage) valent pour la déformation plastique cumulée finale
+{d.n(key, "hardening_comparison/differences_with_minus_without/final_accumulated_plastic_strain", "g")},
+pour la dissipation finale
+{d.n(key, "hardening_comparison/differences_with_minus_without/final_cumulative_dissipation_J_m3", "f2", "mega")}&nbsp;MJ/m³
+et pour le travail final
+{d.n(key, "hardening_comparison/differences_with_minus_without/final_cumulative_work_J_m3", "f2", "mega")}&nbsp;MJ/m³.
+La contrainte finale à déformation nulle reste différente de zéro avec écrouissage.</p>
+{table("Inversion comparée : écrouissage nul ou positif",
+       ["cas", "H (GPa)", "|σ| max (MPa)", "α final", "stockée finale (MJ/m³)",
+        "dissipation finale (MJ/m³)", "travail final (MJ/m³)",
+        "tangente plastique (GPa)", "σ final (MPa)"],
+       hardening_rows, d.ref(key))}
+<h3>Écarts normalisés et seuils</h3>
+<p>Pour chaque grandeur <em>X</em> (contrainte, limite courante, tangente, déformations,
+dissipations, énergie stockée, travaux), l'écart normalisé est
+<em>e<sub>X</sub> = |X<sub>moteur</sub> − X<sub>référence</sub>| / s<sub>X</sub></em>.
+Les échelles <em>s<sub>σ</sub></em>, <em>s<sub>ε</sub></em>, <em>s<sub>t</sub></em> et
+<em>s<sub>E</sub></em> sont les maxima des valeurs absolues de référence du cas pour la
+contrainte (contrainte, limite courante et <em>Y</em>), la déformation (cible, plastique et
+cumulée), la tangente (modules <em>E</em>, <em>H</em> et <code>1 Pa</code>) et l'énergie
+(stockée, dissipation cumulée, travaux cumulé et incrémental), avec un plancher de
+<code>1e-12</code> pour la déformation et l'énergie. Le travail incrémental moteur est déduit de la variation d'énergie stockée et de
+la dissipation incrémentale ; le travail cumulé moteur vaut énergie stockée plus dissipation
+cumulée. Chaque écart doit rester sous le seuil normalisé
+{d.n(key, "thresholds/stress_error_scaled", "s1")}, avec zéro désaccord de régime.
+Les paliers et la subdivision sont contrôlés par les mêmes seuils propres.</p>
+{table("Écarts normalisés maximaux et seuils sur les huit cas et quarante pas",
+       ["grandeur", "écart normalisé maximal", "seuil"], error_rows, d.ref(key))}
+<p><strong>Limites.</strong> Point matériel seul, uniaxial, petites déformations, écrouissage
+isotrope linéaire uniquement, déformations totales imposées sans contrôle en contrainte.
+Aucun état triaxial, contrainte ou déformation plane, écrouissage cinématique,
+adoucissement, viscosité, endommagement, dilatation thermique ni couplage éléments finis.
+Cette série ne mesure pas le solveur EF plastique global de la barre. Les paliers contrôlent le
+comportement d'arrondi du binaire aux valeurs indiquées, sans généralisation à d'autres
+échelles. Aucun calcul Cast3M, aucune machine virtuelle et aucun lancement différé n'ont été
+utilisés pour cette étude.</p>
+<p>Le rapport détaillé, les limites et les contrôles négatifs figurent dans
+<code>plastic/validation/README.md</code>, <code>plastic/README.md</code> et
+<code>python/README.md</code> ; le scénario correspondant est
+<code>python/examples/plastic_cycle.py</code>, décrit dans <code>python/SCENARIOS.md</code>.
+Blood : {d.s(key, "provenance/blood_version")} ; Python :
+{d.s(key, "provenance/python_version")}. Les empreintes des sources et du binaire sont dans
+la section des constructions. Reproduction depuis la racine du dépôt :</p>
+<pre>make -C plastic plastic
+python3 -I plastic/validation/measure.py --json plastic/validation/results.json
+python3 -m unittest discover -s plastic/validation -v
+PYTHONPATH=python python3 python/examples/plastic_cycle.py cycle.vtu</pre>
+</section>"""
+
+
 CUBE_LIMITS = {
     "free_residual": 1e-8, "declared_residual": 1e-8, "displacement_max": 1e-6,
     "stress_exact": 1e-5, "stress_recomputed": 1e-7, "reaction_exact": 1e-5,
@@ -1699,7 +2665,7 @@ des cas de référence : rien ici ne permet de le juger.</p>
     out.append("""
 <section id="limites"><h2>Limites générales</h2>
 <ul>
-<li>Élasticité et conduction linéaires ; maillages écrits à la main ou par script, sans mailleur ni import.</li>
+<li>Élasticité et conduction linéaires ; la plasticité reste limitée au point matériel uniaxial et à la barre 1D ; maillages écrits à la main ou par script, sans mailleur ni import.</li>
 <li>Couplage thermique stationnaire unidirectionnel limité aux T3 en contraintes planes, avec un ou plusieurs matériaux isotropes par élément et leur propre dilatation α ; rien en 3D, en transitoire ni en retour thermique.</li>
 <li>T3 et T4 rigides en flexion et proches du verrouillage quand ν approche un demi ; aucun estimateur d'erreur.</li>
 <li>Maillages structurés pour les études de convergence ; rien sur les singularités ni les maillages très distordus.</li>
@@ -1731,6 +2697,8 @@ def reproduce(d):
         ("m2d", "environment/solver_sources_sha256"), ("m2dv", "environment/solver_sources_sha256"),
         ("t256", "environment/solver_sources_sha256"), ("thr", "environment/solver_sources_sha256"),
         ("port", "versions/sources_sha256"), ("bar", "meta/binary_sha256"),
+        ("plastic", "provenance/point_sources_sha256"),
+        ("plastic", "provenance/binary_sha256"),
     ]
     labels = {"environment/solver_sources_sha256": "sources", "sources_sha256": "sources",
               "catory_sources_sha256": "sources", "source/engine_matches_commit": "commit public du moteur",
@@ -1739,7 +2707,9 @@ def reproduce(d):
               "environment/plane_sources_sha256": "sources plan",
               "environment/thermal_sources_sha256": "sources thermique",
               "environment/plane_binary_sha256": "binaire plane",
-              "environment/thermal_binary_sha256": "binaire thermal"}
+              "environment/thermal_binary_sha256": "binaire thermal",
+              "provenance/point_sources_sha256": "sources plastic",
+              "provenance/binary_sha256": "binaire plastic"}
     rows = [[f"<code>{esc(SOURCES[k][0])}</code>", labels[p],
              f'<code><data value="{esc(d.get(k, p))}" data-s="{k}" data-p="{p}" data-op="str">'
              f"{esc(d.get(k, p))[:16]}</data></code>"] for k, p in builds]
@@ -1783,7 +2753,7 @@ figure{margin:1rem 0}figcaption,.legend{color:var(--soft);font-size:.82rem}
 .legend i.s1{background:var(--s1);border-radius:50%}.legend i.s2{background:var(--s2)}
 cite{font-style:normal}cite.ref{font-size:1em}svg{width:100%;height:auto}svg text{fill:var(--soft);font-size:12px}.grid{stroke:var(--rule);stroke-width:1}
 .line{fill:none;stroke-width:2}.line.s1{stroke:var(--s1)}.line.s2{stroke:var(--s2);stroke-dasharray:6 3}
-.mark.s1{fill:var(--s1)}.mark.s2{fill:var(--s2)}
+.mark.s1{fill:var(--s1)}.mark.s2{fill:var(--s2)}.arrow{fill:var(--soft)}
 code,pre{font-size:.85em;overflow-wrap:anywhere}pre{white-space:pre-wrap}.sources{list-style:none;padding:0}
 @media print{:root{--bg:#fff;--ink:#000;--soft:#333;--rule:#bbb;--s1:#1a5fb4;--s2:#a8430f}
 body{max-width:none;font-size:10pt;padding:0}figure,tr,.eq{break-inside:avoid}h2,h3,caption{break-after:avoid}
@@ -1796,8 +2766,8 @@ def render(root=ROOT):
     for key in [k for k in SOURCES if k.startswith("public")]:
         del SOURCES[key]
     # L'ordre des sections fixe la numérotation des sources.
-    sections = [intro(d), model(d), convergence(d), thermoelastic(d), bilayer(d), scale(d),
-                costs(d), solvers(d), cast3m(d), outlook(d)]
+    sections = [intro(d), model(d), convergence(d), thermoelastic(d), bilayer(d), plastic(d),
+                scale(d), costs(d), solvers(d), cast3m(d), outlook(d)]
     sections.append(reproduce(d))
     toc = "".join(f'<li><a href="#{i}">{t}</a></li>' for i, t in
                   re.findall(r'<section id="([^"]+)"><h2>(.*?)</h2>', "".join(sections), re.S)

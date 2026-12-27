@@ -13,6 +13,7 @@ Blood assemblent et résolvent les systèmes. Le tableau indique des usages
 | Assembler et résoudre | Appeler `solve()` ou `solve(direct=True)` pour changer de solveur |
 | Exploiter les champs par support | Lire les températures et déplacements aux nœuds, les flux et contraintes par cellule |
 | Examiner les bilans | Lire `energy` en thermique et `equilibrium` en mécanique |
+| Évaluer un point matériel plastique uniaxial | Créer un `PlasticMaterial` et appeler `history(strains)` |
 
 ## Échange ciblé avec un outil de post-traitement
 
@@ -44,3 +45,33 @@ la connectivité, le support du champ et ses unités avant de soustraire
 des valeurs. Deux listes de même longueur peuvent suivre des ordres différents.
 Catory ne lit pas les scripts Gibiane et ne reconstruit pas un modèle depuis
 ce VTU.
+
+## Point matériel plastique uniaxial
+
+Le point matériel plastique uniaxial se pilote aussi depuis Python. Il ne crée
+ni maillage ni système : le binaire Blood `plastic` calcule l'historique
+constitutif d'une déformation totale imposée, avec écrouissage isotrope linéaire.
+La [barre élastoplastique 1D](../plastic/CHAIN.md) utilise cette loi pour résoudre l’équilibre entre éléments.
+
+```python
+import catory
+
+material = catory.PlasticMaterial(
+    young_pa=210e9, initial_yield_pa=250e6, hardening_pa=2e9)
+history = material.history([0.001, 0.002, 0.0015, 0.001])
+for step in history:
+    print(step.number, step.regime, step.stress_pa,
+          step.accumulated_plastic_strain,
+          step.cumulative_dissipation_j_m3)
+```
+
+Le [cycle complet](examples/plastic_cycle.py) trace aussi une
+sauvegarde VTU d'un point final. La [validation](../plastic/validation/README.md)
+détaille les références fermées, les écarts normalisés et les limites ; l'article
+comporte une [section plastique](../article/catory.html#plastique). Pour
+reproduire depuis la racine du dépôt :
+
+```sh
+make -C plastic plastic
+PYTHONPATH=python python3 python/examples/plastic_cycle.py cycle.vtu
+```

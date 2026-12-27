@@ -1,0 +1,10 @@
+# Same two-element bar, cycle restricted to the displacement extrema.
+# Skips the intermediate yield-threshold points of chain_cycle.txt.
+material left 200e9 200e6 20e9
+material right 200e9 400e6 20e9
+element 1.0 1e-4 left
+element 1.0 1e-4 right
+displacement 0.0
+displacement 0.0044
+displacement -0.0028
+displacement 0.0

@@ -1,0 +1,630 @@
+namespace plastic;
+
+// 1D nonlinear bar in series: elastoplastic elements with linear isotropic
+// hardening, fixed left end, prescribed right displacement, free internal
+// nodes and a global tridiagonal Newton solve. The material update is the
+// existing `plastic` constitutive operator (no copy of its law lives here).
+
+const CHAIN_MAX_ELEMENTS: u64 = 100000
+const CHAIN_MAX_NEWTON: u64 = 60
+const CHAIN_NEWTON_TOL: f64 = 1e-10
+const CHAIN_EQ_TOL: f64 = 1e-9
+const CHAIN_USAGE: str = "usage: plastic chain MODEL_FILE"
+
+@derive(Copy)
+struct ChainElement {
+    length: f64,
+    area: f64,
+    material: Material,
+}
+
+struct ChainInput {
+    elements: Vec<ChainElement>,
+    displacements: Vec<f64>,
+}
+
+enum ChainInputError {
+    Line { line: u64, reason: str },
+    Model { reason: str },
+}
+
+fn chain_describe_input(error: ChainInputError) -> str {
+    match error {
+        .Line { line, reason } => "line $line: $reason",
+        .Model { reason } => "$reason",
+    }
+}
+
+enum ChainSolveError {
+    Constitutive { step: u64, element: u64, reason: str },
+    Range { step: u64, what: str },
+    Newton { step: u64, iterations: u64, residual: f64, scale: f64 },
+    LineSearch { step: u64, residual: f64 },
+    Tangent { step: u64, reason: str },
+    Equilibrium { step: u64, node: u64, residual: f64 },
+}
+
+pub fn chain_describe_solve(error: ChainSolveError) -> str {
+    match error {
+        .Constitutive { step, element, reason } => "step $step: element $element: $reason",
+        .Range { step, what } => "step $step: value out of the finite f64 range: $what",
+        .Newton { step, iterations, residual, scale } => "step $step: Newton did not converge after $iterations iterations (residual $residual N, scale $scale N)",
+        .LineSearch { step, residual } => "step $step: Newton line search failed to reduce residual (residual $residual N)",
+        .Tangent { step, reason } => "step $step: tangent solve failed: $reason",
+        .Equilibrium { step, node, residual } => "step $step: equilibrium check failed at node $node (residual $residual N)",
+    }
+}
+
+struct NamedMaterial { name: str, material: Material }
+
+struct PendingElement {
+    line: u64,
+    length: f64,
+    area: f64,
+    material: str,
+}
+
+struct ChainElementResult {
+    strain: f64,
+    stress: f64,
+    eps_p: f64,
+    alpha: f64,
+    yield_value: f64,
+    tangent: f64,
+    stored_energy: f64,
+    step_dissipation: f64,
+    cumulative_dissipation: f64,
+    force: f64,
+    plastic: bool,
+}
+
+struct ChainStepResult {
+    displacement: f64,
+    iterations: u64,
+    residual: f64,
+    force: f64,
+    reaction_left: f64,
+    tangent_stiffness: f64,
+    stored_energy: f64,
+    step_dissipation: f64,
+    cumulative_dissipation: f64,
+    trapezoid_work: f64,
+    nodes: Vec<f64>,
+    elements: Vec<ChainElementResult>,
+}
+
+fn chain_fields(line: str) -> Vec<str> {
+    let clean = line.replace("\t", " ").replace("\r", " ")
+    let out: Vec<str> = Vec.new()
+    for part in clean.split(" ") {
+        if part.starts_with("#") { break }
+        if !part.is_empty() { out.push(part.clone()) }
+    }
+    out
+}
+
+fn chain_has_nonzero_mantissa(text: str) -> bool {
+    for c in text.chars() {
+        if c == 'e' || c == 'E' { break }
+        if c >= '1' && c <= '9' { return true }
+    }
+    false
+}
+
+fn chain_number(line: u64, text: str) -> f64 fails { ChainInputError } {
+    let value = try { std.num.parse_f64(text)? } catch {
+        std.Malformed { .. } => fail ChainInputError.Line { line, reason: "'$text' is not a number" },
+    }
+    let underflow = std.f64.abs(value) < std.f64.MIN_POSITIVE && chain_has_nonzero_mantissa(text)
+    if !std.f64.is_finite(value) || underflow {
+        fail ChainInputError.Line { line, reason: "'$text' is not finite or is outside the normal f64 range" }
+    }
+    value
+}
+
+fn chain_expect(line: u64, f: [str], count: u64, usage: str) -> () fails { ChainInputError } {
+    if f.len() != count { fail ChainInputError.Line { line, reason: "expected: $usage" } }
+}
+
+fn chain_find_material(materials: [NamedMaterial], name: str) -> Option<Material> {
+    let found: Option<Material> = .None
+    for m in materials {
+        if m.name == name { found = .Some(m.material) }
+    }
+    found
+}
+
+fn chain_parse(text: str) -> ChainInput fails { ChainInputError } {
+    let materials: Vec<NamedMaterial> = Vec.new()
+    let pending: Vec<PendingElement> = Vec.new()
+    let displacements: Vec<f64> = Vec.new()
+    let line: u64 = 0
+    for raw in text.split("\n") {
+        line = line + 1
+        let parts = chain_fields(raw)
+        if parts.is_empty() { continue }
+        let f = parts.view_of()
+        if f[0] == "material" {
+            chain_expect(line, f, 5, "material NAME E_Pa yield_Pa hardening_Pa")?
+            if chain_find_material(materials.view_of(), f[1]).is_some() {
+                fail ChainInputError.Line { line, reason: "material '${f[1]}' is given twice" }
+            }
+            let young = chain_number(line, f[2])?
+            let yield_stress = chain_number(line, f[3])?
+            let hardening = chain_number(line, f[4])?
+            let material = try { Material.new(young, yield_stress, hardening)? } catch {
+                e => fail ChainInputError.Line { line, reason: describe(e) },
+            }
+            materials.push(NamedMaterial { name: f[1].clone(), material })
+        } else if f[0] == "element" {
+            chain_expect(line, f, 4, "element L_m A_m2 material_name")?
+            if pending.len() >= CHAIN_MAX_ELEMENTS {
+                fail ChainInputError.Line { line, reason: "more than $CHAIN_MAX_ELEMENTS elements" }
+            }
+            let length = chain_number(line, f[1])?
+            let area = chain_number(line, f[2])?
+            if !(length > 0.0) {
+                fail ChainInputError.Line { line, reason: "element length must be greater than zero" }
+            }
+            if !(area > 0.0) {
+                fail ChainInputError.Line { line, reason: "element area must be greater than zero" }
+            }
+            pending.push(PendingElement { line, length, area, material: f[3].clone() })
+        } else if f[0] == "displacement" {
+            chain_expect(line, f, 2, "displacement D_m")?
+            displacements.push(chain_number(line, f[1])?)
+        } else {
+            let word = f[0].clone()
+            fail ChainInputError.Line { line, reason: "unknown keyword '$word'" }
+        }
+    }
+    if materials.is_empty() { fail ChainInputError.Model { reason: "missing 'material' line" } }
+    if pending.is_empty() { fail ChainInputError.Model { reason: "missing 'element' line" } }
+    if displacements.is_empty() { fail ChainInputError.Model { reason: "missing 'displacement' line" } }
+    let elements: Vec<ChainElement> = Vec.with_capacity(pending.len())
+    for p in pending {
+        let Some(material) = chain_find_material(materials.view_of(), p.material) else {
+            fail ChainInputError.Line { line: p.line, reason: "unknown material '${p.material}'" }
+        }
+        elements.push(ChainElement { length: p.length, area: p.area, material })
+    }
+    ChainInput { elements, displacements }
+}
+
+struct ChainEvaluation {
+    trials: Vec<Trial>,
+    forces: Vec<f64>,
+    tangents: Vec<f64>,
+    residual: f64,
+    scale: f64,
+}
+
+fn chain_evaluate(input: ChainInput, states: [State], u: [f64], step_index: u64)
+    -> ChainEvaluation fails { ChainSolveError }
+{
+    let n = input.elements.len()
+    let trials: Vec<Trial> = Vec.with_capacity(n)
+    let forces: Vec<f64> = Vec.with_capacity(n)
+    let tangents: Vec<f64> = Vec.with_capacity(n)
+    for e in 0..n {
+        let elem = input.elements[e]
+        let strain = (u[e + 1] - u[e]) / elem.length
+        if !std.f64.is_finite(strain) {
+            fail ChainSolveError.Range { step: step_index, what: "element strain" }
+        }
+        let candidate = try { trial_total(elem.material, states[e], strain)? } catch {
+            err => fail ChainSolveError.Constitutive {
+                step: step_index,
+                element: e + 1,
+                reason: describe(err),
+            },
+        }
+        let force = elem.area * candidate.stress
+        let stiffness = elem.area * candidate.tangent_value / elem.length
+        if !std.f64.is_finite(force) {
+            fail ChainSolveError.Range { step: step_index, what: "element force" }
+        }
+        if !std.f64.is_finite(stiffness) || !(stiffness >= 0.0) {
+            fail ChainSolveError.Tangent {
+                step: step_index,
+                reason: "non-finite or negative element tangent",
+            }
+        }
+        trials.push(candidate)
+        forces.push(force)
+        tangents.push(stiffness)
+    }
+    let max_res = 0.0
+    let force_scale = 0.0
+    for e in 0..n {
+        force_scale = std.num.max(force_scale, std.f64.abs(forces[e]))
+    }
+    if n > 1 {
+        for j in 0..n - 1 {
+            let r = forces[j] - forces[j + 1]
+            if !std.f64.is_finite(r) {
+                fail ChainSolveError.Range { step: step_index, what: "nodal residual" }
+            }
+            max_res = std.num.max(max_res, std.f64.abs(r))
+        }
+    }
+    ChainEvaluation { trials, forces, tangents, residual: max_res, scale: force_scale }
+}
+
+// Subtraction of two nodal displacements limits the precision of EA du/L.
+// Bound roundoff locally so an unrelated stiff section cannot mask imbalance.
+fn chain_roundoff(elem: ChainElement, left: f64, right: f64) -> f64 {
+    let magnitude = std.num.max(std.f64.abs(left), std.f64.abs(right))
+    let error = (1.7763568394002505e-15 * magnitude / elem.length) * elem.material.E * elem.area
+    if std.f64.is_finite(error) { error } else { 0.0 }
+}
+
+fn chain_node_tolerance(input: ChainInput, u: [f64], j: u64, base: f64) -> f64 {
+    let left = chain_roundoff(input.elements[j], u[j], u[j + 1])
+    let right = chain_roundoff(input.elements[j + 1], u[j + 1], u[j + 2])
+    std.num.max(base, std.num.max(left, right))
+}
+
+fn chain_solve(input: ChainInput) -> Vec<ChainStepResult> fails { ChainSolveError } {
+    let n = input.elements.len()
+    let states: Vec<State> = Vec.new()
+    for _ in 0..n { states.push(initial_state()) }
+    let u: Vec<f64> = Vec.new()
+    for _ in 0..=n { u.push(0.0) }
+    let results: Vec<ChainStepResult> = Vec.with_capacity(input.displacements.len())
+    let previous_displacement = 0.0
+    let previous_force = 0.0
+    let trapezoid_work = 0.0
+    let step_count = input.displacements.len()
+    let previous_residual = 0.0
+    // Put the displacement increment on the weakest perfectly plastic
+    // section for the initial guess. Starting on a stronger plateau can
+    // temporarily give two zero tangents even with a unique equilibrium.
+    let weakest = n
+    let capacity = 0.0
+    let tied = false
+    let position = 0.0
+    for e in 0..n {
+        let elem = input.elements[e]
+        let next = position + elem.length
+        if !std.f64.is_finite(next) || !(next > position) {
+            fail ChainSolveError.Range { step: 1, what: "nodal position" }
+        }
+        position = next
+        if elem.material.H == 0.0 {
+            let limit = elem.area * elem.material.sy
+            if !std.f64.is_finite(limit) || !(limit > 0.0) {
+                fail ChainSolveError.Range { step: 1, what: "plastic force capacity" }
+            }
+            if weakest == n || limit < capacity {
+                weakest = e
+                capacity = limit
+                tied = false
+            } else if limit == capacity {
+                tied = true
+            }
+        }
+    }
+
+    for s in 0..step_count {
+        let step_index = s + 1
+        let target = input.displacements[s]
+        u[0] = 0.0
+        if weakest < n {
+            for j in (weakest + 1)..n { u[j] = u[j] + (target - previous_displacement) }
+        }
+        u[n] = target
+        // A hold preserves an already accepted equilibrium, even at zero load.
+        let hold_floor = if target == previous_displacement { previous_residual } else { 0.0 }
+
+        let iteration = 0u64
+        let converged = false
+        let residual = 0.0
+        let scale = 0.0
+        let final_steps: Vec<Step> = Vec.new()
+
+        while !converged && iteration < CHAIN_MAX_NEWTON {
+            iteration = iteration + 1
+            let evaluated = try { chain_evaluate(input, states.view_of(), u.view_of(), step_index)? } catch {
+                e => fail e,
+            }
+            residual = evaluated.residual
+            scale = std.num.max(evaluated.scale, std.f64.abs(previous_force))
+            let tolerance = std.num.max(hold_floor, CHAIN_NEWTON_TOL * scale)
+            converged = residual <= tolerance
+            if !converged && iteration > 1 {
+                converged = true
+                for j in 0..n - 1 {
+                    let r = std.f64.abs(evaluated.forces[j] - evaluated.forces[j + 1])
+                    if r > chain_node_tolerance(input, u.view_of(), j, tolerance) {
+                        converged = false
+                        break
+                    }
+                }
+            }
+            if converged {
+                // Validate each candidate only after the global Newton loop converged.
+                final_steps.clear()
+                let element_index = 0u64
+                for candidate in move evaluated.trials {
+                    let validated = try { validate(input.elements[element_index].material, candidate)? } catch {
+                        err => fail ChainSolveError.Constitutive {
+                            step: step_index,
+                            element: element_index + 1,
+                            reason: describe(err),
+                        },
+                    }
+                    final_steps.push(validated)
+                    element_index = element_index + 1
+                }
+                break
+            }
+            if n > 1 {
+                let m = n - 1
+                let diag: Vec<f64> = Vec.with_capacity(m)
+                let lower: Vec<f64> = Vec.with_capacity(m)
+                let upper: Vec<f64> = Vec.with_capacity(m)
+                let rhs: Vec<f64> = Vec.with_capacity(m)
+                for j in 0..m {
+                    diag.push(evaluated.tangents[j] + evaluated.tangents[j + 1])
+                    lower.push(if j > 0 { 0.0 - evaluated.tangents[j] } else { 0.0 })
+                    upper.push(if j + 1 < m { 0.0 - evaluated.tangents[j + 1] } else { 0.0 })
+                    rhs.push(0.0 - (evaluated.forces[j] - evaluated.forces[j + 1]))
+                }
+                for j in 0..m {
+                    if !std.f64.is_finite(diag[j]) || diag[j] == 0.0 {
+                        fail ChainSolveError.Tangent {
+                            step: step_index,
+                            reason: "singular tridiagonal tangent (zero pivot)",
+                        }
+                    }
+                    if j + 1 < m {
+                        let factor = lower[j + 1] / diag[j]
+                        diag[j + 1] = diag[j + 1] - factor * upper[j]
+                        rhs[j + 1] = rhs[j + 1] - factor * rhs[j]
+                    }
+                }
+                let delta: Vec<f64> = Vec.with_capacity(m)
+                for _ in 0..m { delta.push(0.0) }
+                for t in 0..m {
+                    let j = m - 1 - t
+                    if !std.f64.is_finite(diag[j]) || diag[j] == 0.0 {
+                        fail ChainSolveError.Tangent {
+                            step: step_index,
+                            reason: "singular tridiagonal tangent (zero pivot)",
+                        }
+                    }
+                    let value = if j + 1 < m {
+                        (rhs[j] - upper[j] * delta[j + 1]) / diag[j]
+                    } else {
+                        rhs[j] / diag[j]
+                    }
+                    if !std.f64.is_finite(value) {
+                        fail ChainSolveError.Range { step: step_index, what: "Newton displacement increment" }
+                    }
+                    delta[j] = value
+                }
+                // Backtracking line search along the Newton direction: the
+                // residual norm must decrease and every candidate must be valid.
+                let alpha = 1.0
+                let accepted = false
+                let search = 0u64
+                while !accepted && search < 40 {
+                    search = search + 1
+                    let trial_u: Vec<f64> = Vec.with_capacity(n + 1)
+                    for i in 0..=n { trial_u.push(u[i]) }
+                    for j in 0..m {
+                        trial_u[j + 1] = u[j + 1] + alpha * delta[j]
+                    }
+                    let outcome = try chain_evaluate(input, states.view_of(), trial_u.view_of(), step_index)
+                    match outcome {
+                        .Ok(candidate) => {
+                            let target_ok = if scale == 0.0 {
+                                candidate.residual == 0.0
+                            } else {
+                                candidate.residual <= CHAIN_NEWTON_TOL * scale
+                            }
+                            if target_ok || candidate.residual <= residual * (1.0 - 1e-4 * alpha) {
+                                for i in 0..=n { u[i] = trial_u[i] }
+                                accepted = true
+                            } else {
+                                alpha = alpha * 0.5
+                            }
+                        },
+                        .Err(_) => { alpha = alpha * 0.5 },
+                    }
+                }
+                if !accepted {
+                    fail ChainSolveError.LineSearch { step: step_index, residual }
+                }
+            }
+        }
+        if !converged {
+            fail ChainSolveError.Newton {
+                step: step_index,
+                iterations: iteration,
+                residual,
+                scale,
+            }
+        }
+
+        let element_results: Vec<ChainElementResult> = Vec.with_capacity(n)
+        let element_forces: Vec<f64> = Vec.with_capacity(n)
+        let stored_total = 0.0
+        let step_diss_total = 0.0
+        let cum_diss_total = 0.0
+        let compliance = 0.0
+        let all_positive = true
+        for e in 0..n {
+            let elem = input.elements[e]
+            let step = final_steps[e]
+            if tied && step.plastic && elem.material.H == 0.0 && elem.area * elem.material.sy == capacity {
+                fail ChainSolveError.Tangent {
+                    step: step_index,
+                    reason: "non-unique plastic extension at equal force capacities",
+                }
+            }
+            let new_state = step.state
+            states[e] = new_state
+            let volume = elem.length * elem.area
+            if !std.f64.is_finite(volume) {
+                fail ChainSolveError.Range { step: step_index, what: "element volume" }
+            }
+            let stress = step.stress
+            let force = elem.area * stress
+            let stored = step.energy * volume
+            let step_diss = step.ddiss * volume
+            let cum_diss = State.cumulative_dissipation(new_state) * volume
+            if !std.f64.is_finite(force) {
+                fail ChainSolveError.Range { step: step_index, what: "element force" }
+            }
+            if !std.f64.is_finite(stored) || !std.f64.is_finite(step_diss) || !std.f64.is_finite(cum_diss) {
+                fail ChainSolveError.Range { step: step_index, what: "element energy or dissipation" }
+            }
+            stored_total = stored_total + stored
+            step_diss_total = step_diss_total + step_diss
+            cum_diss_total = cum_diss_total + cum_diss
+            if !std.f64.is_finite(stored_total) || !std.f64.is_finite(step_diss_total)
+                || !std.f64.is_finite(cum_diss_total) {
+                fail ChainSolveError.Range { step: step_index, what: "total energy or dissipation" }
+            }
+            let tangent = step.tangent_value
+            let element_stiffness = elem.area * tangent / elem.length
+            if !std.f64.is_finite(element_stiffness) || !(element_stiffness >= 0.0) {
+                fail ChainSolveError.Tangent {
+                    step: step_index,
+                    reason: "non-finite or negative element tangent",
+                }
+            }
+            if element_stiffness > 0.0 {
+                compliance = compliance + 1.0 / element_stiffness
+            } else {
+                all_positive = false
+            }
+            element_forces.push(force)
+            element_results.push(ChainElementResult {
+                strain: State.total_strain(new_state),
+                stress,
+                eps_p: State.plastic_strain(new_state),
+                alpha: State.accumulated_plastic_strain(new_state),
+                yield_value: step.yield_value,
+                tangent,
+                stored_energy: stored,
+                step_dissipation: step_diss,
+                cumulative_dissipation: cum_diss,
+                force,
+                plastic: step.plastic,
+            })
+        }
+        if !std.f64.is_finite(compliance) {
+            fail ChainSolveError.Range { step: step_index, what: "global tangent compliance" }
+        }
+        let tangent_stiffness = if all_positive && compliance > 0.0 { 1.0 / compliance } else { 0.0 }
+        if !std.f64.is_finite(tangent_stiffness) {
+            fail ChainSolveError.Range { step: step_index, what: "global tangent stiffness" }
+        }
+
+        let final_scale = std.f64.abs(previous_force)
+        for e in 0..n { final_scale = std.num.max(final_scale, std.f64.abs(element_forces[e])) }
+        if n > 1 {
+            for j in 0..n - 1 {
+                let r = element_forces[j] - element_forces[j + 1]
+                if !std.f64.is_finite(r) {
+                    fail ChainSolveError.Range { step: step_index, what: "final nodal residual" }
+                }
+                let base = std.num.max(hold_floor, CHAIN_EQ_TOL * final_scale)
+                let ok = std.f64.abs(r) <= chain_node_tolerance(input, u.view_of(), j, base)
+                if !ok {
+                    fail ChainSolveError.Equilibrium { step: step_index, node: j + 1, residual: r }
+                }
+            }
+        }
+        let force = element_forces[n - 1]
+        let reaction_left = 0.0 - element_forces[0]
+        if !std.f64.is_finite(force) || !std.f64.is_finite(reaction_left) {
+            fail ChainSolveError.Range { step: step_index, what: "reaction force" }
+        }
+        let work_increment = 0.5 * (previous_force + force) * (target - previous_displacement)
+        if !std.f64.is_finite(work_increment) {
+            fail ChainSolveError.Range { step: step_index, what: "trapezoidal work" }
+        }
+        let next_work = trapezoid_work + work_increment
+        if !std.f64.is_finite(next_work) {
+            fail ChainSolveError.Range { step: step_index, what: "cumulative trapezoidal work" }
+        }
+        let nodes: Vec<f64> = Vec.with_capacity(n + 1)
+        for i in 0..=n { nodes.push(u[i]) }
+        results.push(ChainStepResult {
+            displacement: target,
+            iterations: iteration,
+            residual,
+            force,
+            reaction_left,
+            tangent_stiffness,
+            stored_energy: stored_total,
+            step_dissipation: step_diss_total,
+            cumulative_dissipation: cum_diss_total,
+            trapezoid_work: next_work,
+            nodes,
+            elements: element_results,
+        })
+        previous_displacement = target
+        previous_residual = residual
+        previous_force = force
+        trapezoid_work = next_work
+    }
+    results
+}
+
+fn chain_write(input: ChainInput, results: Vec<ChainStepResult>) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("# plastic-chain: 1D nonlinear bar in series\n")
+    out.push_str("# columns step displacement_m iterations residual_N force_N reaction_left_N tangent_N_m stored_energy_J step_dissipation_J cumulative_dissipation_J trapezoid_work_J\n")
+    out.push_str("# columns node step node x_m u_m\n")
+    out.push_str("# columns element step element strain stress_Pa eps_p alpha yield_Pa tangent_Pa stored_energy_J step_dissipation_J cumulative_dissipation_J force_N regime\n")
+    let positions: Vec<f64> = Vec.with_capacity(input.elements.len() + 1)
+    positions.push(0.0)
+    let x = 0.0
+    for elem in input.elements {
+        x = x + elem.length
+        positions.push(x)
+    }
+    let step_index = 0u64
+    for result in results {
+        step_index = step_index + 1
+        out.push_str("step $step_index ${result.displacement} ${result.iterations} ${result.residual} ${result.force} ${result.reaction_left} ${result.tangent_stiffness} ${result.stored_energy} ${result.step_dissipation} ${result.cumulative_dissipation} ${result.trapezoid_work}\n")
+        for i in 0..result.nodes.len() {
+            out.push_str("node $step_index $i ${positions[i]} ${result.nodes[i]}\n")
+        }
+        for e in 0..result.elements.len() {
+            let item = result.elements[e]
+            let regime = if item.plastic { "plastic" } else { "elastic" }
+            out.push_str("element $step_index $e ${item.strain} ${item.stress} ${item.eps_p} ${item.alpha} ${item.yield_value} ${item.tangent} ${item.stored_energy} ${item.step_dissipation} ${item.cumulative_dissipation} ${item.force} $regime\n")
+        }
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+}
+
+/// Sub-command reached as `plastic chain MODEL_FILE`.
+/// Exit status: 0 solved, 2 input rejected, 1 computation or output failed.
+pub fn chain_command(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("plastic-chain: $CHAIN_USAGE")
+        return 2
+    }
+    let path = args[0].clone()
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plastic-chain: cannot read '$path'"); return 2 },
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("plastic-chain: '$path' is not UTF-8 text"); return 2 },
+    }
+    let input = try { chain_parse(text)? } catch {
+        e => { std.sys.Stdio.eprintln("plastic-chain: ${chain_describe_input(e)}"); return 2 },
+    }
+    let results = try { chain_solve(input)? } catch {
+        e => { std.sys.Stdio.eprintln("plastic-chain: ${chain_describe_solve(e)}"); return 1 },
+    }
+    try { chain_write(input, results)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plastic-chain: cannot write results"); return 1 },
+    }
+    0
+}

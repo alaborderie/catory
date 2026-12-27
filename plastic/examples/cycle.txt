@@ -1,0 +1,11 @@
+# Uniaxial strain cycle with linear isotropic hardening.
+# Material: E = 210 GPa, initial yield 250 MPa, hardening modulus 2 GPa.
+material 210e9 250e6 2e9
+
+# Prescribed total axial strain at the end of each step (dimensionless).
+strain 0.001
+strain 0.002
+strain 0.003
+strain 0.001
+strain -0.002
+strain 0.0

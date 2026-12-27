@@ -1,0 +1,12 @@
+# Refinement check: each 1 m material segment split into two 0.5 m elements.
+# Extreme displacement cycle; interface remains at node 2, x=1 m.
+material left 200e9 200e6 20e9
+material right 200e9 400e6 20e9
+element 0.5 1e-4 left
+element 0.5 1e-4 left
+element 0.5 1e-4 right
+element 0.5 1e-4 right
+displacement 0.0
+displacement 0.0044
+displacement -0.0028
+displacement 0.0

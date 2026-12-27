@@ -1,0 +1,71 @@
+namespace plastic;
+
+const USAGE: str = "usage: plastic MODEL_FILE"
+
+fn write_output(material: Material, steps: Vec<Step>, strains: Vec<f64>) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    let E = material.E
+    let sy = material.sy
+    let H = material.H
+    out.push_str("# plastic uniaxial small strain: linear isotropic hardening\n")
+    out.push_str("# material E_Pa $E yield0_Pa $sy H_Pa $H\n")
+    out.push_str("# columns step eps_total deps sigma_Pa eps_p alpha yield_Pa tangent_Pa d_dissipation_J_m3 dissipation_J_m3 stored_energy_J_m3 regime\n")
+    let index = 0u64
+    let previous = 0.0
+    for step in steps {
+        index = index + 1
+        let target = strains[index - 1]
+        let increment = target - previous
+        let s = step.state
+        let regime = if step.plastic { "plastic" } else { "elastic" }
+        out.push_str("step $index $target $increment ${step.stress} ${s.eps_p} ${s.alpha} ${step.yield_value} ${step.tangent_value} ${step.ddiss} ${s.dissipation} ${step.energy} $regime\n")
+        previous = target
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+}
+
+/// Exit status: 0 solved, 2 input rejected, 1 computation or output failed.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() >= 1 && args[0] == "chain" {
+        let rest = args.slice(1, args.len())
+        return chain_command(rest.view_of())
+    }
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("plastic: $USAGE")
+        return 2
+    }
+    let path = args[0].clone()
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plastic: cannot read '$path'"); return 2 },
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("plastic: '$path' is not UTF-8 text"); return 2 },
+    }
+    let input = try { parse(text)? } catch {
+        e => { std.sys.Stdio.eprintln("plastic: ${describe_input(e)}"); return 2 },
+    }
+    let state = initial_state()
+    let steps: Vec<Step> = Vec.new()
+    let previous = 0.0
+    let index = 0u64
+    for target in input.strains {
+        index = index + 1
+        let increment = target - previous
+        if !std.f64.is_finite(increment) {
+            std.sys.Stdio.eprintln("plastic: step $index: strain increment leaves the finite f64 range")
+            return 1
+        }
+        let step = try { update_total(input.material, state, target)? } catch {
+            e => {
+                std.sys.Stdio.eprintln("plastic: step $index: ${describe(e)}")
+                return 1
+            },
+        }
+        state = step.state
+        steps.push(step)
+        previous = target
+    }
+    try { write_output(input.material, steps, input.strains)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plastic: cannot write results"); return 1 },
+    }
+    0
+}

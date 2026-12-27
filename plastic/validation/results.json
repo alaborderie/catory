@@ -1,0 +1,3372 @@
+{
+  "case_summary": [
+    {
+      "description": "Cycle analytique \u00e0 sept pas, \u00e9crouissage positif, passages par les seuils dans les deux sens.",
+      "elastic_steps": 5,
+      "final_accumulated_plastic_strain": 0.004,
+      "final_cumulative_dissipation_J_m3": 800000.0,
+      "final_cumulative_work_J_m3": 960000.0,
+      "final_stored_energy_J_m3": 160000.0,
+      "final_stress_Pa": 0.0,
+      "material": {
+        "hardening_Pa": 20000000000.0,
+        "initial_yield_Pa": 200000000.0,
+        "young_Pa": 200000000000.0
+      },
+      "max_cumulative_dissipation_error_scaled": 0.0,
+      "max_stored_energy_error_scaled": 0.0,
+      "max_stress_error_scaled": 0.0,
+      "max_tangent_error_scaled": 0.0,
+      "max_work_cumulative_error_scaled": 0.0,
+      "max_work_incremental_error_scaled": 0.0,
+      "name": "cycle_sept_pas",
+      "plastic_steps": 2,
+      "step_count": 7,
+      "strains": [
+        0.0,
+        0.001,
+        0.0032,
+        0.002,
+        0.0008,
+        -0.0014,
+        0.0
+      ]
+    },
+    {
+      "description": "M\u00eames extr\u00e9mit\u00e9s que le cycle \u00e0 sept pas en sautant les seuils ; le travail est d\u00e9coup\u00e9 aux seuils exacts \u00e0 l'int\u00e9rieur des branches.",
+      "elastic_steps": 3,
+      "final_accumulated_plastic_strain": 0.004,
+      "final_cumulative_dissipation_J_m3": 800000.0,
+      "final_cumulative_work_J_m3": 960000.0,
+      "final_stored_energy_J_m3": 160000.0,
+      "final_stress_Pa": 0.0,
+      "material": {
+        "hardening_Pa": 20000000000.0,
+        "initial_yield_Pa": 200000000.0,
+        "young_Pa": 200000000000.0
+      },
+      "max_cumulative_dissipation_error_scaled": 0.0,
+      "max_stored_energy_error_scaled": 0.0,
+      "max_stress_error_scaled": 0.0,
+      "max_tangent_error_scaled": 0.0,
+      "max_work_cumulative_error_scaled": 0.0,
+      "max_work_incremental_error_scaled": 0.0,
+      "name": "trajet_grossier",
+      "plastic_steps": 2,
+      "step_count": 5,
+      "strains": [
+        0.0,
+        0.0032,
+        0.002,
+        -0.0014,
+        0.0
+      ]
+    },
+    {
+      "description": "Palier r\u00e9p\u00e9t\u00e9 \u00e0 0,00317, au voisinage d'arrondi de la surface de charge (E = 210 GPa, Y = 250 MPa, H = 2 GPa).",
+      "elastic_steps": 1,
+      "final_accumulated_plastic_strain": 0.0019608490566037735,
+      "final_cumulative_dissipation_J_m3": 490212.2641509434,
+      "final_cumulative_work_J_m3": 647572.0235849057,
+      "final_stored_energy_J_m3": 157359.75943396226,
+      "final_stress_Pa": 253921698.11320755,
+      "material": {
+        "hardening_Pa": 2000000000.0,
+        "initial_yield_Pa": 250000000.0,
+        "young_Pa": 210000000000.0
+      },
+      "max_cumulative_dissipation_error_scaled": 0.0,
+      "max_stored_energy_error_scaled": 0.0,
+      "max_stress_error_scaled": 0.0,
+      "max_tangent_error_scaled": 1.1353265671502976e-18,
+      "max_work_cumulative_error_scaled": 0.0,
+      "max_work_incremental_error_scaled": 0.0,
+      "name": "palier_00317",
+      "plastic_steps": 1,
+      "step_count": 2,
+      "strains": [
+        0.00317,
+        0.00317
+      ]
+    },
+    {
+      "description": "Palier r\u00e9p\u00e9t\u00e9 \u00e0 0,00121, au voisinage d'arrondi de la surface de charge (E = 210 GPa, Y = 250 MPa, H = 2 GPa).",
+      "elastic_steps": 1,
+      "final_accumulated_plastic_strain": 1.9339622641509294e-05,
+      "final_cumulative_dissipation_J_m3": 4834.905660377323,
+      "final_cumulative_work_J_m3": 153690.85377358485,
+      "final_stored_energy_J_m3": 148855.94811320753,
+      "final_stress_Pa": 250038679.245283,
+      "material": {
+        "hardening_Pa": 2000000000.0,
+        "initial_yield_Pa": 250000000.0,
+        "young_Pa": 210000000000.0
+      },
+      "max_cumulative_dissipation_error_scaled": 2.3078987785049664e-16,
+      "max_stored_energy_error_scaled": 1.8936605362092032e-16,
+      "max_stress_error_scaled": 0.0,
+      "max_tangent_error_scaled": 1.1353265671502976e-18,
+      "max_work_cumulative_error_scaled": 3.7873210724184064e-16,
+      "max_work_incremental_error_scaled": 3.7873210724184064e-16,
+      "name": "palier_00121",
+      "plastic_steps": 1,
+      "step_count": 2,
+      "strains": [
+        0.00121,
+        0.00121
+      ]
+    },
+    {
+      "description": "\u00c9crouissage nul (H = 0), palier plastique \u00e0 contrainte constante puis pas r\u00e9p\u00e9t\u00e9 sans \u00e9volution.",
+      "elastic_steps": 1,
+      "final_accumulated_plastic_strain": 0.002,
+      "final_cumulative_dissipation_J_m3": 400000.0,
+      "final_cumulative_work_J_m3": 500000.0,
+      "final_stored_energy_J_m3": 100000.0,
+      "final_stress_Pa": 200000000.0,
+      "material": {
+        "hardening_Pa": 0.0,
+        "initial_yield_Pa": 200000000.0,
+        "young_Pa": 200000000000.0
+      },
+      "max_cumulative_dissipation_error_scaled": 0.0,
+      "max_stored_energy_error_scaled": 0.0,
+      "max_stress_error_scaled": 0.0,
+      "max_tangent_error_scaled": 0.0,
+      "max_work_cumulative_error_scaled": 0.0,
+      "max_work_incremental_error_scaled": 0.0,
+      "name": "palier_parfait",
+      "plastic_steps": 2,
+      "step_count": 3,
+      "strains": [
+        0.002,
+        0.003,
+        0.003
+      ]
+    },
+    {
+      "description": "Inversion sym\u00e9trique avec \u00e9crouissage lin\u00e9aire positif (H = 20 GPa).",
+      "elastic_steps": 2,
+      "final_accumulated_plastic_strain": 0.0025619834710743795,
+      "final_cumulative_dissipation_J_m3": 512396.6942148759,
+      "final_cumulative_work_J_m3": 633358.3771600298,
+      "final_stored_energy_J_m3": 120961.68294515391,
+      "final_stress_Pa": 148760330.5785123,
+      "material": {
+        "hardening_Pa": 20000000000.0,
+        "initial_yield_Pa": 200000000.0,
+        "young_Pa": 200000000000.0
+      },
+      "max_cumulative_dissipation_error_scaled": 1.5820787558877908e-16,
+      "max_stored_energy_error_scaled": 1.5820787558877908e-16,
+      "max_stress_error_scaled": 3.5586325745833546e-16,
+      "max_tangent_error_scaled": 0.0,
+      "max_work_cumulative_error_scaled": 3.1641575117755816e-16,
+      "max_work_incremental_error_scaled": 1.5820787558877908e-16,
+      "name": "inversion_ecrouissage_positif",
+      "plastic_steps": 2,
+      "step_count": 4,
+      "strains": [
+        0.002,
+        0.0,
+        -0.002,
+        0.0
+      ]
+    },
+    {
+      "description": "M\u00eame trajet d'inversion avec \u00e9crouissage lin\u00e9aire nul (H = 0).",
+      "elastic_steps": 2,
+      "final_accumulated_plastic_strain": 0.003,
+      "final_cumulative_dissipation_J_m3": 600000.0,
+      "final_cumulative_work_J_m3": 700000.0,
+      "final_stored_energy_J_m3": 100000.0,
+      "final_stress_Pa": 200000000.0,
+      "material": {
+        "hardening_Pa": 0.0,
+        "initial_yield_Pa": 200000000.0,
+        "young_Pa": 200000000000.0
+      },
+      "max_cumulative_dissipation_error_scaled": 0.0,
+      "max_stored_energy_error_scaled": 0.0,
+      "max_stress_error_scaled": 0.0,
+      "max_tangent_error_scaled": 0.0,
+      "max_work_cumulative_error_scaled": 0.0,
+      "max_work_incremental_error_scaled": 0.0,
+      "name": "inversion_ecrouissage_nul",
+      "plastic_steps": 2,
+      "step_count": 4,
+      "strains": [
+        0.002,
+        0.0,
+        -0.002,
+        0.0
+      ]
+    },
+    {
+      "description": "Chaque branche du cycle \u00e0 sept pas est subdivis\u00e9e en deux sous-pas ; les sommets doivent retrouver le cycle.",
+      "elastic_steps": 9,
+      "final_accumulated_plastic_strain": 0.004,
+      "final_cumulative_dissipation_J_m3": 800000.0,
+      "final_cumulative_work_J_m3": 960000.0,
+      "final_stored_energy_J_m3": 160000.0,
+      "final_stress_Pa": 4.336808689942018e-08,
+      "material": {
+        "hardening_Pa": 20000000000.0,
+        "initial_yield_Pa": 200000000.0,
+        "young_Pa": 200000000000.0
+      },
+      "max_cumulative_dissipation_error_scaled": 0.0,
+      "max_stored_energy_error_scaled": 5.0352647849020247e-17,
+      "max_stress_error_scaled": 2.128737313406808e-16,
+      "max_tangent_error_scaled": 0.0,
+      "max_work_cumulative_error_scaled": 0.0,
+      "max_work_incremental_error_scaled": 5.0352647849020247e-17,
+      "name": "subdivision_branches",
+      "plastic_steps": 4,
+      "step_count": 13,
+      "strains": [
+        0.0,
+        0.0005,
+        0.001,
+        0.0021,
+        0.0032,
+        0.0026,
+        0.002,
+        0.0014,
+        0.0008,
+        -0.0003,
+        -0.0014,
+        -0.0007,
+        0.0
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "description": "Cycle analytique \u00e0 sept pas, \u00e9crouissage positif, passages par les seuils dans les deux sens.",
+      "material": {
+        "hardening_Pa": 20000000000.0,
+        "initial_yield_Pa": 200000000.0,
+        "young_Pa": 200000000000.0
+      },
+      "metrics": {
+        "accumulated_plastic_strain_error_scaled": 0.0,
+        "cumulative_dissipation_error_scaled": 0.0,
+        "current_yield_error_scaled": 0.0,
+        "dissipation_increment_error_scaled": 0.0,
+        "plastic_strain_error_scaled": 0.0,
+        "regime_mismatch_count": 0,
+        "stored_energy_error_scaled": 0.0,
+        "strain_increment_error_scaled": 5.421010862427522e-17,
+        "strain_target_error_scaled": 0.0,
+        "stress_error_scaled": 0.0,
+        "tangent_error_scaled": 0.0,
+        "work_cumulative_error_scaled": 0.0,
+        "work_incremental_error_scaled": 0.0
+      },
+      "name": "cycle_sept_pas",
+      "reference_identities_exact": true,
+      "reference_method": "retour mapping rationnel exact et int\u00e9gration analytique du travail par segments aux seuils",
+      "scales": {
+        "energy_J_m3": 1156000.0,
+        "strain": 0.004,
+        "stress_Pa": 280000000.0,
+        "tangent_Pa": 200000000000.0
+      },
+      "steps": [
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.0,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 0.0,
+            "cumulative_work_J_m3": 0.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": 0.0,
+            "regime": "elastic",
+            "stored_energy_J_m3": 0.0,
+            "strain_increment": 0.0,
+            "strain_target": 0.0,
+            "stress_Pa": 0.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.0,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 0.0,
+            "cumulative_work_J_m3": 0.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.0,
+            "regime": "elastic",
+            "step": 1,
+            "stored_energy_J_m3": 0.0,
+            "strain_increment": 0.0,
+            "strain_target": 0.0,
+            "stress_Pa": 0.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 0.0,
+            "work_segments": [],
+            "yield_thresholds_strain": {
+              "compression": -0.001,
+              "tension": 0.001
+            }
+          },
+          "regime_match": true,
+          "step": 1
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.0,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 0.0,
+            "cumulative_work_J_m3": 100000.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": 0.0,
+            "regime": "elastic",
+            "stored_energy_J_m3": 100000.0,
+            "strain_increment": 0.001,
+            "strain_target": 0.001,
+            "stress_Pa": 200000000.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.0,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 0.0,
+            "cumulative_work_J_m3": 100000.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.0,
+            "regime": "elastic",
+            "step": 2,
+            "stored_energy_J_m3": 100000.0,
+            "strain_increment": 0.001,
+            "strain_target": 0.001,
+            "stress_Pa": 200000000.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 100000.0,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.001,
+                "strain_start": 0.0,
+                "stress_end_Pa": 200000000.0,
+                "stress_start_Pa": 0.0,
+                "work_J_m3": 100000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": -0.001,
+              "tension": 0.001
+            }
+          },
+          "regime_match": true,
+          "step": 2
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 18181818181.81818,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 584000.0,
+            "current_yield_Pa": 240000000.0,
+            "dissipation_increment_J_m3": 400000.0,
+            "plastic_strain": 0.002,
+            "regime": "plastic",
+            "stored_energy_J_m3": 184000.0,
+            "strain_increment": 0.0022,
+            "strain_target": 0.0032,
+            "stress_Pa": 240000000.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 18181818181.81818,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 584000.0,
+            "current_yield_Pa": 240000000.0,
+            "dissipation_increment_J_m3": 400000.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.002,
+            "regime": "plastic",
+            "step": 3,
+            "stored_energy_J_m3": 184000.0,
+            "strain_increment": 0.0022,
+            "strain_target": 0.0032,
+            "stress_Pa": 240000000.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 484000.0,
+            "work_segments": [
+              {
+                "regime": "plastic_positive",
+                "strain_end": 0.0032,
+                "strain_start": 0.001,
+                "stress_end_Pa": 240000000.0,
+                "stress_start_Pa": 200000000.0,
+                "work_J_m3": 484000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": -0.001,
+              "tension": 0.001
+            }
+          },
+          "regime_match": true,
+          "step": 3
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 440000.0,
+            "current_yield_Pa": 240000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": 0.002,
+            "regime": "elastic",
+            "stored_energy_J_m3": 40000.0,
+            "strain_increment": -0.0012000000000000001,
+            "strain_target": 0.002,
+            "stress_Pa": 0.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 5.421010862427522e-17,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 440000.0,
+            "current_yield_Pa": 240000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.002,
+            "regime": "elastic",
+            "step": 4,
+            "stored_energy_J_m3": 40000.0,
+            "strain_increment": -0.0012,
+            "strain_target": 0.002,
+            "stress_Pa": 0.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": -144000.0,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.002,
+                "strain_start": 0.0032,
+                "stress_end_Pa": 0.0,
+                "stress_start_Pa": 240000000.0,
+                "work_J_m3": -144000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": 0.0008,
+              "tension": 0.0032
+            }
+          },
+          "regime_match": true,
+          "step": 4
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 584000.0,
+            "current_yield_Pa": 240000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": 0.002,
+            "regime": "elastic",
+            "stored_energy_J_m3": 184000.0,
+            "strain_increment": -0.0012000000000000001,
+            "strain_target": 0.0008,
+            "stress_Pa": -240000000.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 5.421010862427522e-17,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 584000.0,
+            "current_yield_Pa": 240000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.002,
+            "regime": "elastic",
+            "step": 5,
+            "stored_energy_J_m3": 184000.0,
+            "strain_increment": -0.0012,
+            "strain_target": 0.0008,
+            "stress_Pa": -240000000.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 144000.0,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.0008,
+                "strain_start": 0.002,
+                "stress_end_Pa": -240000000.0,
+                "stress_start_Pa": 0.0,
+                "work_J_m3": 144000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": 0.0008,
+              "tension": 0.0032
+            }
+          },
+          "regime_match": true,
+          "step": 5
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.004,
+            "consistent_tangent_Pa": 18181818181.81818,
+            "cumulative_dissipation_J_m3": 800000.0,
+            "cumulative_work_J_m3": 1156000.0,
+            "current_yield_Pa": 280000000.0,
+            "dissipation_increment_J_m3": 400000.0,
+            "plastic_strain": 0.0,
+            "regime": "plastic",
+            "stored_energy_J_m3": 356000.0,
+            "strain_increment": -0.0022,
+            "strain_target": -0.0014,
+            "stress_Pa": -280000000.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.004,
+            "consistent_tangent_Pa": 18181818181.81818,
+            "cumulative_dissipation_J_m3": 800000.0,
+            "cumulative_work_J_m3": 1156000.0,
+            "current_yield_Pa": 280000000.0,
+            "dissipation_increment_J_m3": 400000.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.0,
+            "regime": "plastic",
+            "step": 6,
+            "stored_energy_J_m3": 356000.0,
+            "strain_increment": -0.0022,
+            "strain_target": -0.0014,
+            "stress_Pa": -280000000.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 572000.0,
+            "work_segments": [
+              {
+                "regime": "plastic_negative",
+                "strain_end": -0.0014,
+                "strain_start": 0.0008,
+                "stress_end_Pa": -280000000.0,
+                "stress_start_Pa": -240000000.0,
+                "work_J_m3": 572000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": 0.0008,
+              "tension": 0.0032
+            }
+          },
+          "regime_match": true,
+          "step": 6
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.004,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 800000.0,
+            "cumulative_work_J_m3": 960000.0,
+            "current_yield_Pa": 280000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": 0.0,
+            "regime": "elastic",
+            "stored_energy_J_m3": 160000.0,
+            "strain_increment": 0.0014,
+            "strain_target": 0.0,
+            "stress_Pa": 0.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.004,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 800000.0,
+            "cumulative_work_J_m3": 960000.0,
+            "current_yield_Pa": 280000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.0,
+            "regime": "elastic",
+            "step": 7,
+            "stored_energy_J_m3": 160000.0,
+            "strain_increment": 0.0014,
+            "strain_target": 0.0,
+            "stress_Pa": 0.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": -196000.0,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.0,
+                "strain_start": -0.0014,
+                "stress_end_Pa": 0.0,
+                "stress_start_Pa": -280000000.0,
+                "work_J_m3": -196000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": -0.0014,
+              "tension": 0.0014
+            }
+          },
+          "regime_match": true,
+          "step": 7
+        }
+      ],
+      "strains": [
+        0.0,
+        0.001,
+        0.0032,
+        0.002,
+        0.0008,
+        -0.0014,
+        0.0
+      ]
+    },
+    {
+      "description": "M\u00eames extr\u00e9mit\u00e9s que le cycle \u00e0 sept pas en sautant les seuils ; le travail est d\u00e9coup\u00e9 aux seuils exacts \u00e0 l'int\u00e9rieur des branches.",
+      "material": {
+        "hardening_Pa": 20000000000.0,
+        "initial_yield_Pa": 200000000.0,
+        "young_Pa": 200000000000.0
+      },
+      "metrics": {
+        "accumulated_plastic_strain_error_scaled": 0.0,
+        "cumulative_dissipation_error_scaled": 0.0,
+        "current_yield_error_scaled": 0.0,
+        "dissipation_increment_error_scaled": 0.0,
+        "plastic_strain_error_scaled": 0.0,
+        "regime_mismatch_count": 0,
+        "stored_energy_error_scaled": 0.0,
+        "strain_increment_error_scaled": 1.0842021724855044e-16,
+        "strain_target_error_scaled": 0.0,
+        "stress_error_scaled": 0.0,
+        "tangent_error_scaled": 0.0,
+        "work_cumulative_error_scaled": 0.0,
+        "work_incremental_error_scaled": 0.0
+      },
+      "name": "trajet_grossier",
+      "reference_identities_exact": true,
+      "reference_method": "retour mapping rationnel exact et int\u00e9gration analytique du travail par segments aux seuils",
+      "scales": {
+        "energy_J_m3": 1156000.0,
+        "strain": 0.004,
+        "stress_Pa": 280000000.0,
+        "tangent_Pa": 200000000000.0
+      },
+      "steps": [
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.0,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 0.0,
+            "cumulative_work_J_m3": 0.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": 0.0,
+            "regime": "elastic",
+            "stored_energy_J_m3": 0.0,
+            "strain_increment": 0.0,
+            "strain_target": 0.0,
+            "stress_Pa": 0.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.0,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 0.0,
+            "cumulative_work_J_m3": 0.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.0,
+            "regime": "elastic",
+            "step": 1,
+            "stored_energy_J_m3": 0.0,
+            "strain_increment": 0.0,
+            "strain_target": 0.0,
+            "stress_Pa": 0.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 0.0,
+            "work_segments": [],
+            "yield_thresholds_strain": {
+              "compression": -0.001,
+              "tension": 0.001
+            }
+          },
+          "regime_match": true,
+          "step": 1
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 18181818181.81818,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 584000.0,
+            "current_yield_Pa": 240000000.0,
+            "dissipation_increment_J_m3": 400000.0,
+            "plastic_strain": 0.002,
+            "regime": "plastic",
+            "stored_energy_J_m3": 184000.0,
+            "strain_increment": 0.0032,
+            "strain_target": 0.0032,
+            "stress_Pa": 240000000.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 18181818181.81818,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 584000.0,
+            "current_yield_Pa": 240000000.0,
+            "dissipation_increment_J_m3": 400000.0,
+            "internal_breakpoints_strain": [
+              0.001
+            ],
+            "plastic_strain": 0.002,
+            "regime": "plastic",
+            "step": 2,
+            "stored_energy_J_m3": 184000.0,
+            "strain_increment": 0.0032,
+            "strain_target": 0.0032,
+            "stress_Pa": 240000000.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 584000.0,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.001,
+                "strain_start": 0.0,
+                "stress_end_Pa": 200000000.0,
+                "stress_start_Pa": 0.0,
+                "work_J_m3": 100000.0
+              },
+              {
+                "regime": "plastic_positive",
+                "strain_end": 0.0032,
+                "strain_start": 0.001,
+                "stress_end_Pa": 240000000.0,
+                "stress_start_Pa": 200000000.0,
+                "work_J_m3": 484000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": -0.001,
+              "tension": 0.001
+            }
+          },
+          "regime_match": true,
+          "step": 2
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 440000.0,
+            "current_yield_Pa": 240000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": 0.002,
+            "regime": "elastic",
+            "stored_energy_J_m3": 40000.0,
+            "strain_increment": -0.0012000000000000001,
+            "strain_target": 0.002,
+            "stress_Pa": 0.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 5.421010862427522e-17,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 440000.0,
+            "current_yield_Pa": 240000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.002,
+            "regime": "elastic",
+            "step": 3,
+            "stored_energy_J_m3": 40000.0,
+            "strain_increment": -0.0012,
+            "strain_target": 0.002,
+            "stress_Pa": 0.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": -144000.0,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.002,
+                "strain_start": 0.0032,
+                "stress_end_Pa": 0.0,
+                "stress_start_Pa": 240000000.0,
+                "work_J_m3": -144000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": 0.0008,
+              "tension": 0.0032
+            }
+          },
+          "regime_match": true,
+          "step": 3
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.004,
+            "consistent_tangent_Pa": 18181818181.81818,
+            "cumulative_dissipation_J_m3": 800000.0,
+            "cumulative_work_J_m3": 1156000.0,
+            "current_yield_Pa": 280000000.0,
+            "dissipation_increment_J_m3": 400000.0,
+            "plastic_strain": 0.0,
+            "regime": "plastic",
+            "stored_energy_J_m3": 356000.0,
+            "strain_increment": -0.0034000000000000002,
+            "strain_target": -0.0014,
+            "stress_Pa": -280000000.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 1.0842021724855044e-16,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.004,
+            "consistent_tangent_Pa": 18181818181.81818,
+            "cumulative_dissipation_J_m3": 800000.0,
+            "cumulative_work_J_m3": 1156000.0,
+            "current_yield_Pa": 280000000.0,
+            "dissipation_increment_J_m3": 400000.0,
+            "internal_breakpoints_strain": [
+              0.0008
+            ],
+            "plastic_strain": 0.0,
+            "regime": "plastic",
+            "step": 4,
+            "stored_energy_J_m3": 356000.0,
+            "strain_increment": -0.0034,
+            "strain_target": -0.0014,
+            "stress_Pa": -280000000.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 716000.0,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.0008,
+                "strain_start": 0.002,
+                "stress_end_Pa": -240000000.0,
+                "stress_start_Pa": 0.0,
+                "work_J_m3": 144000.0
+              },
+              {
+                "regime": "plastic_negative",
+                "strain_end": -0.0014,
+                "strain_start": 0.0008,
+                "stress_end_Pa": -280000000.0,
+                "stress_start_Pa": -240000000.0,
+                "work_J_m3": 572000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": 0.0008,
+              "tension": 0.0032
+            }
+          },
+          "regime_match": true,
+          "step": 4
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.004,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 800000.0,
+            "cumulative_work_J_m3": 960000.0,
+            "current_yield_Pa": 280000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": 0.0,
+            "regime": "elastic",
+            "stored_energy_J_m3": 160000.0,
+            "strain_increment": 0.0014,
+            "strain_target": 0.0,
+            "stress_Pa": 0.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.004,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 800000.0,
+            "cumulative_work_J_m3": 960000.0,
+            "current_yield_Pa": 280000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.0,
+            "regime": "elastic",
+            "step": 5,
+            "stored_energy_J_m3": 160000.0,
+            "strain_increment": 0.0014,
+            "strain_target": 0.0,
+            "stress_Pa": 0.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": -196000.0,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.0,
+                "strain_start": -0.0014,
+                "stress_end_Pa": 0.0,
+                "stress_start_Pa": -280000000.0,
+                "work_J_m3": -196000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": -0.0014,
+              "tension": 0.0014
+            }
+          },
+          "regime_match": true,
+          "step": 5
+        }
+      ],
+      "strains": [
+        0.0,
+        0.0032,
+        0.002,
+        -0.0014,
+        0.0
+      ]
+    },
+    {
+      "description": "Palier r\u00e9p\u00e9t\u00e9 \u00e0 0,00317, au voisinage d'arrondi de la surface de charge (E = 210 GPa, Y = 250 MPa, H = 2 GPa).",
+      "material": {
+        "hardening_Pa": 2000000000.0,
+        "initial_yield_Pa": 250000000.0,
+        "young_Pa": 210000000000.0
+      },
+      "metrics": {
+        "accumulated_plastic_strain_error_scaled": 0.0,
+        "cumulative_dissipation_error_scaled": 0.0,
+        "current_yield_error_scaled": 0.0,
+        "dissipation_increment_error_scaled": 0.0,
+        "plastic_strain_error_scaled": 0.0,
+        "regime_mismatch_count": 0,
+        "stored_energy_error_scaled": 0.0,
+        "strain_increment_error_scaled": 0.0,
+        "strain_target_error_scaled": 0.0,
+        "stress_error_scaled": 0.0,
+        "tangent_error_scaled": 1.1353265671502976e-18,
+        "work_cumulative_error_scaled": 0.0,
+        "work_incremental_error_scaled": 0.0
+      },
+      "name": "palier_00317",
+      "plateau_check": {
+        "dissipation_increment_J_m3": 0.0,
+        "energy_change_scaled": 0.0,
+        "expected_tangent_Pa": 210000000000.0,
+        "first_step": 1,
+        "regime": "elastic",
+        "repeated_step": 2,
+        "state_change_scaled": 0.0,
+        "stress_change_scaled": 0.0,
+        "tangent_Pa": 210000000000.0,
+        "tangent_error_scaled": 0.0
+      },
+      "reference_identities_exact": true,
+      "reference_method": "retour mapping rationnel exact et int\u00e9gration analytique du travail par segments aux seuils",
+      "scales": {
+        "energy_J_m3": 647572.0235849057,
+        "strain": 0.00317,
+        "stress_Pa": 253921698.11320755,
+        "tangent_Pa": 210000000000.0
+      },
+      "steps": [
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.0019608490566037735,
+            "consistent_tangent_Pa": 1981132075.4716983,
+            "cumulative_dissipation_J_m3": 490212.2641509434,
+            "cumulative_work_J_m3": 647572.0235849057,
+            "current_yield_Pa": 253921698.11320755,
+            "dissipation_increment_J_m3": 490212.2641509434,
+            "plastic_strain": 0.0019608490566037735,
+            "regime": "plastic",
+            "stored_energy_J_m3": 157359.75943396226,
+            "strain_increment": 0.00317,
+            "strain_target": 0.00317,
+            "stress_Pa": 253921698.11320755
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 1.1353265671502976e-18,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.0019608490566037735,
+            "consistent_tangent_Pa": 1981132075.471698,
+            "cumulative_dissipation_J_m3": 490212.2641509434,
+            "cumulative_work_J_m3": 647572.0235849057,
+            "current_yield_Pa": 253921698.11320755,
+            "dissipation_increment_J_m3": 490212.2641509434,
+            "internal_breakpoints_strain": [
+              0.0011904761904761906
+            ],
+            "plastic_strain": 0.0019608490566037735,
+            "regime": "plastic",
+            "step": 1,
+            "stored_energy_J_m3": 157359.75943396226,
+            "strain_increment": 0.00317,
+            "strain_target": 0.00317,
+            "stress_Pa": 253921698.11320755,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 647572.0235849057,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.0011904761904761906,
+                "strain_start": 0.0,
+                "stress_end_Pa": 250000000.0,
+                "stress_start_Pa": 0.0,
+                "work_J_m3": 148809.52380952382
+              },
+              {
+                "regime": "plastic_positive",
+                "strain_end": 0.00317,
+                "strain_start": 0.0011904761904761906,
+                "stress_end_Pa": 253921698.11320755,
+                "stress_start_Pa": 250000000.0,
+                "work_J_m3": 498762.4997753819
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": -0.0011904761904761906,
+              "tension": 0.0011904761904761906
+            }
+          },
+          "regime_match": true,
+          "step": 1
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.0019608490566037735,
+            "consistent_tangent_Pa": 210000000000.0,
+            "cumulative_dissipation_J_m3": 490212.2641509434,
+            "cumulative_work_J_m3": 647572.0235849057,
+            "current_yield_Pa": 253921698.11320755,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": 0.0019608490566037735,
+            "regime": "elastic",
+            "stored_energy_J_m3": 157359.75943396226,
+            "strain_increment": 0.0,
+            "strain_target": 0.00317,
+            "stress_Pa": 253921698.11320755
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.0019608490566037735,
+            "consistent_tangent_Pa": 210000000000.0,
+            "cumulative_dissipation_J_m3": 490212.2641509434,
+            "cumulative_work_J_m3": 647572.0235849057,
+            "current_yield_Pa": 253921698.11320755,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.0019608490566037735,
+            "regime": "elastic",
+            "step": 2,
+            "stored_energy_J_m3": 157359.75943396226,
+            "strain_increment": 0.0,
+            "strain_target": 0.00317,
+            "stress_Pa": 253921698.11320755,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 0.0,
+            "work_segments": [],
+            "yield_thresholds_strain": {
+              "compression": 0.0007516981132075471,
+              "tension": 0.00317
+            }
+          },
+          "regime_match": true,
+          "step": 2
+        }
+      ],
+      "strains": [
+        0.00317,
+        0.00317
+      ]
+    },
+    {
+      "description": "Palier r\u00e9p\u00e9t\u00e9 \u00e0 0,00121, au voisinage d'arrondi de la surface de charge (E = 210 GPa, Y = 250 MPa, H = 2 GPa).",
+      "material": {
+        "hardening_Pa": 2000000000.0,
+        "initial_yield_Pa": 250000000.0,
+        "young_Pa": 210000000000.0
+      },
+      "metrics": {
+        "accumulated_plastic_strain_error_scaled": 1.1480446557826881e-16,
+        "cumulative_dissipation_error_scaled": 2.3078987785049664e-16,
+        "current_yield_error_scaled": 0.0,
+        "dissipation_increment_error_scaled": 2.3078987785049664e-16,
+        "plastic_strain_error_scaled": 1.1480446557826881e-16,
+        "regime_mismatch_count": 0,
+        "stored_energy_error_scaled": 1.8936605362092032e-16,
+        "strain_increment_error_scaled": 0.0,
+        "strain_target_error_scaled": 0.0,
+        "stress_error_scaled": 0.0,
+        "tangent_error_scaled": 1.1353265671502976e-18,
+        "work_cumulative_error_scaled": 3.7873210724184064e-16,
+        "work_incremental_error_scaled": 3.7873210724184064e-16
+      },
+      "name": "palier_00121",
+      "plateau_check": {
+        "dissipation_increment_J_m3": 0.0,
+        "energy_change_scaled": 0.0,
+        "expected_tangent_Pa": 210000000000.0,
+        "first_step": 1,
+        "regime": "elastic",
+        "repeated_step": 2,
+        "state_change_scaled": 0.0,
+        "stress_change_scaled": 0.0,
+        "tangent_Pa": 210000000000.0,
+        "tangent_error_scaled": 0.0
+      },
+      "reference_identities_exact": true,
+      "reference_method": "retour mapping rationnel exact et int\u00e9gration analytique du travail par segments aux seuils",
+      "scales": {
+        "energy_J_m3": 153690.8537735849,
+        "strain": 0.00121,
+        "stress_Pa": 250038679.245283,
+        "tangent_Pa": 210000000000.0
+      },
+      "steps": [
+        {
+          "engine": {
+            "accumulated_plastic_strain": 1.9339622641509294e-05,
+            "consistent_tangent_Pa": 1981132075.4716983,
+            "cumulative_dissipation_J_m3": 4834.905660377323,
+            "cumulative_work_J_m3": 153690.85377358485,
+            "current_yield_Pa": 250038679.245283,
+            "dissipation_increment_J_m3": 4834.905660377323,
+            "plastic_strain": 1.9339622641509294e-05,
+            "regime": "plastic",
+            "stored_energy_J_m3": 148855.94811320753,
+            "strain_increment": 0.00121,
+            "strain_target": 0.00121,
+            "stress_Pa": 250038679.245283
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 1.1480446557826881e-16,
+            "cumulative_dissipation_error_scaled": 2.3078987785049664e-16,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 2.3078987785049664e-16,
+            "plastic_strain_error_scaled": 1.1480446557826881e-16,
+            "stored_energy_error_scaled": 1.8936605362092032e-16,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 1.1353265671502976e-18,
+            "work_cumulative_error_scaled": 3.7873210724184064e-16,
+            "work_incremental_error_scaled": 3.7873210724184064e-16
+          },
+          "reference": {
+            "accumulated_plastic_strain": 1.9339622641509432e-05,
+            "consistent_tangent_Pa": 1981132075.471698,
+            "cumulative_dissipation_J_m3": 4834.905660377359,
+            "cumulative_work_J_m3": 153690.8537735849,
+            "current_yield_Pa": 250038679.245283,
+            "dissipation_increment_J_m3": 4834.905660377359,
+            "internal_breakpoints_strain": [
+              0.0011904761904761906
+            ],
+            "plastic_strain": 1.9339622641509432e-05,
+            "regime": "plastic",
+            "step": 1,
+            "stored_energy_J_m3": 148855.94811320756,
+            "strain_increment": 0.00121,
+            "strain_target": 0.00121,
+            "stress_Pa": 250038679.245283,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 153690.8537735849,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.0011904761904761906,
+                "strain_start": 0.0,
+                "stress_end_Pa": 250000000.0,
+                "stress_start_Pa": 0.0,
+                "work_J_m3": 148809.52380952382
+              },
+              {
+                "regime": "plastic_positive",
+                "strain_end": 0.00121,
+                "strain_start": 0.0011904761904761906,
+                "stress_end_Pa": 250038679.245283,
+                "stress_start_Pa": 250000000.0,
+                "work_J_m3": 4881.329964061096
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": -0.0011904761904761906,
+              "tension": 0.0011904761904761906
+            }
+          },
+          "regime_match": true,
+          "step": 1
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 1.9339622641509294e-05,
+            "consistent_tangent_Pa": 210000000000.0,
+            "cumulative_dissipation_J_m3": 4834.905660377323,
+            "cumulative_work_J_m3": 153690.85377358485,
+            "current_yield_Pa": 250038679.245283,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": 1.9339622641509294e-05,
+            "regime": "elastic",
+            "stored_energy_J_m3": 148855.94811320753,
+            "strain_increment": 0.0,
+            "strain_target": 0.00121,
+            "stress_Pa": 250038679.245283
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 1.1480446557826881e-16,
+            "cumulative_dissipation_error_scaled": 2.3078987785049664e-16,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 1.1480446557826881e-16,
+            "stored_energy_error_scaled": 1.8936605362092032e-16,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 3.7873210724184064e-16,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 1.9339622641509432e-05,
+            "consistent_tangent_Pa": 210000000000.0,
+            "cumulative_dissipation_J_m3": 4834.905660377359,
+            "cumulative_work_J_m3": 153690.8537735849,
+            "current_yield_Pa": 250038679.245283,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 1.9339622641509432e-05,
+            "regime": "elastic",
+            "step": 2,
+            "stored_energy_J_m3": 148855.94811320756,
+            "strain_increment": 0.0,
+            "strain_target": 0.00121,
+            "stress_Pa": 250038679.245283,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 0.0,
+            "work_segments": [],
+            "yield_thresholds_strain": {
+              "compression": -0.0011713207547169812,
+              "tension": 0.00121
+            }
+          },
+          "regime_match": true,
+          "step": 2
+        }
+      ],
+      "strains": [
+        0.00121,
+        0.00121
+      ]
+    },
+    {
+      "description": "\u00c9crouissage nul (H = 0), palier plastique \u00e0 contrainte constante puis pas r\u00e9p\u00e9t\u00e9 sans \u00e9volution.",
+      "material": {
+        "hardening_Pa": 0.0,
+        "initial_yield_Pa": 200000000.0,
+        "young_Pa": 200000000000.0
+      },
+      "metrics": {
+        "accumulated_plastic_strain_error_scaled": 0.0,
+        "cumulative_dissipation_error_scaled": 0.0,
+        "current_yield_error_scaled": 0.0,
+        "dissipation_increment_error_scaled": 0.0,
+        "plastic_strain_error_scaled": 0.0,
+        "regime_mismatch_count": 0,
+        "stored_energy_error_scaled": 0.0,
+        "strain_increment_error_scaled": 0.0,
+        "strain_target_error_scaled": 0.0,
+        "stress_error_scaled": 0.0,
+        "tangent_error_scaled": 0.0,
+        "work_cumulative_error_scaled": 0.0,
+        "work_incremental_error_scaled": 0.0
+      },
+      "name": "palier_parfait",
+      "plateau_check": {
+        "dissipation_increment_J_m3": 0.0,
+        "energy_change_scaled": 0.0,
+        "expected_tangent_Pa": 200000000000.0,
+        "first_step": 2,
+        "regime": "elastic",
+        "repeated_step": 3,
+        "state_change_scaled": 0.0,
+        "stress_change_scaled": 0.0,
+        "tangent_Pa": 200000000000.0,
+        "tangent_error_scaled": 0.0
+      },
+      "reference_identities_exact": true,
+      "reference_method": "retour mapping rationnel exact et int\u00e9gration analytique du travail par segments aux seuils",
+      "scales": {
+        "energy_J_m3": 500000.0,
+        "strain": 0.003,
+        "stress_Pa": 200000000.0,
+        "tangent_Pa": 200000000000.0
+      },
+      "steps": [
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.001,
+            "consistent_tangent_Pa": 0.0,
+            "cumulative_dissipation_J_m3": 200000.0,
+            "cumulative_work_J_m3": 300000.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 200000.0,
+            "plastic_strain": 0.001,
+            "regime": "plastic",
+            "stored_energy_J_m3": 100000.0,
+            "strain_increment": 0.002,
+            "strain_target": 0.002,
+            "stress_Pa": 200000000.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.001,
+            "consistent_tangent_Pa": 0.0,
+            "cumulative_dissipation_J_m3": 200000.0,
+            "cumulative_work_J_m3": 300000.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 200000.0,
+            "internal_breakpoints_strain": [
+              0.001
+            ],
+            "plastic_strain": 0.001,
+            "regime": "plastic",
+            "step": 1,
+            "stored_energy_J_m3": 100000.0,
+            "strain_increment": 0.002,
+            "strain_target": 0.002,
+            "stress_Pa": 200000000.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 300000.0,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.001,
+                "strain_start": 0.0,
+                "stress_end_Pa": 200000000.0,
+                "stress_start_Pa": 0.0,
+                "work_J_m3": 100000.0
+              },
+              {
+                "regime": "plastic_positive",
+                "strain_end": 0.002,
+                "strain_start": 0.001,
+                "stress_end_Pa": 200000000.0,
+                "stress_start_Pa": 200000000.0,
+                "work_J_m3": 200000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": -0.001,
+              "tension": 0.001
+            }
+          },
+          "regime_match": true,
+          "step": 1
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 0.0,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 500000.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 200000.0,
+            "plastic_strain": 0.002,
+            "regime": "plastic",
+            "stored_energy_J_m3": 100000.0,
+            "strain_increment": 0.001,
+            "strain_target": 0.003,
+            "stress_Pa": 200000000.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 0.0,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 500000.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 200000.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.002,
+            "regime": "plastic",
+            "step": 2,
+            "stored_energy_J_m3": 100000.0,
+            "strain_increment": 0.001,
+            "strain_target": 0.003,
+            "stress_Pa": 200000000.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 200000.0,
+            "work_segments": [
+              {
+                "regime": "plastic_positive",
+                "strain_end": 0.003,
+                "strain_start": 0.002,
+                "stress_end_Pa": 200000000.0,
+                "stress_start_Pa": 200000000.0,
+                "work_J_m3": 200000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": 0.0,
+              "tension": 0.002
+            }
+          },
+          "regime_match": true,
+          "step": 2
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 500000.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": 0.002,
+            "regime": "elastic",
+            "stored_energy_J_m3": 100000.0,
+            "strain_increment": 0.0,
+            "strain_target": 0.003,
+            "stress_Pa": 200000000.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 500000.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.002,
+            "regime": "elastic",
+            "step": 3,
+            "stored_energy_J_m3": 100000.0,
+            "strain_increment": 0.0,
+            "strain_target": 0.003,
+            "stress_Pa": 200000000.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 0.0,
+            "work_segments": [],
+            "yield_thresholds_strain": {
+              "compression": 0.001,
+              "tension": 0.003
+            }
+          },
+          "regime_match": true,
+          "step": 3
+        }
+      ],
+      "strains": [
+        0.002,
+        0.003,
+        0.003
+      ]
+    },
+    {
+      "description": "Inversion sym\u00e9trique avec \u00e9crouissage lin\u00e9aire positif (H = 20 GPa).",
+      "material": {
+        "hardening_Pa": 20000000000.0,
+        "initial_yield_Pa": 200000000.0,
+        "young_Pa": 200000000000.0
+      },
+      "metrics": {
+        "accumulated_plastic_strain_error_scaled": 3.385508719245059e-16,
+        "cumulative_dissipation_error_scaled": 1.5820787558877908e-16,
+        "current_yield_error_scaled": 0.0,
+        "dissipation_increment_error_scaled": 1.5820787558877908e-16,
+        "plastic_strain_error_scaled": 1.6927543596225295e-16,
+        "regime_mismatch_count": 0,
+        "stored_energy_error_scaled": 1.5820787558877908e-16,
+        "strain_increment_error_scaled": 0.0,
+        "strain_target_error_scaled": 0.0,
+        "stress_error_scaled": 3.5586325745833546e-16,
+        "tangent_error_scaled": 0.0,
+        "work_cumulative_error_scaled": 3.1641575117755816e-16,
+        "work_incremental_error_scaled": 1.5820787558877908e-16
+      },
+      "name": "inversion_ecrouissage_positif",
+      "reference_identities_exact": true,
+      "reference_method": "retour mapping rationnel exact et int\u00e9gration analytique du travail par segments aux seuils",
+      "scales": {
+        "energy_J_m3": 735837.7160030053,
+        "strain": 0.0025619834710743803,
+        "stress_Pa": 251239669.4214876,
+        "tangent_Pa": 200000000000.0
+      },
+      "steps": [
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.0009090909090909091,
+            "consistent_tangent_Pa": 18181818181.81818,
+            "cumulative_dissipation_J_m3": 181818.18181818182,
+            "cumulative_work_J_m3": 309090.9090909091,
+            "current_yield_Pa": 218181818.1818182,
+            "dissipation_increment_J_m3": 181818.18181818182,
+            "plastic_strain": 0.0009090909090909091,
+            "regime": "plastic",
+            "stored_energy_J_m3": 127272.72727272728,
+            "strain_increment": 0.002,
+            "strain_target": 0.002,
+            "stress_Pa": 218181818.1818182
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.0009090909090909091,
+            "consistent_tangent_Pa": 18181818181.81818,
+            "cumulative_dissipation_J_m3": 181818.18181818182,
+            "cumulative_work_J_m3": 309090.9090909091,
+            "current_yield_Pa": 218181818.1818182,
+            "dissipation_increment_J_m3": 181818.18181818182,
+            "internal_breakpoints_strain": [
+              0.001
+            ],
+            "plastic_strain": 0.0009090909090909091,
+            "regime": "plastic",
+            "step": 1,
+            "stored_energy_J_m3": 127272.72727272728,
+            "strain_increment": 0.002,
+            "strain_target": 0.002,
+            "stress_Pa": 218181818.1818182,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 309090.9090909091,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.001,
+                "strain_start": 0.0,
+                "stress_end_Pa": 200000000.0,
+                "stress_start_Pa": 0.0,
+                "work_J_m3": 100000.0
+              },
+              {
+                "regime": "plastic_positive",
+                "strain_end": 0.002,
+                "strain_start": 0.001,
+                "stress_end_Pa": 218181818.1818182,
+                "stress_start_Pa": 200000000.0,
+                "work_J_m3": 209090.9090909091
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": -0.001,
+              "tension": 0.001
+            }
+          },
+          "regime_match": true,
+          "step": 1
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.0009090909090909091,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 181818.18181818182,
+            "cumulative_work_J_m3": 272727.2727272727,
+            "current_yield_Pa": 218181818.1818182,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": 0.0009090909090909091,
+            "regime": "elastic",
+            "stored_energy_J_m3": 90909.09090909091,
+            "strain_increment": -0.002,
+            "strain_target": 0.0,
+            "stress_Pa": -181818181.8181818
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 9.887992224298693e-18
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.0009090909090909091,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 181818.18181818182,
+            "cumulative_work_J_m3": 272727.2727272727,
+            "current_yield_Pa": 218181818.1818182,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.0009090909090909091,
+            "regime": "elastic",
+            "step": 2,
+            "stored_energy_J_m3": 90909.09090909091,
+            "strain_increment": -0.002,
+            "strain_target": 0.0,
+            "stress_Pa": -181818181.8181818,
+            "work_identity_exact": true,
+            "work_increment_J_m3": -36363.63636363636,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.0,
+                "strain_start": 0.002,
+                "stress_end_Pa": -181818181.8181818,
+                "stress_start_Pa": 218181818.1818182,
+                "work_J_m3": -36363.63636363636
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": -0.0001818181818181818,
+              "tension": 0.002
+            }
+          },
+          "regime_match": true,
+          "step": 2
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.0025619834710743795,
+            "consistent_tangent_Pa": 18181818181.81818,
+            "cumulative_dissipation_J_m3": 512396.6942148759,
+            "cumulative_work_J_m3": 735837.7160030052,
+            "current_yield_Pa": 251239669.4214876,
+            "dissipation_increment_J_m3": 330578.5123966941,
+            "plastic_strain": -0.0007438016528925615,
+            "regime": "plastic",
+            "stored_energy_J_m3": 223441.0217881292,
+            "strain_increment": -0.002,
+            "strain_target": -0.002,
+            "stress_Pa": -251239669.4214876
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 3.385508719245059e-16,
+            "cumulative_dissipation_error_scaled": 1.5820787558877908e-16,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 1.5820787558877908e-16,
+            "plastic_strain_error_scaled": 1.6927543596225295e-16,
+            "stored_energy_error_scaled": 3.955196889719477e-17,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 1.5820787558877908e-16,
+            "work_incremental_error_scaled": 1.5820787558877908e-16
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.0025619834710743803,
+            "consistent_tangent_Pa": 18181818181.81818,
+            "cumulative_dissipation_J_m3": 512396.69421487604,
+            "cumulative_work_J_m3": 735837.7160030053,
+            "current_yield_Pa": 251239669.4214876,
+            "dissipation_increment_J_m3": 330578.5123966942,
+            "internal_breakpoints_strain": [
+              -0.0001818181818181818
+            ],
+            "plastic_strain": -0.0007438016528925619,
+            "regime": "plastic",
+            "step": 3,
+            "stored_energy_J_m3": 223441.02178812923,
+            "strain_increment": -0.002,
+            "strain_target": -0.002,
+            "stress_Pa": -251239669.4214876,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 463110.4432757325,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": -0.0001818181818181818,
+                "strain_start": 0.0,
+                "stress_end_Pa": -218181818.1818182,
+                "stress_start_Pa": -181818181.8181818,
+                "work_J_m3": 36363.63636363636
+              },
+              {
+                "regime": "plastic_negative",
+                "strain_end": -0.002,
+                "strain_start": -0.0001818181818181818,
+                "stress_end_Pa": -251239669.4214876,
+                "stress_start_Pa": -218181818.1818182,
+                "work_J_m3": 426746.80691209616
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": -0.0001818181818181818,
+              "tension": 0.002
+            }
+          },
+          "regime_match": true,
+          "step": 3
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.0025619834710743795,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 512396.6942148759,
+            "cumulative_work_J_m3": 633358.3771600298,
+            "current_yield_Pa": 251239669.4214876,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": -0.0007438016528925615,
+            "regime": "elastic",
+            "stored_energy_J_m3": 120961.68294515391,
+            "strain_increment": 0.002,
+            "strain_target": 0.0,
+            "stress_Pa": 148760330.5785123
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 3.385508719245059e-16,
+            "cumulative_dissipation_error_scaled": 1.5820787558877908e-16,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 1.6927543596225295e-16,
+            "stored_energy_error_scaled": 1.5820787558877908e-16,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 3.5586325745833546e-16,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 3.1641575117755816e-16,
+            "work_incremental_error_scaled": 1.186559066915843e-16
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.0025619834710743803,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 512396.69421487604,
+            "cumulative_work_J_m3": 633358.3771600301,
+            "current_yield_Pa": 251239669.4214876,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": -0.0007438016528925619,
+            "regime": "elastic",
+            "step": 4,
+            "stored_energy_J_m3": 120961.68294515403,
+            "strain_increment": 0.002,
+            "strain_target": 0.0,
+            "stress_Pa": 148760330.5785124,
+            "work_identity_exact": true,
+            "work_increment_J_m3": -102479.33884297521,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.0,
+                "strain_start": -0.002,
+                "stress_end_Pa": 148760330.5785124,
+                "stress_start_Pa": -251239669.4214876,
+                "work_J_m3": -102479.33884297521
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": -0.002,
+              "tension": 0.000512396694214876
+            }
+          },
+          "regime_match": true,
+          "step": 4
+        }
+      ],
+      "strains": [
+        0.002,
+        0.0,
+        -0.002,
+        0.0
+      ]
+    },
+    {
+      "description": "M\u00eame trajet d'inversion avec \u00e9crouissage lin\u00e9aire nul (H = 0).",
+      "material": {
+        "hardening_Pa": 0.0,
+        "initial_yield_Pa": 200000000.0,
+        "young_Pa": 200000000000.0
+      },
+      "metrics": {
+        "accumulated_plastic_strain_error_scaled": 0.0,
+        "cumulative_dissipation_error_scaled": 0.0,
+        "current_yield_error_scaled": 0.0,
+        "dissipation_increment_error_scaled": 0.0,
+        "plastic_strain_error_scaled": 0.0,
+        "regime_mismatch_count": 0,
+        "stored_energy_error_scaled": 0.0,
+        "strain_increment_error_scaled": 0.0,
+        "strain_target_error_scaled": 0.0,
+        "stress_error_scaled": 0.0,
+        "tangent_error_scaled": 0.0,
+        "work_cumulative_error_scaled": 0.0,
+        "work_incremental_error_scaled": 0.0
+      },
+      "name": "inversion_ecrouissage_nul",
+      "reference_identities_exact": true,
+      "reference_method": "retour mapping rationnel exact et int\u00e9gration analytique du travail par segments aux seuils",
+      "scales": {
+        "energy_J_m3": 700000.0,
+        "strain": 0.003,
+        "stress_Pa": 200000000.0,
+        "tangent_Pa": 200000000000.0
+      },
+      "steps": [
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.001,
+            "consistent_tangent_Pa": 0.0,
+            "cumulative_dissipation_J_m3": 200000.0,
+            "cumulative_work_J_m3": 300000.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 200000.0,
+            "plastic_strain": 0.001,
+            "regime": "plastic",
+            "stored_energy_J_m3": 100000.0,
+            "strain_increment": 0.002,
+            "strain_target": 0.002,
+            "stress_Pa": 200000000.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.001,
+            "consistent_tangent_Pa": 0.0,
+            "cumulative_dissipation_J_m3": 200000.0,
+            "cumulative_work_J_m3": 300000.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 200000.0,
+            "internal_breakpoints_strain": [
+              0.001
+            ],
+            "plastic_strain": 0.001,
+            "regime": "plastic",
+            "step": 1,
+            "stored_energy_J_m3": 100000.0,
+            "strain_increment": 0.002,
+            "strain_target": 0.002,
+            "stress_Pa": 200000000.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 300000.0,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.001,
+                "strain_start": 0.0,
+                "stress_end_Pa": 200000000.0,
+                "stress_start_Pa": 0.0,
+                "work_J_m3": 100000.0
+              },
+              {
+                "regime": "plastic_positive",
+                "strain_end": 0.002,
+                "strain_start": 0.001,
+                "stress_end_Pa": 200000000.0,
+                "stress_start_Pa": 200000000.0,
+                "work_J_m3": 200000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": -0.001,
+              "tension": 0.001
+            }
+          },
+          "regime_match": true,
+          "step": 1
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.001,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 200000.0,
+            "cumulative_work_J_m3": 300000.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": 0.001,
+            "regime": "elastic",
+            "stored_energy_J_m3": 100000.0,
+            "strain_increment": -0.002,
+            "strain_target": 0.0,
+            "stress_Pa": -200000000.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.001,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 200000.0,
+            "cumulative_work_J_m3": 300000.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.001,
+            "regime": "elastic",
+            "step": 2,
+            "stored_energy_J_m3": 100000.0,
+            "strain_increment": -0.002,
+            "strain_target": 0.0,
+            "stress_Pa": -200000000.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 0.0,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.0,
+                "strain_start": 0.002,
+                "stress_end_Pa": -200000000.0,
+                "stress_start_Pa": 200000000.0,
+                "work_J_m3": 0.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": 0.0,
+              "tension": 0.002
+            }
+          },
+          "regime_match": true,
+          "step": 2
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.003,
+            "consistent_tangent_Pa": 0.0,
+            "cumulative_dissipation_J_m3": 600000.0,
+            "cumulative_work_J_m3": 700000.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 400000.0,
+            "plastic_strain": -0.001,
+            "regime": "plastic",
+            "stored_energy_J_m3": 100000.0,
+            "strain_increment": -0.002,
+            "strain_target": -0.002,
+            "stress_Pa": -200000000.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.003,
+            "consistent_tangent_Pa": 0.0,
+            "cumulative_dissipation_J_m3": 600000.0,
+            "cumulative_work_J_m3": 700000.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 400000.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": -0.001,
+            "regime": "plastic",
+            "step": 3,
+            "stored_energy_J_m3": 100000.0,
+            "strain_increment": -0.002,
+            "strain_target": -0.002,
+            "stress_Pa": -200000000.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 400000.0,
+            "work_segments": [
+              {
+                "regime": "plastic_negative",
+                "strain_end": -0.002,
+                "strain_start": 0.0,
+                "stress_end_Pa": -200000000.0,
+                "stress_start_Pa": -200000000.0,
+                "work_J_m3": 400000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": 0.0,
+              "tension": 0.002
+            }
+          },
+          "regime_match": true,
+          "step": 3
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.003,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 600000.0,
+            "cumulative_work_J_m3": 700000.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": -0.001,
+            "regime": "elastic",
+            "stored_energy_J_m3": 100000.0,
+            "strain_increment": 0.002,
+            "strain_target": 0.0,
+            "stress_Pa": 200000000.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.003,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 600000.0,
+            "cumulative_work_J_m3": 700000.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": -0.001,
+            "regime": "elastic",
+            "step": 4,
+            "stored_energy_J_m3": 100000.0,
+            "strain_increment": 0.002,
+            "strain_target": 0.0,
+            "stress_Pa": 200000000.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 0.0,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.0,
+                "strain_start": -0.002,
+                "stress_end_Pa": 200000000.0,
+                "stress_start_Pa": -200000000.0,
+                "work_J_m3": 0.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": -0.002,
+              "tension": 0.0
+            }
+          },
+          "regime_match": true,
+          "step": 4
+        }
+      ],
+      "strains": [
+        0.002,
+        0.0,
+        -0.002,
+        0.0
+      ]
+    },
+    {
+      "description": "Chaque branche du cycle \u00e0 sept pas est subdivis\u00e9e en deux sous-pas ; les sommets doivent retrouver le cycle.",
+      "material": {
+        "hardening_Pa": 20000000000.0,
+        "initial_yield_Pa": 200000000.0,
+        "young_Pa": 200000000000.0
+      },
+      "metrics": {
+        "accumulated_plastic_strain_error_scaled": 0.0,
+        "cumulative_dissipation_error_scaled": 0.0,
+        "current_yield_error_scaled": 0.0,
+        "dissipation_increment_error_scaled": 5.0352647849020247e-17,
+        "plastic_strain_error_scaled": 5.421010862427522e-17,
+        "regime_mismatch_count": 0,
+        "stored_energy_error_scaled": 5.0352647849020247e-17,
+        "strain_increment_error_scaled": 8.131516293641283e-17,
+        "strain_target_error_scaled": 0.0,
+        "stress_error_scaled": 2.128737313406808e-16,
+        "tangent_error_scaled": 0.0,
+        "work_cumulative_error_scaled": 0.0,
+        "work_incremental_error_scaled": 5.0352647849020247e-17
+      },
+      "name": "subdivision_branches",
+      "reference_identities_exact": true,
+      "reference_method": "retour mapping rationnel exact et int\u00e9gration analytique du travail par segments aux seuils",
+      "scales": {
+        "energy_J_m3": 1156000.0,
+        "strain": 0.004,
+        "stress_Pa": 280000000.0,
+        "tangent_Pa": 200000000000.0
+      },
+      "source_vertex_steps": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "steps": [
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.0,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 0.0,
+            "cumulative_work_J_m3": 0.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": 0.0,
+            "regime": "elastic",
+            "stored_energy_J_m3": 0.0,
+            "strain_increment": 0.0,
+            "strain_target": 0.0,
+            "stress_Pa": 0.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.0,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 0.0,
+            "cumulative_work_J_m3": 0.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.0,
+            "regime": "elastic",
+            "step": 1,
+            "stored_energy_J_m3": 0.0,
+            "strain_increment": 0.0,
+            "strain_target": 0.0,
+            "stress_Pa": 0.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 0.0,
+            "work_segments": [],
+            "yield_thresholds_strain": {
+              "compression": -0.001,
+              "tension": 0.001
+            }
+          },
+          "regime_match": true,
+          "step": 1
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.0,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 0.0,
+            "cumulative_work_J_m3": 25000.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": 0.0,
+            "regime": "elastic",
+            "stored_energy_J_m3": 25000.0,
+            "strain_increment": 0.0005,
+            "strain_target": 0.0005,
+            "stress_Pa": 100000000.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.0,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 0.0,
+            "cumulative_work_J_m3": 25000.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.0,
+            "regime": "elastic",
+            "step": 2,
+            "stored_energy_J_m3": 25000.0,
+            "strain_increment": 0.0005,
+            "strain_target": 0.0005,
+            "stress_Pa": 100000000.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 25000.0,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.0005,
+                "strain_start": 0.0,
+                "stress_end_Pa": 100000000.0,
+                "stress_start_Pa": 0.0,
+                "work_J_m3": 25000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": -0.001,
+              "tension": 0.001
+            }
+          },
+          "regime_match": true,
+          "step": 2
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.0,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 0.0,
+            "cumulative_work_J_m3": 100000.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": 0.0,
+            "regime": "elastic",
+            "stored_energy_J_m3": 100000.0,
+            "strain_increment": 0.0005,
+            "strain_target": 0.001,
+            "stress_Pa": 200000000.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.0,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 0.0,
+            "cumulative_work_J_m3": 100000.0,
+            "current_yield_Pa": 200000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.0,
+            "regime": "elastic",
+            "step": 3,
+            "stored_energy_J_m3": 100000.0,
+            "strain_increment": 0.0005,
+            "strain_target": 0.001,
+            "stress_Pa": 200000000.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 75000.0,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.001,
+                "strain_start": 0.0005,
+                "stress_end_Pa": 200000000.0,
+                "stress_start_Pa": 100000000.0,
+                "work_J_m3": 75000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": -0.001,
+              "tension": 0.001
+            }
+          },
+          "regime_match": true,
+          "step": 3
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.001,
+            "consistent_tangent_Pa": 18181818181.81818,
+            "cumulative_dissipation_J_m3": 200000.0,
+            "cumulative_work_J_m3": 331000.0,
+            "current_yield_Pa": 220000000.0,
+            "dissipation_increment_J_m3": 200000.0,
+            "plastic_strain": 0.001,
+            "regime": "plastic",
+            "stored_energy_J_m3": 131000.00000000001,
+            "strain_increment": 0.0010999999999999998,
+            "strain_target": 0.0021,
+            "stress_Pa": 220000000.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 1.2588161962255062e-17,
+            "strain_increment_error_scaled": 5.421010862427522e-17,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.001,
+            "consistent_tangent_Pa": 18181818181.81818,
+            "cumulative_dissipation_J_m3": 200000.0,
+            "cumulative_work_J_m3": 331000.0,
+            "current_yield_Pa": 220000000.0,
+            "dissipation_increment_J_m3": 200000.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.001,
+            "regime": "plastic",
+            "step": 4,
+            "stored_energy_J_m3": 131000.0,
+            "strain_increment": 0.0011,
+            "strain_target": 0.0021,
+            "stress_Pa": 220000000.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 231000.0,
+            "work_segments": [
+              {
+                "regime": "plastic_positive",
+                "strain_end": 0.0021,
+                "strain_start": 0.001,
+                "stress_end_Pa": 220000000.0,
+                "stress_start_Pa": 200000000.0,
+                "work_J_m3": 231000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": -0.001,
+              "tension": 0.001
+            }
+          },
+          "regime_match": true,
+          "step": 4
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 18181818181.81818,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 584000.0,
+            "current_yield_Pa": 240000000.0,
+            "dissipation_increment_J_m3": 200000.0,
+            "plastic_strain": 0.002,
+            "regime": "plastic",
+            "stored_energy_J_m3": 184000.0,
+            "strain_increment": 0.0011000000000000003,
+            "strain_target": 0.0032,
+            "stress_Pa": 240000000.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 5.421010862427522e-17,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 18181818181.81818,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 584000.0,
+            "current_yield_Pa": 240000000.0,
+            "dissipation_increment_J_m3": 200000.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.002,
+            "regime": "plastic",
+            "step": 5,
+            "stored_energy_J_m3": 184000.0,
+            "strain_increment": 0.0011,
+            "strain_target": 0.0032,
+            "stress_Pa": 240000000.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 253000.0,
+            "work_segments": [
+              {
+                "regime": "plastic_positive",
+                "strain_end": 0.0032,
+                "strain_start": 0.0021,
+                "stress_end_Pa": 240000000.0,
+                "stress_start_Pa": 220000000.0,
+                "work_J_m3": 253000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": -0.0001,
+              "tension": 0.0021
+            }
+          },
+          "regime_match": true,
+          "step": 5
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 476000.0,
+            "current_yield_Pa": 240000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": 0.002,
+            "regime": "elastic",
+            "stored_energy_J_m3": 75999.99999999997,
+            "strain_increment": -0.0006000000000000003,
+            "strain_target": 0.0026,
+            "stress_Pa": 119999999.99999997
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 2.5176323924510123e-17,
+            "strain_increment_error_scaled": 8.131516293641283e-17,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 1.064368656703404e-16,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 2.5176323924510123e-17
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 476000.0,
+            "current_yield_Pa": 240000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.002,
+            "regime": "elastic",
+            "step": 6,
+            "stored_energy_J_m3": 76000.0,
+            "strain_increment": -0.0006,
+            "strain_target": 0.0026,
+            "stress_Pa": 120000000.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": -108000.0,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.0026,
+                "strain_start": 0.0032,
+                "stress_end_Pa": 120000000.0,
+                "stress_start_Pa": 240000000.0,
+                "work_J_m3": -108000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": 0.0008,
+              "tension": 0.0032
+            }
+          },
+          "regime_match": true,
+          "step": 6
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 440000.0,
+            "current_yield_Pa": 240000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": 0.002,
+            "regime": "elastic",
+            "stored_energy_J_m3": 40000.0,
+            "strain_increment": -0.0005999999999999998,
+            "strain_target": 0.002,
+            "stress_Pa": 0.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 2.710505431213761e-17,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 2.5176323924510123e-17
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 440000.0,
+            "current_yield_Pa": 240000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.002,
+            "regime": "elastic",
+            "step": 7,
+            "stored_energy_J_m3": 40000.0,
+            "strain_increment": -0.0006,
+            "strain_target": 0.002,
+            "stress_Pa": 0.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": -36000.0,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.002,
+                "strain_start": 0.0026,
+                "stress_end_Pa": 0.0,
+                "stress_start_Pa": 120000000.0,
+                "work_J_m3": -36000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": 0.0008,
+              "tension": 0.0032
+            }
+          },
+          "regime_match": true,
+          "step": 7
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 476000.0,
+            "current_yield_Pa": 240000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": 0.002,
+            "regime": "elastic",
+            "stored_energy_J_m3": 76000.0,
+            "strain_increment": -0.0006000000000000001,
+            "strain_target": 0.0014,
+            "stress_Pa": -120000000.00000001
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 2.710505431213761e-17,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 5.32184328351702e-17,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 476000.0,
+            "current_yield_Pa": 240000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.002,
+            "regime": "elastic",
+            "step": 8,
+            "stored_energy_J_m3": 76000.0,
+            "strain_increment": -0.0006,
+            "strain_target": 0.0014,
+            "stress_Pa": -120000000.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 36000.0,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.0014,
+                "strain_start": 0.002,
+                "stress_end_Pa": -120000000.0,
+                "stress_start_Pa": 0.0,
+                "work_J_m3": 36000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": 0.0008,
+              "tension": 0.0032
+            }
+          },
+          "regime_match": true,
+          "step": 8
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 584000.0,
+            "current_yield_Pa": 240000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": 0.002,
+            "regime": "elastic",
+            "stored_energy_J_m3": 184000.0,
+            "strain_increment": -0.0006,
+            "strain_target": 0.0008,
+            "stress_Pa": -240000000.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.002,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 400000.0,
+            "cumulative_work_J_m3": 584000.0,
+            "current_yield_Pa": 240000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.002,
+            "regime": "elastic",
+            "step": 9,
+            "stored_energy_J_m3": 184000.0,
+            "strain_increment": -0.0006,
+            "strain_target": 0.0008,
+            "stress_Pa": -240000000.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 108000.0,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.0008,
+                "strain_start": 0.0014,
+                "stress_end_Pa": -240000000.0,
+                "stress_start_Pa": -120000000.0,
+                "work_J_m3": 108000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": 0.0008,
+              "tension": 0.0032
+            }
+          },
+          "regime_match": true,
+          "step": 9
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.003,
+            "consistent_tangent_Pa": 18181818181.81818,
+            "cumulative_dissipation_J_m3": 600000.0,
+            "cumulative_work_J_m3": 859000.0,
+            "current_yield_Pa": 260000000.0,
+            "dissipation_increment_J_m3": 200000.0,
+            "plastic_strain": 0.001,
+            "regime": "plastic",
+            "stored_energy_J_m3": 259000.0,
+            "strain_increment": -0.0011,
+            "strain_target": -0.0003,
+            "stress_Pa": -260000000.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 0.0,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 0.0
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.003,
+            "consistent_tangent_Pa": 18181818181.81818,
+            "cumulative_dissipation_J_m3": 600000.0,
+            "cumulative_work_J_m3": 859000.0,
+            "current_yield_Pa": 260000000.0,
+            "dissipation_increment_J_m3": 200000.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.001,
+            "regime": "plastic",
+            "step": 10,
+            "stored_energy_J_m3": 259000.0,
+            "strain_increment": -0.0011,
+            "strain_target": -0.0003,
+            "stress_Pa": -260000000.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 275000.0,
+            "work_segments": [
+              {
+                "regime": "plastic_negative",
+                "strain_end": -0.0003,
+                "strain_start": 0.0008,
+                "stress_end_Pa": -260000000.0,
+                "stress_start_Pa": -240000000.0,
+                "work_J_m3": 275000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": 0.0008,
+              "tension": 0.0032
+            }
+          },
+          "regime_match": true,
+          "step": 10
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.004,
+            "consistent_tangent_Pa": 18181818181.81818,
+            "cumulative_dissipation_J_m3": 800000.0,
+            "cumulative_work_J_m3": 1156000.0,
+            "current_yield_Pa": 280000000.0,
+            "dissipation_increment_J_m3": 200000.00000000006,
+            "plastic_strain": -2.168404344971009e-19,
+            "regime": "plastic",
+            "stored_energy_J_m3": 356000.0,
+            "strain_increment": -0.0011,
+            "strain_target": -0.0014,
+            "stress_Pa": -280000000.0
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 5.0352647849020247e-17,
+            "plastic_strain_error_scaled": 5.421010862427522e-17,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 0.0,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 5.0352647849020247e-17
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.004,
+            "consistent_tangent_Pa": 18181818181.81818,
+            "cumulative_dissipation_J_m3": 800000.0,
+            "cumulative_work_J_m3": 1156000.0,
+            "current_yield_Pa": 280000000.0,
+            "dissipation_increment_J_m3": 200000.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.0,
+            "regime": "plastic",
+            "step": 11,
+            "stored_energy_J_m3": 356000.0,
+            "strain_increment": -0.0011,
+            "strain_target": -0.0014,
+            "stress_Pa": -280000000.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": 297000.0,
+            "work_segments": [
+              {
+                "regime": "plastic_negative",
+                "strain_end": -0.0014,
+                "strain_start": -0.0003,
+                "stress_end_Pa": -280000000.0,
+                "stress_start_Pa": -260000000.0,
+                "work_J_m3": 297000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": -0.0003,
+              "tension": 0.0023
+            }
+          },
+          "regime_match": true,
+          "step": 11
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.004,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 800000.0,
+            "cumulative_work_J_m3": 1009000.0,
+            "current_yield_Pa": 280000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": -2.168404344971009e-19,
+            "regime": "elastic",
+            "stored_energy_J_m3": 208999.99999999994,
+            "strain_increment": 0.0007,
+            "strain_target": -0.0007,
+            "stress_Pa": -139999999.99999994
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 5.421010862427522e-17,
+            "stored_energy_error_scaled": 5.0352647849020247e-17,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 2.128737313406808e-16,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 5.0352647849020247e-17
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.004,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 800000.0,
+            "cumulative_work_J_m3": 1009000.0,
+            "current_yield_Pa": 280000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.0,
+            "regime": "elastic",
+            "step": 12,
+            "stored_energy_J_m3": 209000.0,
+            "strain_increment": 0.0007,
+            "strain_target": -0.0007,
+            "stress_Pa": -140000000.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": -147000.0,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": -0.0007,
+                "strain_start": -0.0014,
+                "stress_end_Pa": -140000000.0,
+                "stress_start_Pa": -280000000.0,
+                "work_J_m3": -147000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": -0.0014,
+              "tension": 0.0014
+            }
+          },
+          "regime_match": true,
+          "step": 12
+        },
+        {
+          "engine": {
+            "accumulated_plastic_strain": 0.004,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 800000.0,
+            "cumulative_work_J_m3": 960000.0,
+            "current_yield_Pa": 280000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "plastic_strain": -2.168404344971009e-19,
+            "regime": "elastic",
+            "stored_energy_J_m3": 160000.0,
+            "strain_increment": 0.0007,
+            "strain_target": 0.0,
+            "stress_Pa": 4.336808689942018e-08
+          },
+          "errors_scaled": {
+            "accumulated_plastic_strain_error_scaled": 0.0,
+            "cumulative_dissipation_error_scaled": 0.0,
+            "current_yield_error_scaled": 0.0,
+            "dissipation_increment_error_scaled": 0.0,
+            "plastic_strain_error_scaled": 5.421010862427522e-17,
+            "stored_energy_error_scaled": 0.0,
+            "strain_increment_error_scaled": 0.0,
+            "strain_target_error_scaled": 0.0,
+            "stress_error_scaled": 1.5488602464078636e-16,
+            "tangent_error_scaled": 0.0,
+            "work_cumulative_error_scaled": 0.0,
+            "work_incremental_error_scaled": 5.0352647849020247e-17
+          },
+          "reference": {
+            "accumulated_plastic_strain": 0.004,
+            "consistent_tangent_Pa": 200000000000.0,
+            "cumulative_dissipation_J_m3": 800000.0,
+            "cumulative_work_J_m3": 960000.0,
+            "current_yield_Pa": 280000000.0,
+            "dissipation_increment_J_m3": 0.0,
+            "internal_breakpoints_strain": [],
+            "plastic_strain": 0.0,
+            "regime": "elastic",
+            "step": 13,
+            "stored_energy_J_m3": 160000.0,
+            "strain_increment": 0.0007,
+            "strain_target": 0.0,
+            "stress_Pa": 0.0,
+            "work_identity_exact": true,
+            "work_increment_J_m3": -49000.0,
+            "work_segments": [
+              {
+                "regime": "elastic",
+                "strain_end": 0.0,
+                "strain_start": -0.0007,
+                "stress_end_Pa": 0.0,
+                "stress_start_Pa": -140000000.0,
+                "work_J_m3": -49000.0
+              }
+            ],
+            "yield_thresholds_strain": {
+              "compression": -0.0014,
+              "tension": 0.0014
+            }
+          },
+          "regime_match": true,
+          "step": 13
+        }
+      ],
+      "strains": [
+        0.0,
+        0.0005,
+        0.001,
+        0.0021,
+        0.0032,
+        0.0026,
+        0.002,
+        0.0014,
+        0.0008,
+        -0.0003,
+        -0.0014,
+        -0.0007,
+        0.0
+      ],
+      "subdivision_invariance": {
+        "energy_gap_scaled": 0.0,
+        "source_case": "cycle_sept_pas",
+        "source_vertex_steps": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "state_gap_scaled": 5.421010862427522e-17,
+        "stress_gap_scaled": 1.5488602464078636e-16,
+        "tangent_gap_scaled": 0.0,
+        "vertex_steps": [
+          1,
+          3,
+          5,
+          7,
+          9,
+          11,
+          13
+        ]
+      },
+      "subdivision_of": "cycle_sept_pas",
+      "vertex_steps": [
+        1,
+        3,
+        5,
+        7,
+        9,
+        11,
+        13
+      ]
+    }
+  ],
+  "failures": [],
+  "hardening_comparison": {
+    "differences_with_minus_without": {
+      "final_accumulated_plastic_strain": -0.0004380165289256206,
+      "final_cumulative_dissipation_J_m3": -87603.30578512407,
+      "final_cumulative_work_J_m3": -66641.62283997016,
+      "final_stored_energy_J_m3": 20961.68294515391,
+      "final_stress_Pa": -51239669.42148769,
+      "max_abs_stress_Pa": 51239669.4214876
+    },
+    "path": [
+      0.002,
+      0.0,
+      -0.002,
+      0.0
+    ],
+    "with_hardening": {
+      "case": "inversion_ecrouissage_positif",
+      "final_accumulated_plastic_strain": 0.0025619834710743795,
+      "final_cumulative_dissipation_J_m3": 512396.6942148759,
+      "final_cumulative_work_J_m3": 633358.3771600298,
+      "final_stored_energy_J_m3": 120961.68294515391,
+      "final_stress_Pa": 148760330.5785123,
+      "max_abs_stress_Pa": 251239669.4214876,
+      "max_accumulated_plastic_strain": 0.0025619834710743795,
+      "plastic_tangents_Pa": [
+        18181818181.81818
+      ]
+    },
+    "without_hardening": {
+      "case": "inversion_ecrouissage_nul",
+      "final_accumulated_plastic_strain": 0.003,
+      "final_cumulative_dissipation_J_m3": 600000.0,
+      "final_cumulative_work_J_m3": 700000.0,
+      "final_stored_energy_J_m3": 100000.0,
+      "final_stress_Pa": 200000000.0,
+      "max_abs_stress_Pa": 200000000.0,
+      "max_accumulated_plastic_strain": 0.003,
+      "plastic_tangents_Pa": [
+        0.0
+      ]
+    }
+  },
+  "passed": true,
+  "provenance": {
+    "binary": "plastic/build/plastic",
+    "binary_sha256": "fb511f95a403950266295579758cdcd3f9f639d007741e27052c2e9c41abfdca",
+    "blood_version": "blood 0.0.22 (#22a8a91f, store vintage #97d9c993)",
+    "commands": [
+      "make -C plastic plastic",
+      "python3 -I plastic/validation/measure.py --json plastic/validation/results.json",
+      "python3 -m unittest discover -s plastic/validation -v"
+    ],
+    "point_sources": [
+      "plastic/workspace.blood",
+      "plastic/src/chain_main.blood",
+      "plastic/src/constitutive.blood",
+      "plastic/src/input.blood",
+      "plastic/src/main.blood",
+      "plastic/src/package.blood"
+    ],
+    "point_sources_sha256": "963b2aeb001716f94b9710946b1277fb4dba79a874480a12fa6a895a143a7573",
+    "python_version": "3.15.3"
+  },
+  "study": "point_materiel_plastique_uniaxial",
+  "summary": {
+    "case_count": 8,
+    "max_accumulated_plastic_strain_error_scaled": 3.385508719245059e-16,
+    "max_cumulative_dissipation_error_scaled": 2.3078987785049664e-16,
+    "max_current_yield_error_scaled": 0.0,
+    "max_dissipation_increment_error_scaled": 2.3078987785049664e-16,
+    "max_plastic_strain_error_scaled": 1.6927543596225295e-16,
+    "max_stored_energy_error_scaled": 1.8936605362092032e-16,
+    "max_strain_increment_error_scaled": 1.0842021724855044e-16,
+    "max_strain_target_error_scaled": 0.0,
+    "max_stress_error_scaled": 3.5586325745833546e-16,
+    "max_subdivision_energy_gap_scaled": 0.0,
+    "max_subdivision_state_gap_scaled": 5.421010862427522e-17,
+    "max_subdivision_stress_gap_scaled": 1.5488602464078636e-16,
+    "max_subdivision_tangent_gap_scaled": 0.0,
+    "max_tangent_error_scaled": 1.1353265671502976e-18,
+    "max_work_cumulative_error_scaled": 3.7873210724184064e-16,
+    "max_work_incremental_error_scaled": 3.7873210724184064e-16,
+    "regime_mismatch_count": 0,
+    "seven_step_final": {
+      "engine": {
+        "accumulated_plastic_strain": 0.004,
+        "cumulative_dissipation_J_m3": 800000.0,
+        "cumulative_work_J_m3": 960000.0,
+        "stored_energy_J_m3": 160000.0,
+        "stress_Pa": 0.0
+      },
+      "reference": {
+        "accumulated_plastic_strain": 0.004,
+        "cumulative_dissipation_J_m3": 800000.0,
+        "cumulative_work_J_m3": 960000.0,
+        "stored_energy_J_m3": 160000.0,
+        "stress_Pa": 0.0
+      }
+    },
+    "step_count": 40
+  },
+  "thresholds": {
+    "accumulated_plastic_strain_error_scaled": 1e-12,
+    "cumulative_dissipation_error_scaled": 1e-12,
+    "current_yield_error_scaled": 1e-12,
+    "dissipation_increment_error_scaled": 1e-12,
+    "plastic_strain_error_scaled": 1e-12,
+    "plateau_dissipation_J_m3": 0.0,
+    "plateau_energy_change_scaled": 1e-12,
+    "plateau_state_change_scaled": 1e-12,
+    "plateau_stress_change_scaled": 1e-12,
+    "regime_mismatch_count_max": 0,
+    "stored_energy_error_scaled": 1e-12,
+    "strain_increment_error_scaled": 1e-12,
+    "strain_target_error_scaled": 1e-12,
+    "stress_error_scaled": 1e-12,
+    "subdivision_energy_gap_scaled": 1e-12,
+    "subdivision_state_gap_scaled": 1e-12,
+    "subdivision_stress_gap_scaled": 1e-12,
+    "subdivision_tangent_gap_scaled": 1e-12,
+    "tangent_error_scaled": 1e-12,
+    "work_cumulative_error_scaled": 1e-12,
+    "work_incremental_error_scaled": 1e-12
+  },
+  "units": {
+    "energy_density": "J/m^3",
+    "modulus": "Pa",
+    "strain": "1",
+    "stress": "Pa"
+  },
+  "verdict": "PASS"
+}

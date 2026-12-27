@@ -111,7 +111,8 @@ class Article(unittest.TestCase):
                 if op == "ratio":
                     value /= resolve(key, second)
                 value = {"mib": value / 2 ** 20, "pct": value * 100, "ns": value / 1e9,
-                         "mega": value / 1e6, "mm": value * 1e3}.get(op, value)
+                         "mega": value / 1e6, "mm": value * 1e3,
+                         "giga": value / 1e9}.get(op, value)
                 self.assertEqual(float(item["value"]), value)
                 number, half = shown(item["text"])
                 self.assertLessEqual(abs(number - value), half * 1.000001)
@@ -152,6 +153,16 @@ class Article(unittest.TestCase):
         self.assertIn("plane/validation/bilayer/results.json", self.text)
         self.assertIn("python3 -I plane/validation/bilayer/measure.py", self.text)
         self.assertIn("python/examples/bilayer.py", self.text)
+
+    def test_plastic_section_is_rendered_with_its_source(self):
+        self.assertIn('id="plastique"', self.text)
+        self.assertIn('id="fig-plastique"', self.text)
+        self.assertIn("plastic/validation/results.json", self.text)
+        self.assertIn("python3 -I plastic/validation/measure.py", self.text)
+        self.assertIn("python/examples/plastic_cycle.py", self.text)
+        self.assertIn("plastic/validation/README.md", self.text)
+        self.assertIn("python/SCENARIOS.md", self.text)
+        self.assertIn("solveur EF plastique global", self.text)
 
 
 class Update(unittest.TestCase):
@@ -381,6 +392,94 @@ class Update(unittest.TestCase):
             stress_l2_error_Pa_m=d["levels"][-2]["cg"]["stress_l2_error_Pa_m"]))
         self.refused("bilayer", lambda d: d["summary"].update(finest_displacement_order=1.0))
         self.refused("bilayer", lambda d: d["summary"].update(max_support_reaction_scaled=0.0))
+
+    def test_plastic_verdict_schema_and_provenance_faults_stop_the_build(self):
+        self.refused("plastic", lambda d: d.update(passed=False))
+        self.refused("plastic", lambda d: d.update(verdict="FAIL"))
+        self.refused("plastic", lambda d: d.update(failures=["controle"]))
+        self.refused("plastic", lambda d: d.update(study="autre"))
+        self.refused("plastic", lambda d: d["units"].update(stress="MPa"))
+        self.refused("plastic", lambda d: d["thresholds"].update(
+            stress_error_scaled=0.5))
+        self.refused("plastic", lambda d: d["cases"].pop())
+        self.refused("plastic", lambda d: d["cases"][0].update(name="autre"))
+        self.refused("plastic", lambda d: d["cases"][0].pop("steps"))
+        self.refused("plastic", lambda d: d.pop("hardening_comparison"))
+        self.refused("plastic", lambda d: d["summary"].update(
+            max_stress_error_scaled=float("nan")))
+        self.refused("plastic", lambda d: d["provenance"].update(
+            binary_sha256="0"))
+        self.refused("plastic", lambda d: d["provenance"]["commands"].pop())
+        self.refused("plastic", lambda d: d["provenance"]["point_sources"].pop())
+
+    def test_plastic_step_faults_stop_the_build(self):
+        self.refused("plastic", lambda d: d["cases"][0]["steps"][2]["engine"].update(
+            stress_Pa=241e6))
+        self.refused("plastic", lambda d: d["cases"][0]["steps"][2]["errors_scaled"].update(
+            stress_error_scaled=1e-15))
+        self.refused("plastic", lambda d: d["cases"][0]["steps"][2]["reference"].update(
+            regime="elastic"))
+        self.refused("plastic", lambda d: d["cases"][0]["steps"][2]["engine"].update(
+            regime="elastic"))
+        self.refused("plastic", lambda d: d["cases"][0]["steps"][2].update(
+            regime_match=False))
+        self.refused("plastic", lambda d: d["cases"][0]["steps"][2]["reference"].update(
+            work_identity_exact=False))
+        self.refused("plastic", lambda d: d["cases"][0]["steps"][2]["reference"].update(
+            stored_energy_J_m3=1.0))
+        self.refused("plastic", lambda d: d["cases"][0]["steps"][2]["reference"].update(
+            cumulative_work_J_m3=1.0))
+        self.refused("plastic", lambda d: d["cases"][0]["steps"][2]["reference"].update(
+            consistent_tangent_Pa=0.0))
+        self.refused("plastic", lambda d: d["cases"][0]["steps"][2]["reference"]
+                     ["work_segments"][0].update(work_J_m3=1.0))
+        self.refused("plastic", lambda d: d["cases"][0]["steps"][2]["reference"]
+                     ["work_segments"][0].update(strain_start=0.0))
+        for change in (dict(stress_start_Pa=100e6, stress_end_Pa=100e6),
+                       dict(regime="plastic_positive")):
+            self.refused("plastic", lambda d: d["cases"][1]["steps"][1]["reference"]
+                         ["work_segments"][0].update(change))
+        self.refused("plastic", lambda d: d["cases"][0].update(
+            reference_identities_exact=False))
+        self.refused("plastic", lambda d: d["cases"][0]["scales"].update(stress_Pa=1.0))
+        self.refused("plastic", lambda d: d["cases"][0]["metrics"].update(
+            stress_error_scaled=1.0))
+        self.refused("plastic", lambda d: d["cases"][0]["steps"].pop())
+
+    def test_plastic_summary_plateau_subdivision_and_hardening_faults(self):
+        self.refused("plastic", lambda d: d["case_summary"][0].update(
+            final_stress_Pa=1.0))
+        self.refused("plastic", lambda d: d["case_summary"][0].update(plastic_steps=99))
+        self.refused("plastic", lambda d: d["summary"].update(
+            max_stress_error_scaled=0.0))
+        self.refused("plastic", lambda d: d["summary"].update(step_count=41))
+        self.refused("plastic", lambda d: d["summary"]["seven_step_final"]["engine"].update(
+            stored_energy_J_m3=1.0))
+        self.refused("plastic", lambda d: d["cases"][2]["plateau_check"].update(
+            dissipation_increment_J_m3=1.0))
+        self.refused("plastic", lambda d: d["cases"][2]["plateau_check"].update(
+            regime="plastic"))
+        self.refused("plastic", lambda d: d["cases"][2]["plateau_check"].update(
+            stress_change_scaled=1e-9))
+        self.refused("plastic", lambda d: d["cases"][7]["subdivision_invariance"].update(
+            stress_gap_scaled=1.0))
+        self.refused("plastic", lambda d: d["cases"][7]["subdivision_invariance"].update(
+            tangent_gap_scaled=1e-6))
+        self.refused("plastic", lambda d: d["cases"][7].update(
+            vertex_steps=[1, 2, 3, 4, 5, 6, 7]))
+        self.refused("plastic", lambda d: d["hardening_comparison"]
+                     ["differences_with_minus_without"].update(final_stress_Pa=0.0))
+        self.refused("plastic", lambda d: d["hardening_comparison"]["with_hardening"].update(
+            max_abs_stress_Pa=1.0))
+        self.refused("plastic", lambda d: d["hardening_comparison"].update(
+            path=[0.0, 0.0, 0.0, 0.0]))
+        self.refused("plastic", lambda d: d["hardening_comparison"]["without_hardening"].update(
+            plastic_tangents_Pa=[1.0]))
+
+    def test_a_missing_plastic_result_stops_the_build(self):
+        (self.root / build.SOURCES["plastic"][0]).unlink()
+        with self.assertRaisesRegex(SystemExit, "résultat absent"):
+            build.render(self.root)
 
     def test_a_public_case_is_rendered_once_it_has_a_result(self):
         self.assertIn("critère initial de convergence d’ordre deux a échoué", build.render(self.root))

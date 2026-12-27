@@ -1,0 +1,5 @@
+Package {
+    name: "plastic"
+    version: "0.1.0"
+    entry: "plastic.main"
+}
