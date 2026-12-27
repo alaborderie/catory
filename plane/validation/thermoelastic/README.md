@@ -107,8 +107,8 @@ Dilatation uniforme, maxima sur les quatre niveaux et les trois cas (`cg` et
 | erreur de contrainte normalisée, PCG | 9,386e-11 |
 | erreur de réaction nodale normalisée, PCG | 6,169e-12 |
 | erreur de réaction par face normalisée, PCG | 6,835e-12 |
-| bilan des résultantes de réaction normalisé | 4,218e-14 |
-| bilan des moments de réaction normalisé | 2,534e-14 |
+| bilan des résultantes de réaction normalisé | 1,162e-16 |
+| bilan des moments de réaction normalisé | 7,111e-17 |
 | bilan annoncé par le solveur, force / moment | 1,276e-11 / 2,968e-12 |
 | erreur de déplacement normalisée, LDLᵀ | 8,999e-13 |
 | erreur de contrainte normalisée, LDLᵀ | 5,199e-12 |
@@ -131,10 +131,10 @@ Gradient thermique homogène, PCG, quatre niveaux :
 
 | ny | DDL libres | erreur L² relative de u | ordre u | `\|\|sigma_h\|\|_L2` (Pa·m) | ordre sigma | bilan force | bilan moment |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 4 | 87 | 8,210586e-2 |  | 4,696482e5 |  | 1,72e-15 | 1,29e-15 |
-| 8 | 303 | 2,618180e-2 | 1,649 | 2,443984e5 | 0,942 | 1,31e-15 | 1,89e-16 |
-| 16 | 1119 | 7,745849e-3 | 1,757 | 1,237826e5 | 0,981 | 9,69e-15 | 3,58e-15 |
-| 32 | 4287 | 2,223644e-3 | 1,800 | 6,213163e4 | 0,994 | 5,16e-14 | 4,10e-14 |
+| 4 | 87 | 8,210586e-2 |  | 4,696482e5 |  | 8,469e-19 | 7,952e-20 |
+| 8 | 303 | 2,618180e-2 | 1,649 | 2,443984e5 | 0,942 | 2,615e-18 | 9,714e-19 |
+| 16 | 1119 | 7,745849e-3 | 1,757 | 1,237826e5 | 0,981 | 5,376e-19 | 7,536e-19 |
+| 32 | 4287 | 2,223644e-3 | 1,800 | 6,213163e4 | 0,994 | 1,600e-19 | 4,978e-20 |
 
 Au niveau 32, l'écart normalisé entre la contrainte du solveur et le
 post-traitement thermique indépendant vaut 5,03e-11, l'erreur maximale du champ

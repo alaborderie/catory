@@ -110,7 +110,8 @@ class Article(unittest.TestCase):
                 value = resolve(key, first)
                 if op == "ratio":
                     value /= resolve(key, second)
-                value = {"mib": value / 2 ** 20, "pct": value * 100, "ns": value / 1e9, "mega": value / 1e6}.get(op, value)
+                value = {"mib": value / 2 ** 20, "pct": value * 100, "ns": value / 1e9,
+                         "mega": value / 1e6, "mm": value * 1e3}.get(op, value)
                 self.assertEqual(float(item["value"]), value)
                 number, half = shown(item["text"])
                 self.assertLessEqual(abs(number - value), half * 1.000001)
@@ -145,6 +146,12 @@ class Article(unittest.TestCase):
         for pattern in (r"/(?:home|Users|root)/", r"\.t3\b", r"\.claude", r"\.agents",
                         r"[\w.+-]+@[\w-]+\.\w+", r"cast3m_data"):
             self.assertIsNone(re.search(pattern, self.text), pattern)
+
+    def test_bilayer_section_is_rendered_with_its_source(self):
+        self.assertIn('id="bicouche"', self.text)
+        self.assertIn("plane/validation/bilayer/results.json", self.text)
+        self.assertIn("python3 -I plane/validation/bilayer/measure.py", self.text)
+        self.assertIn("python/examples/bilayer.py", self.text)
 
 
 class Update(unittest.TestCase):
@@ -280,6 +287,100 @@ class Update(unittest.TestCase):
         for change in (change_estimate, change_corner):
             with self.subTest(change=change.__name__):
                 self.refused("public0", change)
+
+    def test_a_failed_bilayer_validation_stops_the_build(self):
+        self.refused("bilayer", lambda d: d.update(passed=False))
+        self.refused("bilayer", lambda d: d.update(failures=["controle"]))
+        self.refused("bilayer", lambda d: d.update(case="autre"))
+        self.refused("bilayer", lambda d: d["parameters"].update(applied_flux_W_m2=0.0))
+        self.refused("bilayer", lambda d: d["reference"].update(
+            T_interfaces_degC=[100.0, 50.0, 20.0]))
+        self.refused("bilayer", lambda d: d["reference"].update(interface_jump_Pa=0.0))
+        self.refused("bilayer", lambda d: d["reference"]["layer_identities_Pa"].update(
+            sum_l_plus_h=1.0))
+        self.refused("bilayer", lambda d: d["environment"].update(plane_binary_sha256="0"))
+        self.refused("bilayer", lambda d: d["thresholds"]["convergence"].update(
+            finest_interface_jump_error_scaled_max=0.5))
+        self.refused("bilayer", lambda d: d["levels"][0].update(free_dofs=1))
+
+    def test_bilayer_thermal_faults_stop_the_build(self):
+        for field, value in (("temperature_error_degC", 1.0),
+                             ("flux_error_scaled", 1.0),
+                             ("flux_error_scaled", 0.0),
+                             ("boundary_flux_error_W", 1e-6),
+                             ("reaction_error_W", 1e-6),
+                             ("imbalance_W", -1.0),
+                             ("energy_imbalance_abs_W", 1.0),
+                             ("boundary_flux_W", 0.0),
+                             ("reaction_W", 0.0),
+                             ("source_W", 1.0),
+                             ("residual", 1.0)):
+            with self.subTest(field=field, value=value):
+                self.refused("bilayer", lambda d, field=field, value=value:
+                             d["levels"][0]["thermal"]["cg"].update({field: value}))
+
+    def test_bilayer_inconsistent_displacement_metrics_stop_the_build(self):
+        for method in ("cg", "ldlt"):
+            for field in ("prescribed_error_m", "displacement_l2_error_norm",
+                          "displacement_l2_exact_norm", "displacement_l2_relative"):
+                with self.subTest(method=method, field=field):
+                    self.refused("bilayer", lambda d:
+                                 d["levels"][-1][method].update({field: 1.0}))
+
+    def test_bilayer_mechanical_and_jump_faults_stop_the_build(self):
+        for field, value in (("residual", 1.0),
+                             ("prescribed_error_scaled", 1.0),
+                             ("support_reaction_scaled", 1.0),
+                             ("support_reaction_max_N", 1.0),
+                             ("stress_postprocess_gap_scaled", 1.0),
+                             ("stress_postprocess_gap_Pa", 1.0),
+                             ("stress_l2_error_scaled", 1.0),
+                             ("stress_max_error_scaled", 1.0),
+                             ("reaction_force_balance_scaled", 1.0),
+                             ("reaction_force_balance_N", 1.0),
+                             ("reaction_moment_balance_scaled", 1.0),
+                             ("reaction_moment_balance_Nm", 1.0),
+                             ("applied_load_force_balance_scaled", 1.0),
+                             ("applied_load_force_balance_N", 1.0),
+                             ("applied_load_moment_balance_scaled", 1.0),
+                             ("applied_load_moment_balance_Nm", 1.0),
+                             ("reported_equilibrium_force_scaled", 1.0),
+                             ("reported_equilibrium_force_N", 1.0),
+                             ("reported_equilibrium_moment_scaled", 1.0),
+                             ("reported_equilibrium_moment_Nm", 1.0),
+                             ("interface_stress_lower_Pa", 1.0)):
+            with self.subTest(field=field):
+                self.refused("bilayer", lambda d, field=field, value=value:
+                             d["levels"][0]["cg"].update({field: value}))
+        for field in ("displacement_gap_scaled", "stress_gap_scaled", "reaction_gap_scaled"):
+            with self.subTest(gap=field):
+                self.refused("bilayer", lambda d, field=field:
+                             d["levels"][0]["cg_ldlt"].update({field: 1.0}))
+        for field in ("temperature_gap_degC", "flux_gap_scaled", "energy_gap_W"):
+            with self.subTest(thermal_gap=field):
+                self.refused("bilayer", lambda d, field=field:
+                             d["levels"][0]["thermal_cg_ldlt"].update({field: 1.0}))
+
+    def test_bilayer_jump_orders_and_summary_are_rechecked(self):
+        for method in ("cg", "ldlt"):
+            with self.subTest(method=method):
+                self.refused("bilayer", lambda d, m=method:
+                             d["levels"][-1][m].update(interface_jump_Pa=0.0))
+                self.refused("bilayer", lambda d, m=method:
+                             d["levels"][-1][m].update(interface_jump_error_scaled=0.0))
+                self.refused("bilayer", lambda d, m=method:
+                             d["levels"][-1][m].update(interface_jump_error_scaled=1.0))
+        self.refused("bilayer", lambda d: d["levels"][-1]["cg"].update(
+            interface_jump_Pa=0.0, interface_jump_error_scaled=0.05))
+        self.refused("bilayer", lambda d: d["levels"][-1].update(order_u=2.0))
+        self.refused("bilayer", lambda d: d["levels"][-1].update(order_s=0.5))
+        self.refused("bilayer", lambda d: d["levels"][-1].update(order_u=0.0))
+        self.refused("bilayer", lambda d: d["levels"][-1]["cg"].update(
+            displacement_l2_relative=d["levels"][-2]["cg"]["displacement_l2_relative"]))
+        self.refused("bilayer", lambda d: d["levels"][-1]["cg"].update(
+            stress_l2_error_Pa_m=d["levels"][-2]["cg"]["stress_l2_error_Pa_m"]))
+        self.refused("bilayer", lambda d: d["summary"].update(finest_displacement_order=1.0))
+        self.refused("bilayer", lambda d: d["summary"].update(max_support_reaction_scaled=0.0))
 
     def test_a_public_case_is_rendered_once_it_has_a_result(self):
         self.assertIn("critère initial de convergence d’ordre deux a échoué", build.render(self.root))

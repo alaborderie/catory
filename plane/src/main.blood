@@ -15,7 +15,7 @@ fn describe_support(error: SupportError) -> str {
 
 /// Stresses and equilibrium are computed by the caller so that nothing is
 /// written on failure.
-fn write(model: Model, method: fem.Method, solution: fem.Solution, stresses: Vec<Stress>, balance: Balance) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+fn write(model: Model, method: fem.Method, solution: fem.Solution, stresses: Vec<Stress>, reactions: Vec<f64>, balance: Balance) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
     let out = std.bytes.Bytes.new()
     let nodes = model.nodes()
     let elements = model.elements()
@@ -40,8 +40,8 @@ fn write(model: Model, method: fem.Method, solution: fem.Solution, stresses: Vec
         let y = model.coords[DIM * i + 1]
         let ux = solution.u[DIM * i]
         let uy = solution.u[DIM * i + 1]
-        let rx = solution.reaction[DIM * i]
-        let ry = solution.reaction[DIM * i + 1]
+        let rx = reactions[DIM * i]
+        let ry = reactions[DIM * i + 1]
         out.push_str("node $id $x $y $ux $uy $rx $ry\n")
         fem.flush(mut out, false)?
     }
@@ -84,13 +84,23 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             std.sys.Stdio.eprintln("plane: element $shown is degenerate (zero or near-zero area)")
             return 2
         },
+        MaterialRange { element } => {
+            let shown = element + 1
+            std.sys.Stdio.eprintln("plane: the material contrast of element $shown is outside the f64 range")
+            return 2
+        },
+        MaterialLoss { element } => {
+            let shown = element + 1
+            std.sys.Stdio.eprintln("plane: the material contrast near element $shown loses stiffness terms in the assembled matrix with free dofs")
+            return 2
+        },
     }
     let assembled = std.perf.now_ns()
     try { check_supports(model)? } catch {
         e => { std.sys.Stdio.eprintln("plane: ${describe_support(e)}"); return 2 },
     }
     let checked = std.perf.now_ns()
-    let factor = fem.wide(model.young).times(fem.wide(model.thickness))
+    let factor = fem.wide(model.reference_young).times(fem.wide(model.thickness))
     let solution = try {
         if model.has_expansion {
             let (force, effective) = thermal_load(model, triangles.view_of(), factor)?
@@ -119,10 +129,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
         stresses.push(s)
     }
-    let balance = try { equilibrium(model, stiffness, solution, solution.force_unit)? } catch {
+    let (reactions, balance) = try {
+        equilibrium(model, triangles.view_of(), stresses.view_of(), stiffness, solution)?
+    } catch {
         e => { std.sys.Stdio.eprintln("plane: ${fem.describe_balance(e)}"); return 1 },
     }
-    try { write(model, method, solution, stresses, balance)? } catch {
+    try { write(model, method, solution, stresses, reactions, balance)? } catch {
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot write results"); return 1 },
     }
     if std.sys.Env.var("CATORY_TIMING") is .Some(_) {

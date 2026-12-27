@@ -6,7 +6,9 @@ pub const DIM: u64 = 2
 /// Nodes and elements are indexed from 0 here; files and messages count from 1.
 /// `coords` and `force` hold `DIM` values per node; `fixed` marks prescribed dofs,
 /// whose value is in `prescribed`. `conn` holds three node indices per element.
-/// SI units.
+/// `element_young`, `element_poisson` and `element_alpha` hold the properties of
+/// each element, the global values by default; `reference_young` is the largest
+/// element Young modulus, the factor of the assembled stiffness. SI units.
 pub struct Model {
     thickness: f64,
     young: f64,
@@ -14,6 +16,10 @@ pub struct Model {
     has_expansion: bool,
     alpha: f64,
     reference: f64,
+    reference_young: f64,
+    element_young: Vec<f64>,
+    element_poisson: Vec<f64>,
+    element_alpha: Vec<f64>,
     temperature: Vec<f64>,
     coords: Vec<f64>,
     conn: Vec<u64>,

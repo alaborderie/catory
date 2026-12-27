@@ -3,6 +3,14 @@ namespace plane;
 const MAX_NODES: u64 = 1000000
 const MAX_ELEMENTS: u64 = 2000000
 
+/// A `material_element` statement, resolved once every element is known.
+@derive(Copy)
+struct MaterialOverride { line: u64, element: u64, young: f64, poisson: f64 }
+
+/// An `expansion_element` statement, resolved once every element is known.
+@derive(Copy)
+struct ExpansionOverride { line: u64, element: u64, alpha: f64 }
+
 fn axis(line: u64, text: str) -> u64 fails { fem.InputError } {
     if text == "x" { return 0 }
     if text == "y" { return 1 }
@@ -18,6 +26,10 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
         has_expansion: false,
         alpha: 0.0,
         reference: 0.0,
+        reference_young: 0.0,
+        element_young: Vec.new(),
+        element_poisson: Vec.new(),
+        element_alpha: Vec.new(),
         temperature: Vec.new(),
         coords: Vec.new(),
         conn: Vec.new(),
@@ -29,6 +41,10 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
     let forces: Vec<fem.Load> = Vec.new()
     let temperatures: Vec<fem.Load> = Vec.new()
     let element_lines: Vec<u64> = Vec.new()
+    let material_overrides: Vec<MaterialOverride> = Vec.new()
+    let expansion_overrides: Vec<ExpansionOverride> = Vec.new()
+    let seen_material: Map<u64, u64> = Map.new()
+    let seen_expansion: Map<u64, u64> = Map.new()
     let has_thickness = false
     let has_material = false
     let line: u64 = 0
@@ -53,12 +69,37 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
                 fail fem.InputError.Line { line, reason: "invalid material: nu must satisfy -1 < nu < 0.5" }
             }
             has_material = true
+        } else if f[0] == "material_element" {
+            fem.expect(line, f, 4, "material_element id E_Pa nu")?
+            let element = fem.id(line, f[1])?
+            let before = seen_material.lookup(element) ?? 0u64
+            if before != 0 {
+                fail fem.InputError.Line { line, reason: "the material of element $element is given twice (first on line $before)" }
+            }
+            let young = fem.number(line, f[2])?
+            let poisson = fem.number(line, f[3])?
+            if !(young > 0.0) { fail fem.InputError.Line { line, reason: "invalid material: E must be greater than zero" } }
+            if !(poisson > -1.0 && poisson < 0.5) {
+                fail fem.InputError.Line { line, reason: "invalid material: nu must satisfy -1 < nu < 0.5" }
+            }
+            seen_material.insert(element, line)
+            material_overrides.push(MaterialOverride { line, element: element - 1, young, poisson })
         } else if f[0] == "expansion" {
             fem.expect(line, f, 3, "expansion alpha_per_K T_ref")?
             if model.has_expansion { fail fem.InputError.Line { line, reason: "expansion is given twice" } }
             model.alpha = fem.number(line, f[1])?
             model.reference = fem.number(line, f[2])?
             model.has_expansion = true
+        } else if f[0] == "expansion_element" {
+            fem.expect(line, f, 3, "expansion_element id alpha_per_K")?
+            let element = fem.id(line, f[1])?
+            let before = seen_expansion.lookup(element) ?? 0u64
+            if before != 0 {
+                fail fem.InputError.Line { line, reason: "the expansion of element $element is given twice (first on line $before)" }
+            }
+            let alpha = fem.number(line, f[2])?
+            seen_expansion.insert(element, line)
+            expansion_overrides.push(ExpansionOverride { line, element: element - 1, alpha })
         } else if f[0] == "node" {
             fem.expect(line, f, 4, "node id x_m y_m")?
             let next = model.nodes() + 1
@@ -90,6 +131,26 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
     if !has_thickness { fail fem.InputError.Model { reason: "missing 'thickness' line" } }
     if !has_material { fail fem.InputError.Model { reason: "missing 'material' line" } }
     if model.elements() == 0 { fail fem.InputError.Model { reason: "the mesh has no element" } }
+    if !model.has_expansion && !expansion_overrides.is_empty() {
+        fail fem.InputError.Model { reason: "'expansion_element' requires an 'expansion' line" }
+    }
+
+    let elements = model.elements()
+    for _ in 0..elements {
+        model.element_young.push(model.young)
+        model.element_poisson.push(model.poisson)
+        model.element_alpha.push(model.alpha)
+    }
+    for m in material_overrides {
+        if m.element >= elements { fail fem.InputError.Line { line: m.line, reason: "element does not exist" } }
+        model.element_young[m.element] = m.young
+        model.element_poisson[m.element] = m.poisson
+    }
+    for x in expansion_overrides {
+        if x.element >= elements { fail fem.InputError.Line { line: x.line, reason: "element does not exist" } }
+        model.element_alpha[x.element] = x.alpha
+    }
+    for e in 0..elements { model.reference_young = std.num.max(model.reference_young, model.element_young[e]) }
 
     let nodes = model.nodes()
     if model.has_expansion {

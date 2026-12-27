@@ -13,7 +13,7 @@ pub fn thermal_strain(model: Model, element: u64) -> fem.Wide {
     let db = wide_add(fem.wide(model.temperature[b]), wide_neg(reference))
     let dc = wide_add(fem.wide(model.temperature[c]), wide_neg(reference))
     let mean = wide_add(wide_add(da, db), dc).over(fem.wide(3.0))
-    fem.wide(model.alpha).times(mean)
+    fem.wide(model.element_alpha[element]).times(mean)
 }
 
 /// One nodal component of the equivalent thermal force of an element, in N:
@@ -42,7 +42,8 @@ fn scaled_term(term: fem.Wide, scale: fem.Wide) -> f64 fails { fem.SolveError } 
 /// stiffness scalar, both multiplied by one power of two so that the largest
 /// term is near 1. The factor is exact in binary, so the solved displacement is
 /// unchanged; pass the scaled stiffness as `effective` and the physical one as
-/// `stiffness` to fem.solve_scaled_planned. `stiffness` is E t. Fails when a
+/// `stiffness` to fem.solve_scaled_planned. `stiffness` is the reference E t;
+/// each element's thermal force uses its own E, nu and alpha. Fails when a
 /// term leaves the f64 range after scaling.
 pub fn thermal_load(model: Model, triangles: [Triangle], stiffness: fem.Wide) -> (Vec<f64>, fem.Wide) fails { fem.SolveError } {
     let dofs = model.nodes() * DIM
@@ -56,8 +57,9 @@ pub fn thermal_load(model: Model, triangles: [Triangle], stiffness: fem.Wide) ->
         let eps = thermal_strain(model, e)
         if eps.mantissa == 0.0 { continue }
         let t = triangles[e]
+        let local = fem.wide(model.element_young[e]).times(fem.wide(model.thickness))
         for p in 0..3 * DIM {
-            let term = element_force(t, stiffness, eps, model.poisson, p / DIM, p % DIM)
+            let term = element_force(t, local, eps, model.element_poisson[e], p / DIM, p % DIM)
             if term.mantissa != 0.0 { top = .Some(std.num.max(top ?? term.exponent, term.exponent)) }
         }
     }
@@ -73,12 +75,13 @@ pub fn thermal_load(model: Model, triangles: [Triangle], stiffness: fem.Wide) ->
         let eps = thermal_strain(model, e)
         if eps.mantissa == 0.0 { continue }
         let t = triangles[e]
+        let local = fem.wide(model.element_young[e]).times(fem.wide(model.thickness))
         for p in 0..3 * DIM {
             let corner = p / DIM
             let axis = p % DIM
             let node = model.conn[3 * e + corner]
             let row = DIM * node + axis
-            let term = element_force(t, stiffness, eps, model.poisson, corner, axis)
+            let term = element_force(t, local, eps, model.element_poisson[e], corner, axis)
             force[row] = force[row] + scaled_term(term, scale)?
         }
     }

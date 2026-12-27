@@ -48,6 +48,20 @@ ends held in the axial direction produces 126 MPa of compression and 0.156 mm
 of transverse expansion. See the [validation](plane/validation/thermoelastic/README.md)
 and [French scripting guide](python/SCENARIOS.md).
 
+The [bilayer example](python/examples/bilayer.py) solves a two-layer thermoelastic
+plate with materials assigned per cell, then repeats the same mesh, cell groups and
+scenario with the two materials swapped. The [validation notice](plane/validation/bilayer/README.md)
+records the analytical reference, convergence on four meshes, the interface stress jump,
+the absolute thermal balance, limits and negative checks; the generated French article has
+a [bilayer section](article/catory.html#bicouche). Reproduce it from the repository root with:
+
+```sh
+make -C plane plane && make -C thermal thermal
+python3 -I plane/validation/bilayer/measure.py --json plane/validation/bilayer/results.json
+python3 -m unittest discover -s plane/validation/bilayer -v
+PYTHONPATH=python python3 python/examples/bilayer.py bilayer.vtu
+```
+
 ### Check all four programs
 
 Run `python3 -I portability/run.py --out my-report.json` with a new output file.
@@ -210,6 +224,7 @@ make -C fem check test                            # direct solver
 python3 -m unittest discover -s perf/pcg -v       # parallel PCG, after the plane and solid builds
 (cd comparisons && python3 -m unittest -v)        # needs NumPy and GNU time, not Cast3M
 python3 -m unittest discover -s plane/validation/thermoelastic -v
+python3 -m unittest discover -s plane/validation/bilayer -v
 python3 -m unittest discover -s plane/validation/le1 -v
 python3 -m unittest discover -s solid/validation/scale3d -v
 python3 -m unittest discover -s portability -v
@@ -285,12 +300,12 @@ sequential finite element part stays near 90 ms at every thread count. See
 ## Limitations
 
 - The Python mesh generators cover rectangles and boxes. Custom meshes require explicit points and connectivity.
-- Mechanics uses linear elasticity. Thermal strain is available for plane stress on T3 elements, with one isotropic mechanical material. There is no deformation feedback into conduction.
+- Mechanics uses linear elasticity. Thermal strain is available for plane stress on T3 elements, with isotropic mechanical materials assigned per cell (or one global material). There is no deformation feedback into conduction.
 - Conduction is steady and isotropic. The thermal text format accepts a conductivity per element.
 - Assembly, checks, stresses and text output are sequential. The direct solver is
   single-threaded, its skyline storage grows fast on compact 3D meshes, and its memory limit
   does not cover the model or the sparse matrix. `thermal` has no parallel solve.
-- Million-dof tests cover [2D bending](plane/validation/bending-ny512-t4.json) and
+- Million-dof tests cover [2D bending](plane/validation/bending-multi-ny512-t4.json) and
   [3D traction](solid/validation/scale3d/README.md) on a shared Linux machine.
   Neither test exercises thermal coupling.
 

@@ -3,6 +3,10 @@ namespace plane;
 /// Smallest accepted 2*area / (longest edge)^2. An equilateral triangle has 0.87.
 const MIN_SHAPE: f64 = 1e-10
 
+/// Below this share of its formation terms or local stiffness scale, a value is
+/// rounding or geometric noise.
+const NOISE: f64 = 1e-12
+
 /// Shape-function gradients of a T3, scaled by the element size `size`:
 /// dN_i/dx = gx[i] / size. `area` is area / size^2, always positive.
 @derive(Copy)
@@ -10,6 +14,12 @@ pub struct Triangle { gx: [f64; 3], gy: [f64; 3], area: f64, size: f64 }
 
 @derive(Copy)
 pub struct Degenerate { element: u64 }
+
+@derive(Copy)
+pub struct MaterialRange { element: u64 }
+
+@derive(Copy)
+pub struct MaterialLoss { element: u64 }
 
 /// Either node orientation is accepted. Built from edge vectors divided by the
 /// longest edge component, so no coordinate scale overflows or underflows.
@@ -53,40 +63,116 @@ pub fn elasticity(poisson: f64) -> Elasticity {
     Elasticity { d11, d12: poisson * d11, d33: 0.5 / (1.0 + poisson) }
 }
 
-/// Entry (row, col) of the element stiffness for E = 1 and thickness 1. It does
-/// not depend on the element size. Local dof = DIM * corner + axis.
-pub fn unit_stiffness(t: Triangle, d: Elasticity, row: u64, col: u64) -> f64 {
+/// Entry (row, col) of the element stiffness for E = 1 and thickness 1, and
+/// the sum of the magnitudes of its two product terms. It does not depend on
+/// the element size. Local dof = DIM * corner + axis. The second value bounds
+/// a cancelling product, which can round to geometry noise.
+pub fn unit_stiffness(t: Triangle, d: Elasticity, row: u64, col: u64) -> (f64, f64) {
     let i = row / DIM
     let j = col / DIM
-    let value = if row % DIM == 0 {
+    let (a, b) = if row % DIM == 0 {
         if col % DIM == 0 {
-            t.gx[i] * d.d11 * t.gx[j] + t.gy[i] * d.d33 * t.gy[j]
+            (t.gx[i] * d.d11 * t.gx[j], t.gy[i] * d.d33 * t.gy[j])
         } else {
-            t.gx[i] * d.d12 * t.gy[j] + t.gy[i] * d.d33 * t.gx[j]
+            (t.gx[i] * d.d12 * t.gy[j], t.gy[i] * d.d33 * t.gx[j])
         }
     } else {
         if col % DIM == 0 {
-            t.gy[i] * d.d12 * t.gx[j] + t.gx[i] * d.d33 * t.gy[j]
+            (t.gy[i] * d.d12 * t.gx[j], t.gx[i] * d.d33 * t.gy[j])
         } else {
-            t.gy[i] * d.d11 * t.gy[j] + t.gx[i] * d.d33 * t.gx[j]
+            (t.gy[i] * d.d11 * t.gy[j], t.gx[i] * d.d33 * t.gx[j])
         }
     }
-    value * t.area
+    ((a + b) * t.area, (std.f64.abs(a) + std.f64.abs(b)) * t.area)
 }
 
-/// Global stiffness for E = 1 and thickness 1, over all dofs, prescribed ones
-/// included. Also returns the element geometry, in element order.
-pub fn assemble(model: Model) -> (fem.Csr, Vec<Triangle>) fails { Degenerate } {
-    let k = fem.pattern(model.nodes(), model.conn.view_of(), 3, DIM)
-    let d = elasticity(model.poisson)
+/// Global stiffness for the largest element Young modulus and thickness 1,
+/// over all dofs, prescribed ones included. Each element matrix is scaled by
+/// its own E over that reference, so local properties stay in the one wide
+/// factor. Also returns the element geometry, in element order.
+pub fn assemble(model: Model) -> (fem.Csr, Vec<Triangle>) fails { Degenerate, MaterialRange, MaterialLoss } {
+    let nodes = model.nodes()
+    let dofs = nodes * DIM
+    let k = fem.pattern(nodes, model.conn.view_of(), 3, DIM)
+    let global = elasticity(model.poisson)
     let triangles: Vec<Triangle> = Vec.new()
+    let mixed = false
+    for e in 0..model.elements() {
+        if model.element_young[e] != model.reference_young || model.element_poisson[e] != model.poisson {
+            mixed = true
+        }
+    }
+    let free = false
+    for flag in model.fixed {
+        if !flag { free = true }
+    }
+    // Entry sums are replayed in assembly order so a nonzero term that rounds
+    // completely away in the CSR is detected instead of silently lost. A
+    // residual left by cancellation, or a coupling below the local stiffness
+    // scale, is rounding or geometry noise, not a lost stiffness.
+    let detect = mixed && free
+    let sums: Map<u64, u64> = Map.new()
+    let terms: Map<u64, u64> = Map.new()
     for e in 0..model.elements() {
         let t = triangle(model, e)?
+        let d = if model.element_poisson[e] == model.poisson {
+            global
+        } else {
+            elasticity(model.element_poisson[e])
+        }
+        let ratio = fem.wide(model.element_young[e]).over(fem.wide(model.reference_young))
+        let scale = ratio.value()
+        if !std.f64.is_finite(scale) || !(scale >= std.f64.MIN_POSITIVE) {
+            fail MaterialRange { element: e }
+        }
+        let unit = scale == 1.0
+        // A robust local stiffness scale for each local dof: its diagonal entry,
+        // scaled by this element's E. It is zero outside the mixed-free check.
+        let diagonals = [0.0f64; 6]
+        if detect {
+            for k in 0..3 * DIM {
+                let diagonal = unit_stiffness(t, d, k, k).0
+                diagonals[k] = if unit { diagonal } else { diagonal * scale }
+            }
+        }
         for p in 0..3 * DIM {
             let row = DIM * model.conn[3 * e + p / DIM] + p % DIM
             for q in 0..3 * DIM {
                 let column = DIM * model.conn[3 * e + q / DIM] + q % DIM
-                k.add(row, column, unit_stiffness(t, d, p, q))
+                let (value, unit_terms) = unit_stiffness(t, d, p, q)
+                let entry = if unit { value } else if value == 0.0 { 0.0 } else {
+                    let scaled = fem.wide(value).times(ratio)
+                    let out = scaled.value()
+                    if !std.f64.is_finite(out) || (scaled.mantissa != 0.0 && std.f64.abs(out) < std.f64.MIN_POSITIVE) {
+                        fail MaterialRange { element: e }
+                    }
+                    out
+                }
+                if detect && entry != 0.0 {
+                    let local = if unit { unit_terms } else { unit_terms * scale }
+                    // Couplings below the diagonal pair scale are negligible.
+                    // Bound that scale proportionally to local E so a sliver
+                    // cannot hide a lost term; keep the product scale for
+                    // cancellations that rounding leaves in the CSR sum.
+                    let pair = std.f64.sqrt(diagonals[p] * diagonals[q])
+                    let bounded = std.num.min(pair, (d.d11 + d.d33) * scale)
+                    let stiffness = std.num.max(local, bounded)
+                    let key = row * dofs + column
+                    let old = std.f64.from_bits(sums.lookup(key) ?? 0u64)
+                    let total = std.f64.from_bits(terms.lookup(key) ?? 0u64)
+                    let next = old + entry
+                    if old != 0.0 {
+                        if next == old && std.f64.abs(entry) > NOISE * stiffness {
+                            fail MaterialLoss { element: e }
+                        }
+                        if next == entry && std.f64.abs(old) > NOISE * total {
+                            fail MaterialLoss { element: e }
+                        }
+                    }
+                    sums.insert(key, next.to_bits())
+                    terms.insert(key, (total + stiffness).to_bits())
+                }
+                k.add(row, column, entry)
             }
         }
         triangles.push(t)
@@ -97,9 +183,6 @@ pub fn assemble(model: Model) -> (fem.Csr, Vec<Triangle>) fails { Degenerate } {
 /// Constant stress of one element, in Pa. `von_mises` is for plane stress.
 @derive(Copy)
 pub struct Stress { xx: f64, yy: f64, xy: f64, von_mises: f64 }
-
-/// Below this share of the terms it is summed from, a value is rounding noise.
-const NOISE: f64 = 1e-12
 
 fn component(x: f64, factor: fem.Wide, cut: f64) -> Option<f64> {
     fem.scaled(x, factor, std.f64.abs(x) > cut)
@@ -124,8 +207,8 @@ pub fn stress(model: Model, t: Triangle, element: u64, v: [f64], unit: fem.Wide)
         gxy = gxy + t.gy[i] * dux + t.gx[i] * duy
         terms = terms + (std.f64.abs(t.gx[i]) + std.f64.abs(t.gy[i])) * (std.f64.abs(dux) + std.f64.abs(duy))
     }
-    let d = elasticity(model.poisson)
-    let factor = fem.wide(model.young).times(unit).over(fem.wide(t.size))
+    let d = elasticity(model.element_poisson[element])
+    let factor = fem.wide(model.element_young[element]).times(unit).over(fem.wide(t.size))
     let cut = NOISE * terms
     let xx = component(d.d11 * exx + d.d12 * eyy, factor, cut)?
     let yy = component(d.d12 * exx + d.d11 * eyy, factor, cut)?
@@ -166,7 +249,7 @@ pub fn wide_add(a: fem.Wide, b: fem.Wide) -> fem.Wide {
 }
 
 /// True when |a| > factor * |scale|, compared in a common power of two.
-fn exceeds(a: fem.Wide, scale: fem.Wide, factor: f64) -> bool {
+pub fn exceeds(a: fem.Wide, scale: fem.Wide, factor: f64) -> bool {
     if a.mantissa == 0.0 { return false }
     if scale.mantissa == 0.0 { return true }
     let aw = wide_abs(a)
@@ -177,7 +260,7 @@ fn exceeds(a: fem.Wide, scale: fem.Wide, factor: f64) -> bool {
     std.f64.abs(va) > factor * std.f64.abs(vs)
 }
 
-fn from_wide(value: fem.Wide, significant: bool) -> Option<f64> {
+pub fn from_wide(value: fem.Wide, significant: bool) -> Option<f64> {
     let y = value.value()
     if !std.f64.is_finite(y) || (significant && std.f64.abs(y) < std.f64.MIN_POSITIVE) { return .None }
     .Some(y)
@@ -204,12 +287,14 @@ pub fn stress_expanded(
         gxy = gxy + t.gy[i] * dux + t.gx[i] * duy
         terms = terms + (std.f64.abs(t.gx[i]) + std.f64.abs(t.gy[i])) * (std.f64.abs(dux) + std.f64.abs(duy))
     }
-    let d = elasticity(model.poisson)
-    let factor = fem.wide(model.young).times(unit).over(fem.wide(t.size))
+    let poisson = model.element_poisson[element]
+    let young = model.element_young[element]
+    let d = elasticity(poisson)
+    let factor = fem.wide(young).times(unit).over(fem.wide(t.size))
     let mxx = factor.times(fem.wide(d.d11 * exx + d.d12 * eyy))
     let myy = factor.times(fem.wide(d.d12 * exx + d.d11 * eyy))
     let mxy = factor.times(fem.wide(d.d33 * gxy))
-    let thermal = fem.wide(model.young).times(eps).times(fem.wide(1.0 / (1.0 - model.poisson)))
+    let thermal = fem.wide(young).times(eps).times(fem.wide(1.0 / (1.0 - poisson)))
     let net_xx = wide_add(mxx, wide_neg(thermal))
     let net_yy = wide_add(myy, wide_neg(thermal))
     let net_xy = mxy

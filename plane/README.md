@@ -26,19 +26,29 @@ Statements may come in any order. SI units: m, N, Pa.
 | Statement | Meaning |
 | --- | --- |
 | `thickness t` | once, `t > 0` |
-| `material E nu` | once, `E > 0`, `-1 < nu < 0.5` |
-| `expansion alpha T_ref` | optional, once; `alpha` in 1/K, `T_ref` in the same unit as the temperatures |
+| `material E nu` | once, `E > 0`, `-1 < nu < 0.5`; default for every element |
+| `material_element id E nu` | optional, once per element; overrides `E` and `nu` for the T3 element `id` |
+| `expansion alpha T_ref` | optional, once; `alpha` in 1/K, `T_ref` in the same unit as the temperatures; required by `expansion_element` |
+| `expansion_element id alpha` | optional, once per element; overrides `alpha` for the T3 element `id` |
 | `node id x y` | ids are 1, 2, 3, ... in file order |
 | `element id n1 n2 n3` | ids are 1, 2, 3, ... in file order; either orientation |
 | `temperature id T` | nodal temperature, required once for every node when `expansion` is given |
 | `fix node x\|y u` | prescribed displacement, once per node and axis |
 | `force node x\|y f` | total nodal force in N; repeated lines add up (exact sum, rounded once) |
 
+Element override ids are 1-based and follow the `element` lines; the override
+statements may appear in any order, including before the mesh. A duplicate
+override or an unknown element id is refused. The global `material` line is
+still required; `expansion_element` requires an `expansion` line.
+
 With `expansion`, each element carries the isotropic thermal strain
-`alpha * (mean(T) - T_ref)`, where `mean(T)` is the average of its three nodal
-temperatures. Temperatures and `T_ref` may use K or degC as long as they share
-the same unit; only differences enter. Without `expansion` and `temperature`
-the model is purely mechanical, unchanged.
+`alpha_i * (mean(T) - T_ref)`, where `mean(T)` is the average of its three nodal
+temperatures and `alpha_i` is its `expansion_element` value or the global
+`alpha`. Each T3 element uses its own `E_i`, `nu_i` and `alpha_i` for stiffness,
+stress, thermal equivalent forces and reactions. Temperatures and `T_ref` may use K
+or degC as long as they share the same unit; only differences enter. Without
+`expansion` and `temperature` the model is purely mechanical. Without overrides
+the homogeneous model is unchanged.
 
 Distributed loads must be converted to nodal forces by the user. For a uniform
 traction on a straight T3 edge, each end node gets `traction * length * t / 2`.
@@ -58,11 +68,14 @@ node id x_m y_m ux_m uy_m rx_N ry_N
 element id sxx_Pa syy_Pa sxy_Pa von_mises_Pa
 ```
 
-`free` counts the dofs without a `fix`. `rx`, `ry` are `K u - f` (where `f`
-is the applied force plus the equivalent thermal nodal force): the support
-reaction on a fixed dof, the force residual (near zero) on a free one.
-Stresses are constant per element and corrected for the thermal strain,
-`sigma = D (epsilon(u) - alpha (T - T_ref) I)`; `szz = sxz = syz = 0`.
+`free` counts the dofs without a `fix`. `rx`, `ry` are computed physically from
+the element stresses and external forces: the sum of each element's internal
+nodal force from its constant stress minus the applied nodal force. On an exact
+assembly this equals `K u - f` (where `f` is the applied force plus the equivalent
+thermal nodal force): the support reaction on a fixed dof, the force residual
+(near zero) on a free one. Reactions and resultants therefore do not depend on
+the assembled CSR. Stresses are constant per element and corrected for thermal
+strain, `sigma = D (epsilon(u) - alpha (T - T_ref) I)`; `szz = sxz = syz = 0`.
 `sum_fx`, `sum_fy`, `sum_mz` are the resultants of applied forces and support
 reactions, the moment taken about the origin; the thermal equivalent nodal
 forces are self-equilibrated per element and do not change them.
@@ -74,15 +87,34 @@ closed pipe ends the program with SIGPIPE.
 
 ## Method
 
-- Sparse CSR stiffness assembled for `E = 1`, `t = 1`, both triangles stored
-  (`src/element.blood`, `../fem/sparse.blood`).
-- With `expansion`, the element-average isotropic thermal strain adds the
-  equivalent nodal force `E t alpha (T - T_ref) / (1 - nu) * grad(N) * area * size`
-  (`src/coupling.blood`), and stresses subtract `E alpha (T - T_ref) / (1 - nu)`
-  on `sxx` and `syy`. The thermal strain, loads and stresses stay in wide range,
-  so a strain below the f64 range still contributes; the solve scales forces and
-  stiffness by one common power of two and converts reactions and equilibrium
-  back with the physical `E t`, keeping the mechanical scaling rules below.
+- Sparse CSR stiffness assembled for the largest element Young modulus and
+  `t = 1`, each element scaled by `E_i / E_ref` and its `nu_i`; the homogeneous
+  ratio is 1 and keeps the exact arithmetic. Both triangles are stored
+  (`src/element.blood`, `../fem/sparse.blood`). The physical stiffness factor is
+  `E_ref t`. The element-material contrast must keep every stiffness entry in the
+  normal f64 range; otherwise the run fails with a diagnostic. For mixed
+  properties with any free dof, assembly replays every CSR entry sum and refuses
+  the run when an element entry, or an accumulated sum, that is significant for
+  its local stiffness would be completely swallowed by another contribution,
+  because the solved matrix would omit those stiffness terms. Significance is
+  judged against the larger of the entry's two product amplitudes and a robust
+  local scale: the geometric mean of the two local diagonal entries, itself
+  bounded by `(d11 + d33) E_i / E_ref`. A value at most `1e-12` of that scale is
+  accepted as geometric rounding noise, so a nearly aligned triangle whose
+  coupling is small is not refused; the bound keeps a distorted element from
+  hiding a large lost term behind an inflated diagonal. The check covers
+  prescribed entries too while any dof is free. With every dof prescribed, the
+  displacement field is known and the reactions still come from the element
+  stresses.
+- With `expansion`, the element-average isotropic thermal strain uses the local
+  `alpha_i` and adds the equivalent nodal force
+  `E_i t alpha_i (T - T_ref) / (1 - nu_i) * grad(N) * area * size`
+  (`src/coupling.blood`), and stresses subtract
+  `E_i alpha_i (T - T_ref) / (1 - nu_i)` on `sxx` and `syy`. The thermal strain,
+  loads and stresses stay in wide range, so a strain below the f64 range still
+  contributes; the solve scales forces and stiffness by one common power of two,
+  keeping the mechanical scaling rules below, and the physical reactions and
+  equilibrium are then computed from the element stresses and external forces.
   Both PCG and `--direct` use the same load and correction.
 - Conjugate gradient with Jacobi preconditioner, restarted from the recomputed residual
   (`../fem/solve.blood`).
@@ -94,10 +126,12 @@ closed pipe ends the program with SIGPIPE.
   share one scale (400 decades) are refused too. So is a solve where a stiffness
   coefficient times a displacement underflows in a row too small to absorb the loss.
   Values below `1e-12` of the terms they come from count as noise and may print as zero.
-- **Equilibrium check** (`src/equilibrium.blood`, `../fem/balance.blood`). Each of
+- **Equilibrium check** (`src/equilibrium.blood`, `../fem/balance.blood`). Reactions
+  and resultants are summed from element stresses and external applied forces. Each of
   `sum_fx`, `sum_fy`, `sum_mz` must be at most `1e-6` of the sum of its absolute terms,
-  plus `1e-12` of the rounding scale `|K||u| + |f|`. Otherwise the run fails and prints
-  no result.
+  plus `1e-12` of a rounding scale that includes the element stress force magnitudes
+  and, when free dofs are present, the accepted solver scale `|K||u| + |f|`. Otherwise
+  the run fails and prints no result.
 - **Support check** (`src/mechanism.blood`, `../fem/rank.blood`), before solving and
   independent of the solver. Triangles sharing an edge form a rigid part, and the
   constraints (fixed dofs, hinges at shared single nodes) must remove all `3 * parts`
@@ -138,10 +172,14 @@ matters when the right-hand side is only noise (a prescribed rigid motion).
 - The support check refuses meshes with more than 300 rigid parts (dense algebra).
 - On the mesh family below, measured CG iterations about double at each uniform
   refinement. No statement is made for other meshes.
-- No plane strain, body forces, multiple materials or thicknesses. Thermal
-  expansion is isotropic with one `alpha` and one `T_ref` for all elements,
-  constant per element (the average of its nodal temperatures); multi-material
-  expansion is not supported.
+- No plane strain, body forces or multiple thicknesses. Material `E` and `nu`
+  and thermal `alpha` may vary by T3 element; thickness, `T_ref` and nodal
+  temperatures stay global. Thermal expansion is isotropic and constant per
+  element (the average of its nodal temperatures).
+- The mixed-material swallowed-term check only refuses a term that disappears
+  completely; a partial loss is not detected. Couplings below `1e-12` of its
+  local scale are accepted as geometry noise, including nearly aligned
+  triangles; this is not a bound on displacement or stress error.
 
 ## Validation: pure bending
 
@@ -218,10 +256,19 @@ convergence order.
 
 Measured with `blood build` of the sources listed in `results.json`: `workspace.blood`,
 `fem/` and `plane/src/`, with the direct solver and the parallel PCG merged (SHA-256 of
-paths, lengths and contents `f388ada6c1c683b8...`). A test fails when the sources no
-longer match the recorded hash. These runs use the default PCG on one thread. Full data,
-hardware and versions are in [`validation/results.json`](validation/results.json). All
-criteria pass.
+paths, lengths and contents `950ad966fcfe4eef...`; executable `d0df2bc5b6480e4b...`).
+A test fails when the sources no longer match the recorded hash. Both reports record
+`requested_thread_environment`; this field records the requested settings, not the
+active thread count. Full data, hardware and versions are in
+[`validation/results.json`](validation/results.json) and
+[`validation/bending-multi-ny512-t4.json`](validation/bending-multi-ny512-t4.json).
+All criteria pass.
+
+```sh
+make -C plane plane
+CATORY_THREADS=1 BLOOD_THREADS=1 nice -n 10 python3 -I plane/validation/bending.py --ny 8 16 32 64 128 256 --repeat 3 --json plane/validation/results.json
+CATORY_THREADS=4 BLOOD_THREADS=4 nice -n 10 python3 -I plane/validation/bending.py --ny 256 512 --repeat 1 --json plane/validation/bending-multi-ny512-t4.json
+```
 
 | ny | dofs | raw u error, relative | order | rigid-removed error (m²) | order | stress error, relative | order |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -247,12 +294,12 @@ from 0.9502 to 0.99995 of the exact value.
 
 | dofs | CG iterations | solver residual | global residual (Python) | wall s, median (min to max) | CPU s | peak MiB |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 306 | 173 | 3.8e-11 | 3.8e-11  | below 0.01 | below 0.01 | 2.4 |
+| 306 | 173 | 3.8e-11 | 3.8e-11  | below 0.01 | below 0.01 | 2.5 |
 | 1,122 | 369 | 4.6e-11 | 4.6e-11  | 0.01 (0.01 to 0.01) | below 0.01 | 3.0 |
-| 4,290 | 763 | 5.0e-11 | 5.0e-11  | 0.08 (0.07 to 0.10) | 0.08 | 4.9 |
-| 16,770 | 1,545 | 4.9e-11 | 4.9e-11  | 0.64 (0.57 to 0.66) | 0.61 | 12.3 |
-| 66,306 | 3,107 | 5.8e-11 | 5.8e-11  | 12.74 (12.46 to 13.33) | 12.40 | 38.6 |
-| 263,682 | 6,239 | 1.3e-10 | 1.3e-10  | 42.55 (41.81 to 63.82) | 42.37 | 139.4 |
+| 4,290 | 763 | 5.0e-11 | 5.0e-11  | 0.06 (0.06 to 0.07) | 0.06 | 5.0 |
+| 16,770 | 1,545 | 4.9e-11 | 4.9e-11  | 0.52 (0.49 to 0.57) | 0.52 | 13.4 |
+| 66,306 | 3,107 | 5.8e-11 | 5.8e-11  | 5.12 (4.79 to 5.21) | 5.11 | 44.1 |
+| 263,682 | 6,239 | 1.3e-10 | 1.3e-10  | 38.22 (37.82 to 41.73) | 38.20 | 158.9 |
 
 On the largest mesh the residual is above the `1e-10` target and below the accepted
 `1e-8`. GNU time reports hundredths of a second: "below 0.01" means under its resolution,
@@ -260,24 +307,57 @@ not zero.
 
 AMD Ryzen 7 3700X 8-Core Processor, 8 cores and 16 logical CPUs, 30 GiB RAM,
 Linux 7.0.0-48-generic x86_64, blood 0.0.22 (#22a8a91f, store vintage #97d9c993), Homebrew clang version 23.1.7,
-`--opt 2`, Python 3.15.3. One solver thread. 3 runs per mesh, byte-identical
-output. Wall time and peak memory cover the solver process only: reading the model,
-solving and writing results.
+`--opt 2`, Python 3.15.3. The six-level run requested `CATORY_THREADS=1` and
+`BLOOD_THREADS=1`, 3 runs per mesh, byte-identical output. Wall time and peak memory
+cover the solver process only: reading the model, solving and writing results.
 
 ### Limits of this validation
 
-- One smooth problem on one structured, uniformly diagonal mesh family, one material.
-  It says nothing about distorted meshes, singularities, `nu` near 0.5 or slender parts.
-- Timings come from a shared machine with a 1-minute load average of 16.2 before and
-  11.9 after, on 16 logical CPUs. They are not a performance benchmark.
-- A separate [four-thread regression](validation/bending-ny512-t4.json)
+- One smooth, homogeneous, single-material problem on one structured, uniformly
+  diagonal mesh family. It says nothing about distorted meshes, singularities, `nu`
+  near 0.5, slender parts or mixed-material costs.
+- Timings come from a shared machine with load averages over 1, 5 and 15 minutes, on 16
+  logical CPUs: 13.5, 10.2, 9.1 before and 6.1, 8.5, 8.6 after the six-level run;
+  4.8, 6.7, 8.0 before and 13.5, 10.2, 9.1 after the combined run. They are not a
+  performance benchmark, and this work makes no speedup claim.
+- The combined [256 and 512 run](validation/bending-multi-ny512-t4.json) requested
+  `CATORY_THREADS=4` and `BLOOD_THREADS=4`, one run per mesh. At 263,682 dofs its
+  physical indicators agree with the six-level run. At 1,051,650 dofs (1,051,647
+  free) it reached a recomputed relative residual of 4.63e-10 in 12,508 iterations,
+  with wall time 231.88 s, CPU time 821.63 s and peak RSS 599.1 MiB. The executable
+  and source hashes are the same as in the six-level run. The record states requested
+  settings only; it does not establish the active thread count.
+- The earlier [four-thread regression](validation/bending-ny512-t4.json)
   reached 1,051,647 free dofs with a recomputed relative residual of 4.63e-10.
-  The executable has the same SHA-256 as the six-level run. The source hash
-  differs because of a trailing blank line removed after the large run.
+  The executable had the same SHA-256 as the six-level run at that time. Its source
+  hash differed because of a trailing blank line removed after the large run.
   To repeat from the repository root, build plane and run
   `CATORY_THREADS=4 BLOOD_THREADS=4 nice -n 10 python3 -I plane/validation/bending.py --ny 256 512 --repeat 1 --json new.json`.
 
 ### Earlier figures
+
+After correcting the geometric cancellation check, we repeated the
+[six levels](validation/history/results-4618c4cc.json) and the
+[large mesh run](validation/history/bending-ny512-t4-4618c4cc.json) once
+each. Both thread settings were explicitly set to 1 and 4 respectively.
+The largest mesh gave a relative residual of 4.626e-10 in 12,508 iterations.
+Its physical indicators agree with the previous large run below. The single
+observation of 228.53 s and 589.6 MiB does not establish a performance trend.
+
+The [six-level bending run](validation/history/results-26605580.json) and
+[large mesh run](validation/history/bending-ny512-t4-26605580.json) used
+the same solver binary after the reaction correction. The commands requested
+one thread for three repetitions and four threads for one pass, respectively.
+These historical files do not record thread counts. At 263,682 total dofs,
+the physical indicators agree across both runs. Compared with the
+[earlier six-level run](validation/history/results-f388ada6.json), the
+reported reaction gap changed at rounding scale. Timings and peak memory
+also changed, with median peak RSS of 158.9 MiB versus 139.4 MiB on that mesh.
+Shared-machine observations do not establish a speedup.
+
+The [coupled study](validation/history/thermoelastic-45030fb1.json) records
+the corrected reaction balances for the same plane binary. These studies
+use a single material and do not measure mixed-material assembly costs.
 
 The [six-level study before thermal expansion](validation/history/results-8b6b6c4e.json)
 gave identical physical indicators on all six meshes.

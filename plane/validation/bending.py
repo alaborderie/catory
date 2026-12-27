@@ -15,6 +15,7 @@ import json
 import math
 import os
 import platform
+import re
 import subprocess
 import sys
 import tempfile
@@ -402,6 +403,31 @@ def sources_sha256(replaced=None):
     return digest.hexdigest()
 
 
+THREAD_VARIABLES = ("CATORY_THREADS", "BLOOD_THREADS")
+MAX_THREADS = 4096  # Catory limit and reporting bound for both variables
+
+
+def requested_thread_environment(environ=None):
+    """Thread settings requested by the environment, never the active count.
+
+    Only the two known variables are exported. Absence is null, an accepted
+    decimal is an integer, and any other text is reported as "invalid" without
+    copying its content into the report. This is a reporting convention,
+    not a validation of the Blood runtime's pool configuration.
+    """
+    environ = os.environ if environ is None else environ
+    result = {}
+    for name in THREAD_VARIABLES:
+        text = environ.get(name)
+        if text is None:
+            result[name] = None
+            continue
+        match = re.fullmatch(r"[+]?0*([1-9][0-9]{0,3})", text)
+        result[name] = (int(match[1]) if match and int(match[1]) <= MAX_THREADS
+                        else "invalid")
+    return result
+
+
 def environment(binary):
     """Hardware and versions, with no host name, user name or path."""
     cores = set()
@@ -428,6 +454,7 @@ def environment(binary):
         "solver_sources": source_files(),
         "solver_sources_sha256": sources_sha256(),
         "solver_binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+        "requested_thread_environment": requested_thread_environment(os.environ),
     }
 
 

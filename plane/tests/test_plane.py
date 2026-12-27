@@ -29,15 +29,20 @@ def run(text, options=()):
 
 
 def model_text(nodes, elements, fixes, forces, e=210e9, nu=0.3, t=0.01,
-               expansion=None, temperatures=None):
+               expansion=None, temperatures=None, materials=None, alphas=None):
     """`nodes` [(x, y)], `elements` [(i, j, k)], `fixes` and `forces`
     {(node, axis): value}; indices from 0 here, from 1 in the file.
-    `expansion` is (alpha, reference), `temperatures` is one value per node."""
+    `expansion` is (alpha, reference), `temperatures` is one value per node.
+    `materials` maps an element index to (E, nu), `alphas` to alpha."""
     lines = [f"thickness {t!r}", f"material {e!r} {nu!r}"]
     if expansion is not None:
         lines.append(f"expansion {expansion[0]!r} {expansion[1]!r}")
     lines += [f"node {i + 1} {x!r} {y!r}" for i, (x, y) in enumerate(nodes)]
     lines += [f"element {i + 1} {a + 1} {b + 1} {c + 1}" for i, (a, b, c) in enumerate(elements)]
+    lines += [f"material_element {i + 1} {value[0]!r} {value[1]!r}"
+              for i, value in (materials or {}).items()]
+    lines += [f"expansion_element {i + 1} {value!r}"
+              for i, value in (alphas or {}).items()]
     if temperatures is not None:
         lines += [f"temperature {i + 1} {value!r}" for i, value in enumerate(temperatures)]
     lines += [f"fix {n + 1} {'xy'[a]} {v!r}" for (n, a), v in fixes.items()]
@@ -63,10 +68,12 @@ def parse(output):
     return nodes, elements, info
 
 
-def internal_forces(nodes, elements, u, e, nu, t):
-    """K u, element by element, from the virtual work t*A*sigma:epsilon(N)."""
+def internal_forces(nodes, elements, u, e, nu, t, materials=None):
+    """K u, element by element, from the virtual work t*A*sigma:epsilon(N).
+    `materials` optionally gives (E, nu) per element instead of the globals."""
     total = [0.0] * (2 * len(nodes))
-    for tri in elements:
+    for index, tri in enumerate(elements):
+        local_e, local_nu = materials[index] if materials is not None else (e, nu)
         (x1, y1), (x2, y2), (x3, y3) = (nodes[i] for i in tri)
         det = (x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1)
         grad = [((y2 - y3) / det, (x3 - x2) / det),
@@ -75,9 +82,9 @@ def internal_forces(nodes, elements, u, e, nu, t):
         exx = sum(g[0] * u[2 * i] for g, i in zip(grad, tri))
         eyy = sum(g[1] * u[2 * i + 1] for g, i in zip(grad, tri))
         gxy = sum(g[1] * u[2 * i] + g[0] * u[2 * i + 1] for g, i in zip(grad, tri))
-        sxx = e / (1 - nu * nu) * (exx + nu * eyy)
-        syy = e / (1 - nu * nu) * (eyy + nu * exx)
-        sxy = e / (2 * (1 + nu)) * gxy
+        sxx = local_e / (1 - local_nu * local_nu) * (exx + local_nu * eyy)
+        syy = local_e / (1 - local_nu * local_nu) * (eyy + local_nu * exx)
+        sxy = local_e / (2 * (1 + local_nu)) * gxy
         volume = t * abs(det) / 2
         for g, i in zip(grad, tri):
             total[2 * i] += volume * (g[0] * sxx + g[1] * sxy)
@@ -604,6 +611,403 @@ class ThermalCoupling(Base):
                 self.assertIn(message, result.stderr)
 
 
+class MultiMaterial(Base):
+    SQUARE = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    TWO = [(0, 1, 2), (0, 2, 3)]
+    ALL_FIXED = {(n, a): 0.0 for n in range(4) for a in (0, 1)}
+    CASE_NODES = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+    CASE_TWO = [(0, 1, 2), (1, 3, 2)]
+    CASE_ZERO_FIXES = {
+        (0, 0): 1.0, (0, 1): 0.0, (1, 0): 1.0, (1, 1): 0.0,
+        (2, 0): 1.0, (2, 1): 0.0, (3, 0): 0.0, (3, 1): 0.0,
+    }
+    CASE_THERMAL_FIXES = {
+        (0, 0): 0.0, (0, 1): 0.0, (1, 0): 1.0, (1, 1): 0.0,
+        (2, 0): 0.0, (2, 1): 1.0, (3, 0): 1.0, (3, 1): 1.0,
+    }
+
+    @staticmethod
+    def thermal_force(nodes, tri, t, eps, e, nu):
+        """Independent equivalent thermal nodal force of one triangle."""
+        (x1, y1), (x2, y2), (x3, y3) = (nodes[n] for n in tri)
+        det = (x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1)
+        area = abs(det) / 2
+        grad = [((y2 - y3) / det, (x3 - x2) / det),
+                ((y3 - y1) / det, (x1 - x3) / det),
+                ((y1 - y2) / det, (x2 - x1) / det)]
+        s = e * eps / (1 - nu) * t
+        return [(s * gx * area, s * gy * area) for gx, gy in grad]
+
+    @staticmethod
+    def stress_forces(nodes, elements, stresses, t):
+        """Internal nodal forces (N) from the printed element stresses alone."""
+        forces = [[0.0, 0.0] for _ in nodes]
+        for tri, stress in zip(elements, stresses):
+            (x1, y1), (x2, y2), (x3, y3) = (nodes[i] for i in tri)
+            det = (x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1)
+            area = abs(det) / 2.0
+            grad = [((y2 - y3) / det, (x3 - x2) / det),
+                    ((y3 - y1) / det, (x1 - x3) / det),
+                    ((y1 - y2) / det, (x2 - x1) / det)]
+            sxx, syy, sxy = stress[:3]
+            for (gx, gy), node in zip(grad, tri):
+                forces[node][0] += t * area * (gx * sxx + gy * sxy)
+                forces[node][1] += t * area * (gy * syy + gx * sxy)
+        return forces
+
+    def extreme_case(self, thermal, high_contrast, fixes=None):
+        if thermal:
+            return model_text(
+                self.CASE_NODES, self.CASE_TWO,
+                self.CASE_THERMAL_FIXES if fixes is None else fixes, {},
+                1.0, 0.0, 1.0, expansion=(0.0, 0.0),
+                temperatures=[1.0] * 4,
+                materials={0: (1e20, 0.0)} if high_contrast else None,
+                alphas={0: 1.0})
+        return model_text(
+            self.CASE_NODES, self.CASE_TWO,
+            self.CASE_ZERO_FIXES if fixes is None else fixes, {},
+            1.0, 0.0, 1.0,
+            materials={0: (1e20, 0.0)} if high_contrast else None)
+
+    def test_extreme_contrast_all_prescribed_matches_homogeneous(self):
+        mechanical = [[0.0, 0.0, 0.0, 0.0], [-1.0, 0.0, -0.5, math.sqrt(1.75)]]
+        thermal = [[0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 0.0, 1.0]]
+        for thermal_case, expected in ((False, mechanical), (True, thermal)):
+            for options in ((), ("--direct",)):
+                with self.subTest(thermal=thermal_case, options=options):
+                    result = run(self.extreme_case(thermal_case, True), options)
+                    homogeneous = run(self.extreme_case(thermal_case, False), options)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(homogeneous.returncode, 0, homogeneous.stderr)
+                    self.assertEqual(result.stderr, "")
+                    # The all-prescribed solution and its stresses are unchanged
+                    # by E1 = 1e20: the soft element carries all reactions.
+                    self.assertEqual(result.stdout, homogeneous.stdout)
+                    out, elements, info = parse(result.stdout)
+                    for got, want in zip(elements, expected):
+                        for a, b in zip(got, want):
+                            self.close(a, b, max(abs(b), 1.0), 1e-12)
+                    forces = self.stress_forces(
+                        self.CASE_NODES, self.CASE_TWO, expected, 1.0)
+                    scale = max(abs(v) for pair in forces for v in pair)
+                    for row, (fx, fy) in zip(out, forces):
+                        self.close(row[4], fx, scale, 1e-12)
+                        self.close(row[5], fy, scale, 1e-12)
+                    for value in info["equilibrium"]:
+                        self.close(value, 0.0, scale, 1e-12)
+        # Explicit witnesses from the reproduced cases.
+        out, _, _ = parse(run(self.extreme_case(False, True)).stdout)
+        self.close(out[1][4], 0.25, 1.0, 1e-12)
+        self.close(out[2][4], 0.5, 1.0, 1e-12)
+        out, _, _ = parse(run(self.extreme_case(True, True)).stdout)
+        self.close(out[1][5], -0.5, 1.0, 1e-12)
+        self.close(out[2][4], -0.5, 1.0, 1e-12)
+
+    def test_extreme_contrast_free_dof_is_refused(self):
+        for thermal_case in (False, True):
+            free = dict(self.CASE_THERMAL_FIXES if thermal_case else self.CASE_ZERO_FIXES)
+            del free[(3, 0)]
+            for options in ((), ("--direct",)):
+                with self.subTest(thermal=thermal_case, options=options):
+                    result = run(self.extreme_case(thermal_case, True, free), options)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("loses stiffness terms", result.stderr)
+                    self.assertIn("free dofs", result.stderr)
+                    # The homogeneous witness with the same free dof still solves.
+                    witness = run(self.extreme_case(thermal_case, False, free), options)
+                    self.assertEqual(witness.returncode, 0, witness.stderr)
+
+    def test_contrast_two_geometry_noise_is_accepted(self):
+        nodes = [(0.0, 0.0), (1.0, 0.0), (0.4, 0.1), (0.0, -1.0)]
+        elements = [(0, 1, 2), (1, 0, 3)]
+        fixes = {(0, 0): 0.0, (0, 1): 0.0, (1, 0): 0.0, (1, 1): 0.0}
+        text = model_text(nodes, elements, fixes, {(2, 0): 1.0},
+                          1.0, 0.25, 1.0,
+                          materials={1: (2.0, 0.25)})
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options):
+                result = run(text, options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+                out, _, info = parse(result.stdout)
+                self.close(out[2][2], 0.5, 1.0, 1e-12)
+                self.close(out[2][3], 0.0, 1.0, 1e-12)
+                self.close(info["residual"], 0.0, 1.0, 1e-12)
+                for value in info["equilibrium"]:
+                    self.close(value, 0.0, 1.0, 1e-12)
+        # With node 2 x free the cancelled entry sits in the free system too.
+        released = {(0, 0): 0.0, (0, 1): 0.0, (1, 1): 0.0}
+        free_text = model_text(nodes, elements, released, {(2, 0): 1.0},
+                               1.0, 0.25, 1.0,
+                               materials={1: (2.0, 0.25)})
+        for options in ((), ("--direct",)):
+            with self.subTest(released=options):
+                result = run(free_text, options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+                _, _, info = parse(result.stdout)
+                self.assertLessEqual(info["residual"], 1e-8)
+                for value in info["equilibrium"]:
+                    self.close(value, 0.0, 1.0, 1e-12)
+
+    def test_near_aligned_geometry_is_accepted_in_every_order_and_solver(self):
+        orders = (
+            ([(0, 1, 2), (1, 0, 3)], {1: (2.0, 0.25)}, 0),  # soft, stiff
+            ([(1, 0, 3), (0, 1, 2)], {0: (2.0, 0.25)}, 1),  # stiff, soft
+            ([(2, 1, 0), (1, 3, 0)], {1: (2.0, 0.25)}, 0),  # reversed corners
+        )
+        offsets = (0.0, 1e-14, 1e-16, 1e-17, 1e-18, -1e-17)
+        fixes = {(0, 0): 0.0, (0, 1): 0.0, (1, 0): 0.0, (1, 1): 0.0}
+        for element_list, materials, soft in orders:
+            for x in offsets:
+                nodes = [(0.0, 0.0), (1.0, 0.0), (x, 1.0), (0.5, -1.0)]
+                text = model_text(nodes, element_list, fixes, {(2, 0): 1.0},
+                                  1.0, 0.25, 1.0, materials=materials)
+                for options in ((), ("--direct",)):
+                    with self.subTest(order=element_list, x=x, options=options):
+                        result = run(text, options)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stderr, "")
+                        out, elements, info = parse(result.stdout)
+                        self.close(out[2][2], 5.0, 5.0, 1e-12)
+                        self.close(out[2][3], 0.0, 1.0, 1e-12)
+                        self.close(elements[soft][0], 0.0, 1.0, 1e-12)
+                        self.close(elements[soft][1], 0.0, 1.0, 1e-12)
+                        self.close(elements[soft][2], 2.0, 2.0, 1e-12)
+                        self.close(elements[soft][3], 2.0 * math.sqrt(3.0), 3.0, 1e-12)
+                        self.assertLessEqual(info["residual"], 1e-12)
+                        for value in info["equilibrium"]:
+                            self.close(value, 0.0, 1.0, 1e-12)
+
+    def test_near_aligned_geometry_with_prescribed_and_free_dofs(self):
+        nodes = [(0.0, 0.0), (1.0, 0.0), (1e-17, 1.0), (0.5, -1.0)]
+        elements = [(0, 1, 2), (1, 0, 3)]
+        materials = {1: (2.0, 0.25)}
+        cases = (
+            # The swallowed pair is on the prescribed base edge.
+            ({(0, 0): 0.0, (0, 1): 0.0, (1, 0): 0.0, (1, 1): 0.0}, True),
+            # One of the pair is free.
+            ({(0, 0): 0.0, (0, 1): 0.0, (1, 1): 0.0}, True),
+            # Both dofs of the swallowed pair are free.
+            ({(0, 0): 0.0, (0, 1): 0.0, (3, 1): 0.0}, False),
+            # Every dof prescribed: the field is known, so the check is off.
+            ({(0, 0): 0.0, (0, 1): 0.0, (1, 0): 0.0, (1, 1): 0.0,
+              (2, 0): 5.0, (2, 1): 0.0, (3, 0): 0.0, (3, 1): 0.0}, True),
+        )
+        for fixes, analytic in cases:
+            text = model_text(nodes, elements, fixes, {(2, 0): 1.0},
+                              1.0, 0.25, 1.0, materials=materials)
+            for options in ((), ("--direct",)):
+                with self.subTest(fixes=fixes, options=options):
+                    result = run(text, options)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr, "")
+                    out, out_elements, info = parse(result.stdout)
+                    self.assertLessEqual(info["residual"], 1e-8)
+                    for value in info["equilibrium"]:
+                        self.close(value, 0.0, 5.0, 1e-12)
+                    if analytic:
+                        self.close(out[2][2], 5.0, 5.0, 1e-12)
+                        self.close(out[2][3], 0.0, 1.0, 1e-12)
+                        self.close(out_elements[0][2], 2.0, 2.0, 1e-12)
+
+    def test_near_aligned_geometry_still_refuses_extreme_contrast_loss(self):
+        nodes = [(0.0, 0.0), (1.0, 0.0), (1e-17, 1.0), (0.5, -1.0)]
+        fixes = {(0, 0): 0.0, (0, 1): 0.0, (1, 0): 0.0, (1, 1): 0.0}
+        orders = (
+            ([(0, 1, 2), (1, 0, 3)], {1: (1e20, 0.25)}),
+            ([(1, 0, 3), (0, 1, 2)], {0: (1e20, 0.25)}),
+        )
+        for element_list, materials in orders:
+            text = model_text(nodes, element_list, fixes, {(2, 0): 1.0},
+                              1.0, 0.25, 1.0, materials=materials)
+            for options in ((), ("--direct",)):
+                with self.subTest(order=element_list, options=options):
+                    result = run(text, options)
+                    self.assertEqual((result.returncode, result.stdout), (2, ""),
+                                     result.stderr)
+                    self.assertIn("loses stiffness terms", result.stderr)
+                    self.assertIn("free dofs", result.stderr)
+
+    def test_two_materials_in_series_pcg_and_direct(self):
+        nx, ny, width, height, t = 8, 2, 2.0, 1.0, 0.01
+        nodes, elements = grid(nx, ny, width, height)
+        props = [(210e9, 0.3), (70e9, 0.2)]
+        materials = []
+        for tri in elements:
+            center = sum(nodes[n][0] for n in tri) / 3.0
+            materials.append(props[0] if center < 1.0 else props[1])
+        sigma = 50e6
+        total = sigma * t * height
+        fixes = {(n, 1): 0.0 for n in range(len(nodes))}
+        for j in range(ny + 1):
+            fixes[(j * (nx + 1), 0)] = 0.0
+        segment = sigma * t * height / ny
+        forces = {}
+        for j in range(ny + 1):
+            node = j * (nx + 1) + nx
+            forces[(node, 0)] = segment * (0.5 if j in (0, ny) else 1.0)
+        text = model_text(nodes, elements, fixes, forces, 1.0, 0.4, t,
+                          materials={i: p for i, p in enumerate(materials)})
+        outputs = {}
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options):
+                result = run(text, options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+                outputs[options] = result.stdout
+                out, out_elements, info = parse(result.stdout)
+                strains = [sigma * (1 - nu * nu) / e for e, nu in props]
+                max_u = abs(strains[0]) * 1.0 + abs(strains[1]) * 1.0
+                for (x, y), row in zip(nodes, out):
+                    want = strains[0] * x if x <= 1.0 else strains[0] + strains[1] * (x - 1.0)
+                    self.close(row[2], want, max_u)
+                    self.close(row[3], 0.0, max_u)
+                for row, (e, nu) in zip(out_elements, materials):
+                    sy = nu * sigma
+                    vm = abs(sigma) * math.sqrt(1 - nu + nu * nu)
+                    self.close(row[0], sigma, abs(sigma))
+                    self.close(row[1], sy, abs(sigma))
+                    self.close(row[2], 0.0, abs(sigma))
+                    self.close(row[3], vm, abs(sigma))
+                u = [v for row in out for v in row[2:4]]
+                internal = internal_forces(nodes, elements, u, 0.0, 0.0, t,
+                                           materials=materials)
+                for n, row in enumerate(out):
+                    for axis in (0, 1):
+                        load = forces.get((n, axis), 0.0)
+                        self.close(row[4 + axis], internal[2 * n + axis] - load,
+                                   total, 1e-6)
+                for value, scale in zip(info["equilibrium"], (total, total, total * width)):
+                    self.close(value, 0.0, scale, 1e-6)
+                self.assertLessEqual(info["residual"], 1e-8)
+        cg_nodes, cg_elements, _ = parse(outputs[()])
+        d_nodes, d_elements, _ = parse(outputs[("--direct",)])
+        for a, b in zip(cg_nodes, d_nodes):
+            for index, (x, y) in enumerate(zip(a[2:], b[2:])):
+                scale = max(abs(x), abs(y)) if index < 2 else total
+                self.close(x, y, scale, 1e-8)
+        for a, b in zip(cg_elements, d_elements):
+            for x, y in zip(a, b):
+                self.close(x, y, max(abs(x), abs(y), abs(sigma) * 1e-6), 1e-8)
+
+    def test_blocked_thermal_expansion_uses_local_materials(self):
+        props = [(210e9, 0.3), (70e9, 0.2)]
+        alphas = [1.2e-5, 2.4e-5]
+        ref, t = 10.0, 0.01
+        temperatures = [11.0, 14.0, 17.0, 20.0]
+        text = model_text(self.SQUARE, self.TWO, self.ALL_FIXED, {},
+                          1.0, 0.4, t, expansion=(1e-5, ref),
+                          temperatures=temperatures,
+                          materials={i: p for i, p in enumerate(props)},
+                          alphas={i: a for i, a in enumerate(alphas)})
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options):
+                result = run(text, options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                out, out_elements, info = parse(result.stdout)
+                expected = [[0.0, 0.0] for _ in self.SQUARE]
+                for e, tri in enumerate(self.TWO):
+                    mean = sum(temperatures[n] for n in tri) / 3.0
+                    eps = alphas[e] * (mean - ref)
+                    young, nu = props[e]
+                    sigma = -young * eps / (1 - nu)
+                    self.close(out_elements[e][0], sigma, abs(sigma))
+                    self.close(out_elements[e][1], sigma, abs(sigma))
+                    self.close(out_elements[e][2], 0.0, abs(sigma))
+                    self.close(out_elements[e][3], abs(sigma), abs(sigma))
+                    for n, (fx, fy) in zip(tri, self.thermal_force(
+                            self.SQUARE, tri, t, eps, young, nu)):
+                        expected[n][0] -= fx
+                        expected[n][1] -= fy
+                scale = sum(abs(v) for pair in expected for v in pair)
+                for row, (rx, ry) in zip(out, expected):
+                    self.close(row[2], 0.0, 1.0)
+                    self.close(row[3], 0.0, 1.0)
+                    self.close(row[4], rx, scale)
+                    self.close(row[5], ry, scale)
+                for value in info["equilibrium"]:
+                    self.close(value, 0.0, scale)
+                self.assertEqual(info["iterations"], 0)
+
+    def test_overrides_keep_homogeneous_result_and_accept_any_order(self):
+        temperatures = [11.0, 14.0, 17.0, 20.0]
+        base = model_text(self.SQUARE, self.TWO, self.ALL_FIXED, {},
+                          2e9, 0.3, 0.01, expansion=(1.2e-5, 10.0),
+                          temperatures=temperatures)
+        expected = run(base)
+        self.assertEqual(expected.returncode, 0, expected.stderr)
+        appended = model_text(
+            self.SQUARE, self.TWO, self.ALL_FIXED, {}, 2e9, 0.3, 0.01,
+            expansion=(1.2e-5, 10.0), temperatures=temperatures,
+            materials={0: (2e9, 0.3), 1: (2e9, 0.3)},
+            alphas={0: 1.2e-5, 1: 1.2e-5})
+        overrides = (
+            f"material_element 2 {2e9!r} {0.3!r}\n"
+            f"material_element 1 {2e9!r} {0.3!r}\n"
+            f"expansion_element 2 {1.2e-5!r}\n"
+            f"expansion_element 1 {1.2e-5!r}\n")
+        cases = [base, appended, overrides + base]
+        for global_e, global_alpha in ((1e300, 1e300), (1e-300, 1e-300)):
+            cases.append(model_text(
+                self.SQUARE, self.TWO, self.ALL_FIXED, {}, global_e, 0.45, 0.01,
+                expansion=(global_alpha, 10.0), temperatures=temperatures,
+                materials={0: (2e9, 0.3), 1: (2e9, 0.3)},
+                alphas={0: 1.2e-5, 1: 1.2e-5}))
+        for index, text in enumerate(cases):
+            with self.subTest(case=index):
+                result = run(text)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, expected.stdout)
+
+    def test_local_material_extreme_scales(self):
+        nx, ny, width, height, t = 4, 2, 2.0, 1.0, 1e200
+        nodes, elements = grid(nx, ny, width, height)
+        props = [(2e200, 0.25), (1e200, 0.2)]
+        alphas = [1e-200, 2e-200]
+        e_index, alpha_map = {}, {}
+        for index, tri in enumerate(elements):
+            center = sum(nodes[n][0] for n in tri) / 3.0
+            layer = 0 if center < 1.0 else 1
+            e_index[index] = props[layer]
+            alpha_map[index] = alphas[layer]
+        fixes = {(n, 1): 0.0 for n in range(len(nodes))}
+        for j in range(ny + 1):
+            fixes[(j * (nx + 1), 0)] = 0.0
+        temperatures = [1.0] * len(nodes)
+        text = model_text(nodes, elements, fixes, {}, 1.0, 0.4, t,
+                          expansion=(1.0, 0.0), temperatures=temperatures,
+                          materials=e_index, alphas=alpha_map)
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options):
+                result = run(text, options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                out, out_elements, info = parse(result.stdout)
+                strains = [(1 + nu) * alpha for (_, nu), alpha in zip(props, alphas)]
+                for (x, y), row in zip(nodes, out):
+                    want = strains[0] * x if x <= 1.0 else strains[0] + strains[1] * (x - 1.0)
+                    self.close(row[2], want, abs(want))
+                    self.close(row[3], 0.0, abs(want))
+                for row in out_elements:
+                    self.close(row[0], 0.0, 2.0)
+                    self.close(row[1], -2.0, 2.0)
+                    self.close(row[2], 0.0, 2.0)
+                    self.close(row[3], 2.0, 2.0)
+                for value in info["equilibrium"]:
+                    self.close(value, 0.0, 1e201, 1e-6)
+                self.assertLessEqual(info["residual"], 1e-8)
+
+    def test_unrepresentable_material_contrast_is_refused(self):
+        text = model_text(
+            self.SQUARE, self.TWO, self.ALL_FIXED, {}, 1.0, 0.3, 0.01,
+            materials={0: (1e300, 0.3), 1: (1e-100, 0.3)})
+        result = run(text)
+        self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
+        self.assertIn("material contrast of element 2", result.stderr)
+
+
 class Rejections(Base):
     SQUARE = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
     TWO = [(0, 1, 2), (0, 2, 3)]
@@ -694,6 +1098,43 @@ class Rejections(Base):
     def test_unrepresentable_results_fail(self):
         self.refuse(self.square(forces={(1, 0): 1e300}, e=1e-20), "f64 range", code=1)
         self.refuse(self.square(forces={(1, 0): 1e-300}, e=1e200), "f64 range", code=1)
+
+    def test_invalid_element_material_and_expansion(self):
+        base = self.square(expansion=(1e-5, 0.0), temperatures=[1.0] * 4)
+        material = "material_element 1 1000 0.2\n"
+        expansion = "expansion_element 1 1e-5\n"
+        cases = (
+            (base + "material_element 1 1000\n",
+             "expected: material_element id E_Pa nu"),
+            (base + "material_element 1 1000 0.2 3\n",
+             "expected: material_element id E_Pa nu"),
+            (base + "material_element 1 0 0.2\n", "invalid material"),
+            (base + "material_element 1 -1 0.2\n", "invalid material"),
+            (base + "material_element 1 1000 0.5\n", "invalid material"),
+            (base + "material_element 1 1000 -1\n", "invalid material"),
+            (base + "material_element 1 nan 0.2\n", "not finite"),
+            (base + "material_element 1 1000 inf\n", "not finite"),
+            (base + material + "material_element 1 2000 0.2\n", "given twice"),
+            (base + "material_element 3 1000 0.2\n", "element does not exist"),
+            (base + "material_element 0 1000 0.2\n", "identifiers start at 1"),
+            (base + "material_element x 1000 0.2\n", "positive integer"),
+            (base.replace("material 210000000000.0 0.3\n", material +
+                          "material_element 2 210000000000.0 0.3\n"),
+             "missing 'material'"),
+            (base + "expansion_element 1\n", "expected: expansion_element id alpha_per_K"),
+            (base + "expansion_element 1 1e-5 2\n",
+             "expected: expansion_element id alpha_per_K"),
+            (base + "expansion_element 1 nan\n", "not finite"),
+            (base + "expansion_element 1 inf\n", "not finite"),
+            (base + expansion + "expansion_element 1 2e-5\n", "given twice"),
+            (base + "expansion_element 3 1e-5\n", "element does not exist"),
+            (base + "expansion_element 0 1e-5\n", "identifiers start at 1"),
+            (base + "expansion_element x 1e-5\n", "positive integer"),
+            (self.square() + expansion, "'expansion_element' requires an 'expansion'"),
+        )
+        for text, message in cases:
+            with self.subTest(message=message):
+                self.refuse(text, message)
 
     def test_command_line(self):
         for argv in ([], ["a", "b"], ["/nonexistent/model.txt"]):

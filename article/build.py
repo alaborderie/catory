@@ -31,6 +31,13 @@ SOURCES = {
                "make -C plane plane && make -C thermal thermal && "
                "python3 -I plane/validation/thermoelastic/measure.py "
                "--json plane/validation/thermoelastic/results.json"),
+    "bilayer": ("plane/validation/bilayer/results.json",
+                "make -C plane plane && make -C thermal thermal && "
+                "python3 -I plane/validation/bilayer/measure.py "
+                "--json plane/validation/bilayer/results.json"),
+    "bilayer_note": ("plane/validation/bilayer/README.md",
+                     "make -C plane plane && make -C thermal thermal && "
+                     "python3 -m unittest discover -s plane/validation/bilayer -v"),
     "cmp": ("comparisons/results.json", "/usr/bin/python3 -B comparisons/run.py --repeat 5"),
     "c3m": ("comparisons/cast3m_results.json",
             "CAST3M=/path/to/launcher /usr/bin/python3 -B comparisons/cast3m.py run && "
@@ -132,7 +139,7 @@ class Doc:
         return f'<a class="ref" href="#src-{key}">[{self.used.index(key) + 1}]</a>'
 
     def n(self, key, path, kind="int", op="", other=None):
-        """Un nombre d'un fichier JSON. `op` : ratio (path/other), mib, pct, ns, mega."""
+        """Un nombre d'un fichier JSON. `op` : ratio (path/other), mib, pct, ns, mega, mm."""
         value = self.get(key, path)
         if op == "ratio":
             value = value / self.get(key, other)
@@ -145,6 +152,8 @@ class Doc:
             value = value / 1e9
         elif op == "mega":
             value = value / 1e6
+        elif op == "mm":
+            value = value * 1e3
         self.ref(key)
         return (f'<data value="{value!r}" data-s="{key}" data-p="{esc(path)}" data-op="{op}">'
                 f"{fmt(value, kind)}</data>")
@@ -272,8 +281,8 @@ def intro(d):
          f'{d.n("m2dv", "levels/1/free_dofs")} DDL libres sous Linux, avant la fusion avec le solveur direct',
          "non remesuré sur le moteur intégré"],
         ["Couplage thermique vers mécanique T3",
-         "dilatation libre, empêchée et gradient homogène mesurés sur quatre niveaux",
-         "unidirectionnel, un matériau, T3 en contraintes planes seulement"],
+         "dilatation libre, empêchée et gradient homogène à un matériau, puis bicouche à deux matériaux, sur quatre niveaux",
+         "unidirectionnel, T3 en contraintes planes seulement"],
         ["Mesures sur Mac (Apple Silicon)", "aucune", "rien n'est mesuré nativement"],
         ["GPU", "aucune", "aucun code, aucune mesure"],
         ["Non-linéaire", "aucune", "élasticité et conduction linéaires seulement"],
@@ -291,6 +300,11 @@ La précision n'est pas acquise pour autant : en flexion 3D, l'erreur de contrai
 Le couplage thermoélastique stationnaire T3 transmet directement le champ thermique au modèle
 mécanique sur le même maillage. La dilatation uniforme libre ou empêchée est reproduite aux arrondis
 près ; le gradient thermique homogène, à déplacement quadratique, converge sous raffinement.
+Un bicouche à deux matériaux, dont la contrainte saute à l'interface, converge aussi sous
+raffinement : au maillage le plus fin, les ordres observés valent
+{d.n("bilayer", "summary/finest_displacement_order", "f2")} en déplacement et
+{d.n("bilayer", "summary/finest_stress_order", "f2")} en contrainte, et l'écart relatif sur le saut
+analytique vaut {d.n("bilayer", "levels/3/cg/interface_jump_error_scaled", "f2", "pct")}&nbsp;%.
 Les mesures viennent d'une seule machine Linux, le plus souvent chargée, et de plusieurs
 constructions successives des sources. Elles ne classent aucun logiciel.</p>
 </section>
@@ -317,9 +331,13 @@ valeurs prescrites et écrit les réactions <em>K u − f</em>.</p>
 sont constantes par élément, avec <em>K<sub>e</sub> = V<sub>e</sub> Bᵀ D B</em> (le volume devient
 l'aire fois l'épaisseur en 2D). Les charges réparties sont converties en forces nodales par
 l'utilisateur. Il n'y a ni force de volume ni chargement thermique en mécanique 3D.</p>
-<p>En contraintes planes T3, le mutateur <code>PlaneModel.thermal_expansion(result, alpha=, reference=, unit=)</code>
+<p>En contraintes planes T3, des matériaux isotropes peuvent être affectés par élément avec
+<code>Material</code>, <code>CellGroup</code> et <code>assign_material</code> ; un modèle thermique
+et un modèle mécanique peuvent partager le même maillage, les mêmes groupes et les mêmes matériaux.
+Le mutateur <code>PlaneModel.thermal_expansion(result, alpha=, reference=, unit=)</code>
 ajoute une dilatation thermique isotrope unidirectionnelle issue du champ thermique stationnaire
-sur le même maillage, avec une seule constante <em>α</em> et une seule référence. La déformation
+sur le même maillage, avec une référence commune et un coefficient <em>α</em> global ou propre au
+matériau affecté à chaque élément. La déformation
 thermique vaut <em>ε<sub>th</sub> = α (T − T<sub>ref</sub>) I</em>, la température élémentaire est
 la moyenne des trois températures nodales, le chargement nodal cohérent est
 <em>f<sub>th</sub> = ∫ Bᵀ D ε<sub>th</sub> t dA</em> et la contrainte suit
@@ -734,6 +752,572 @@ contrôlent la résolution et l'équilibre, pas la discrétisation.</p>
 </section>"""
 
 
+BILAYER_LIMITS = {
+    "thermal": {
+        "solver_residual": 1e-8, "temperature_error_degC": 1e-6,
+        "flux_error_scaled": 1e-6, "energy_imbalance_W": 1e-9,
+        "boundary_flux_error_W": 1e-9, "reaction_error_W": 1e-9,
+        "cg_ldlt_temperature_gap_degC": 1e-7, "cg_ldlt_flux_gap_scaled": 1e-6,
+        "cg_ldlt_energy_gap_W": 1e-9,
+    },
+    "mechanics": {
+        "solver_residual": 1e-8, "prescribed_error_scaled": 1e-11,
+        "support_reaction_scaled": 1e-8, "stress_postprocess_gap_scaled": 1e-7,
+        "reaction_force_balance_scaled": 1e-8,
+        "reaction_moment_balance_scaled": 1e-8,
+        "applied_load_force_balance_scaled": 1e-8,
+        "applied_load_moment_balance_scaled": 1e-8,
+        "reported_equilibrium_force_scaled": 1e-8,
+        "reported_equilibrium_moment_scaled": 1e-8,
+        "cg_ldlt_displacement_gap_scaled": 1e-7,
+        "cg_ldlt_stress_gap_scaled": 1e-7,
+        "cg_ldlt_reaction_gap_scaled": 1e-7,
+    },
+    "convergence": {
+        "order_u_finest_min": 1.65, "order_u_finest_max": 2.15,
+        "order_s_finest_min": 0.8, "order_s_finest_max": 1.2,
+        "finest_displacement_l2_relative_max": 1e-2,
+        "finest_stress_l2_error_scaled_max": 1e-1,
+        "finest_interface_jump_error_scaled_max": 5e-2,
+    },
+}
+
+
+def bilayer(d):
+    key = "bilayer"
+    claim(d.get(key, "case") == "bicouche_plan_stress_t3",
+          "le fichier décrit le bicouche thermoélastique T3")
+    claim(d.get(key, "passed") is True and d.get(key, "failures") == [],
+          "la validation bicouche thermoélastique réussit tous ses contrôles")
+    levels = d.get(key, "levels")
+    claim(len(levels) == 4 and [l["ny"] for l in levels] == [4, 8, 16, 32]
+          and d.get(key, "parameters/levels_ny") == [4, 8, 16, 32],
+          "niveaux bicouche attendus : ny = 4, 8, 16, 32")
+    params = d.get(key, "parameters")
+    ref = d.get(key, "reference")
+    limits = d.get(key, "thresholds")
+    claim(limits == BILAYER_LIMITS, "seuils bicouche conformes au banc de validation")
+    claim(params["length_m"] > 0 and params["height_m"] > 0
+          and params["layer_height_m"] > 0 and params["thickness_m"] > 0
+          and params["height_m"] == 2 * params["layer_height_m"],
+          "géométrie bicouche cohérente")
+    claim(params["T_bottom_degC"] == ref["T_interfaces_degC"][0]
+          and params["T_top_degC"] == ref["T_interfaces_degC"][2]
+          and ref["T_interfaces_degC"][1] == 40.0,
+          "températures d'interface de référence cohérentes")
+    claim(math.isclose(params["T_bottom_degC"], 100.0, rel_tol=1e-12, abs_tol=1e-12)
+          and math.isclose(params["T_top_degC"], 20.0, rel_tol=1e-12, abs_tol=1e-12)
+          and math.isclose(params["reference_degC"], 20.0, rel_tol=1e-12, abs_tol=1e-12),
+          "températures imposées du scénario bicouche")
+    claim(math.isclose(params["applied_flux_W_m2"], 6000.0, rel_tol=1e-12, abs_tol=1e-12)
+          and ref["heat_flux_W_m2"] == [0.0, params["applied_flux_W_m2"]],
+          "flux calculé sous Dirichlet : 6000 W/m² vertical")
+    for index, name in enumerate(("lower", "upper")):
+        layer = ref["layers"][index]
+        material = d.get(key, "materials/" + name)
+        claim(layer["index"] == index
+              and math.isclose(layer["young_Pa"], material["young"], rel_tol=1e-12)
+              and math.isclose(layer["poisson"], material["poisson"], rel_tol=1e-12)
+              and math.isclose(layer["alpha_per_K"], material["alpha"], rel_tol=1e-12)
+              and math.isclose(layer["conductivity_W_mK"],
+                               material["conductivity"], rel_tol=1e-12),
+              f"matériau {name} cohérent avec la référence")
+    lower, upper = ref["layers"]
+    claim(ref["y_interfaces_m"] == [0.0, params["layer_height_m"], params["height_m"]]
+          and lower["y0_m"] == 0.0 and lower["y1_m"] == params["layer_height_m"]
+          and upper["y0_m"] == params["layer_height_m"]
+          and upper["y1_m"] == params["height_m"],
+          "interfaces du bicouche cohérentes")
+    claim(ref["interface_sigma_xx_Pa"] == [lower["sigma_xx_y1_Pa"],
+                                           upper["sigma_xx_y0_Pa"]]
+          and math.isclose(ref["interface_jump_Pa"],
+                           lower["sigma_xx_y1_Pa"] - upper["sigma_xx_y0_Pa"],
+                           rel_tol=1e-12, abs_tol=1e-9),
+          "saut analytique cohérent avec les limites des couches")
+    claim(lower["sigma_xx_y1_Pa"] > 0 > upper["sigma_xx_y0_Pa"],
+          "le saut analytique traverse zéro")
+    claim(math.isclose(ref["free_strain_micro_at_y0"],
+                       ref["strain_axial_at_y0"] * 1e6, rel_tol=1e-12, abs_tol=1e-12)
+          and math.isclose(ref["free_strain_micro_at_interface"],
+                           (ref["strain_axial_at_y0"] + ref["strain_gradient_per_m"]
+                            * params["layer_height_m"]) * 1e6,
+                           rel_tol=1e-12, abs_tol=1e-12),
+          "déformations axiales libres cohérentes")
+    formula = ref["go_strain_formula_check"]
+    claim(math.isclose(formula["z0"], 11040.0 / 13.0, rel_tol=1e-12)
+          and math.isclose(formula["z1"], 5160.0 / 13.0, rel_tol=1e-12)
+          and math.isclose(ref["free_strain_micro_at_y0"], 11040.0 / 13.0, rel_tol=1e-12)
+          and math.isclose(ref["free_strain_micro_at_interface"], 5160.0 / 13.0, rel_tol=1e-12),
+          "formule de déformation axiale libre cohérente")
+    claim(math.isclose(ref["support_uy_at_L0_m"],
+                       ref["support_uy_curvature_formula_m"], rel_tol=1e-12, abs_tol=1e-15)
+          and math.isclose(ref["support_uy_at_L0_m"],
+                           -0.5 * ref["strain_gradient_per_m"] * params["length_m"] ** 2,
+                           rel_tol=1e-12, abs_tol=1e-15),
+          "déplacement vertical d'appui cohérent avec la courbure")
+    identity = ref["layer_identities_Pa"]
+    claim(abs(identity["sum_l_plus_h"]) <= 1e-5
+          and abs(identity["sum_weighted_3i1_l_3i2_h"]) <= 1e-5,
+          "identités analytiques des efforts aux extrémités vérifiées")
+    for field in ("solver_sources_sha256", "plane_sources_sha256",
+                  "thermal_sources_sha256", "plane_binary_sha256",
+                  "thermal_binary_sha256"):
+        claim(re.fullmatch(r"[0-9a-f]{64}",
+                           d.get(key, "environment/" + field)) is not None,
+              f"empreinte bicouche {field} au format SHA-256")
+
+    sigma_scale = max(abs(layer["sigma_xx_y0_Pa"]) for layer in ref["layers"])
+    force_scale = sigma_scale * params["thickness_m"] * params["height_m"]
+    moment_scale = force_scale * params["length_m"]
+    area_scale = math.sqrt(params["length_m"] * params["height_m"])
+    q_scale = abs(ref["heat_flux_W_m2"][1])
+    for i, level in enumerate(levels):
+        ny = level["ny"]
+        claim(level["nx"] == 2 * ny
+              and level["nodes"] == (2 * ny + 1) * (ny + 1)
+              and level["elements"] == 4 * ny * ny
+              and level["dofs"] == 2 * level["nodes"]
+              and level["fixed_dofs"] == 3
+              and level["free_dofs"] == level["dofs"] - level["fixed_dofs"]
+              and math.isclose(level["h_m"], params["length_m"] / (2 * ny),
+                               rel_tol=1e-12, abs_tol=1e-15),
+              f"géométrie et DDL bicouche cohérents au niveau {ny}")
+        for method in ("cg", "ldlt"):
+            m = level[method]
+            t = level["thermal"][method]
+            claim(m["method"] == method and t["method"] == method,
+                  f"bicouche/{ny}/{method} : méthode déclarée")
+            claim((m["factor_bytes"] == 0) == (method == "cg")
+                  and (t["factor_bytes"] == 0) == (method == "cg"),
+                  f"bicouche/{ny}/{method} : facteur direct cohérent")
+            claim(t["residual"] <= limits["thermal"]["solver_residual"],
+                  f"bicouche/{ny}/{method} : résidu thermique")
+            for field, limit in (
+                    ("temperature_error_degC", "temperature_error_degC"),
+                    ("flux_error_scaled", "flux_error_scaled"),
+                    ("boundary_flux_error_W", "boundary_flux_error_W"),
+                    ("reaction_error_W", "reaction_error_W")):
+                claim(t[field] <= limits["thermal"][limit],
+                      f"bicouche/{ny}/{method} : contrôle thermique {field}")
+            claim(abs(t["imbalance_W"]) <= limits["thermal"]["energy_imbalance_W"]
+                  and math.isclose(t["energy_imbalance_abs_W"], abs(t["imbalance_W"]),
+                                   rel_tol=1e-12, abs_tol=1e-300),
+                  f"bicouche/{ny}/{method} : bilan thermique absolu")
+            claim(t["source_W"] == 0.0
+                  and math.isclose(t["boundary_flux_W"], 24.0,
+                                   rel_tol=1e-12, abs_tol=1e-12)
+                  and math.isclose(t["boundary_flux_expected_W"], 24.0,
+                                   rel_tol=1e-12, abs_tol=1e-12)
+                  and math.isclose(t["reaction_W"], -24.0,
+                                   rel_tol=1e-12, abs_tol=1e-9),
+                  f"bicouche/{ny}/{method} : charge de 24 W et réaction -24 W")
+            claim(math.isclose(t["flux_error_scaled"],
+                               t["flux_error_W_m2"] / q_scale,
+                               rel_tol=1e-10, abs_tol=1e-300),
+                  f"bicouche/{ny}/{method} : normalisation de l'erreur de flux")
+            claim(m["residual"] <= limits["mechanics"]["solver_residual"],
+                  f"bicouche/{ny}/{method} : résidu mécanique")
+            for field in ("prescribed_error_scaled", "support_reaction_scaled",
+                          "stress_postprocess_gap_scaled",
+                          "reaction_force_balance_scaled",
+                          "reaction_moment_balance_scaled",
+                          "applied_load_force_balance_scaled",
+                          "applied_load_moment_balance_scaled",
+                          "reported_equilibrium_force_scaled",
+                          "reported_equilibrium_moment_scaled"):
+                claim(m[field] <= limits["mechanics"][field],
+                      f"bicouche/{ny}/{method} : contrôle mécanique {field}")
+            # This benchmark restores all three prescribed DOFs exactly.
+            claim(m["prescribed_error_m"] == m["prescribed_error_scaled"] == 0.0,
+                  f"bicouche/{ny}/{method} : déplacement imposé non restitué")
+            exact_norm = m["displacement_l2_exact_norm"]
+            error_norm = m["displacement_l2_error_norm"]
+            claim(math.isfinite(exact_norm) and exact_norm > 0
+                  and math.isfinite(error_norm) and error_norm >= 0
+                  and math.isclose(m["displacement_l2_relative"], error_norm / exact_norm,
+                                   rel_tol=1e-10, abs_tol=1e-300),
+                  f"bicouche/{ny}/{method} : norme relative du déplacement incohérente")
+            for absolute, scaled, scale in (
+                    ("support_reaction_max_N", "support_reaction_scaled", force_scale),
+                    ("reaction_force_balance_N", "reaction_force_balance_scaled", force_scale),
+                    ("reaction_moment_balance_Nm", "reaction_moment_balance_scaled", moment_scale),
+                    ("applied_load_force_balance_N", "applied_load_force_balance_scaled", force_scale),
+                    ("applied_load_moment_balance_Nm", "applied_load_moment_balance_scaled", moment_scale),
+                    ("reported_equilibrium_force_N", "reported_equilibrium_force_scaled", force_scale),
+                    ("reported_equilibrium_moment_Nm", "reported_equilibrium_moment_scaled", moment_scale)):
+                claim(math.isclose(m[scaled], m[absolute] / scale,
+                                   rel_tol=1e-10, abs_tol=1e-300),
+                      f"bicouche/{ny}/{method} : relation absolu/normalisé {absolute}")
+            claim(math.isclose(m["stress_postprocess_gap_scaled"],
+                               m["stress_postprocess_gap_Pa"] / sigma_scale,
+                               rel_tol=1e-10, abs_tol=1e-300)
+                  and math.isclose(m["stress_l2_error_scaled"],
+                                   m["stress_l2_error_Pa_m"] / (sigma_scale * area_scale),
+                                   rel_tol=1e-10, abs_tol=1e-300)
+                  and math.isclose(m["stress_max_error_scaled"],
+                                   m["stress_max_error_Pa"] / sigma_scale,
+                                   rel_tol=1e-10, abs_tol=1e-300),
+                  f"bicouche/{ny}/{method} : normalisations de contrainte")
+            expected = level["cg"]["interface_jump_expected_Pa"]
+            claim(math.isclose(m["interface_jump_expected_Pa"], expected,
+                               rel_tol=1e-12, abs_tol=1e-300)
+                  and math.isclose(m["interface_jump_expected_Pa"],
+                                   ref["interface_jump_Pa"], rel_tol=1e-12, abs_tol=1e-9),
+                  f"bicouche/{ny}/{method} : saut analytique attendu")
+            claim(math.isclose(m["interface_jump_Pa"],
+                               m["interface_stress_lower_Pa"] - m["interface_stress_upper_Pa"],
+                               rel_tol=1e-12, abs_tol=1e-6),
+                  f"bicouche/{ny}/{method} : saut = moyenne sous - moyenne au-dessus")
+            error = abs(m["interface_jump_Pa"] - expected) / abs(expected)
+            claim(math.isclose(error, m["interface_jump_error_scaled"],
+                               rel_tol=1e-12, abs_tol=1e-14),
+                  f"bicouche/{ny}/{method} : erreur relative du saut")
+        gaps = level["cg_ldlt"]
+        for field, limit in (
+                ("displacement_gap_scaled", "cg_ldlt_displacement_gap_scaled"),
+                ("stress_gap_scaled", "cg_ldlt_stress_gap_scaled"),
+                ("reaction_gap_scaled", "cg_ldlt_reaction_gap_scaled")):
+            claim(gaps[field] <= limits["mechanics"][limit],
+                  f"bicouche/{ny} : accord PCG/LDLᵀ {field}")
+        tgaps = level["thermal_cg_ldlt"]
+        for field, limit in (
+                ("temperature_gap_degC", "cg_ldlt_temperature_gap_degC"),
+                ("flux_gap_scaled", "cg_ldlt_flux_gap_scaled"),
+                ("energy_gap_W", "cg_ldlt_energy_gap_W")):
+            claim(tgaps[field] <= limits["thermal"][limit],
+                  f"bicouche/{ny} : accord thermique PCG/LDLᵀ {field}")
+        if i:
+            coarse = levels[i - 1]
+            order_u = math.log2(coarse["cg"]["displacement_l2_relative"]
+                                / level["cg"]["displacement_l2_relative"])
+            order_s = math.log2(coarse["cg"]["stress_l2_error_Pa_m"]
+                                / level["cg"]["stress_l2_error_Pa_m"])
+            claim(math.isclose(level["order_u"], order_u, rel_tol=1e-12, abs_tol=1e-14)
+                  and math.isclose(level["order_s"], order_s, rel_tol=1e-12, abs_tol=1e-14),
+                  f"ordres bicouche recalculés au niveau {ny}")
+            for method in ("cg", "ldlt"):
+                claim(level[method]["displacement_l2_relative"]
+                      < coarse[method]["displacement_l2_relative"]
+                      and level[method]["stress_l2_error_Pa_m"]
+                      < coarse[method]["stress_l2_error_Pa_m"],
+                      f"erreurs bicouche décroissantes au niveau {ny} ({method})")
+            claim(level["order_u"] > 0 and level["order_s"] > 0,
+                  f"ordres bicouche positifs au niveau {ny}")
+        else:
+            claim("order_u" not in level and "order_s" not in level,
+                  "pas d'ordre au maillage grossier du bicouche")
+    finest = levels[-1]
+    for method in ("cg", "ldlt"):
+        m = finest[method]
+        error = abs(m["interface_jump_Pa"] - m["interface_jump_expected_Pa"]) / abs(
+            m["interface_jump_expected_Pa"])
+        claim(error <= limits["convergence"]["finest_interface_jump_error_scaled_max"],
+              f"bicouche : saut à l'interface sous le seuil ({method})")
+        claim(finest[method]["displacement_l2_relative"]
+              <= limits["convergence"]["finest_displacement_l2_relative_max"],
+              f"erreur L² de déplacement bicouche sous le seuil ({method})")
+        claim(finest[method]["stress_l2_error_scaled"]
+              <= limits["convergence"]["finest_stress_l2_error_scaled_max"],
+              f"erreur L² de contrainte bicouche sous le seuil ({method})")
+    claim(limits["convergence"]["order_u_finest_min"] <= finest["order_u"]
+          <= limits["convergence"]["order_u_finest_max"],
+          "ordre du déplacement bicouche au maillage le plus fin dans la plage attendue")
+    claim(limits["convergence"]["order_s_finest_min"] <= finest["order_s"]
+          <= limits["convergence"]["order_s_finest_max"],
+          "ordre de la contrainte bicouche au maillage le plus fin dans la plage attendue")
+
+    summary_values = {
+        "max_thermal_temperature_error_degC": max(
+            l["thermal"][m]["temperature_error_degC"] for l in levels for m in ("cg", "ldlt")),
+        "max_thermal_flux_error_scaled": max(
+            l["thermal"][m]["flux_error_scaled"] for l in levels for m in ("cg", "ldlt")),
+        "max_thermal_energy_imbalance_W": max(
+            l["thermal"][m]["energy_imbalance_abs_W"] for l in levels for m in ("cg", "ldlt")),
+        "max_thermal_cg_ldlt_temperature_gap_degC": max(
+            l["thermal_cg_ldlt"]["temperature_gap_degC"] for l in levels),
+        "max_displacement_l2_relative_finest": finest["cg"]["displacement_l2_relative"],
+        "finest_displacement_order": finest["order_u"],
+        "finest_stress_order": finest["order_s"],
+        "max_prescribed_error_scaled": max(
+            l[m]["prescribed_error_scaled"] for l in levels for m in ("cg", "ldlt")),
+        "max_support_reaction_scaled": max(
+            l[m]["support_reaction_scaled"] for l in levels for m in ("cg", "ldlt")),
+        "max_stress_postprocess_gap_scaled": max(
+            l[m]["stress_postprocess_gap_scaled"] for l in levels for m in ("cg", "ldlt")),
+        "max_reaction_force_balance_scaled": max(
+            l[m]["reaction_force_balance_scaled"] for l in levels for m in ("cg", "ldlt")),
+        "max_reaction_moment_balance_scaled": max(
+            l[m]["reaction_moment_balance_scaled"] for l in levels for m in ("cg", "ldlt")),
+        "max_applied_load_force_balance_scaled": max(
+            l[m]["applied_load_force_balance_scaled"] for l in levels for m in ("cg", "ldlt")),
+        "max_applied_load_moment_balance_scaled": max(
+            l[m]["applied_load_moment_balance_scaled"] for l in levels for m in ("cg", "ldlt")),
+        "max_reported_equilibrium_force_scaled": max(
+            l[m]["reported_equilibrium_force_scaled"] for l in levels for m in ("cg", "ldlt")),
+        "max_reported_equilibrium_moment_scaled": max(
+            l[m]["reported_equilibrium_moment_scaled"] for l in levels for m in ("cg", "ldlt")),
+        "max_cg_ldlt_displacement_gap_scaled": max(
+            l["cg_ldlt"]["displacement_gap_scaled"] for l in levels),
+        "max_cg_ldlt_stress_gap_scaled": max(
+            l["cg_ldlt"]["stress_gap_scaled"] for l in levels),
+        "max_cg_ldlt_reaction_gap_scaled": max(
+            l["cg_ldlt"]["reaction_gap_scaled"] for l in levels),
+    }
+    for name, computed in summary_values.items():
+        claim(math.isclose(d.get(key, "summary/" + name), computed,
+                           rel_tol=1e-12, abs_tol=1e-300),
+              f"résumé bicouche {name} cohérent avec les niveaux")
+
+    def max_path(paths):
+        best = None
+        for path in paths:
+            value = d.get(key, path)
+            if best is None or value > best[1]:
+                best = (path, value)
+        return best[0]
+
+    def mechanical_paths(field):
+        return [f"levels/{i}/{m}/{field}"
+                for i in range(len(levels)) for m in ("cg", "ldlt")]
+
+    def residual_path(method):
+        paths = []
+        for i in range(len(levels)):
+            paths.extend([f"levels/{i}/thermal/{method}/residual",
+                          f"levels/{i}/{method}/residual"])
+        return max_path(paths)
+
+    material_rows = [
+        ["inférieure", d.n(key, "materials/lower/conductivity", "f1"),
+         d.n(key, "materials/lower/young", "s3"),
+         d.n(key, "materials/lower/poisson", "f2"),
+         d.n(key, "materials/lower/alpha", "s2")],
+        ["supérieure", d.n(key, "materials/upper/conductivity", "f1"),
+         d.n(key, "materials/upper/young", "s3"),
+         d.n(key, "materials/upper/poisson", "f2"),
+         d.n(key, "materials/upper/alpha", "s2")],
+    ]
+    reference_rows = [
+        ["températures aux interfaces (°C)",
+         f'{d.n(key, "reference/T_interfaces_degC/0", "f0")} / '
+         f'{d.n(key, "reference/T_interfaces_degC/1", "f0")} / '
+         f'{d.n(key, "reference/T_interfaces_degC/2", "f0")}'],
+        ["flux vertical calculé (W/m²)",
+         d.n(key, "reference/heat_flux_W_m2/1", "f0")],
+        ["déformation axiale libre en bas (µε)",
+         d.n(key, "reference/free_strain_micro_at_y0", "f3")],
+        ["déformation axiale libre à l'interface (µε)",
+         d.n(key, "reference/free_strain_micro_at_interface", "f3")],
+        ["pente de déformation axiale (m⁻¹)",
+         d.n(key, "reference/strain_gradient_per_m", "s3")],
+        ["σ_xx limite basse, couche inférieure (MPa)",
+         d.n(key, "reference/layers/0/sigma_xx_y0_Pa", "f3", "mega")],
+        ["σ_xx limite haute, couche inférieure (MPa)",
+         d.n(key, "reference/layers/0/sigma_xx_y1_Pa", "f3", "mega")],
+        ["σ_xx limite basse, couche supérieure (MPa)",
+         d.n(key, "reference/layers/1/sigma_xx_y0_Pa", "f3", "mega")],
+        ["σ_xx limite haute, couche supérieure (MPa)",
+         d.n(key, "reference/layers/1/sigma_xx_y1_Pa", "f3", "mega")],
+        ["saut analytique à l'interface (MPa)",
+         d.n(key, "reference/interface_jump_Pa", "f3", "mega")],
+        ["déplacement vertical imposé en bas à droite (mm)",
+         d.n(key, "reference/support_uy_at_L0_m", "f3", "mm")],
+    ]
+    thermal_rows = []
+    for i, level in enumerate(levels):
+        p = f"levels/{i}/"
+        thermal_rows.append([
+            d.n(key, p + "ny"),
+            d.n(key, p + "thermal/cg/iterations") + " / "
+            + d.n(key, p + "thermal/ldlt/iterations"),
+            d.n(key, p + "thermal/cg/temperature_error_degC", "s2") + " / "
+            + d.n(key, p + "thermal/ldlt/temperature_error_degC", "s2"),
+            d.n(key, p + "thermal/cg/flux_error_scaled", "s2") + " / "
+            + d.n(key, p + "thermal/ldlt/flux_error_scaled", "s2"),
+            d.n(key, p + "thermal/cg/energy_imbalance_abs_W", "s2") + " / "
+            + d.n(key, p + "thermal/ldlt/energy_imbalance_abs_W", "s2"),
+        ])
+    convergence_rows = []
+    jump_rows = []
+    for i, level in enumerate(levels):
+        p = f"levels/{i}/"
+        convergence_rows.append([
+            d.n(key, p + "ny"),
+            d.n(key, p + "free_dofs"),
+            d.n(key, p + "cg/displacement_l2_relative", "s3"),
+            d.n(key, p + "order_u", "f3") if i else "–",
+            d.n(key, p + "cg/stress_l2_error_Pa_m", "s3"),
+            d.n(key, p + "cg/stress_l2_error_scaled", "s3"),
+            d.n(key, p + "order_s", "f3") if i else "–",
+            d.n(key, p + "cg/stress_max_error_Pa", "f1", "mega"),
+        ])
+        jump_rows.append([
+            d.n(key, p + "ny"),
+            d.n(key, p + "cg/interface_stress_lower_Pa", "f4", "mega"),
+            d.n(key, p + "cg/interface_stress_upper_Pa", "f4", "mega"),
+            d.n(key, p + "cg/interface_jump_Pa", "f4", "mega"),
+            d.n(key, p + "cg/interface_jump_expected_Pa", "f4", "mega"),
+            d.n(key, p + "cg/interface_jump_error_scaled", "s3"),
+        ])
+    balance_rows = [
+        ["écart aux appuis prescrits",
+         d.n(key, max_path(mechanical_paths("prescribed_error_m")), "s2"), "m",
+         d.n(key, "summary/max_prescribed_error_scaled", "s2")],
+        ["réaction d'appui",
+         d.n(key, max_path(mechanical_paths("support_reaction_max_N")), "s2"), "N",
+         d.n(key, "summary/max_support_reaction_scaled", "s2")],
+        ["écart de post-traitement de contrainte",
+         d.n(key, max_path(mechanical_paths("stress_postprocess_gap_Pa")), "s2"), "Pa",
+         d.n(key, "summary/max_stress_postprocess_gap_scaled", "s2")],
+        ["bilan des résultantes de réaction",
+         d.n(key, max_path(mechanical_paths("reaction_force_balance_N")), "s2"), "N",
+         d.n(key, "summary/max_reaction_force_balance_scaled", "s2")],
+        ["bilan des moments de réaction",
+         d.n(key, max_path(mechanical_paths("reaction_moment_balance_Nm")), "s2"), "N·m",
+         d.n(key, "summary/max_reaction_moment_balance_scaled", "s2")],
+        ["bilan des efforts appliqués, force",
+         d.n(key, max_path(mechanical_paths("applied_load_force_balance_N")), "s2"), "N",
+         d.n(key, "summary/max_applied_load_force_balance_scaled", "s2")],
+        ["bilan des efforts appliqués, moment",
+         d.n(key, max_path(mechanical_paths("applied_load_moment_balance_Nm")), "s2"), "N·m",
+         d.n(key, "summary/max_applied_load_moment_balance_scaled", "s2")],
+        ["équilibre annoncé par le solveur, force",
+         d.n(key, max_path(mechanical_paths("reported_equilibrium_force_N")), "s2"), "N",
+         d.n(key, "summary/max_reported_equilibrium_force_scaled", "s2")],
+        ["équilibre annoncé par le solveur, moment",
+         d.n(key, max_path(mechanical_paths("reported_equilibrium_moment_Nm")), "s2"), "N·m",
+         d.n(key, "summary/max_reported_equilibrium_moment_scaled", "s2")],
+        ["écart PCG/LDLᵀ de déplacement", "–", "–",
+         d.n(key, "summary/max_cg_ldlt_displacement_gap_scaled", "s2")],
+        ["écart PCG/LDLᵀ de contrainte", "–", "–",
+         d.n(key, "summary/max_cg_ldlt_stress_gap_scaled", "s2")],
+        ["écart PCG/LDLᵀ de réaction", "–", "–",
+         d.n(key, "summary/max_cg_ldlt_reaction_gap_scaled", "s2")],
+        ["résidu maximal PCG", "–", "–", d.n(key, residual_path("cg"), "s2")],
+        ["résidu maximal LDLᵀ", "–", "–", d.n(key, residual_path("ldlt"), "s2")],
+    ]
+    chart = loglog(
+        "fig-bilayer",
+        "Bicouche T3 : erreurs normalisées selon la taille de maille",
+        "L'erreur L² relative du déplacement et l'erreur L² de contrainte normalisée "
+        "décroissent avec la taille de maille.",
+        "taille de maille h (m)", "erreur normalisée",
+        [("déplacement", [(l["h_m"], l["cg"]["displacement_l2_relative"]) for l in levels]),
+         ("contrainte", [(l["h_m"], l["cg"]["stress_l2_error_scaled"]) for l in levels])])
+    return f"""
+<section id="bicouche"><h2>Bicouche thermoélastique T3 à deux matériaux</h2>
+<p>La plaque rectangulaire mesure L = {d.n(key, "parameters/length_m", "f1")}&nbsp;m,
+H = {d.n(key, "parameters/height_m", "f1")}&nbsp;m et t = {d.n(key, "parameters/thickness_m", "f2")}&nbsp;m.
+Elle est formée de deux couches horizontales de
+h<sub>c</sub> = {d.n(key, "parameters/layer_height_m", "f1")}&nbsp;m. Les températures imposées
+valent T<sub>bas</sub> = {d.n(key, "parameters/T_bottom_degC", "f0")}&nbsp;°C en bas et
+T<sub>haut</sub> = {d.n(key, "parameters/T_top_degC", "f0")}&nbsp;°C en haut, pour une référence
+T<sub>ref</sub> = {d.n(key, "parameters/reference_degC", "f0")}&nbsp;°C. Le même maillage, les mêmes
+groupes de cellules et les mêmes matériaux servent au modèle thermique et au modèle mécanique ;
+<code>assign_material</code> affecte les propriétés par élément et
+<code>thermal_expansion(field, reference=20, unit="degC")</code> utilise le coefficient
+<em>α</em> propre à chaque matériau sans en ajouter un global.</p>
+{table("Matériaux du bicouche, de bas en haut",
+       ["couche", "k (W/(m·K))", "E (Pa)", "ν", "α (K⁻¹)"], material_rows, d.ref(key))}
+<p>La conduction stationnaire impose la continuité de la température et du flux normal à
+l'interface. Les températures imposées déterminent le flux vertical, calculé sous conditions de
+Dirichlet : c'est la valeur de référence du flux, et non une condition de Neumann qui piloterait
+le champ. Le flux de {d.n(key, "parameters/applied_flux_W_m2", "f0")}&nbsp;W/m² ajouté sur le bord
+inférieur déjà à température imposée représente une charge de
+{d.n(key, "levels/0/thermal/cg/boundary_flux_W", "f0")}&nbsp;W (produit du flux par la longueur et
+l'épaisseur). Cette charge laisse la température et le flux interne inchangés.
+La réaction thermique totale signée vaut {d.n(key, "levels/0/thermal/cg/reaction_W", "f0")}&nbsp;W.
+Le déséquilibre énergétique est contrôlé en valeur absolue en watts, tandis que l'erreur de flux
+est normalisée par le flux de référence et que l'erreur de température est en °C, comme l'écart
+en kelvin.</p>
+<div class="eq">q<sub>y</sub> = −k<sub>i</sub> dT/dy = constante &nbsp;·&nbsp;
+T(y<sub>i</sub><sup>+</sup>) = T(y<sub>i</sub><sup>−</sup>) &nbsp;·&nbsp;
+q<sub>y</sub> = (T<sub>bas</sub> − T<sub>haut</sub>) / (h<sub>c</sub>/k<sub>1</sub> + h<sub>c</sub>/k<sub>2</sub>)</div>
+<div class="eq">σ = D<sub>i</sub> (ε − α<sub>i</sub> (T − T<sub>ref</sub>) I) &nbsp;·&nbsp;
+div σ = 0 &nbsp;·&nbsp;
+ε<sub>xx</sub>(y) = a + b y &nbsp;·&nbsp;
+σ<sub>xx</sub>(y) = E<sub>i</sub> (ε<sub>xx</sub>(y) − α<sub>i</sub>(T(y) − T<sub>ref</sub>))</div>
+<p>La référence analytique indépendante est calculée en virgule flottante. Les tests
+vérifient les déformations, les contraintes et les bilans à l’aide de fractions exactes. Les déformations
+axiales libres valent {d.n(key, "reference/free_strain_micro_at_y0", "f3")}&nbsp;µε en bas et
+{d.n(key, "reference/free_strain_micro_at_interface", "f3")}&nbsp;µε à l'interface, avec une pente
+de {d.n(key, "reference/strain_gradient_per_m", "s3")}&nbsp;m⁻¹. Les efforts nodaux analytiques aux
+extrémités sont intégrés arête par arête avec les deux valeurs de contrainte de la couche de
+l'arête et le signe de la normale sortante ; la discontinuité n'est jamais moyennée. Les appuis
+explicites <code>ux = uy = 0</code> en bas à gauche et
+<code>uy = {d.n(key, "reference/support_uy_at_L0_m", "s3")}</code>&nbsp;m en bas à droite retirent
+seulement les trois mouvements rigides. Le mutateur n'ajoute aucun appui caché : un modèle sans
+ces appuis est refusé par le contrôle de mécanisme.</p>
+{table("Référence analytique du bicouche T3", ["grandeur", "valeur"], reference_rows, d.ref(key))}
+<p>Chaque niveau appelle réellement les binaires <code>plane</code> et <code>thermal</code>, en
+PCG et en LDLᵀ, sur quatre maillages conformes <code>ny = 4, 8, 16, 32</code> avec
+<code>nx = 2 ny</code>. Les deux bords horizontaux sont à température imposée ; les DDL
+thermiques libres valent <code>(2 ny + 1)(ny − 1)</code>. Les DDL mécaniques libres valent
+<code>2 N − 3</code>, les trois appuis étant explicites. Les résultats ci-dessous proviennent des
+solveurs réels et non de modèles de substitution.</p>
+{table("Thermique du bicouche, PCG / LDLᵀ, quatre niveaux",
+       ["ny", "itér. PCG / LDLᵀ", "erreur T PCG / LDLᵀ (°C)",
+        "erreur flux normalisée PCG / LDLᵀ", "déséquilibre absolu PCG / LDLᵀ (W)"],
+       thermal_rows, d.ref(key))}
+<p>Sur l'ensemble des niveaux et des deux méthodes, l'erreur maximale de température vaut
+{d.n(key, "summary/max_thermal_temperature_error_degC", "s2")}&nbsp;°C, l'erreur de flux
+normalisée {d.n(key, "summary/max_thermal_flux_error_scaled", "s2")} et le déséquilibre absolu
+maximal {d.n(key, "summary/max_thermal_energy_imbalance_W", "s2")}&nbsp;W, sous le seuil de
+{d.n(key, "thresholds/thermal/energy_imbalance_W", "s2")}&nbsp;W. L'écart maximal PCG/LDLᵀ de
+température vaut {d.n(key, "summary/max_thermal_cg_ldlt_temperature_gap_degC", "s2")}&nbsp;°C.</p>
+<h3>Convergence mécanique et saut à l'interface</h3>
+{chart}
+{table("Convergence mécanique du bicouche, PCG, quatre maillages emboîtés",
+       ["ny", "DDL libres", "erreur L² relative de u", "ordre u", "erreur L² de σ (Pa·m)",
+        "erreur σ normalisée", "ordre σ", "erreur σ max (MPa)"],
+       convergence_rows, d.ref(key))}
+<p>Les erreurs de déplacement et de contrainte diminuent à chaque raffinement. Au maillage le plus
+fin, les ordres observés valent {d.n(key, "levels/3/order_u", "f3")} pour le déplacement et
+{d.n(key, "levels/3/order_s", "f3")} pour la contrainte, dans les plages attendues. L'erreur L²
+relative du déplacement atteint {d.n(key, "summary/max_displacement_l2_relative_finest", "s3")}.
+Les deux solveurs coïncident à mieux que
+{d.n(key, "summary/max_cg_ldlt_stress_gap_scaled", "s2")} en contrainte normalisée.</p>
+<p>La contrainte T3 est constante par triangle. Les valeurs du tableau suivant sont donc des
+moyennes de σ_xx sur les rangées de triangles immédiatement sous et au-dessus de l'interface,
+et non des valeurs ponctuelles aux nœuds. Les limites analytiques sont des limites unilatérales,
+et le saut est leur différence. Pour chaque solveur, le verdict exige au maillage le plus fin une
+erreur relative inférieure ou égale à
+{d.n(key, "thresholds/convergence/finest_interface_jump_error_scaled_max", "f0", "pct")}&nbsp;%.</p>
+{table("Discontinuité de σ_xx à l'interface, moyennes par rangée, PCG",
+       ["ny", "σ_xx sous l'interface (MPa)", "σ_xx au-dessus (MPa)", "saut (MPa)",
+        "saut analytique (MPa)", "erreur relative du saut"], jump_rows, d.ref(key))}
+<p>Les bilans et réactions ci-dessous donnent le maximum sur les quatre niveaux et les deux
+méthodes. Les quantités normalisées sont sans dimension : le déplacement par le déplacement
+exact maximal, la contrainte par la contrainte de référence
+|σ_xx| de la couche inférieure en bas, la force par σ<sub>ref</sub> t H et le moment par la force
+de référence fois L. La réaction d'appui est donnée en newtons absolus et en valeur normalisée :
+sa valeur absolue reste de l'ordre du résidu du solveur, pas d'un effort imposé. De même, le
+bilan thermique et la réaction thermique sont en watts absolus, sans normalisation.</p>
+{table("Bilans, réactions et résidus du bicouche, maximum sur les niveaux et méthodes",
+       ["grandeur", "maximum absolu", "unité", "maximum normalisé"], balance_rows, d.ref(key))}
+<p>Le scénario <code>python/examples/bilayer.py</code> réutilise le même maillage, les mêmes groupes
+et la même fonction <code>run_scenario</code> ; il résout le cas de base à interface
+{d.n(key, "reference/T_interfaces_degC/1", "f0")}&nbsp;°C puis les matériaux échangés, sans
+réécrire les appuis ni les charges, ce qui porte l'interface exacte à
+{d.lit("bilayer_note", "80")}&nbsp;°C. Il imprime les valeurs exactes et les moyennes voisines de
+l'interface et écrit un VTU si un chemin est fourni. Les empreintes des sources et des binaires
+figurent dans la section des constructions et la commande reproductible est :</p>
+<pre>make -C plane plane && make -C thermal thermal
+python3 -I plane/validation/bilayer/measure.py --json plane/validation/bilayer/results.json
+python3 -m unittest discover -s plane/validation/bilayer -v
+PYTHONPATH=python python3 python/examples/bilayer.py bilayer.vtu</pre>
+<p><strong>Hypothèses et limites.</strong> Contraintes planes T3, petites déformations, élasticité
+linéaire isotrope par couche, conduction stationnaire et couplage unidirectionnel sans retour
+thermique. Les maillages sont rectangulaires structurés et conformes, avec l'interface portée par
+une ligne de nœuds et un champ thermique linéaire par morceaux. Les quatre niveaux mesurent des
+ordres empiriques sans estimateur d'erreur ni majoration. La contrainte T3 constante par triangle
+interdit d'évaluer directement une valeur ponctuelle à l'interface : le saut est approché par les
+moyennes des rangées adjacentes et contrôlé par l'erreur de contrainte et le saut. Aucune mesure
+3D, transitoire, à million de DDL, Cast3M ou sur machine virtuelle n'est revendiquée pour ce
+bicouche, et aucun lancement différé n'a été effectué.</p>
+</section>"""
+
+
 CUBE_LIMITS = {
     "free_residual": 1e-8, "declared_residual": 1e-8, "displacement_max": 1e-6,
     "stress_exact": 1e-5, "stress_recomputed": 1e-7, "reaction_exact": 1e-5,
@@ -1116,7 +1700,7 @@ des cas de référence : rien ici ne permet de le juger.</p>
 <section id="limites"><h2>Limites générales</h2>
 <ul>
 <li>Élasticité et conduction linéaires ; maillages écrits à la main ou par script, sans mailleur ni import.</li>
-<li>Couplage thermique stationnaire unidirectionnel limité aux T3 en contraintes planes, un seul matériau et une seule dilatation α ; rien en 3D, en transitoire ni en retour thermique.</li>
+<li>Couplage thermique stationnaire unidirectionnel limité aux T3 en contraintes planes, avec un ou plusieurs matériaux isotropes par élément et leur propre dilatation α ; rien en 3D, en transitoire ni en retour thermique.</li>
 <li>T3 et T4 rigides en flexion et proches du verrouillage quand ν approche un demi ; aucun estimateur d'erreur.</li>
 <li>Maillages structurés pour les études de convergence ; rien sur les singularités ni les maillages très distordus.</li>
 <li>Assemblage, contraintes et écriture séquentiels ; LDLᵀ monofil.</li>
@@ -1137,6 +1721,11 @@ def reproduce(d):
         ("thermo", "environment/thermal_sources_sha256"),
         ("thermo", "environment/plane_binary_sha256"),
         ("thermo", "environment/thermal_binary_sha256"),
+        ("bilayer", "environment/solver_sources_sha256"),
+        ("bilayer", "environment/plane_sources_sha256"),
+        ("bilayer", "environment/thermal_sources_sha256"),
+        ("bilayer", "environment/plane_binary_sha256"),
+        ("bilayer", "environment/thermal_binary_sha256"),
         ("s3d", "source/engine_matches_commit"), ("s3d", "source/binary_sha256"),
         ("s3dh", "source/binary_sha256"),
         ("m2d", "environment/solver_sources_sha256"), ("m2dv", "environment/solver_sources_sha256"),
@@ -1207,8 +1796,8 @@ def render(root=ROOT):
     for key in [k for k in SOURCES if k.startswith("public")]:
         del SOURCES[key]
     # L'ordre des sections fixe la numérotation des sources.
-    sections = [intro(d), model(d), convergence(d), thermoelastic(d), scale(d), costs(d),
-                solvers(d), cast3m(d), outlook(d)]
+    sections = [intro(d), model(d), convergence(d), thermoelastic(d), bilayer(d), scale(d),
+                costs(d), solvers(d), cast3m(d), outlook(d)]
     sections.append(reproduce(d))
     toc = "".join(f'<li><a href="#{i}">{t}</a></li>' for i, t in
                   re.findall(r'<section id="([^"]+)"><h2>(.*?)</h2>', "".join(sections), re.S)

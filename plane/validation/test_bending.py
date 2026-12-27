@@ -7,7 +7,11 @@ wrong solutions. Needs build/plane.
 import io
 import json
 import math
+import os
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import bending as b
 
@@ -103,6 +107,54 @@ class Provenance(unittest.TestCase):
                             parse_constant=reject)
         self.assertEqual(report["environment"]["solver_sources_sha256"], b.sources_sha256())
         self.assertTrue(report["passed"])
+
+
+class Environment(unittest.TestCase):
+    def test_requested_threads_are_separate_and_absence_is_explicit(self):
+        self.assertEqual(b.requested_thread_environment({}),
+                         {"CATORY_THREADS": None, "BLOOD_THREADS": None})
+        for name in ("CATORY_THREADS", "BLOOD_THREADS"):
+            other = "BLOOD_THREADS" if name == "CATORY_THREADS" else "CATORY_THREADS"
+            for value in (1, 4):
+                with self.subTest(name=name, value=value):
+                    self.assertEqual(b.requested_thread_environment({name: str(value)}),
+                                     {name: value, other: None})
+
+    def test_explicit_plus_and_leading_zeroes(self):
+        for text, expected in (("+1", 1), ("00000000001", 1), ("+00004", 4),
+                               ("0" * 5000 + "4096", 4096), ("+00000", "invalid"),
+                               ("++1", "invalid"), ("+4097", "invalid")):
+            with self.subTest(text=text):
+                got = b.requested_thread_environment({"CATORY_THREADS": text})
+                self.assertEqual(got["CATORY_THREADS"], expected)
+
+    def test_invalid_and_arbitrary_values_are_not_exported(self):
+        for bad in ("", "0", "4097", "-1", "four", "1.0", " 4", "4 ",
+                    "/home/someone/private", "secret-token"):
+            with self.subTest(bad=bad):
+                got = b.requested_thread_environment({"CATORY_THREADS": bad,
+                                                      "BLOOD_THREADS": bad})
+                self.assertEqual(got, {"CATORY_THREADS": "invalid",
+                                       "BLOOD_THREADS": "invalid"})
+                if bad:
+                    self.assertNotIn(bad, json.dumps(got))
+        got = b.requested_thread_environment({
+            "CATORY_THREADS": "4", "BLOOD_THREADS": "1",
+            "CATORY_TOKEN": "secret", "BLOOD_CC": "/private/clang",
+            "HOME": "/private/home", "PATH": "/private/bin"})
+        self.assertEqual(got, {"CATORY_THREADS": 4, "BLOOD_THREADS": 1})
+
+    def test_environment_records_the_requests(self):
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / "plane"
+            binary.write_bytes(b"binary")
+            with mock.patch.dict(os.environ, {"CATORY_THREADS": "4", "BLOOD_THREADS": "1",
+                                              "BLOOD_CC": "/private/clang"}, clear=True), \
+                    mock.patch.object(b, "first_line", return_value="test"):
+                report = b.environment(binary)
+        self.assertEqual(report["requested_thread_environment"],
+                         {"CATORY_THREADS": 4, "BLOOD_THREADS": 1})
+        self.assertNotIn("private", json.dumps(report))
 
 
 class Oracle(unittest.TestCase):

@@ -70,10 +70,10 @@
       "thermal/src/sum.blood",
       "thermal/src/systems.blood"
     ],
-    "solver_sources_sha256": "5172de29eaa2c9329dbcbc2d90759f5b60d7cc17071f9b31ffe5ff8bf02a2a1d",
-    "plane_sources_sha256": "f388ada6c1c683b8088646e26cdf68aca2abf5684c1fd75162bd91ddd620bd7d",
+    "solver_sources_sha256": "bc143fd94627516167f733e7865ed29961e192ea5b5a4b3e24ebad7fcc3f9f0e",
+    "plane_sources_sha256": "950ad966fcfe4eef37d23b91951db51bb08bb68d471caa29b87f4f0aa7d52929",
     "thermal_sources_sha256": "fa456dcd454268f05fd5519845af5483fb4eb37d62df49469d7c5e458adbb8cb",
-    "plane_binary_sha256": "781b92b1ef17ff5b9afb5179fa3bbea56cb2c1c39f144ed47e5821f024ab4adf",
+    "plane_binary_sha256": "d0df2bc5b6480e4b8d24b9c0d435db6033139e2ce0f36b7ef3f34105991e66fb",
     "thermal_binary_sha256": "b554d641e454f8cc57eb5e7600ab0a8fd02d13d2bce31de76093c6a0b9a9ebcc"
   },
   "thresholds": {
@@ -154,21 +154,21 @@
           "stress_error_scaled": 2.6801559660169812e-11,
           "von_mises_error_Pa": 0.008483265177065632,
           "von_mises_error_scaled": 4.7129250983697954e-11,
-          "reaction_error_N": 4.441558205210347e-06,
-          "reaction_error_scaled": 6.168830840569926e-12,
-          "max_face_reaction_N": 1.6770662820703858e-06,
-          "face_reaction_error_N": 1.6770662820703858e-06,
-          "face_reaction_error_scaled": 2.329258725097758e-12,
+          "reaction_error_N": 4.441511644332386e-06,
+          "reaction_error_scaled": 6.168766172683869e-12,
+          "max_face_reaction_N": 1.677334308624268e-06,
+          "face_reaction_error_N": 1.677334308624268e-06,
+          "face_reaction_error_scaled": 2.329630984200372e-12,
           "stress_postprocess_gap_Pa": 1.7959845670487314e-07,
           "stress_postprocess_gap_scaled": 9.97769203915962e-16,
-          "reaction_force_balance_N": 4.734743660507468e-10,
-          "reaction_force_balance_scaled": 6.576032861815927e-16,
-          "reaction_moment_balance_Nm": 1.0041106674431645e-10,
-          "reaction_moment_balance_scaled": 3.486495373066543e-16,
-          "reported_equilibrium_force_N": 4.856537941981889e-07,
-          "reported_equilibrium_force_scaled": 6.745191586085957e-13,
-          "reported_equilibrium_moment_Nm": 1.284171743552373e-07,
-          "reported_equilibrium_moment_scaled": 4.4589296651124065e-13
+          "reaction_force_balance_N": 5.955700410381799e-22,
+          "reaction_force_balance_scaled": 8.271806125530277e-28,
+          "reaction_moment_balance_Nm": 2.2251158477676444e-22,
+          "reaction_moment_balance_scaled": 7.726096693637654e-28,
+          "reported_equilibrium_force_N": 4.856257403640921e-07,
+          "reported_equilibrium_force_scaled": 6.744801949501279e-13,
+          "reported_equilibrium_moment_Nm": 1.284059326328304e-07,
+          "reported_equilibrium_moment_scaled": 4.4585393275288333e-13
         },
         "ldlt": {
           "method": "ldlt",
@@ -183,26 +183,26 @@
           "stress_error_scaled": 1.0099675920274523e-14,
           "von_mises_error_Pa": 2.012870149375213e-06,
           "von_mises_error_scaled": 1.1182611940973405e-14,
-          "reaction_error_N": 6.332418313673149e-10,
-          "reaction_error_scaled": 8.795025435657152e-16,
-          "max_face_reaction_N": 7.470830594782929e-10,
-          "face_reaction_error_N": 7.470830594782929e-10,
-          "face_reaction_error_scaled": 1.037615360386518e-15,
+          "reaction_error_N": 6.474134592446599e-10,
+          "reaction_error_scaled": 8.991853600620275e-16,
+          "max_face_reaction_N": 7.227063179016113e-10,
+          "face_reaction_error_N": 7.227063179016113e-10,
+          "face_reaction_error_scaled": 1.0037587748633492e-15,
           "stress_postprocess_gap_Pa": 2.062102104627428e-07,
           "stress_postprocess_gap_scaled": 1.145612280348571e-15,
-          "reaction_force_balance_N": 4.058811368598536e-10,
-          "reaction_force_balance_scaled": 5.637238011942412e-16,
-          "reaction_moment_balance_Nm": 1.8330171096259119e-10,
-          "reaction_moment_balance_scaled": 6.364642741756638e-16,
-          "reported_equilibrium_force_N": 6.901624454228039e-10,
-          "reported_equilibrium_force_scaled": 9.585589519761166e-16,
-          "reported_equilibrium_moment_Nm": 7.257378292074845e-11,
-          "reported_equilibrium_moment_scaled": 2.5199230180815435e-16
+          "reaction_force_balance_N": 1.308625578453032e-25,
+          "reaction_force_balance_scaled": 1.8175355256292111e-31,
+          "reaction_moment_balance_Nm": 4.6347550333997496e-27,
+          "reaction_moment_balance_scaled": 1.6092899421526908e-32,
+          "reported_equilibrium_force_N": 6.880120908510475e-10,
+          "reported_equilibrium_force_scaled": 9.555723484042326e-16,
+          "reported_equilibrium_moment_Nm": 6.185388424816246e-11,
+          "reported_equilibrium_moment_scaled": 2.1477043141723075e-16
         },
         "cg_ldlt": {
           "displacement_gap_scaled": 6.090166890758419e-12,
           "stress_gap_scaled": 2.6800566249423558e-11,
-          "reaction_gap_scaled": 6.168652963651003e-12
+          "reaction_gap_scaled": 6.168820216854187e-12
         }
       },
       {
@@ -235,21 +235,21 @@
           "stress_error_scaled": 5.404171016481188e-11,
           "von_mises_error_Pa": 0.010004387839204227,
           "von_mises_error_scaled": 5.5579932440023486e-11,
-          "reaction_error_N": 1.94915740943033e-06,
-          "reaction_error_scaled": 2.707163068653236e-12,
-          "max_face_reaction_N": 1.4820384706243882e-06,
-          "face_reaction_error_N": 1.4820384706243882e-06,
-          "face_reaction_error_scaled": 2.0583867647560946e-12,
+          "reaction_error_N": 1.949157668676188e-06,
+          "reaction_error_scaled": 2.707163428716928e-12,
+          "max_face_reaction_N": 1.4822557568550111e-06,
+          "face_reaction_error_N": 1.4822557568550111e-06,
+          "face_reaction_error_scaled": 2.0586885511875155e-12,
           "stress_postprocess_gap_Pa": 3.7213378780191157e-07,
           "stress_postprocess_gap_scaled": 2.0674099322328422e-15,
-          "reaction_force_balance_N": 2.513239983530438e-09,
-          "reaction_force_balance_scaled": 3.4906110882367195e-15,
-          "reaction_moment_balance_Nm": 8.154950289595453e-10,
-          "reaction_moment_balance_scaled": 2.8315799616650875e-15,
-          "reported_equilibrium_force_N": 3.266745191412082e-07,
-          "reported_equilibrium_force_scaled": 4.5371460991834475e-13,
-          "reported_equilibrium_moment_Nm": 5.483696382722024e-07,
-          "reported_equilibrium_moment_scaled": 1.9040612440007028e-12
+          "reaction_force_balance_N": 4.830734777309682e-22,
+          "reaction_force_balance_scaled": 6.709353857374558e-28,
+          "reaction_moment_balance_Nm": 8.238848147998867e-23,
+          "reaction_moment_balance_scaled": 2.8607111624996066e-28,
+          "reported_equilibrium_force_N": 3.26574062954069e-07,
+          "reported_equilibrium_force_scaled": 4.53575087436207e-13,
+          "reported_equilibrium_moment_Nm": 5.484028889036254e-07,
+          "reported_equilibrium_moment_scaled": 1.904176697582033e-12
         },
         "ldlt": {
           "method": "ldlt",
@@ -264,26 +264,26 @@
           "stress_error_scaled": 9.867880079481336e-14,
           "von_mises_error_Pa": 2.187345165908605e-05,
           "von_mises_error_scaled": 1.2151917588381138e-13,
-          "reaction_error_N": 2.77132239682662e-09,
-          "reaction_error_scaled": 3.849058884481417e-15,
-          "max_face_reaction_N": 4.610569738494608e-09,
-          "face_reaction_error_N": 4.610569738494608e-09,
-          "face_reaction_error_scaled": 6.4035690812425106e-15,
+          "reaction_error_N": 2.758008626628668e-09,
+          "reaction_error_scaled": 3.830567536984261e-15,
+          "max_face_reaction_N": 4.630535840988162e-09,
+          "face_reaction_error_N": 4.630535840988162e-09,
+          "face_reaction_error_scaled": 6.431299779150225e-15,
           "stress_postprocess_gap_Pa": 3.806853480823837e-07,
           "stress_postprocess_gap_scaled": 2.114918600457687e-15,
-          "reaction_force_balance_N": 2.4457985554372785e-09,
-          "reaction_force_balance_scaled": 3.3969424381073313e-15,
-          "reaction_moment_balance_Nm": 8.129158136352051e-10,
-          "reaction_moment_balance_scaled": 2.8226243529000177e-15,
-          "reported_equilibrium_force_N": 4.617684815251544e-09,
-          "reported_equilibrium_force_scaled": 6.413451132293811e-15,
-          "reported_equilibrium_moment_Nm": 1.1192015738660521e-09,
-          "reported_equilibrium_moment_scaled": 3.886116575923792e-15
+          "reaction_force_balance_N": 4.555955717577223e-25,
+          "reaction_force_balance_scaled": 6.32771627441281e-31,
+          "reaction_moment_balance_Nm": 1.5772169394626822e-25,
+          "reaction_moment_balance_scaled": 5.476447706467646e-31,
+          "reported_equilibrium_force_N": 4.5510217581296965e-09,
+          "reported_equilibrium_force_scaled": 6.320863552957912e-15,
+          "reported_equilibrium_moment_Nm": 1.1032034506514671e-09,
+          "reported_equilibrium_moment_scaled": 3.830567536984261e-15
         },
         "cg_ldlt": {
           "displacement_gap_scaled": 5.802443915791921e-12,
           "stress_gap_scaled": 5.398376120461358e-11,
-          "reaction_gap_scaled": 2.707128593197374e-12
+          "reaction_gap_scaled": 2.7071935420009033e-12
         }
       },
       {
@@ -316,21 +316,21 @@
           "stress_error_scaled": 6.680240233739217e-11,
           "von_mises_error_Pa": 0.014243243348796071,
           "von_mises_error_scaled": 7.912912971553373e-11,
-          "reaction_error_N": 1.1258612857105443e-06,
-          "reaction_error_scaled": 1.5636962301535339e-12,
-          "max_face_reaction_N": 6.150147834852338e-07,
-          "face_reaction_error_N": 6.150147834852338e-07,
-          "face_reaction_error_scaled": 8.54187199285047e-13,
+          "reaction_error_N": 1.1259093502464882e-06,
+          "reaction_error_scaled": 1.5637629864534559e-12,
+          "max_face_reaction_N": 6.150193512439741e-07,
+          "face_reaction_error_N": 6.150193512439741e-07,
+          "face_reaction_error_scaled": 8.541935433944085e-13,
           "stress_postprocess_gap_Pa": 8.309188048897598e-07,
           "stress_postprocess_gap_scaled": 4.616215582720888e-15,
-          "reaction_force_balance_N": 1.0960998905826888e-08,
-          "reaction_force_balance_scaled": 1.5223609591426234e-14,
-          "reaction_moment_balance_Nm": 1.1850022334132997e-09,
-          "reaction_moment_balance_scaled": 4.114591088240624e-15,
-          "reported_equilibrium_force_N": 3.9150709855041016e-07,
-          "reported_equilibrium_force_scaled": 5.437598590977919e-13,
-          "reported_equilibrium_moment_Nm": 1.547956099239023e-07,
-          "reported_equilibrium_moment_scaled": 5.374847566802163e-13
+          "reaction_force_balance_N": 1.0852609636695723e-21,
+          "reaction_force_balance_scaled": 1.5073068939855171e-27,
+          "reaction_moment_balance_Nm": 2.9003020227640533e-22,
+          "reaction_moment_balance_scaled": 1.0070493134597407e-27,
+          "reported_equilibrium_force_N": 3.916602327620959e-07,
+          "reported_equilibrium_force_scaled": 5.43972545502911e-13,
+          "reported_equilibrium_moment_Nm": 1.5483554263294778e-07,
+          "reported_equilibrium_moment_scaled": 5.376234119199576e-13
         },
         "ldlt": {
           "method": "ldlt",
@@ -345,26 +345,26 @@
           "stress_error_scaled": 4.755126105414496e-13,
           "von_mises_error_Pa": 9.236956316061842e-05,
           "von_mises_error_scaled": 5.131642397812135e-13,
-          "reaction_error_N": 7.518857362892248e-09,
-          "reaction_error_scaled": 1.0442857448461455e-14,
-          "max_face_reaction_N": 7.830141971008203e-09,
-          "face_reaction_error_N": 7.830141971008203e-09,
-          "face_reaction_error_scaled": 1.0875197181955837e-14,
+          "reaction_error_N": 7.518589066463036e-09,
+          "reaction_error_scaled": 1.0442484814531995e-14,
+          "max_face_reaction_N": 7.81938433647156e-09,
+          "face_reaction_error_N": 7.81938433647156e-09,
+          "face_reaction_error_scaled": 1.0860256022877167e-14,
           "stress_postprocess_gap_Pa": 8.378903012272991e-07,
           "stress_postprocess_gap_scaled": 4.654946117929439e-15,
-          "reaction_force_balance_N": 1.1379009665296938e-08,
-          "reaction_force_balance_scaled": 1.5804180090690193e-14,
-          "reaction_moment_balance_Nm": 1.5646582822404725e-09,
-          "reaction_moment_balance_scaled": 5.432841257779419e-15,
-          "reported_equilibrium_force_N": 7.734088434789566e-09,
-          "reported_equilibrium_force_scaled": 1.0741789492763285e-14,
-          "reported_equilibrium_moment_Nm": 7.342759213158079e-10,
-          "reported_equilibrium_moment_scaled": 2.549569171235444e-15
+          "reaction_force_balance_N": 7.431700815906108e-25,
+          "reaction_force_balance_scaled": 1.0321806688758484e-30,
+          "reaction_moment_balance_Nm": 4.872281051961796e-26,
+          "reaction_moment_balance_scaled": 1.6917642541534014e-31,
+          "reported_equilibrium_force_N": 7.533457391867177e-09,
+          "reported_equilibrium_force_scaled": 1.046313526648219e-14,
+          "reported_equilibrium_moment_Nm": 6.889782684455487e-10,
+          "reported_equilibrium_moment_scaled": 2.392285654324822e-15
         },
         "cg_ldlt": {
           "displacement_gap_scaled": 1.2095052281890479e-11,
           "stress_gap_scaled": 6.68063759803772e-11,
-          "reaction_gap_scaled": 1.563864225021406e-12
+          "reaction_gap_scaled": 1.5638894926845155e-12
         }
       },
       {
@@ -397,21 +397,21 @@
           "stress_error_scaled": 9.386340777079265e-11,
           "von_mises_error_Pa": 0.018492765884219158,
           "von_mises_error_scaled": 1.0273758824566198e-10,
-          "reaction_error_N": 7.364824844950527e-07,
-          "reaction_error_scaled": 1.022892339576462e-12,
-          "max_face_reaction_N": 9.018591029411136e-07,
-          "face_reaction_error_N": 9.018591029411136e-07,
-          "face_reaction_error_scaled": 1.2525820874182134e-12,
+          "reaction_error_N": 7.364830068302579e-07,
+          "reaction_error_scaled": 1.0228930650420248e-12,
+          "max_face_reaction_N": 9.018443524837491e-07,
+          "face_reaction_error_N": 9.018443524837491e-07,
+          "face_reaction_error_scaled": 1.2525616006718738e-12,
           "stress_postprocess_gap_Pa": 1.6171709445243591e-06,
           "stress_postprocess_gap_scaled": 8.984283025135329e-15,
-          "reaction_force_balance_N": 3.0371549761482375e-08,
-          "reaction_force_balance_scaled": 4.218270800205885e-14,
-          "reaction_moment_balance_Nm": 1.4416096148047206e-09,
-          "reaction_moment_balance_scaled": 5.005588940294169e-15,
-          "reported_equilibrium_force_N": 7.364638074185657e-07,
-          "reported_equilibrium_force_scaled": 1.0228663991924524e-12,
-          "reported_equilibrium_moment_Nm": 2.3753648177647461e-07,
-          "reported_equilibrium_moment_scaled": 8.247794506127591e-13
+          "reaction_force_balance_N": 2.837229501056885e-22,
+          "reaction_force_balance_scaled": 3.9405965292456734e-28,
+          "reaction_moment_balance_Nm": 2.2680258420438328e-22,
+          "reaction_moment_balance_scaled": 7.875089729318864e-28,
+          "reported_equilibrium_force_N": 7.364830068302579e-07,
+          "reported_equilibrium_force_scaled": 1.0228930650420248e-12,
+          "reported_equilibrium_moment_Nm": 2.3756419027263515e-07,
+          "reported_equilibrium_moment_scaled": 8.248756606688721e-13
         },
         "ldlt": {
           "method": "ldlt",
@@ -426,26 +426,26 @@
           "stress_error_scaled": 3.909402423434787e-12,
           "von_mises_error_Pa": 0.0007510545796658628,
           "von_mises_error_scaled": 4.1725254425881265e-12,
-          "reaction_error_N": 3.0825180664831135e-08,
-          "reaction_error_scaled": 4.2812750923376577e-14,
-          "max_face_reaction_N": 3.083496389537192e-08,
-          "face_reaction_error_N": 3.083496389537192e-08,
-          "face_reaction_error_scaled": 4.282633874357211e-14,
+          "reaction_error_N": 3.08255694018459e-08,
+          "reaction_error_scaled": 4.281329083589709e-14,
+          "max_face_reaction_N": 3.081653267145157e-08,
+          "face_reaction_error_N": 3.081653267145157e-08,
+          "face_reaction_error_scaled": 4.280073982146051e-14,
           "stress_postprocess_gap_Pa": 1.660116934263037e-06,
           "stress_postprocess_gap_scaled": 9.222871857016872e-15,
-          "reaction_force_balance_N": 3.040490168378053e-08,
-          "reaction_force_balance_scaled": 4.222903011636184e-14,
-          "reaction_moment_balance_Nm": 1.3221652637475643e-09,
-          "reaction_moment_balance_scaled": 4.590851610234598e-15,
-          "reported_equilibrium_force_N": 3.0804724819154944e-08,
-          "reported_equilibrium_force_scaled": 4.278434002660409e-14,
-          "reported_equilibrium_moment_Nm": 2.3497540989781546e-09,
-          "reported_equilibrium_moment_scaled": 8.158868399229703e-15
+          "reaction_force_balance_N": 3.645168470845251e-24,
+          "reaction_force_balance_scaled": 5.062733987285071e-30,
+          "reaction_moment_balance_Nm": 1.7730832136200072e-25,
+          "reaction_moment_balance_scaled": 6.156538936180581e-31,
+          "reported_equilibrium_force_N": 3.08255694018459e-08,
+          "reported_equilibrium_force_scaled": 4.281329083589709e-14,
+          "reported_equilibrium_moment_Nm": 2.3272534767547153e-09,
+          "reported_equilibrium_moment_scaled": 8.08074123873165e-15
         },
         "cg_ldlt": {
           "displacement_gap_scaled": 7.799535847180747e-12,
           "stress_gap_scaled": 8.995400534735785e-11,
-          "reaction_gap_scaled": 9.800795886530855e-13
+          "reaction_gap_scaled": 9.800797742061278e-13
         }
       }
     ]
@@ -482,21 +482,21 @@
           "stress_error_scaled": 1.9238972001605565e-11,
           "von_mises_error_Pa": 0.002805545926094055,
           "von_mises_error_scaled": 1.5586366256078083e-11,
-          "reaction_error_N": 2.078943216459017e-06,
-          "reaction_error_scaled": 2.887421133970857e-12,
+          "reaction_error_N": 2.07895374902046e-06,
+          "reaction_error_scaled": 2.8874357625284166e-12,
           "max_face_reaction_N": 252000.00000016252,
-          "face_reaction_error_N": 6.54615521945151e-07,
-          "face_reaction_error_scaled": 9.091882249238209e-13,
+          "face_reaction_error_N": 6.544888019561768e-07,
+          "face_reaction_error_scaled": 9.090122249391344e-13,
           "stress_postprocess_gap_Pa": 1.862645149230957e-07,
           "stress_postprocess_gap_scaled": 1.034802860683865e-15,
-          "reaction_force_balance_N": 4.802562071395818e-10,
-          "reaction_force_balance_scaled": 6.670225099160858e-16,
-          "reaction_moment_balance_Nm": 1.0924264663307045e-10,
-          "reaction_moment_balance_scaled": 3.7931474525371682e-16,
-          "reported_equilibrium_force_N": 5.553281833404859e-07,
-          "reported_equilibrium_force_scaled": 7.712891435284527e-13,
-          "reported_equilibrium_moment_Nm": 6.58514584007952e-08,
-          "reported_equilibrium_moment_scaled": 2.2865089722498333e-13
+          "reaction_force_balance_N": 9.168360448343488e-12,
+          "reaction_force_balance_scaled": 1.2733833956032621e-17,
+          "reaction_moment_balance_Nm": 9.370261445512865e-13,
+          "reaction_moment_balance_scaled": 3.2535630019141892e-18,
+          "reported_equilibrium_force_N": 5.553883966058493e-07,
+          "reported_equilibrium_force_scaled": 7.713727730636795e-13,
+          "reported_equilibrium_moment_Nm": 6.584887159988285e-08,
+          "reported_equilibrium_moment_scaled": 2.28641915277371e-13
         },
         "ldlt": {
           "method": "ldlt",
@@ -511,26 +511,26 @@
           "stress_error_scaled": 1.4901161193847656e-15,
           "von_mises_error_Pa": 1.9371509552001953e-07,
           "von_mises_error_scaled": 1.0761949751112197e-15,
-          "reaction_error_N": 1.7076184216646695e-10,
-          "reaction_error_scaled": 2.371692252312041e-16,
-          "max_face_reaction_N": 252000.00000000015,
-          "face_reaction_error_N": 1.4551915228366852e-10,
-          "face_reaction_error_scaled": 2.021099337273174e-16,
+          "reaction_error_N": 1.8883336856732135e-10,
+          "reaction_error_scaled": 2.6226856745461297e-16,
+          "max_face_reaction_N": 252000.00000000012,
+          "face_reaction_error_N": 1.1641532182693481e-10,
+          "face_reaction_error_scaled": 1.6168794698185392e-16,
           "stress_postprocess_gap_Pa": 1.4901161193847656e-07,
           "stress_postprocess_gap_scaled": 8.27842288547092e-16,
-          "reaction_force_balance_N": 2.891077342803694e-10,
-          "reaction_force_balance_scaled": 4.015385198338464e-16,
-          "reaction_moment_balance_Nm": 1.0613296898710256e-10,
-          "reaction_moment_balance_scaled": 3.6851725342743943e-16,
-          "reported_equilibrium_force_N": 1.9210707243727532e-10,
-          "reported_equilibrium_force_scaled": 2.668153783851046e-16,
-          "reported_equilibrium_moment_Nm": 0.0,
-          "reported_equilibrium_moment_scaled": 0.0
+          "reaction_force_balance_N": 5.857178590964817e-12,
+          "reaction_force_balance_scaled": 8.134970265228913e-18,
+          "reaction_moment_balance_Nm": 1.0923291178058098e-12,
+          "reaction_moment_balance_scaled": 3.792809436825729e-18,
+          "reported_equilibrium_force_N": 1.709850039333105e-10,
+          "reported_equilibrium_force_scaled": 2.374791721295979e-16,
+          "reported_equilibrium_moment_Nm": 1.0913936421275139e-11,
+          "reported_equilibrium_moment_scaled": 3.789561257387201e-17
         },
         "cg_ldlt": {
           "displacement_gap_scaled": 2.5890157475287743e-12,
           "stress_gap_scaled": 1.9238392512003582e-11,
-          "reaction_gap_scaled": 2.887423612147251e-12
+          "reaction_gap_scaled": 2.887467318524519e-12
         }
       },
       {
@@ -563,21 +563,21 @@
           "stress_error_scaled": 2.209552460246616e-11,
           "von_mises_error_Pa": 0.0043205320835113525,
           "von_mises_error_scaled": 2.4002956019507515e-11,
-          "reaction_error_N": 1.3757110066213795e-06,
-          "reaction_error_scaled": 1.9107097314185826e-12,
-          "max_face_reaction_N": 252000.00000341618,
-          "face_reaction_error_N": 3.4161785151809454e-06,
-          "face_reaction_error_scaled": 4.744692382195758e-12,
+          "reaction_error_N": 1.375696151638179e-06,
+          "reaction_error_scaled": 1.9106890994974705e-12,
+          "max_face_reaction_N": 252000.00000341627,
+          "face_reaction_error_N": 3.4162658266723156e-06,
+          "face_reaction_error_scaled": 4.744813648155994e-12,
           "stress_postprocess_gap_Pa": 2.8312206268310547e-07,
           "stress_postprocess_gap_scaled": 1.5729003482394748e-15,
-          "reaction_force_balance_N": 1.7643847870453395e-09,
-          "reaction_force_balance_scaled": 2.4505344264518602e-15,
-          "reaction_moment_balance_Nm": 3.776470305543769e-10,
-          "reaction_moment_balance_scaled": 1.311274411647142e-15,
-          "reported_equilibrium_force_N": 6.122672965955429e-06,
-          "reported_equilibrium_force_scaled": 8.503712452715874e-12,
-          "reported_equilibrium_moment_Nm": 5.725687258302178e-07,
-          "reported_equilibrium_moment_scaled": 1.9880858535771453e-12
+          "reaction_force_balance_N": 7.34782580633412e-12,
+          "reaction_force_balance_scaled": 1.0205313619908501e-17,
+          "reaction_moment_balance_Nm": 8.470490409404756e-13,
+          "reaction_moment_balance_scaled": 2.9411425032655403e-18,
+          "reported_equilibrium_force_N": 6.1227601690916345e-06,
+          "reported_equilibrium_force_scaled": 8.503833568182825e-12,
+          "reported_equilibrium_moment_Nm": 5.72586213820614e-07,
+          "reported_equilibrium_moment_scaled": 1.9881465757660208e-12
         },
         "ldlt": {
           "method": "ldlt",
@@ -592,26 +592,26 @@
           "stress_error_scaled": 4.7518147362603085e-14,
           "von_mises_error_Pa": 6.198883056640625e-06,
           "von_mises_error_scaled": 3.443823920355903e-14,
-          "reaction_error_N": 1.4621482735503732e-09,
-          "reaction_error_scaled": 2.030761491042185e-15,
-          "max_face_reaction_N": 252000.0000000003,
-          "face_reaction_error_N": 1.4230153513872246e-09,
-          "face_reaction_error_scaled": 1.9764102102600343e-15,
+          "reaction_error_N": 1.4607374991341345e-09,
+          "reaction_error_scaled": 2.0288020821307423e-15,
+          "max_face_reaction_N": 252000.00000000026,
+          "face_reaction_error_N": 1.4863908290863038e-09,
+          "face_reaction_error_scaled": 2.064431707064311e-15,
           "stress_postprocess_gap_Pa": 2.682209014892578e-07,
           "stress_postprocess_gap_scaled": 1.4901161193847656e-15,
-          "reaction_force_balance_N": 2.7310284680222825e-09,
-          "reaction_force_balance_scaled": 3.793095094475393e-15,
-          "reaction_moment_balance_Nm": 5.829750622977742e-10,
-          "reaction_moment_balance_scaled": 2.0242189663117157e-15,
-          "reported_equilibrium_force_N": 1.5439716562551387e-09,
-          "reported_equilibrium_force_scaled": 2.144405078132137e-15,
-          "reported_equilibrium_moment_Nm": 4.2548159006478015e-10,
-          "reported_equilibrium_moment_scaled": 1.4773666321693756e-15
+          "reaction_force_balance_N": 2.468560545590546e-13,
+          "reaction_force_balance_scaled": 3.4285563133202025e-19,
+          "reaction_moment_balance_Nm": 7.554998861008752e-13,
+          "reaction_moment_balance_scaled": 2.6232634934058168e-18,
+          "reported_equilibrium_force_N": 1.4607374991341345e-09,
+          "reported_equilibrium_force_scaled": 2.0288020821307423e-15,
+          "reported_equilibrium_moment_Nm": 4.3692125473171476e-10,
+          "reported_equilibrium_moment_scaled": 1.5170876900406762e-15
         },
         "cg_ldlt": {
           "displacement_gap_scaled": 3.5366041895233675e-12,
           "stress_gap_scaled": 2.2088570727242363e-11,
-          "reaction_gap_scaled": 1.9108234822965126e-12
+          "reaction_gap_scaled": 1.910936876364942e-12
         }
       },
       {
@@ -644,21 +644,21 @@
           "stress_error_scaled": 2.987997399436103e-11,
           "von_mises_error_Pa": 0.005337968468666077,
           "von_mises_error_scaled": 2.9655380381478205e-11,
-          "reaction_error_N": 7.68199128702439e-07,
-          "reaction_error_scaled": 1.0669432343089431e-12,
-          "max_face_reaction_N": 252000.00000492096,
-          "face_reaction_error_N": 4.920962965115905e-06,
-          "face_reaction_error_scaled": 6.834670784883201e-12,
+          "reaction_error_N": 7.682054589932824e-07,
+          "reaction_error_scaled": 1.066952026379559e-12,
+          "max_face_reaction_N": 252000.0000049209,
+          "face_reaction_error_N": 4.920904757454991e-06,
+          "face_reaction_error_scaled": 6.83458994090971e-12,
           "stress_postprocess_gap_Pa": 4.544854164123535e-07,
           "stress_postprocess_gap_scaled": 2.5249189800686307e-15,
-          "reaction_force_balance_N": 7.484910769237578e-09,
-          "reaction_force_balance_scaled": 1.039570940171886e-14,
-          "reaction_moment_balance_Nm": 1.3135932021603718e-09,
-          "reaction_moment_balance_scaled": 4.561087507501291e-15,
-          "reported_equilibrium_force_N": 9.190490394474118e-06,
-          "reported_equilibrium_force_scaled": 1.2764569992325164e-11,
-          "reported_equilibrium_moment_Nm": 8.547099795497629e-07,
-          "reported_equilibrium_moment_scaled": 2.9677429845477877e-12
+          "reaction_force_balance_N": 1.3361637977633057e-11,
+          "reaction_force_balance_scaled": 1.8557830524490356e-17,
+          "reaction_moment_balance_Nm": 2.9012666037207217e-12,
+          "reaction_moment_balance_scaled": 1.0073842374030284e-17,
+          "reported_equilibrium_force_N": 9.190412129100878e-06,
+          "reported_equilibrium_force_scaled": 1.2764461290417886e-11,
+          "reported_equilibrium_moment_Nm": 8.54794961924199e-07,
+          "reported_equilibrium_moment_scaled": 2.9680380622368023e-12
         },
         "ldlt": {
           "method": "ldlt",
@@ -673,26 +673,26 @@
           "stress_error_scaled": 2.723601129319933e-13,
           "von_mises_error_Pa": 2.5793910026550293e-05,
           "von_mises_error_scaled": 1.4329950014750164e-13,
-          "reaction_error_N": 4.206789132538483e-09,
-          "reaction_error_scaled": 5.842762684081226e-15,
-          "max_face_reaction_N": 252000.00000000064,
-          "face_reaction_error_N": 4.221019286052355e-09,
-          "face_reaction_error_scaled": 5.862526786183826e-15,
+          "reaction_error_N": 4.207689888951483e-09,
+          "reaction_error_scaled": 5.844013734654838e-15,
+          "max_face_reaction_N": 252000.00000000058,
+          "face_reaction_error_N": 4.315748810768127e-09,
+          "face_reaction_error_scaled": 5.994095570511288e-15,
           "stress_postprocess_gap_Pa": 4.246830940246582e-07,
           "stress_postprocess_gap_scaled": 2.3593505223592123e-15,
-          "reaction_force_balance_N": 9.851678546888974e-09,
-          "reaction_force_balance_scaled": 1.3682886870679131e-14,
-          "reaction_moment_balance_Nm": 1.6801895824064514e-09,
-          "reaction_moment_balance_scaled": 5.833991605577956e-15,
-          "reported_equilibrium_force_N": 4.4326928195712045e-09,
-          "reported_equilibrium_force_scaled": 6.156517804960006e-15,
-          "reported_equilibrium_moment_Nm": 1.0046488380793805e-09,
-          "reported_equilibrium_moment_scaled": 3.4883640211089604e-15
+          "reaction_force_balance_N": 6.658884681458619e-13,
+          "reaction_force_balance_scaled": 9.248450946470305e-19,
+          "reaction_moment_balance_Nm": 7.72107528536e-13,
+          "reaction_moment_balance_scaled": 2.680928918527778e-18,
+          "reported_equilibrium_force_N": 4.207689888951483e-09,
+          "reported_equilibrium_force_scaled": 5.844013734654838e-15,
+          "reported_equilibrium_moment_Nm": 9.589712135493756e-10,
+          "reported_equilibrium_moment_scaled": 3.3297611581575543e-15
         },
         "cg_ldlt": {
           "displacement_gap_scaled": 4.142489652281126e-12,
           "stress_gap_scaled": 2.988196081585354e-11,
-          "reaction_gap_scaled": 1.0669225763854065e-12
+          "reaction_gap_scaled": 1.0667593253612816e-12
         }
       },
       {
@@ -725,21 +725,21 @@
           "stress_error_scaled": 6.354028979937235e-11,
           "von_mises_error_Pa": 0.010832458734512329,
           "von_mises_error_scaled": 6.018032630284627e-11,
-          "reaction_error_N": 4.024584487961728e-07,
-          "reaction_error_scaled": 5.589700677724622e-13,
-          "max_face_reaction_N": 252000.00000334225,
-          "face_reaction_error_N": 3.342254785820842e-06,
-          "face_reaction_error_scaled": 4.64202053586228e-12,
+          "reaction_error_N": 4.024636656663175e-07,
+          "reaction_error_scaled": 5.58977313425441e-13,
+          "max_face_reaction_N": 252000.0000033424,
+          "face_reaction_error_N": 3.3424003049731255e-06,
+          "face_reaction_error_scaled": 4.642222645796008e-12,
           "stress_postprocess_gap_Pa": 8.493661880493164e-07,
           "stress_postprocess_gap_scaled": 4.7187010447184245e-15,
-          "reaction_force_balance_N": 2.9187506462801532e-08,
-          "reaction_force_balance_scaled": 4.053820342055768e-14,
-          "reaction_moment_balance_Nm": 7.297759807458331e-09,
-          "reaction_moment_balance_scaled": 2.533944377589698e-14,
-          "reported_equilibrium_force_N": 4.786929811991891e-06,
-          "reported_equilibrium_force_scaled": 6.648513627766516e-12,
-          "reported_equilibrium_moment_Nm": 4.5978230784845565e-07,
-          "reported_equilibrium_moment_scaled": 1.5964663466960266e-12
+          "reaction_force_balance_N": 5.594280050475613e-13,
+          "reaction_force_balance_scaled": 7.769833403438352e-19,
+          "reaction_moment_balance_Nm": 8.881500306585362e-13,
+          "reaction_moment_balance_scaled": 3.0838542731199175e-18,
+          "reported_equilibrium_force_N": 4.786961198988138e-06,
+          "reported_equilibrium_force_scaled": 6.648557220816858e-12,
+          "reported_equilibrium_moment_Nm": 4.598638952302281e-07,
+          "reported_equilibrium_moment_scaled": 1.5967496362160697e-12
         },
         "ldlt": {
           "method": "ldlt",
@@ -754,26 +754,26 @@
           "stress_error_scaled": 5.199015140533448e-12,
           "von_mises_error_Pa": 0.00039881467819213867,
           "von_mises_error_scaled": 2.215637101067437e-12,
-          "reaction_error_N": 4.018417475398599e-08,
-          "reaction_error_scaled": 5.5811353824980537e-14,
+          "reaction_error_N": 4.018423830230148e-08,
+          "reaction_error_scaled": 5.5811442086529834e-14,
           "max_face_reaction_N": 251999.99999999502,
-          "face_reaction_error_N": 4.016016136993133e-08,
-          "face_reaction_error_scaled": 5.57780019026824e-14,
+          "face_reaction_error_N": 4.03374433517456e-08,
+          "face_reaction_error_scaled": 5.602422687742445e-14,
           "stress_postprocess_gap_Pa": 8.493661880493164e-07,
           "stress_postprocess_gap_scaled": 4.7187010447184245e-15,
-          "reaction_force_balance_N": 3.090070949870422e-08,
-          "reaction_force_balance_scaled": 4.291765208153364e-14,
-          "reaction_moment_balance_Nm": 7.731123267068656e-09,
-          "reaction_moment_balance_scaled": 2.6844178010655054e-14,
-          "reported_equilibrium_force_N": 4.11936262688763e-08,
-          "reported_equilibrium_force_scaled": 5.721336981788375e-14,
-          "reported_equilibrium_moment_Nm": 8.887798130926758e-09,
-          "reported_equilibrium_moment_scaled": 3.086041017682902e-14
+          "reaction_force_balance_N": 1.2459381533841169e-11,
+          "reaction_force_balance_scaled": 1.73046965747794e-17,
+          "reaction_moment_balance_Nm": 1.010097580637564e-12,
+          "reaction_moment_balance_scaled": 3.5072832661026524e-18,
+          "reported_equilibrium_force_N": 4.018423830230148e-08,
+          "reported_equilibrium_force_scaled": 5.5811442086529834e-14,
+          "reported_equilibrium_moment_Nm": 8.85684130480513e-09,
+          "reported_equilibrium_moment_scaled": 3.0752921197240034e-14
         },
         "cg_ldlt": {
           "displacement_gap_scaled": 5.984457178941082e-12,
           "stress_gap_scaled": 6.390189131100972e-11,
-          "reaction_gap_scaled": 5.588640515153878e-13
+          "reaction_gap_scaled": 5.589111326834703e-13
         }
       }
     ]
@@ -817,14 +817,14 @@
           "face_reaction_error_scaled": 3.2337589396370783e-16,
           "stress_postprocess_gap_Pa": 2.9802322387695312e-08,
           "stress_postprocess_gap_scaled": 1.6556845770941841e-16,
-          "reaction_force_balance_N": 6.053513779451614e-13,
-          "reaction_force_balance_scaled": 8.40765802701613e-19,
-          "reaction_moment_balance_Nm": 4.968335472163342e-23,
-          "reaction_moment_balance_scaled": 1.7251164833900493e-28,
-          "reported_equilibrium_force_N": 2.1144247673202816e-22,
-          "reported_equilibrium_force_scaled": 2.936701065722613e-28,
-          "reported_equilibrium_moment_Nm": 4.968458305078188e-23,
-          "reported_equilibrium_moment_scaled": 1.7251591337077043e-28
+          "reaction_force_balance_N": 2.6194448666325888e-15,
+          "reaction_force_balance_scaled": 3.63811787032304e-21,
+          "reaction_moment_balance_Nm": 2.567703174037311e-12,
+          "reaction_moment_balance_scaled": 8.915636020962886e-18,
+          "reported_equilibrium_force_N": 1.1641532182693481e-10,
+          "reported_equilibrium_force_scaled": 1.6168794698185392e-16,
+          "reported_equilibrium_moment_Nm": 1.1641532182693482e-11,
+          "reported_equilibrium_moment_scaled": 4.042198674546348e-17
         },
         "ldlt": {
           "method": "ldlt",
@@ -846,19 +846,19 @@
           "face_reaction_error_scaled": 3.2337589396370783e-16,
           "stress_postprocess_gap_Pa": 2.9802322387695312e-08,
           "stress_postprocess_gap_scaled": 1.6556845770941841e-16,
-          "reaction_force_balance_N": 6.053513778415907e-13,
-          "reaction_force_balance_scaled": 8.407658025577648e-19,
-          "reaction_moment_balance_Nm": 1.9972016362455292e-28,
-          "reaction_moment_balance_scaled": 6.93472790363031e-34,
-          "reported_equilibrium_force_N": 9.41130164627094e-28,
-          "reported_equilibrium_force_scaled": 1.3071252286487416e-33,
-          "reported_equilibrium_moment_Nm": 1.7773474584432987e-28,
-          "reported_equilibrium_moment_scaled": 6.171345341817009e-34
+          "reaction_force_balance_N": 2.6194448362909884e-15,
+          "reaction_force_balance_scaled": 3.638117828181928e-21,
+          "reaction_moment_balance_Nm": 2.567703174038426e-12,
+          "reaction_moment_balance_scaled": 8.915636020966756e-18,
+          "reported_equilibrium_force_N": 1.1641532182693481e-10,
+          "reported_equilibrium_force_scaled": 1.6168794698185392e-16,
+          "reported_equilibrium_moment_Nm": 1.1641532182693482e-11,
+          "reported_equilibrium_moment_scaled": 4.042198674546348e-17
         },
         "cg_ldlt": {
           "displacement_gap_scaled": 1.560397547595232e-28,
           "stress_gap_scaled": 4.2652548671305705e-28,
-          "reaction_gap_scaled": 1.8320003785116517e-28
+          "reaction_gap_scaled": 2.653377480316719e-29
         }
       },
       {
@@ -898,14 +898,14 @@
           "face_reaction_error_scaled": 3.2337589396370783e-16,
           "stress_postprocess_gap_Pa": 5.960464477539063e-08,
           "stress_postprocess_gap_scaled": 3.3113691541883683e-16,
-          "reaction_force_balance_N": 9.809173125992896e-12,
-          "reaction_force_balance_scaled": 1.3623851563879023e-17,
-          "reaction_moment_balance_Nm": 8.412825991338082e-12,
-          "reaction_moment_balance_scaled": 2.9211201358812784e-17,
-          "reported_equilibrium_force_N": 1.6027660232148237e-22,
-          "reported_equilibrium_force_scaled": 2.2260639211316995e-28,
-          "reported_equilibrium_moment_Nm": 6.149102825789846e-23,
-          "reported_equilibrium_moment_scaled": 2.1351051478436965e-28
+          "reaction_force_balance_N": 2.546585164964199e-11,
+          "reaction_force_balance_scaled": 3.5369238402280544e-17,
+          "reaction_moment_balance_Nm": 7.86785517037041e-12,
+          "reaction_moment_balance_scaled": 2.7318941563786147e-17,
+          "reported_equilibrium_force_N": 1.2005330063402653e-10,
+          "reported_equilibrium_force_scaled": 1.6674069532503685e-16,
+          "reported_equilibrium_moment_Nm": 1.3096723705530167e-11,
+          "reported_equilibrium_moment_scaled": 4.5474735088646414e-17
         },
         "ldlt": {
           "method": "ldlt",
@@ -927,19 +927,19 @@
           "face_reaction_error_scaled": 3.2337589396370783e-16,
           "stress_postprocess_gap_Pa": 5.960464477539063e-08,
           "stress_postprocess_gap_scaled": 3.3113691541883683e-16,
-          "reaction_force_balance_N": 9.809173125981104e-12,
-          "reaction_force_balance_scaled": 1.3623851563862645e-17,
-          "reaction_moment_balance_Nm": 8.41282599139959e-12,
-          "reaction_moment_balance_scaled": 2.921120135902635e-17,
-          "reported_equilibrium_force_N": 7.427831253410953e-26,
-          "reported_equilibrium_force_scaled": 1.03164322964041e-31,
-          "reported_equilibrium_moment_Nm": 1.672187733818737e-26,
-          "reported_equilibrium_moment_scaled": 5.806207409092836e-32
+          "reaction_force_balance_N": 2.546585164964199e-11,
+          "reaction_force_balance_scaled": 3.5369238402280544e-17,
+          "reaction_moment_balance_Nm": 7.867855170371166e-12,
+          "reaction_moment_balance_scaled": 2.7318941563788773e-17,
+          "reported_equilibrium_force_N": 1.2005330063402653e-10,
+          "reported_equilibrium_force_scaled": 1.6674069532503685e-16,
+          "reported_equilibrium_moment_Nm": 1.3096723705530167e-11,
+          "reported_equilibrium_moment_scaled": 4.5474735088646414e-17
         },
         "cg_ldlt": {
           "displacement_gap_scaled": 2.5050411546343384e-28,
           "stress_gap_scaled": 9.441531420637208e-28,
-          "reaction_gap_scaled": 1.6025996437444083e-28
+          "reaction_gap_scaled": 2.9504800274652904e-29
         }
       },
       {
@@ -979,14 +979,14 @@
           "face_reaction_error_scaled": 3.2337589396370783e-16,
           "stress_postprocess_gap_Pa": 5.960464477539063e-08,
           "stress_postprocess_gap_scaled": 3.3113691541883683e-16,
-          "reaction_force_balance_N": 1.209329822313974e-10,
-          "reaction_force_balance_scaled": 1.6796247532138528e-16,
-          "reaction_moment_balance_Nm": 2.808064891690609e-11,
-          "reaction_moment_balance_scaled": 9.75022531837017e-17,
-          "reported_equilibrium_force_N": 1.329544519434696e-21,
-          "reported_equilibrium_force_scaled": 1.8465896103259667e-27,
-          "reported_equilibrium_moment_Nm": 3.331125342334779e-22,
-          "reported_equilibrium_moment_scaled": 1.1566407438662427e-27
+          "reaction_force_balance_N": 4.18367562815547e-11,
+          "reaction_force_balance_scaled": 5.810660594660375e-17,
+          "reaction_moment_balance_Nm": 1.35451882862575e-11,
+          "reaction_moment_balance_scaled": 4.703190377172743e-17,
+          "reported_equilibrium_force_N": 5.4569682106375694e-12,
+          "reported_equilibrium_force_scaled": 7.579122514774402e-18,
+          "reported_equilibrium_moment_Nm": 1.8189894035458565e-12,
+          "reported_equilibrium_moment_scaled": 6.315935428978669e-18
         },
         "ldlt": {
           "method": "ldlt",
@@ -1008,19 +1008,19 @@
           "face_reaction_error_scaled": 3.2337589396370783e-16,
           "stress_postprocess_gap_Pa": 5.960464477539063e-08,
           "stress_postprocess_gap_scaled": 3.3113691541883683e-16,
-          "reaction_force_balance_N": 1.209329822320685e-10,
-          "reaction_force_balance_scaled": 1.6796247532231737e-16,
-          "reaction_moment_balance_Nm": 2.8080648917239124e-11,
-          "reaction_moment_balance_scaled": 9.750225318485807e-17,
-          "reported_equilibrium_force_N": 3.9175700229854376e-25,
-          "reported_equilibrium_force_scaled": 5.441069476368663e-31,
-          "reported_equilibrium_moment_Nm": 6.461645426696082e-26,
-          "reported_equilibrium_moment_scaled": 2.243626884269473e-31
+          "reaction_force_balance_N": 4.18367562815547e-11,
+          "reaction_force_balance_scaled": 5.810660594660375e-17,
+          "reaction_moment_balance_Nm": 1.3545188286230759e-11,
+          "reaction_moment_balance_scaled": 4.703190377163458e-17,
+          "reported_equilibrium_force_N": 5.4569682106375694e-12,
+          "reported_equilibrium_force_scaled": 7.579122514774402e-18,
+          "reported_equilibrium_moment_Nm": 1.8189894035458565e-12,
+          "reported_equilibrium_moment_scaled": 6.315935428978669e-18
         },
         "cg_ldlt": {
           "displacement_gap_scaled": 5.564097694704349e-28,
           "stress_gap_scaled": 2.6710397250992866e-27,
-          "reaction_gap_scaled": 1.3900631386812368e-28
+          "reaction_gap_scaled": 4.173487902338335e-29
         }
       },
       {
@@ -1053,21 +1053,21 @@
           "stress_error_scaled": 9.934107462565104e-16,
           "von_mises_error_Pa": 1.4901161193847656e-07,
           "von_mises_error_scaled": 8.27842288547092e-16,
-          "reaction_error_N": 1.2732925824820995e-11,
-          "reaction_error_scaled": 1.7684619201140272e-17,
-          "max_face_reaction_N": 720000.0000000006,
-          "face_reaction_error_N": 5.820766091346741e-10,
-          "face_reaction_error_scaled": 8.084397349092696e-16,
+          "reaction_error_N": 9.094947017729282e-12,
+          "reaction_error_scaled": 1.2631870857957337e-17,
+          "max_face_reaction_N": 720000.0000000005,
+          "face_reaction_error_N": 4.656612873077393e-10,
+          "face_reaction_error_scaled": 6.467517879274157e-16,
           "stress_postprocess_gap_Pa": 8.940696716308594e-08,
           "stress_postprocess_gap_scaled": 4.967053731282552e-16,
-          "reaction_force_balance_N": 6.778974258228037e-10,
-          "reaction_force_balance_scaled": 9.415242025316718e-16,
-          "reaction_moment_balance_Nm": 1.816147232603403e-10,
-          "reaction_moment_balance_scaled": 6.306066779872927e-16,
-          "reported_equilibrium_force_N": 4.32556506914737e-22,
-          "reported_equilibrium_force_scaled": 6.007729262704681e-28,
-          "reported_equilibrium_moment_Nm": 5.753799027896453e-23,
-          "reported_equilibrium_moment_scaled": 1.9978468846862685e-28
+          "reaction_force_balance_N": 8.36735125631094e-11,
+          "reaction_force_balance_scaled": 1.162132118932075e-16,
+          "reaction_moment_balance_Nm": 2.0479791945036982e-11,
+          "reaction_moment_balance_scaled": 7.111038869804508e-17,
+          "reported_equilibrium_force_N": 2.637534635141492e-10,
+          "reported_equilibrium_force_scaled": 3.6632425488076276e-16,
+          "reported_equilibrium_moment_Nm": 1.1386873666197062e-10,
+          "reported_equilibrium_moment_scaled": 3.9537755785406466e-16
         },
         "ldlt": {
           "method": "ldlt",
@@ -1082,26 +1082,26 @@
           "stress_error_scaled": 9.934107462565104e-16,
           "von_mises_error_Pa": 1.4901161193847656e-07,
           "von_mises_error_scaled": 8.27842288547092e-16,
-          "reaction_error_N": 1.2732925824820995e-11,
-          "reaction_error_scaled": 1.7684619201140272e-17,
-          "max_face_reaction_N": 720000.0000000006,
-          "face_reaction_error_N": 5.820766091346741e-10,
-          "face_reaction_error_scaled": 8.084397349092696e-16,
+          "reaction_error_N": 9.094947017729282e-12,
+          "reaction_error_scaled": 1.2631870857957337e-17,
+          "max_face_reaction_N": 720000.0000000005,
+          "face_reaction_error_N": 4.656612873077393e-10,
+          "face_reaction_error_scaled": 6.467517879274157e-16,
           "stress_postprocess_gap_Pa": 8.940696716308594e-08,
           "stress_postprocess_gap_scaled": 4.967053731282552e-16,
-          "reaction_force_balance_N": 6.778974258229043e-10,
-          "reaction_force_balance_scaled": 9.415242025318116e-16,
-          "reaction_moment_balance_Nm": 1.8161472326028169e-10,
-          "reaction_moment_balance_scaled": 6.306066779870892e-16,
-          "reported_equilibrium_force_N": 7.193715096523782e-24,
-          "reported_equilibrium_force_scaled": 9.991270967394143e-30,
-          "reported_equilibrium_moment_Nm": 1.010560268260672e-24,
-          "reported_equilibrium_moment_scaled": 3.5088898203495554e-30
+          "reaction_force_balance_N": 8.36735125631094e-11,
+          "reaction_force_balance_scaled": 1.162132118932075e-16,
+          "reaction_moment_balance_Nm": 2.0479791945142095e-11,
+          "reaction_moment_balance_scaled": 7.111038869841005e-17,
+          "reported_equilibrium_force_N": 2.637534635141492e-10,
+          "reported_equilibrium_force_scaled": 3.6632425488076276e-16,
+          "reported_equilibrium_moment_Nm": 1.1386873666197062e-10,
+          "reported_equilibrium_moment_scaled": 3.9537755785406466e-16
         },
         "cg_ldlt": {
           "displacement_gap_scaled": 1.2816140625000208e-27,
           "stress_gap_scaled": 4.975082389648032e-27,
-          "reaction_gap_scaled": 1.4771732210173194e-28
+          "reaction_gap_scaled": 3.886777282847875e-29
         }
       }
     ]
@@ -1109,19 +1109,19 @@
   "uniform_summary": {
     "max_displacement_error_scaled": 1.2042445638490658e-11,
     "max_stress_error_scaled": 9.386340777079265e-11,
-    "max_reaction_error_scaled": 6.168830840569926e-12,
-    "max_face_reaction_N": 720000.0000000006,
-    "max_face_reaction_error_scaled": 6.834670784883201e-12,
-    "max_reaction_force_balance_scaled": 4.218270800205885e-14,
-    "max_reaction_moment_balance_scaled": 2.533944377589698e-14,
-    "max_reported_equilibrium_force_scaled": 1.2764569992325164e-11,
-    "max_reported_equilibrium_moment_scaled": 2.9677429845477877e-12,
+    "max_reaction_error_scaled": 6.168766172683869e-12,
+    "max_face_reaction_N": 720000.0000000005,
+    "max_face_reaction_error_scaled": 6.83458994090971e-12,
+    "max_reaction_force_balance_scaled": 1.162132118932075e-16,
+    "max_reaction_moment_balance_scaled": 7.111038869804508e-17,
+    "max_reported_equilibrium_force_scaled": 1.2764461290417886e-11,
+    "max_reported_equilibrium_moment_scaled": 2.9680380622368023e-12,
     "max_ldlt_displacement_error_scaled": 8.998878031629686e-13,
     "max_ldlt_stress_error_scaled": 5.199015140533448e-12,
-    "max_ldlt_reaction_error_scaled": 5.5811353824980537e-14,
+    "max_ldlt_reaction_error_scaled": 5.5811442086529834e-14,
     "max_cg_ldlt_displacement_gap_scaled": 1.2095052281890479e-11,
     "max_cg_ldlt_stress_gap_scaled": 8.995400534735785e-11,
-    "max_cg_ldlt_reaction_gap_scaled": 6.168652963651003e-12,
+    "max_cg_ldlt_reaction_gap_scaled": 6.168820216854187e-12,
     "max_thermal_temperature_error_K": 0.0,
     "max_thermal_energy_imbalance_W": 0.0
   },
@@ -1159,14 +1159,14 @@
           "stress_l2_norm_Pa_m": 469648.2465462332,
           "stress_postprocess_gap_Pa": 2.3166649043560028e-08,
           "stress_postprocess_gap_scaled": 1.2748556319785477e-15,
-          "reaction_force_balance_N": 1.251808816923449e-10,
-          "reaction_force_balance_scaled": 1.7221691378569173e-15,
-          "reaction_moment_balance_Nm": 3.7376387588782965e-11,
-          "reaction_moment_balance_scaled": 1.2855090234181625e-15,
-          "reported_equilibrium_force_N": 1.8258887850568402e-07,
-          "reported_equilibrium_force_scaled": 2.511956516261097e-12,
-          "reported_equilibrium_moment_Nm": 2.6554889472236998e-08,
-          "reported_equilibrium_moment_scaled": 9.133186012518062e-13
+          "reaction_force_balance_N": 6.156186671546493e-14,
+          "reaction_force_balance_scaled": 8.469340165441417e-19,
+          "reaction_moment_balance_Nm": 2.312039493780514e-15,
+          "reaction_moment_balance_scaled": 7.951939241570748e-20,
+          "reported_equilibrium_force_N": 1.825075486294736e-07,
+          "reported_equilibrium_force_scaled": 2.5108376249343883e-12,
+          "reported_equilibrium_moment_Nm": 2.6547093057160966e-08,
+          "reported_equilibrium_moment_scaled": 9.130504543661088e-13
         },
         "ldlt": {
           "method": "ldlt",
@@ -1181,19 +1181,19 @@
           "stress_l2_norm_Pa_m": 469648.24654354894,
           "stress_postprocess_gap_Pa": 2.3748725652694702e-08,
           "stress_postprocess_gap_scaled": 1.3068871805207223e-15,
-          "reaction_force_balance_N": 5.6475921758180475e-11,
-          "reaction_force_balance_scaled": 7.769644067773658e-16,
-          "reaction_moment_balance_Nm": 1.52418284902491e-11,
-          "reaction_moment_balance_scaled": 5.242215559506735e-16,
-          "reported_equilibrium_force_N": 1.5831045784182873e-10,
-          "reported_equilibrium_force_scaled": 2.1779474709664744e-15,
-          "reported_equilibrium_moment_Nm": 1.849919956803392e-11,
-          "reported_equilibrium_moment_scaled": 6.362543173609925e-16
+          "reaction_force_balance_N": 2.2737367544323206e-13,
+          "reaction_force_balance_scaled": 3.1280809123217353e-18,
+          "reaction_moment_balance_Nm": 2.0991541838099528e-14,
+          "reaction_moment_balance_scaled": 7.2197497375148265e-19,
+          "reported_equilibrium_force_N": 7.886313824201352e-11,
+          "reported_equilibrium_force_scaled": 1.0849553139330919e-15,
+          "reported_equilibrium_moment_Nm": 1.625437562324805e-11,
+          "reported_equilibrium_moment_scaled": 5.59046710549e-16
         },
         "cg_ldlt": {
           "displacement_gap_scaled": 9.88531202959845e-12,
           "stress_gap_scaled": 1.1148905910637046e-10,
-          "reaction_gap_scaled": 1.6888416472871506e-11
+          "reaction_gap_scaled": 1.6888421650369618e-11
         }
       },
       {
@@ -1228,14 +1228,14 @@
           "stress_l2_norm_Pa_m": 244398.3854536532,
           "stress_postprocess_gap_Pa": 0.0002105802996084094,
           "stress_postprocess_gap_scaled": 1.158818784860637e-11,
-          "reaction_force_balance_N": 9.558105065274737e-11,
-          "reaction_force_balance_scaled": 1.3149510801709456e-15,
-          "reaction_moment_balance_Nm": 5.493339535265466e-12,
-          "reaction_moment_balance_scaled": 1.889357960158459e-16,
-          "reported_equilibrium_force_N": 1.2830262161945064e-07,
-          "reported_equilibrium_force_scaled": 1.7651163042787843e-12,
-          "reported_equilibrium_moment_Nm": 7.294607931205514e-08,
-          "reported_equilibrium_moment_scaled": 2.5088792477838604e-12
+          "reaction_force_balance_N": 1.900701818158268e-13,
+          "reaction_force_balance_scaled": 2.6148801376439505e-18,
+          "reaction_moment_balance_Nm": 2.82440737568451e-14,
+          "reaction_moment_balance_scaled": 9.714157524257079e-19,
+          "reported_equilibrium_force_N": 1.28324384007783e-07,
+          "reported_equilibrium_force_scaled": 1.7654156991467976e-12,
+          "reported_equilibrium_moment_Nm": 7.295055439726639e-08,
+          "reported_equilibrium_moment_scaled": 2.509033162134357e-12
         },
         "ldlt": {
           "method": "ldlt",
@@ -1250,19 +1250,19 @@
           "stress_l2_norm_Pa_m": 244398.38545173738,
           "stress_postprocess_gap_Pa": 0.00021058227866888046,
           "stress_postprocess_gap_scaled": 1.1588296755871415e-11,
-          "reaction_force_balance_N": 1.6653726534203613e-10,
-          "reaction_force_balance_scaled": 2.2911273254970355e-15,
-          "reaction_moment_balance_Nm": 3.6036752043138204e-11,
-          "reaction_moment_balance_scaled": 1.2394341164216695e-15,
-          "reported_equilibrium_force_N": 1.102836897325099e-10,
-          "reported_equilibrium_force_scaled": 1.5172218337069821e-15,
-          "reported_equilibrium_moment_Nm": 4.3224091298386946e-11,
-          "reported_equilibrium_moment_scaled": 1.4866326838338575e-15
+          "reaction_force_balance_N": 1.0391687510491465e-13,
+          "reaction_force_balance_scaled": 1.429630729459543e-18,
+          "reaction_moment_balance_Nm": 9.48130463029469e-15,
+          "reaction_moment_balance_scaled": 3.260963255763664e-19,
+          "reported_equilibrium_force_N": 6.417888442911135e-11,
+          "reported_equilibrium_force_scaled": 8.829374947010011e-16,
+          "reported_equilibrium_moment_Nm": 3.269455817189737e-11,
+          "reported_equilibrium_moment_scaled": 1.1244839926493451e-15
         },
         "cg_ldlt": {
           "displacement_gap_scaled": 3.4134554700019276e-12,
           "stress_gap_scaled": 6.918691483963305e-11,
-          "reaction_gap_scaled": 6.124908303905569e-12
+          "reaction_gap_scaled": 6.124843203960558e-12
         },
         "order_u": 1.6489208594465952,
         "order_s": 0.9423458683922449
@@ -1299,14 +1299,14 @@
           "stress_l2_norm_Pa_m": 123782.61350134033,
           "stress_postprocess_gap_Pa": 0.00024327257415279746,
           "stress_postprocess_gap_scaled": 1.3387236569322751e-11,
-          "reaction_force_balance_N": 7.039895965422403e-10,
-          "reaction_force_balance_scaled": 9.685098396391382e-15,
-          "reaction_moment_balance_Nm": 1.0407901622959559e-10,
-          "reaction_moment_balance_scaled": 3.579653442800439e-15,
-          "reported_equilibrium_force_N": 2.8873870864241404e-08,
-          "reported_equilibrium_force_scaled": 3.972307002523966e-13,
-          "reported_equilibrium_moment_Nm": 2.0346718186431845e-08,
-          "reported_equilibrium_moment_scaled": 6.997971583924343e-13
+          "reaction_force_balance_N": 3.907985046680551e-14,
+          "reaction_force_balance_scaled": 5.376389068052982e-19,
+          "reaction_moment_balance_Nm": 2.191025150908076e-14,
+          "reaction_moment_balance_scaled": 7.535727189627492e-19,
+          "reported_equilibrium_force_N": 2.8864927337224344e-08,
+          "reported_equilibrium_force_scaled": 3.9710766016828673e-13,
+          "reported_equilibrium_moment_Nm": 2.0309579973343264e-08,
+          "reported_equilibrium_moment_scaled": 6.985198410506877e-13
         },
         "ldlt": {
           "method": "ldlt",
@@ -1321,19 +1321,19 @@
           "stress_l2_norm_Pa_m": 123782.61350218124,
           "stress_postprocess_gap_Pa": 0.0002432510955259204,
           "stress_postprocess_gap_scaled": 1.3386054605181546e-11,
-          "reaction_force_balance_N": 5.066434929772992e-10,
-          "reaction_force_balance_scaled": 6.970120162964863e-15,
-          "reaction_moment_balance_Nm": 8.259325624448075e-11,
-          "reaction_moment_balance_scaled": 2.8406805211863898e-15,
-          "reported_equilibrium_force_N": 9.25849362996313e-10,
-          "reported_equilibrium_force_scaled": 1.27373220071691e-14,
-          "reported_equilibrium_moment_Nm": 2.8220173187197897e-10,
-          "reported_equilibrium_moment_scaled": 9.705937254742449e-15
+          "reaction_force_balance_N": 1.4099832412739488e-14,
+          "reaction_force_balance_scaled": 1.9397767376213886e-19,
+          "reaction_moment_balance_Nm": 2.1982415887077146e-15,
+          "reaction_moment_balance_scaled": 7.56054712677721e-20,
+          "reported_equilibrium_force_N": 9.171499115723236e-10,
+          "reported_equilibrium_force_scaled": 1.261763977969046e-14,
+          "reported_equilibrium_moment_Nm": 2.496565620901947e-10,
+          "reported_equilibrium_moment_scaled": 8.58659126862271e-15
         },
         "cg_ldlt": {
           "displacement_gap_scaled": 6.6568842093490794e-12,
           "stress_gap_scaled": 1.6084757414027711e-10,
-          "reaction_gap_scaled": 4.767471953475841e-12
+          "reaction_gap_scaled": 4.767386618186152e-12
         },
         "order_u": 1.7570690150834407,
         "order_s": 0.9814260665247538
@@ -1370,14 +1370,14 @@
           "stress_l2_norm_Pa_m": 62131.633482909696,
           "stress_postprocess_gap_Pa": 0.0009136676089838147,
           "stress_postprocess_gap_scaled": 5.027892876864661e-11,
-          "reaction_force_balance_N": 3.752271914786315e-09,
-          "reaction_force_balance_scaled": 5.162167577932502e-14,
-          "reaction_moment_balance_Nm": 1.1910580950359413e-09,
-          "reaction_moment_balance_scaled": 4.096479160665204e-14,
-          "reported_equilibrium_force_N": 1.490515195195683e-07,
-          "reported_equilibrium_force_scaled": 2.0505681330648086e-12,
-          "reported_equilibrium_moment_Nm": 5.391711781023759e-08,
-          "reported_equilibrium_moment_scaled": 1.8544045033009414e-12
+          "reaction_force_balance_N": 1.1629586182948515e-14,
+          "reaction_force_balance_scaled": 1.5999339627231532e-19,
+          "reaction_moment_balance_Nm": 1.4473664944986485e-15,
+          "reaction_moment_balance_scaled": 4.9780163597980044e-20,
+          "reported_equilibrium_force_N": 1.4965810585243489e-07,
+          "reported_equilibrium_force_scaled": 2.0589132113849634e-12,
+          "reported_equilibrium_moment_Nm": 5.407194831885676e-08,
+          "reported_equilibrium_moment_scaled": 1.8597296839502905e-12
         },
         "ldlt": {
           "method": "ldlt",
@@ -1392,19 +1392,19 @@
           "stress_l2_norm_Pa_m": 62131.63348360781,
           "stress_postprocess_gap_Pa": 0.0009136750886682421,
           "stress_postprocess_gap_scaled": 5.027934037404538e-11,
-          "reaction_force_balance_N": 3.347322254470469e-09,
-          "reaction_force_balance_scaled": 4.605060296090886e-14,
-          "reaction_moment_balance_Nm": 1.2252048613885658e-09,
-          "reaction_moment_balance_scaled": 4.21392222859835e-14,
-          "reported_equilibrium_force_N": 3.5355261097512903e-09,
-          "reported_equilibrium_force_scaled": 4.8639807213255493e-14,
-          "reported_equilibrium_moment_Nm": 1.151708580799304e-09,
-          "reported_equilibrium_moment_scaled": 3.9611419628202754e-14
+          "reaction_force_balance_N": 3.108624468950438e-14,
+          "reaction_force_balance_scaled": 4.2766731223148725e-19,
+          "reaction_moment_balance_Nm": 8.963402936528326e-15,
+          "reaction_moment_balance_scaled": 3.082838149639172e-19,
+          "reported_equilibrium_force_N": 3.5327261116435693e-09,
+          "reported_equilibrium_force_scaled": 4.860128639232833e-14,
+          "reported_equilibrium_moment_Nm": 1.303905117211457e-09,
+          "reported_equilibrium_moment_scaled": 4.484600845587025e-14
         },
         "cg_ldlt": {
           "displacement_gap_scaled": 5.301809341289556e-12,
           "stress_gap_scaled": 2.0446111562957e-10,
-          "reaction_gap_scaled": 2.0831562838821423e-12
+          "reaction_gap_scaled": 2.0831468093293273e-12
         },
         "order_u": 1.8004976531160908,
         "order_s": 0.9944087985963115
@@ -1414,7 +1414,7 @@
   "unit_checks": {
     "max_displacement_gap_scaled": 1.9344493263261108e-12,
     "max_stress_gap_scaled": 2.5615096092224122e-11,
-    "max_reaction_gap_scaled": 3.1614165855223292e-12,
+    "max_reaction_gap_scaled": 3.1614137687627687e-12,
     "max_temperature_error_K": 0.0,
     "levels": [
       {
@@ -1428,7 +1428,7 @@
             "temperature_error_K": 0.0,
             "displacement_gap_scaled": 2.364915988734006e-13,
             "stress_gap_scaled": 2.689659595489502e-12,
-            "reaction_gap_scaled": 6.899219763828472e-13
+            "reaction_gap_scaled": 6.89905580685443e-13
           },
           {
             "label": "degC_reference_K",
@@ -1448,7 +1448,7 @@
             "temperature_error_K": 0.0,
             "displacement_gap_scaled": 1.8838012746935637e-13,
             "stress_gap_scaled": 2.2633208168877494e-12,
-            "reaction_gap_scaled": 5.478814832495449e-13
+            "reaction_gap_scaled": 5.479260768571769e-13
           },
           {
             "label": "K_default_K",
@@ -1473,7 +1473,7 @@
             "temperature_error_K": 0.0,
             "displacement_gap_scaled": 1.9344493263261108e-12,
             "stress_gap_scaled": 2.5615096092224122e-11,
-            "reaction_gap_scaled": 3.1614165855223292e-12
+            "reaction_gap_scaled": 3.1614137687627687e-12
           },
           {
             "label": "degC_reference_K",
@@ -1493,7 +1493,7 @@
             "temperature_error_K": 0.0,
             "displacement_gap_scaled": 2.7819346122626916e-14,
             "stress_gap_scaled": 8.18156533771091e-13,
-            "reaction_gap_scaled": 1.2378462945970565e-13
+            "reaction_gap_scaled": 1.2398097160725818e-13
           },
           {
             "label": "K_default_K",
@@ -1518,7 +1518,7 @@
             "temperature_error_K": 0.0,
             "displacement_gap_scaled": 7.984697249450537e-14,
             "stress_gap_scaled": 3.481407960255941e-12,
-            "reaction_gap_scaled": 3.0334196544488165e-13
+            "reaction_gap_scaled": 3.0333540824592787e-13
           },
           {
             "label": "degC_reference_K",
@@ -1538,7 +1538,7 @@
             "temperature_error_K": 0.0,
             "displacement_gap_scaled": 1.1971398987860776e-13,
             "stress_gap_scaled": 5.609293778737386e-12,
-            "reaction_gap_scaled": 5.096237421569228e-13
+            "reaction_gap_scaled": 5.095809717748846e-13
           },
           {
             "label": "K_default_K",
@@ -1563,7 +1563,7 @@
             "temperature_error_K": 0.0,
             "displacement_gap_scaled": 1.9199413471097472e-14,
             "stress_gap_scaled": 1.2669298383924696e-12,
-            "reaction_gap_scaled": 6.04782042782106e-14
+            "reaction_gap_scaled": 6.036266046843314e-14
           },
           {
             "label": "degC_reference_K",
@@ -1583,7 +1583,7 @@
             "temperature_error_K": 0.0,
             "displacement_gap_scaled": 3.290556055567229e-14,
             "stress_gap_scaled": 1.61412689420912e-12,
-            "reaction_gap_scaled": 7.473795210098319e-14
+            "reaction_gap_scaled": 7.471129025760763e-14
           },
           {
             "label": "K_default_K",

@@ -77,6 +77,69 @@ class Mesh:
                         for cell in self.cells for local in _FACETS[self.dim])
         return {facet for facet, n in count.items() if n == 1}
 
+    def cell_group(self, cells):
+        """Immutable, reusable group of 0-based cell indices on this mesh."""
+        return CellGroup(self, cells)
+
+
+class CellGroup:
+    """Immutable set of cell indices tied to one `Mesh`.
+
+    Indices are 0-based. Duplicates, empty groups and indices outside the mesh
+    raise ModelError. Cells are kept sorted for deterministic model files.
+    """
+
+    __slots__ = ("_mesh", "_cells")
+
+    def __init__(self, mesh, cells):
+        if not isinstance(mesh, Mesh):
+            raise ModelError("cell group needs a catory.Mesh")
+        if isinstance(cells, (str, bytes)):
+            raise ModelError("cell indices must be an iterable of integers, not text")
+        try:
+            items = list(cells)
+        except TypeError:
+            raise ModelError("cell indices must be an iterable of integers") from None
+        if not items:
+            raise ModelError("cell group is empty")
+        chosen = []
+        seen = set()
+        for value in items:
+            index = _check.index(value, len(mesh.cells), "cell")
+            if index in seen:
+                raise ModelError(f"duplicate cell index {index} in cell group")
+            seen.add(index)
+            chosen.append(index)
+        object.__setattr__(self, "_mesh", mesh)
+        object.__setattr__(self, "_cells", tuple(sorted(chosen)))
+
+    @property
+    def mesh(self):
+        return self._mesh
+
+    @property
+    def cells(self):
+        return self._cells
+
+    def __len__(self):
+        return len(self._cells)
+
+    def __iter__(self):
+        return iter(self._cells)
+
+    def __eq__(self, other):
+        return (isinstance(other, CellGroup) and self._mesh is other._mesh
+                and self._cells == other._cells)
+
+    def __hash__(self):
+        return hash((id(self._mesh), self._cells))
+
+    def __repr__(self):
+        return f"CellGroup(cells={list(self._cells)})"
+
+    def __setattr__(self, name, value):
+        raise AttributeError("CellGroup is immutable")
+
 
 def _divisions(value, name):
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:

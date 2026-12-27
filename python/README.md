@@ -58,9 +58,9 @@ Generated meshes are conforming and positively oriented. Wherever a method takes
 
 | Model | Methods |
 | --- | --- |
-| `PlaneModel(mesh, young, poisson, thickness)` (plane **stress**) | `fix(where, ux=, uy=)`, `clamp(where)`, `force(node, fx=, fy=)`, `traction(group, tx=, ty=)` |
-| `SolidModel(mesh, young, poisson)` | the same with `uz=`, `fz=`, `tz=` |
-| `ThermalModel(mesh, conductivity, thickness=None, temperature_unit="K")` | `temperature(where, T)`, `flux(group, q)`, `source(q, cells=None)` |
+| `PlaneModel(mesh, young, poisson, thickness)` (plane **stress**) | `fix(where, ux=, uy=)`, `clamp(where)`, `force(node, fx=, fy=)`, `traction(group, tx=, ty=)`, `assign_material(group, material)`, `thermal_expansion(result, alpha=None, reference, unit="K")` |
+| `SolidModel(mesh, young, poisson)` | `fix`, `clamp`, `force`, `traction` with `uz=`, `fz=`, `tz=` |
+| `ThermalModel(mesh, conductivity, thickness=None, temperature_unit="K")` | `temperature(where, T)`, `flux(group, q)`, `source(q, cells=None)`, `assign_material(group, material)` |
 
 - `force` is in N on one node; `traction` is in Pa on boundary facets and is
   turned into equivalent nodal forces. There is no pressure or body force.
@@ -76,6 +76,65 @@ Generated meshes are conforming and positively oriented. Wherever a method takes
 `model.to_text()` returns the model file. `model.solve(binary=None, workdir=None,
 timeout=None, direct=False)` runs it; with `workdir`, `model.txt` and `results.txt`
 stay there.
+
+### Materials and cell groups
+
+`Material` is an immutable, shareable isotropic property set in SI units:
+`conductivity` in W/(m K), `young` in Pa, `poisson` dimensionless and `alpha`
+in 1/K. Give at least one property. `young` and `poisson` go together, `alpha`
+needs them, and values are checked at construction (`k > 0`, `E > 0`,
+`-1 < nu < 0.5`, finite numbers). A material with only `conductivity` serves
+`ThermalModel`; one with `young` and `poisson` serves `PlaneModel`.
+
+A `CellGroup` is an immutable set of 0-based cell indices tied to one mesh
+(`mesh.cell_group(cells)` or `CellGroup(mesh, cells)`). Empty groups, duplicate
+indices and out-of-range indices raise `ModelError`. Cells are kept sorted.
+The same group and material objects can be reused by several models on the same
+`Mesh` object.
+
+`model.assign_material(group, material)` assigns the material to every cell of
+the group. The model's global conductivity or material stays mandatory and
+serves as the fallback for cells without an assignment. In the model file each
+assigned cell gets a 1-based `conductivity_element id k` (thermal) or
+`material_element id E nu` (plane). Assigning the same material again to an
+overlapping cell is idempotent; assigning a different material to an already
+assigned cell raises `ModelError` naming the conflicting cell, and leaves the
+model unchanged.
+
+```python
+import catory
+
+mesh = catory.rectangle(0.4, 0.2, 2, 2)
+low_cells = [i for i, nodes in enumerate(mesh.cells)
+             if sum(mesh.points[n][1] for n in nodes) / len(nodes) < 0.1]
+lower = mesh.cell_group(low_cells)
+upper = mesh.cell_group(i for i in range(len(mesh.cells)) if i not in low_cells)
+
+steel = catory.Material(conductivity=10.0, young=210e9, poisson=0.30, alpha=12e-6)
+upper_material = catory.Material(conductivity=30.0, young=70e9, poisson=0.33, alpha=24e-6)
+
+heat = catory.ThermalModel(mesh, conductivity=10.0, thickness=0.01,
+                           temperature_unit="degC")
+heat.assign_material(lower, steel)
+heat.assign_material(upper, upper_material)
+heat.temperature("ymin", 100.0)
+heat.temperature("ymax", 20.0)
+field = heat.solve()          # exact interface 40 degC, flux +6000 W/m2 upward
+
+plane = catory.PlaneModel(mesh, young=210e9, poisson=0.30, thickness=0.01)
+plane.assign_material(lower, steel)
+plane.assign_material(upper, upper_material)
+plane.fix("xmin", ux=0.0)
+plane.fix(0, uy=0.0)          # remove vertical rigid translation
+plane.thermal_expansion(field, reference=20.0, unit="degC")
+response = plane.solve()
+print(response.equilibrium)
+```
+
+Reuse the same mesh, groups and materials with substituted materials on another
+model, for example swapping the two conductivities gives an exact interface at
+80 degC. Material assignments are serialized only as local element lines; the
+global values stay present.
 
 ### Direct solver
 
@@ -130,6 +189,15 @@ transfer converts the field to that unit and copies its values. A later
 call replaces the previous field. The expansion coefficient is in 1/K.
 The mechanical solve uses the mean temperature of each triangle. Deformation
 does not feed back into conduction.
+
+With assigned materials, omit `alpha` (`plane.thermal_expansion(field,
+reference=20.0, unit="degC")`) to use each material's `alpha`; every cell must
+then be assigned to a material with an `alpha`, otherwise `ModelError` is raised
+and the model is unchanged. When `alpha` is given, it is the global fallback
+and a material's `alpha` overrides it on its cells. The model file always keeps
+the global `expansion` line. `expansion_element id alpha` lines appear only
+after `thermal_expansion` has been called; assigning materials alone never
+emits them.
 
 ## Errors
 

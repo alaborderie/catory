@@ -1,12 +1,74 @@
 namespace plane;
 
+/// A reaction or resultant below this share of its terms is rounding noise.
+const REACTION_NOISE: f64 = 1e-12
+
 /// Resultant of loads and support reactions (N), and its moment about the
 /// origin (N m).
 @derive(Copy)
 pub struct Balance { fx: f64, fy: f64, mz: f64 }
 
-pub fn equilibrium(model: Model, k: fem.Csr, solution: fem.Solution, force_unit: fem.Wide) -> Balance fails { fem.BalanceError } {
+/// Reactions (N) and equilibrium from the element stresses and external nodal
+/// forces, independent of the assembled CSR. On every dof the reaction is the
+/// sum of element internal forces from the mechanical stresses minus the applied
+/// force, which also includes the thermal force by stress correction. Fails when
+/// a reaction, resultant or moment leaves the f64 range, or when they do not
+/// close.
+pub fn equilibrium(model: Model, triangles: [Triangle], stresses: [Stress], k: fem.Csr, solution: fem.Solution) -> (Vec<f64>, Balance) fails { fem.BalanceError } {
     let nodes = model.nodes()
+    let dofs = nodes * DIM
+    let internal: Vec<fem.Wide> = Vec.new()
+    let terms: Vec<fem.Wide> = Vec.new()
+    for _ in 0..dofs {
+        internal.push(fem.wide(0.0))
+        terms.push(fem.wide(0.0))
+    }
+    for e in 0..model.elements() {
+        let t = triangles[e]
+        let s = stresses[e]
+        let geom = fem.wide(model.thickness).times(fem.wide(t.area)).times(fem.wide(t.size))
+        for corner in 0..3u64 {
+            let node = model.conn[3 * e + corner]
+            let gx = fem.wide(t.gx[corner])
+            let gy = fem.wide(t.gy[corner])
+            let tx = gx.times(fem.wide(s.xx)).times(geom)
+            let ty = gy.times(fem.wide(s.xy)).times(geom)
+            let fx = wide_add(tx, ty)
+            let ux = gy.times(fem.wide(s.yy)).times(geom)
+            let uy = gx.times(fem.wide(s.xy)).times(geom)
+            let fy = wide_add(ux, uy)
+            let dx = DIM * node
+            let dy = DIM * node + 1
+            internal[dx] = wide_add(internal[dx], fx)
+            internal[dy] = wide_add(internal[dy], fy)
+            terms[dx] = wide_add(terms[dx], wide_add(wide_abs(tx), wide_abs(ty)))
+            terms[dy] = wide_add(terms[dy], wide_add(wide_abs(ux), wide_abs(uy)))
+        }
+    }
+    let free = false
+    for flag in model.fixed {
+        if !flag { free = true }
+    }
+    let reactions: Vec<f64> = Vec.new()
+    let scales: Vec<fem.Wide> = Vec.new()
+    for i in 0..dofs {
+        let load = fem.wide(model.force[i])
+        let x = wide_add(internal[i], wide_neg(load))
+        let scale = wide_add(terms[i], wide_abs(load))
+        if free {
+            // Accepted solver residual on free dofs is part of the rounding scale.
+            let solver_scale = wide_add(
+                fem.wide(fem.magnitude(k, solution.v, i)).times(solution.force_unit),
+                fem.wide(std.f64.abs(solution.load[i])).times(solution.force_unit),
+            )
+            scale = wide_add(scale, solver_scale)
+        }
+        scales.push(scale)
+        let significant = model.fixed[i] && exceeds(x, scale, REACTION_NOISE)
+        let Some(value) = from_wide(x, significant) else { fail fem.BalanceError.Range }
+        reactions.push(value)
+    }
+
     let reach = 0.0
     for c in model.coords { reach = std.num.max(reach, std.f64.abs(c)) }
     let none = fem.Sum {}
@@ -14,22 +76,26 @@ pub fn equilibrium(model: Model, k: fem.Csr, solution: fem.Solution, force_unit:
     let fy = none
     let mz = none
     for i in 0..nodes {
-        // On a prescribed dof, load plus reaction is the internal force K u.
         let dx = DIM * i
         let dy = DIM * i + 1
-        let px = if model.fixed[dx] { solution.internal[dx] } else { solution.load[dx] }
-        let py = if model.fixed[dy] { solution.internal[dy] } else { solution.load[dy] }
-        let nx = fem.magnitude(k, solution.v.view_of(), dx) + std.f64.abs(solution.load[dx])
-        let ny = fem.magnitude(k, solution.v.view_of(), dy) + std.f64.abs(solution.load[dy])
+        let Some(internal_x) = from_wide(internal[dx], false) else { fail fem.BalanceError.Range }
+        let Some(internal_y) = from_wide(internal[dy], false) else { fail fem.BalanceError.Range }
+        let Some(nx) = from_wide(scales[dx], false) else { fail fem.BalanceError.Range }
+        let Some(ny) = from_wide(scales[dy], false) else { fail fem.BalanceError.Range }
+        // On a prescribed dof applied force plus reaction is the internal force
+        // from element stresses; on a free dof only the applied force enters.
+        let px = if model.fixed[dx] { internal_x } else { model.force[dx] }
+        let py = if model.fixed[dy] { internal_y } else { model.force[dy] }
         let x = model.coords[dx] / reach
         let y = model.coords[dy] / reach
         fx = fx.add(px, nx)
         fy = fy.add(py, ny)
         mz = mz.add(x * py, std.f64.abs(x) * ny).add(0.0 - y * px, std.f64.abs(y) * nx)
     }
-    Balance {
-        fx: fx.close(force_unit)?,
-        fy: fy.close(force_unit)?,
-        mz: mz.close(force_unit.times(fem.wide(reach)))?,
+    let balance = Balance {
+        fx: fx.close(fem.wide(1.0))?,
+        fy: fy.close(fem.wide(1.0))?,
+        mz: mz.close(fem.wide(reach))?,
     }
+    (reactions, balance)
 }

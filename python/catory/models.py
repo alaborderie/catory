@@ -5,7 +5,29 @@ Python indices are 0-based; the text files and solver messages count from 1.
 
 from . import _check, engine, results
 from .errors import ModelError
-from .mesh import Mesh
+from .material import Material
+from .mesh import CellGroup, Mesh
+
+
+def _assign_material(mesh, table, group, material, required, label):
+    """Validates a group/material assignment, then records it all at once."""
+    if not isinstance(group, CellGroup):
+        raise ModelError("group must be a catory.CellGroup")
+    if not isinstance(material, Material):
+        raise ModelError("material must be a catory.Material")
+    if group.mesh is not mesh:
+        raise ModelError("cell group belongs to another mesh (same Mesh object required)")
+    missing = [name for name in required if getattr(material, name) is None]
+    if missing:
+        raise ModelError(f"{label} material lacks " + ", ".join(missing))
+    for cell in group.cells:
+        old = table.get(cell)
+        if old is not None and old != material:
+            raise ModelError(
+                f"conflicting material for cell {cell} (solver element {cell + 1}): "
+                f"{old!r} and {material!r}")
+    for cell in group.cells:
+        table[cell] = material
 
 
 class _Model:
@@ -141,15 +163,30 @@ class PlaneModel(_Mechanical):
         super().__init__(mesh, young, poisson, 2)
         self.thickness = _check.number(thickness, "thickness")
         self._thermal = None
+        self._materials = {}
 
-    def thermal_expansion(self, result, *, alpha, reference, unit="K"):
+    def assign_material(self, group, material):
+        """Assigns isotropic `material` to every cell of `group`.
+
+        `group` is a `CellGroup` on this exact mesh. `material` must provide
+        `young` and `poisson`. The global material stays as the fallback for
+        cells without an assignment. Repeating the same material on a cell is
+        allowed; a different material on an already assigned cell raises
+        ModelError and leaves the model unchanged.
+        """
+        _assign_material(self.mesh, self._materials, group, material,
+                         ("young", "poisson"), "plane")
+
+    def thermal_expansion(self, result, *, alpha=None, reference, unit="K"):
         """Adds isotropic thermal strain alpha * (T - reference) to the solve.
 
         `result` is the result of `ThermalModel.solve()` on the same mesh with
-        the same ordered nodes and cells. `alpha` is in 1/K; `reference` is in
-        `unit` ("K" or "degC") and the temperature field is converted to that
-        unit when needed. Invalid input raises ModelError and leaves the model
-        unchanged.
+        the same ordered nodes and cells. With `alpha` given, this scalar is
+        the global coefficient in 1/K and a material's `alpha` overrides it on
+        its cells. With `alpha=None`, every cell must have an assigned material
+        with an `alpha`. `reference` is in `unit` ("K" or "degC") and the
+        temperature field is converted to that unit when needed. Invalid input
+        raises ModelError and leaves the model unchanged.
         """
         if not isinstance(result, results.ThermalResult):
             raise ModelError("thermal_expansion needs the result of ThermalModel.solve()")
@@ -165,7 +202,17 @@ class PlaneModel(_Mechanical):
         values = result.temperature
         if not isinstance(values, (list, tuple)) or len(values) != len(self.mesh.points):
             raise ModelError("thermal result does not have one temperature per mesh node")
-        alpha = _check.number(alpha, "alpha")
+        if alpha is not None:
+            alpha = _check.number(alpha, "alpha")
+            default_alpha = alpha
+        else:
+            for cell in range(len(self.mesh.cells)):
+                material = self._materials.get(cell)
+                if material is None or material.alpha is None:
+                    raise ModelError(
+                        "alpha is omitted: every cell needs an assigned material with alpha "
+                        f"(cell {cell} has none)")
+            default_alpha = self._materials[0].alpha
         reference = _check.number(reference, "reference")
         field = []
         for value in values:
@@ -175,7 +222,7 @@ class PlaneModel(_Mechanical):
             elif result.temperature_unit == "degC" and unit == "K":
                 temperature = temperature + 273.15
             field.append(_check.number(temperature, "converted temperature"))
-        self._thermal = (alpha, reference, tuple(field))
+        self._thermal = (default_alpha, reference, tuple(field))
 
     def _lines(self):
         yield f"thickness {self.thickness!r}"
@@ -183,6 +230,14 @@ class PlaneModel(_Mechanical):
         if self._thermal is not None:
             alpha, reference, _ = self._thermal
             yield f"expansion {alpha!r} {reference!r}"
+        for cell in sorted(self._materials):
+            material = self._materials[cell]
+            yield f"material_element {cell + 1} {material.young!r} {material.poisson!r}"
+        if self._thermal is not None:
+            for cell in sorted(self._materials):
+                material = self._materials[cell]
+                if material.alpha is not None:
+                    yield f"expansion_element {cell + 1} {material.alpha!r}"
         yield from self._mesh_lines()
         if self._thermal is not None:
             for i, value in enumerate(self._thermal[2], 1):
@@ -226,6 +281,19 @@ class ThermalModel(_Model):
         self.temperature_unit = temperature_unit
         self._temperatures = {}
         self._heat = []
+        self._materials = {}
+
+    def assign_material(self, group, material):
+        """Assigns isotropic `material` to every cell of `group`.
+
+        `group` is a `CellGroup` on this exact mesh. `material` must provide
+        `conductivity`. The global conductivity stays as the fallback for cells
+        without an assignment. Repeating the same material on a cell is allowed;
+        a different material on an already assigned cell raises ModelError and
+        leaves the model unchanged.
+        """
+        _assign_material(self.mesh, self._materials, group, material,
+                         ("conductivity",), "thermal")
 
     def temperature(self, where, value):
         """Prescribes a temperature on a group or nodes."""
@@ -253,6 +321,9 @@ class ThermalModel(_Model):
         yield f"conductivity {self.conductivity!r}"
         if self.thickness is not None:
             yield f"thickness {self.thickness!r}"
+        for cell in sorted(self._materials):
+            material = self._materials[cell]
+            yield f"conductivity_element {cell + 1} {material.conductivity!r}"
         yield from self._mesh_lines()
         for node, value in self._temperatures.items():
             yield f"temperature {node + 1} {value!r}"
