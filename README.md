@@ -107,6 +107,14 @@ Parallel computation here means the PCG kernels (matrix-vector product, vector u
 reductions). It gives the same output bytes at every thread count. Systems under 50,000
 dofs stay on one thread. It is distinct from the output formatting threads below.
 
+## Three-dimensional traction at scale
+
+The [T4 traction benchmark](solid/validation/scale3d/README.md) reaches 1,014,300 free
+degrees of freedom on a connected cube. The checker recomputed a relative residual
+of 5.0e-11 from the displacements. The output was identical at one and eight tasks.
+Linear tetrahedra can represent this affine solution exactly. For a case with
+substantial discretisation error, see the bending comparison below.
+
 ## Comparisons
 
 [comparisons/README.md](comparisons/README.md): `plane`, `solid` and `thermal` against closed
