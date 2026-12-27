@@ -1,0 +1,173 @@
+{
+ "environment": {
+  "cpu": "AMD Ryzen 7 3700X 8-Core Processor",
+  "physical_cores": 8,
+  "logical_cpus": 16,
+  "memory_total": "31719044 kB",
+  "kernel": "Linux 7.0.0-48-generic x86_64",
+  "python": "3.15.3",
+  "blood": "blood 0.0.22 (#22a8a91f, store vintage #97d9c993)",
+  "clang": "Homebrew clang version 23.1.7",
+  "solver_sources": [
+   "workspace.blood",
+   "fem/balance.blood",
+   "fem/components.blood",
+   "fem/package.blood",
+   "fem/parallel.blood",
+   "fem/rank.blood",
+   "fem/report.blood",
+   "fem/solve.blood",
+   "fem/sparse.blood",
+   "fem/text.blood",
+   "fem/wide.blood",
+   "plane/src/element.blood",
+   "plane/src/equilibrium.blood",
+   "plane/src/input.blood",
+   "plane/src/main.blood",
+   "plane/src/mechanism.blood",
+   "plane/src/model.blood",
+   "plane/src/package.blood"
+  ],
+  "solver_sources_sha256": "56de87b966c337a921a84abafa7227cfb60098496d9091408665cc7e253e09c6",
+  "solver_binary_sha256": "143e06e8e3ab8eb5511e73f09d63940cdef6824d580bd05a9278b0a5704f520b",
+  "witness_binary_sha256": "a64109e904e20cbdb0af17a6ac8b9f1005bdced3a02636c1f8b46206c0d21f00"
+ },
+ "rounds": 1,
+ "parallel_min": 0,
+ "load_average_before_after": [
+  [
+   12.8,
+   16.7,
+   19.4
+  ],
+  [
+   11.7,
+   10.9,
+   14.1
+  ]
+ ],
+ "levels": [
+  {
+   "nx": 1024,
+   "ny": 512,
+   "nodes": 525825,
+   "elements": 1048576,
+   "dofs": 1051650,
+   "identical_output_across_threads_and_rounds": true,
+   "outputs": {
+    "324fb5b6839f706cb18c6ab17fce9e79af0fa530a7028bc063c5a03bff8b9878": {
+     "configurations": [
+      "1",
+      "8"
+     ],
+     "iterations": 12508,
+     "true_relative_residual": 4.626334761062385e-10,
+     "l2_u_relative": 2.678903378915582e-05,
+     "l2_stress_relative": 0.003725492031059218,
+     "strain_energy_over_exact": 0.999986840375002
+    },
+    "f73595c3862792a773706402fcd41203b4cf3a55a7fc79ed02cd3427a59f525d": {
+     "configurations": [
+      "witness"
+     ],
+     "iterations": 12551,
+     "true_relative_residual": 4.663523983579594e-10,
+     "l2_u_relative": 2.6789031139349675e-05,
+     "l2_stress_relative": 0.0037254920310686355,
+     "strain_energy_over_exact": 0.9999868404238512
+    }
+   },
+   "largest_gap_to_witness": {
+    "displacement": 1.0887331856490873e-11,
+    "reaction": 4.2481657231103986e-11,
+    "stress": 3.884602234032312e-09
+   },
+   "configurations": {
+    "1": {
+     "median": {
+      "wall_s": 670.01,
+      "cpu_s": 565.8,
+      "peak_rss_MiB": 489.7,
+      "load_1min": 11.4,
+      "tasks": 1,
+      "parse_ns": 1572745813,
+      "assembly_ns": 1505643101,
+      "supports_ns": 389458245,
+      "solve_ns": 664903666167,
+      "total_ns": 669998109509
+     },
+     "wall_min_max_s": [
+      670.01,
+      670.01
+     ],
+     "samples": [
+      {
+       "wall_s": 670.01,
+       "cpu_s": 565.8,
+       "peak_rss_MiB": 489.7,
+       "load_1min": 11.4,
+       "tasks": 1,
+       "parse_ns": 1572745813,
+       "assembly_ns": 1505643101,
+       "supports_ns": 389458245,
+       "solve_ns": 664903666167,
+       "total_ns": 669998109509
+      }
+     ]
+    },
+    "8": {
+     "median": {
+      "wall_s": 461.2,
+      "cpu_s": 1013.53,
+      "peak_rss_MiB": 489.7,
+      "load_1min": 13.2,
+      "tasks": 8,
+      "parse_ns": 1464239626,
+      "assembly_ns": 1436694694,
+      "supports_ns": 360930222,
+      "solve_ns": 455810864104,
+      "total_ns": 461178206797
+     },
+     "wall_min_max_s": [
+      461.2,
+      461.2
+     ],
+     "samples": [
+      {
+       "wall_s": 461.2,
+       "cpu_s": 1013.53,
+       "peak_rss_MiB": 489.7,
+       "load_1min": 13.2,
+       "tasks": 8,
+       "parse_ns": 1464239626,
+       "assembly_ns": 1436694694,
+       "supports_ns": 360930222,
+       "solve_ns": 455810864104,
+       "total_ns": 461178206797
+      }
+     ]
+    },
+    "witness": {
+     "median": {
+      "wall_s": 685.6,
+      "cpu_s": 538.28,
+      "peak_rss_MiB": 489.4,
+      "load_1min": 16.7
+     },
+     "wall_min_max_s": [
+      685.6,
+      685.6
+     ],
+     "samples": [
+      {
+       "wall_s": 685.6,
+       "cpu_s": 538.28,
+       "peak_rss_MiB": 489.4,
+       "load_1min": 16.7
+      }
+     ]
+    }
+   }
+  }
+ ]
+}

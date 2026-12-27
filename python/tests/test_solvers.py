@@ -134,6 +134,63 @@ class Thermal(Case):
         self.assertLess(errors[0], 0.1)
 
 
+class Direct(Case):
+    """`direct=` against the closed forms, and the factor size it reports."""
+
+    def models(self):
+        mechanical = []
+        for model in (catory.PlaneModel(catory.rectangle(2.0, 0.5, 5, 3), 210e9, 0.3, 0.02),
+                      catory.SolidModel(catory.box(1.0, 0.2, 0.3, 4, 2, 2), 210e9, 0.3)):
+            model.clamp("xmin")
+            model.traction("xmax", tx=1e6)
+            mechanical.append((model, "displacement"))
+        thermal = catory.ThermalModel(catory.rectangle(0.2, 0.1, 6, 3), 50.0, thickness=0.01)
+        thermal.temperature("xmin", 100.0)
+        thermal.flux("xmax", 2000.0)
+        return mechanical + [(thermal, "temperature")]
+
+    def test_same_field_as_the_default_and_factor_bytes(self):
+        for model, field in self.models():
+            with self.subTest(type(model).__name__):
+                iterative = model.solve()
+                direct = model.solve(direct=True)
+                self.assertEqual((iterative.method, iterative.factor_bytes), ("cg", 0))
+                self.assertEqual(direct.method, "ldlt")
+                self.assertGreater(direct.factor_bytes, 0)
+                self.assertEqual(model.solve(direct=1).factor_bytes, direct.factor_bytes)
+                self.assertLessEqual(direct.residual, 1e-8)
+                flat = lambda rows: [v for row in rows
+                                     for v in (row if isinstance(row, tuple) else (row,))]
+                want = flat(getattr(iterative, field))
+                self.close(flat(getattr(direct, field)), want, max(map(abs, want)))
+
+    def test_memory_limit_reaches_python(self):
+        model = catory.SolidModel(catory.box(2.0, 1.0, 1.0, 20, 10, 10), 210e9, 0.3)
+        model.clamp("xmin")
+        model.traction("xmax", ty=1e6)
+        with self.assertRaises(catory.SolveFailed) as caught:
+            model.solve(direct=1)
+        self.assertIn("above the limit of 1048576", caught.exception.stderr)
+
+    def test_bad_values_are_refused_before_any_run(self):
+        model = self.models()[0][0]
+        for value in (0, -1, 1048577, 1.5, "8", None):
+            with self.subTest(value=value), self.assertRaises(catory.ModelError):
+                model.solve(binary="/nonexistent/plane", direct=value)
+
+    def test_output_of_the_other_method_is_refused(self):
+        model = self.models()[0][0]
+        with tempfile.TemporaryDirectory() as folder:
+            fake = Path(folder, "fake")
+            fake.write_text('#!/bin/sh\ncat "$(dirname "$0")/reply"\n')
+            fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+            for asked in (False, True):
+                model.solve(workdir=folder, direct=not asked)
+                Path(folder, "reply").write_text(Path(folder, "results.txt").read_text())
+                with self.subTest(direct=asked), self.assertRaises(catory.OutputError):
+                    model.solve(binary=fake, direct=asked)
+
+
 class Diagnostics(unittest.TestCase):
     def plane(self, poisson=0.3):
         return catory.PlaneModel(catory.rectangle(1, 1, 2, 2), 1e9, poisson, 0.1)

@@ -6,9 +6,9 @@ Catory is a finite element solver under development in Blood. Its first problem 
 
 ## Development status
 
-This repository publishes milestones as snapshots, with their tests and benchmarks. There is no tagged release. It has four programs: the uniform 1D bar, 2D plane-stress elasticity with linear triangles ([plane](plane/README.md)), 3D isotropic elasticity with linear tetrahedra ([solid](solid/README.md)) and steady heat conduction with triangles or tetrahedra ([thermal](thermal/README.md)). The last three share the engine in `fem/`. A [Python package](python/README.md) builds models for those three, runs them and exports VTU files. Assembly and solution are sequential everywhere; only the formatting of the bar's output rows can use several threads (see [Threads](#threads)).
+This repository publishes milestones as snapshots, with their tests and benchmarks. There is no tagged release. It has four programs: the uniform 1D bar, 2D plane-stress elasticity with linear triangles ([plane](plane/README.md)), 3D isotropic elasticity with linear tetrahedra ([solid](solid/README.md)) and steady heat conduction with triangles or tetrahedra ([thermal](thermal/README.md)). The last three share the engine in `fem/`. A [Python package](python/README.md) builds models for those three, runs them and exports VTU files. `plane`, `solid` and `thermal` solve with a conjugate gradient, or with a sparse direct factorization on request. Assembly is sequential. Two things can use several CPU threads, and they are unrelated: the conjugate gradient of `plane` and `solid` (off by default, see [Solvers](#solvers)), and the formatting of the bar's output rows (see [Output formatting threads](#output-formatting-threads)).
 
-Milestones so far: the sequential 1D bar, parallel formatting of its output, then 2D and 3D mechanics, then heat conduction and the Python package. The sections on the bar below, including its measurements, are unchanged records of the first two.
+Milestones so far: the sequential 1D bar, parallel formatting of its output, then 2D and 3D mechanics, then heat conduction and the Python package, then the direct solver and the parallel conjugate gradient. The sections on the bar below, including its measurements, are unchanged records of the first two.
 
 ## Build and run
 
@@ -80,12 +80,32 @@ PYTHONPATH=python python3 python/examples/thermal_plate.py plate.vtu
 
 Installation and API: [python/README.md](python/README.md).
 
-## Threads
+## Solvers
+
+| Option | Programs | Default |
+| --- | --- | --- |
+| Jacobi-preconditioned conjugate gradient (PCG) | `plane`, `solid`, `thermal` | yes, on one thread |
+| `--direct[=MiB]`: sparse LDLt, single-threaded ([fem/DIRECT.md](fem/DIRECT.md)) | `plane`, `solid`, `thermal` | no |
+| `CATORY_THREADS`: threads of the PCG ([perf/pcg/README.md](perf/pcg/README.md)) | `plane`, `solid` | 1 |
+
+```sh
+./plane/build/plane --direct plane/examples/cantilever.txt
+CATORY_THREADS=8 ./solid/build/solid MODEL_FILE
+```
+
+From Python, `model.solve(direct=True)` or `direct=MiB`; results carry `method` and
+`factor_bytes`.
+
+Parallel computation here means the PCG kernels (matrix-vector product, vector updates,
+reductions). It gives the same output bytes at every thread count. Systems under 50,000
+dofs stay on one thread. It is distinct from the output formatting threads below.
+
+## Output formatting threads
 
 These settings apply to the 1D bar only.
 
 Formatting the rows is the dominant cost of a large run and can use several threads. It is
-output work: the finite element computation is not parallel and does not get faster.
+output work: the finite element computation of the bar is not parallel and does not get faster.
 The output bytes are the same for every setting.
 
 | Variable | Default | Meaning |
@@ -120,13 +140,44 @@ make -C solid check test                          # 3D
 (cd plane && python3 -m unittest discover -s validation -v)  # bending checker, after the 2D build
 make -C thermal check test                        # heat conduction
 (cd python && python3 -m unittest discover -s tests -v)  # after the three builds above
-make tsan                                         # parallel path under ThreadSanitizer
+make -C fem check test                            # direct solver
+python3 -m unittest discover -s perf/pcg -v       # parallel PCG, after the plane and solid builds
+make tsan                                         # parallel formatting under ThreadSanitizer
 make clean bar && python3 -I perf/validate_load.py  # loads of +/-1e308 N up to 1e6 elements
 ```
 
 The tests run the real binaries and compare them with analytical solutions or with values recomputed in Python. Python 3.9+, standard library only. The bending checker also needs Linux and GNU `/usr/bin/time`.
 
 ## Measurements
+
+### Reference results of the 2D and 3D solvers, 27 December 2026
+
+All on one Ryzen 7 3700X (8 cores, 16 logical CPUs, 30 GiB), Linux, Blood 0.0.22, **loaded
+by other work**. They are witnesses that the cases run and verify, not scaling figures.
+
+**Pure bending, six meshes up to 263,682 dofs.** Observed orders between the two finest:
+2.00 (error without rigid motion), 1.85 (raw error), 1.00 (stress). Recomputed on the
+current sources: [plane/validation/results.json](plane/validation/results.json), details in
+[plane/README.md](plane/README.md#validation-pure-bending).
+
+**One million degrees of freedom** (1,051,650 dofs, 1,051,647 free, `plane`), one run each,
+load 11 to 17:
+
+| PCG | solve s | wall s | CPU s | peak RSS MiB | iterations | true relative residual |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 thread | 664.9 | 670.0 | 566 | 490 | 12,508 | 4.6e-10 |
+| 8 threads | 455.8 | 461.2 | 1014 | 490 | 12,508 | 4.6e-10 |
+| sequential witness (previous engine) | | 685.6 | 538 | 489 | 12,551 | 4.7e-10 |
+
+Provenance: these runs were made on the parallel PCG branch (private commit `adcf28e`),
+**before** it was merged with the direct solver. They were not re-measured on the current
+sources. Data: [perf/pcg/results/ny512.json](perf/pcg/results/ny512.json), with source and
+binary hashes. Commands, with a public witness build:
+[perf/pcg/README.md](perf/pcg/README.md#reproduce). Eight threads cost about twice the CPU
+time, and 4 threads were slower than 1 at 263,682 dofs.
+
+**Direct against PCG** (one loaded run, [fem/DIRECT.md](fem/DIRECT.md)): LDLt was far
+faster on slender 2D and 3D meshes and slower on compact 3D ones.
 
 ### Historical: serial solver, commit `318f9fc`
 
@@ -140,7 +191,7 @@ End to end on `./build/bar`, 27 December 2026: steel bar, `L=2 m`, `A=1e-4 m2`, 
 | 100,000 | 41.6 ms (37.3 to 44.6) | at most 11.4 MiB | 9.5e-15 | 1.4e-11 | 0 |
 | 1,000,000 | 759 ms (757 to 863) | 47.7 MiB | 2.5e-12 | 1.4e-10 | 1.1e-16 |
 
-Errors and residuals are normalised, as defined in [benchmarks/README.md](benchmarks/README.md). The raw figures are in [linux-x86_64-318f9fc.json](benchmarks/results/linux-x86_64-318f9fc.json). Its commit id belongs to the private development history; the solver sources and `Makefile` did not change between that commit and the preparation of this text. To reproduce, build the solver sources of that time; `python3 benchmarks/bench.py` on the current tree measures the current binary.
+Errors and residuals are normalised, as defined in [benchmarks/README.md](benchmarks/README.md). The raw figures are in [linux-x86_64-318f9fc.json](benchmarks/results/linux-x86_64-318f9fc.json). Its commit id belongs to the private development history; the solver sources and `Makefile` did not change between that commit and the preparation of this text. The public snapshot `958709affccf0e8d10da3d07ba6b2042c28cb1bb` holds the same solver sources and `Makefile`: to reproduce, build them there; `python3 benchmarks/bench.py` on the current tree measures the current binary.
 
 Environment: Linux 7.0.0-48 x86_64, Ryzen 7 3700X (8 cores, 16 threads), 30 GiB, `blood 0.0.22`, clang 23.1.7, Python 3.15.3.
 
@@ -163,21 +214,27 @@ sequential finite element part stays near 90 ms at every thread count. See
 - Linear elasticity only. Meshes are written by hand or by a script in the text format of each program; no mesher and no mesh import.
 - 2D mechanics is plane stress only; no body forces or thermal loads in 2D or 3D. See each README.
 - Heat conduction is steady and isotropic, with one material, and is not coupled to the mechanics.
+- Assembly, checks, stresses and text output are sequential. The direct solver is
+  single-threaded, its skyline storage grows fast on compact 3D meshes, and its memory limit
+  does not cover the model or the sparse matrix. `thermal` has no parallel solve.
+- The one-million-dof case is a 2D structured mesh, run once per configuration on a loaded
+  machine. No 3D model of that size was solved, and no timing on an idle machine exists.
 
 The points below concern the 1D bar.
 
 - Uniform 1D bar, one end load. No mesh input.
 - The element stiffness `E*A*n/L` must be a normal `f64`, and with `n > 1` twice that value too, even if `u` itself would be representable.
-- Assembly and solution are sequential. No speedup of the finite element computation exists.
+- Assembly and solution of the bar are sequential.
 - Measured on Linux only. macOS and Apple Silicon are untested.
 
 ## Multicore performance
 
 The one-thread run is the reference for correctness and timing. Multithreading on CPU is a
-design requirement; today it covers output formatting only. For parallel assembly and
-solution we will report wall time, peak memory, speedup and numerical error across thread
-counts on the same hardware, with the two phases measured separately.
+design requirement; today it covers the conjugate gradient of `plane` and `solid`
+(computation) and the bar's output formatting (not computation). Assembly is not parallel.
+Measurements report wall time, peak memory, speedup and numerical error across thread
+counts on the same hardware, with the phases measured separately.
 
 ## Roadmap
 
-General meshing and mesh import; the Python package only generates rectangles and boxes. One million degrees of freedom is a benchmark target: the 1D bar above reaches that size, which says nothing about sparse 2D or 3D problems; no published run solves a 2D or 3D model of that size.
+General meshing and mesh import; the Python package only generates rectangles and boxes. Sizes beyond one million degrees of freedom, 3D included, parallel assembly, and measurements on an idle machine and on macOS are next.

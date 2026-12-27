@@ -37,23 +37,23 @@ def find_binary(name, binary=None):
     return path
 
 
-def run(name, text, binary=None, workdir=None, timeout=None):
+def run(name, text, binary=None, workdir=None, timeout=None, options=()):
     """Writes `text` to a model file, runs the solver on it and returns its stdout."""
     executable = find_binary(name, binary)
     if workdir is None:
         with tempfile.TemporaryDirectory(prefix="catory-") as folder:
-            return _run_in(Path(folder), name, executable, text, timeout)
+            return _run_in(Path(folder), name, executable, text, timeout, options)
     folder = Path(workdir).absolute()
     folder.mkdir(parents=True, exist_ok=True)
-    return _run_in(folder, name, executable, text, timeout)
+    return _run_in(folder, name, executable, text, timeout, options)
 
 
-def _run_in(folder, name, executable, text, timeout):
+def _run_in(folder, name, executable, text, timeout, options):
     model, results = folder / "model.txt", folder / "results.txt"
     model.write_text(text, encoding="utf-8")
     try:
         with results.open("wb") as out:
-            done = subprocess.run([str(executable), str(model)], stdout=out,
+            done = subprocess.run([str(executable), *options, str(model)], stdout=out,
                                   stderr=subprocess.PIPE, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise SolverError(f"{name} solver exceeded the timeout of {timeout} s") from None

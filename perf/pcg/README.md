@@ -1,0 +1,142 @@
+# Parallel conjugate gradient
+
+The sparse solve of `plane` and `solid` can run its kernels on several threads. **It is off by
+default.** Set `CATORY_THREADS` to opt in.
+
+| Variable | Default | Meaning |
+| --- | ---: | --- |
+| `CATORY_THREADS` | 1 | requested tasks per kernel, 1 to 4096 |
+| `CATORY_PARALLEL_MIN` | 50000 | below this many dofs the solve stays on one thread |
+| `CATORY_TIMING` | unset | when set, one `timing ...` line of phases on stderr |
+
+The tasks actually used (`tasks=` in the timing line) are the request, bounded by the number
+of 4096-row blocks and by the pool width (`BLOOD_THREADS`, else the CPU count).
+
+`fem.solve` keeps its signature, takes no new effect and runs on one thread. `plane` and
+`solid` call `fem.solve_planned`.
+
+## What is split
+
+Matrix-vector product by rows, the three vector updates, and the reductions (two dot products
+and the scaled norm). Reductions are summed over blocks of 4096 terms and the block sums are
+added in order. So the output is the same, byte for byte, for every thread count. Assembly,
+the residual checks, stresses and text output stay sequential.
+
+Two different comparisons:
+
+- **Between task counts** of this engine, the output is identical, byte for byte.
+- **Against the witness** (the sequential engine before this change), systems over 4096 dofs
+  differ in rounding because of the block sums, and so can the iteration count: 763 against 764
+  for the witness at 4,290 dofs, 12,508 against 12,551 at 1,051,650, equal at the five other
+  sizes measured (9,506 to 263,682).
+
+Displacements differ by at most 1.1e-11 of their largest value and stresses by 3.9e-9 at
+1,051,650 dofs. See `largest_gap_to_witness` in the result files. In `threshold.json` and `ny256.json`
+the reaction gap is relative to the largest reaction, which is rounding noise in pure bending, so
+it says nothing. `ny512.json` divides by the applied load instead, as the script now does.
+
+## Profile
+
+`perf` is not available on this machine (`perf_event_paranoid=4`), so temporary timers were
+put around the kernels of the previous engine. ny=128 (66,306 dofs, 3107 iterations), one run,
+load 16, 8.7 s wall:
+
+| Kernel | s |
+| --- | ---: |
+| matrix-vector product | 6.23 |
+| scaled norm | 1.16 |
+| dot products | 0.62 |
+| vector updates | 0.35 |
+
+Assembly was about 0.06 s of the whole run.
+
+## Measurements
+
+27 December 2026, Ryzen 7 3700X (8 cores, 16 logical CPUs), Linux 7.0.0-48, `blood 0.0.22
+(#22a8a91f)`, `--opt 2`. **The machine was loaded by other work the whole time**: one-minute
+load 15 to 28 on 16 CPUs. These numbers do not measure scaling on an idle machine. Versions,
+hashes, load and samples are in `results/`. The `witness` is the earlier sequential engine.
+The public snapshot `a7a374a1475f570667dd0ff5ee97be912d968e2d` has the same
+`fem`, `plane/src` and `solid/src` sources as the witness. Rebuilding it here reproduced
+the witness binary hash recorded in `results/ny512.json`.
+
+These measurements predate integration of the direct solver and its solver selection
+code. The commands below run the integrated engine. Use the binary and source hashes
+in each benchmark report to distinguish builds when comparing results.
+
+### 263,682 dofs (ny=256), 3 shuffled rounds, `results/ny256.json`
+
+| threads | tasks | solve s | wall s median [min, max] | speedup | CPU s | peak RSS MiB |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 77.4 | 78.4 [72.3, 80.5] | 1.00 | 69 | 139 |
+| 2 | 2 | 79.6 | 81.3 [81.1, 105.6] | 0.97 | 83 | 139 |
+| 4 | 4 | 99.5 | 102.2 [94.5, 129.7] | 0.77 | 98 | 135 |
+| 8 | 8 | 51.3 | 52.6 [47.4, 84.2] | 1.49 | 142 | 136 |
+| 16 | 12* | 61.9 | 63.2 [52.3, 116.0] | 1.24 | 145 | 136 |
+| witness | | | 68.6 [60.6, 84.4] | 1.14 | 67 | 139 |
+
+`*` 16 requested, 12 reported: the pool width was below 16 during those runs. At the end of the
+session `user.slice` had a CPU quota of 9.92 CPUs, which lowers the default width to 10. When it
+started is unknown, so it may have limited the other runs as well. The timing line is the
+authority for the tasks used.
+
+4 threads lost time here and 8 gained, with ranges that overlap. The load rose from 17 to 28
+during the study. Threads also cost CPU: 8 used twice the CPU time of 1. This is why the
+default is 1.
+
+The 1-thread median is above the witness median with overlapping ranges, and the CPU times
+are close (69 and 67 s). On ny=128, 9 rounds, both medians were 7.79 s.
+
+### Small systems, 9 rounds, `results/threshold.json`
+
+Speedup of the wall median against 1 thread, threshold disabled.
+
+| dofs | 2 | 4 | 8 |
+| ---: | ---: | ---: | ---: |
+| 4,290 | 0.91 | 0.91 | 1.00 |
+| 9,506 | 0.90 | 0.82 | 0.78 |
+| 16,770 | 0.96 | 0.91 | 0.56 |
+| 37,442 | 1.13 | 0.95 | 1.12 |
+| 66,306 | 1.23 | 1.39 | 1.48 |
+
+No gain up to 16,770 dofs, nothing clear at 37,442. The threshold is 50,000.
+
+### 1,051,650 dofs (ny=512, 1,051,647 free), one run each
+
+`results/ny512.json`, load 11 to 17:
+
+| threads | assembly s | solve s | wall s | speedup | CPU s | peak RSS MiB |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.51 | 664.9 | 670.0 | 1.00 | 566 | 490 |
+| 8 | 1.44 | 455.8 | 461.2 | 1.45 | 1014 | 490 |
+| witness | | | 685.6 | 0.98 | 538 | 489 |
+
+One run each on a loaded machine: read it as a completed and verified case, not as a precise
+speedup. 1 and 8 threads gave the same bytes. The true relative residual, recomputed by
+`bending.py`, is 4.6e-10 (accepted up to 1e-8).
+
+The unchanged checker also passed on ny 256 and 512 with 8 threads
+(`results/bending-ny512-t8.json`): observed orders 1.87 in u, 2.00 in the strain part of u and
+1.00 in stress, 8 threads, 490 s wall and 490 MiB at ny=512.
+
+## Reproduce
+
+```sh
+make -C plane plane && make -C solid solid
+python3 -m unittest discover -s perf/pcg
+git worktree add /tmp/catory-witness a7a374a1475f570667dd0ff5ee97be912d968e2d
+make -C /tmp/catory-witness/plane plane
+W=/tmp/catory-witness/plane/build/plane
+python3 -I perf/pcg/bench.py --ny 32 48 64 96 128 --threads 1 2 4 8 --rounds 9 --witness $W --out new-threshold.json
+python3 -I perf/pcg/bench.py --ny 256 --rounds 3 --witness $W --out new-ny256.json
+CATORY_THREADS=8 python3 -I plane/validation/bending.py --ny 256 512 --repeat 1 --json new-bending.json
+python3 -I perf/pcg/bench.py --ny 512 --threads 1 8 --rounds 1 --witness $W --out new-ny512.json
+```
+
+Data race check (ThreadSanitizer, run on 9,362 plane and 10,125 solid dofs with 16 requested
+threads, 3 tasks, no report):
+
+```sh
+cd plane/src && blood build plane.main --opt 2 --tsan -o ../build/plane-tsan
+TSAN_OPTIONS=halt_on_error=1 CATORY_THREADS=16 CATORY_PARALLEL_MIN=0 ../build/plane-tsan MODEL >/dev/null
+```

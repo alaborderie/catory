@@ -1,0 +1,231 @@
+namespace fem;
+
+/// A pivot below this share of its diagonal coefficient is what rounding leaves
+/// of a zero pivot: the matrix is singular, or too ill-conditioned to factorize.
+const PIVOT: f64 = 1e-12
+
+/// Factor limit of `--direct` without a value, in MiB.
+const DEFAULT_MIB: u64 = 512
+const LARGEST_MIB: u64 = 1048576
+const MIB: u64 = 1048576
+
+/// How `solve_with` solves the linear system.
+@derive(Copy)
+pub enum Method {
+    Pcg,
+    /// Sparse LDLt. `limit` bounds the factor's storage, in bytes.
+    Direct { limit: u64 },
+}
+
+/// L D Lt of K restricted to the free dofs, renumbered by reverse
+/// Cuthill-McKee and stored as a row skyline. Row `i` holds the columns
+/// `first[i] ..= i` at `val[start[i] ..]`: L left of the diagonal, D on it.
+/// Fill-in of a factorization without pivoting stays inside this profile.
+pub struct Factor { dof: Vec<u64>, first: Vec<u64>, start: Vec<u64>, val: Vec<f64> }
+
+/// Bytes of the factor: 8 per profile value and 8 per entry of each index array.
+pub fn Factor.bytes(f: Factor) -> u64 {
+    8 * (f.val.len() + f.dof.len() + f.first.len() + f.start.len())
+}
+
+fn linked(k: Csr, fixed: [bool], row: u64, at: u64) -> bool {
+    let col = k.col[at]
+    col != row && !fixed[col] && k.val[at] != 0.0
+}
+
+/// Breadth-first numbering of the unnumbered part of the graph that holds
+/// `root`, neighbours by increasing degree. Returns the dofs in visit order, the
+/// number of levels and the start of the last level. `seen` is restored.
+fn levels(k: Csr, fixed: [bool], degree: [u64], root: u64, mut seen: Vec<bool>) -> (Vec<u64>, u64, u64) {
+    let n = fixed.len()
+    let order: Vec<u64> = Vec.new()
+    let next: Vec<u64> = Vec.new()
+    order.push(root)
+    seen[root] = true
+    let depth = 1u64
+    let last = 0u64
+    let end = 1u64
+    let head = 0u64
+    while head < order.len() {
+        if head == end {
+            depth = depth + 1
+            last = end
+            end = order.len()
+        }
+        let row = order[head]
+        next.clear()
+        for at in k.start[row]..k.start[row + 1] {
+            let col = k.col[at]
+            if linked(k, fixed, row, at) && !seen[col] {
+                seen[col] = true
+                // Degrees and dofs are below `n`, so the key sorts by both.
+                next.push(degree[col] * n + col)
+            }
+        }
+        next.sort()
+        for key in next { order.push(key % n) }
+        head = head + 1
+    }
+    for dof in order { seen[dof] = false }
+    (order, depth, last)
+}
+
+/// Free dofs in reverse Cuthill-McKee order, each connected part started from an
+/// end of a long path through it.
+fn ordering(k: Csr, fixed: [bool]) -> Vec<u64> {
+    let n = fixed.len()
+    let degree: Vec<u64> = Vec.new()
+    let seen: Vec<bool> = Vec.new()
+    let numbered: Vec<bool> = Vec.new()
+    for row in 0..n {
+        let count = 0u64
+        for at in k.start[row]..k.start[row + 1] {
+            if linked(k, fixed, row, at) { count = count + 1 }
+        }
+        degree.push(count)
+        seen.push(fixed[row])
+        numbered.push(fixed[row])
+    }
+    let order: Vec<u64> = Vec.new()
+    for seed in 0..n {
+        if numbered[seed] { continue }
+        let part = loop (root: u64 = seed, reached: u64 = 0) {
+            let (found, depth, last) = levels(k, fixed, degree.view_of(), root, mut seen)
+            if depth <= reached { break found }
+            let far = found[last]
+            for i in last + 1..found.len() {
+                if degree[found[i]] < degree[far] { far = found[i] }
+            }
+            continue(far, depth)
+        }
+        for dof in part {
+            numbered[dof] = true
+            seen[dof] = true
+            order.push(dof)
+        }
+    }
+    order.reverse()
+    order
+}
+
+/// `dot` over equal lengths with four independent sums, so that the additions of
+/// the factorization do not wait on one another.
+fn row_dot(a: [f64], b: [f64]) -> f64 {
+    let n = a.len()
+    let (s0, s1, s2, s3) = loop (i: u64 = 0, s0: f64 = 0.0, s1: f64 = 0.0, s2: f64 = 0.0, s3: f64 = 0.0) {
+        if i + 4 > n { break (s0, s1, s2, s3) }
+        continue(i + 4, s0 + a[i] * b[i], s1 + a[i + 1] * b[i + 1], s2 + a[i + 2] * b[i + 2], s3 + a[i + 3] * b[i + 3])
+    }
+    let tail = 0.0
+    for i in n - n % 4..n { tail = tail + a[i] * b[i] }
+    (s0 + s1) + (s2 + s3) + tail
+}
+
+/// Factorizes K on the free dofs. The size of the factor is known and checked
+/// against `limit` bytes before its values are allocated; the ordering uses a few
+/// words per dof on top of it.
+pub fn factorize(k: Csr, fixed: [bool], limit: u64) -> Factor fails { SolveError } {
+    let n = fixed.len()
+    let dof = ordering(k, fixed)
+    let m = dof.len()
+    let position: Vec<u64> = Vec.with_capacity(n)
+    for _ in 0..n { position.push(m) }
+    for i in 0..m { position[dof[i]] = i }
+
+    let first: Vec<u64> = Vec.with_capacity(m)
+    let start: Vec<u64> = Vec.with_capacity(m + 1)
+    let size = 0u64
+    start.push(0)
+    for i in 0..m {
+        let row = dof[i]
+        let low = i
+        for at in k.start[row]..k.start[row + 1] {
+            if linked(k, fixed, row, at) { low = std.num.min(low, position[k.col[at]]) }
+        }
+        first.push(low)
+        size = size + (i - low + 1)
+        start.push(size)
+    }
+    let needed = 8 * (size + m + m + m + 1)
+    if needed > limit { fail SolveError.Memory { needed, limit } }
+
+    let val: Vec<f64> = Vec.with_capacity(size)
+    for _ in 0..size { val.push(0.0) }
+    for i in 0..m {
+        let row = dof[i]
+        for at in k.start[row]..k.start[row + 1] {
+            if fixed[k.col[at]] { continue }
+            let j = position[k.col[at]]
+            if j < first[i] || j > i { continue }
+            val[start[i] + (j - first[i])] = k.val[at]
+        }
+    }
+
+    for i in 0..m {
+        let low = first[i]
+        let base = start[i]
+        // First pass: g_ij = L_ij D_j, from the rows already factorized.
+        for j in low..i {
+            let from = std.num.max(low, first[j])
+            let a = base + (from - low)
+            let b = start[j] + (from - first[j])
+            let sum = row_dot(val.view_of()[a..a + (j - from)], val.view_of()[b..b + (j - from)])
+            val[base + (j - low)] = val[base + (j - low)] - sum
+        }
+        let diagonal = val[base + (i - low)]
+        let pivot = diagonal
+        for j in low..i {
+            let g = val[base + (j - low)]
+            let l = g / val[start[j + 1] - 1]
+            pivot = pivot - g * l
+            val[base + (j - low)] = l
+        }
+        if !(pivot > PIVOT * diagonal && std.f64.is_finite(pivot)) {
+            fail SolveError.Singular { dof: dof[i] }
+        }
+        val[base + (i - low)] = pivot
+    }
+    Factor { dof, first, start, val }
+}
+
+/// The solution d of K d = r on the free dofs, zero on prescribed ones.
+pub fn Factor.substitute(f: Factor, r: [f64]) -> Vec<f64> {
+    let m = f.dof.len()
+    let y: Vec<f64> = Vec.with_capacity(m)
+    for i in 0..m {
+        let base = f.start[i]
+        let low = f.first[i]
+        let sum = row_dot(f.val.view_of()[base..base + (i - low)], y.view_of()[low..i])
+        y.push(r[f.dof[i]] - sum)
+    }
+    for i in 0..m { y[i] = y[i] / f.val[f.start[i + 1] - 1] }
+    for back in 0..m {
+        let i = m - 1 - back
+        let x = y[i]
+        let low = f.first[i]
+        for j in low..i { y[j] = y[j] - f.val[f.start[i] + (j - low)] * x }
+    }
+    let d = zeros(r.len())
+    for i in 0..m { d[f.dof[i]] = y[i] }
+    d
+}
+
+/// The method and model path of `[--direct[=MiB]] MODEL_FILE`, or None when the
+/// arguments do not have that form.
+pub fn arguments(args: [str]) -> Option<(Method, str)> {
+    if args.len() == 1 && !args[0].starts_with("--direct") { return .Some((Method.Pcg, args[0].clone())) }
+    if args.len() != 2 { return .None }
+    let mib = if args[0] == "--direct" {
+        DEFAULT_MIB
+    } else {
+        if !args[0].starts_with("--direct=") { return .None }
+        let flag = args[0].clone()
+        let value = flag[9..flag.len()].clone()
+        try { std.num.parse_u64(value)? } catch {
+            std.Malformed { .. } => return .None,
+            std.Overflow { .. } => return .None,
+        }
+    }
+    if mib == 0 || mib > LARGEST_MIB { return .None }
+    .Some((Method.Direct { limit: mib * MIB }, args[1].clone()))
+}

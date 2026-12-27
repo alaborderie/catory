@@ -13,6 +13,7 @@ make check                 # type check and lint
 make test                  # build, then tests/ against build/solid
 make example               # steel cantilever, coarse mesh
 ./build/solid MODEL_FILE > results.txt
+./build/solid --direct MODEL_FILE > results.txt   # sparse LDLt, see ../fem/DIRECT.md
 ```
 
 `../workspace.blood` links the `fem`, `plane` and `solid` packages.
@@ -85,6 +86,7 @@ can leave partial output, with status 1.
 - Not detected: overlapping or duplicated elements, hanging nodes, duplicate
   coincident nodes (they stay disconnected, possibly a mechanism).
 - The support check refuses meshes with more than 150 rigid parts (dense algebra).
-- Single thread.
+- One thread by default. `CATORY_THREADS` splits the conjugate gradient only, see
+  [../perf/pcg/README.md](../perf/pcg/README.md).
 - No body forces, pressure loads, thermal loads, multiple materials, mesh import
   or higher-order elements.

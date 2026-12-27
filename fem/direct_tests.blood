@@ -1,0 +1,95 @@
+namespace fem;
+
+/// Chain of `n` unit springs, node `i` being dof `place[i]`. Both ends are free.
+fn chain(place: [u64]) -> Csr {
+    let n = place.len()
+    let conn: Vec<u64> = Vec.new()
+    for i in 0..n - 1 {
+        conn.push(place[i])
+        conn.push(place[i + 1])
+    }
+    let k = pattern(n, conn.view_of(), 2, 1)
+    for i in 0..n - 1 {
+        let a = place[i]
+        let b = place[i + 1]
+        k.add(a, a, 1.0)
+        k.add(b, b, 1.0)
+        k.add(a, b, -1.0)
+        k.add(b, a, -1.0)
+    }
+    k
+}
+
+/// Node `i` of 101 as dof `37 i mod 101`, so that neighbours are far apart.
+fn scattered() -> Vec<u64> {
+    let place: Vec<u64> = Vec.new()
+    for i in 0..101u64 { place.push(37 * i % 101) }
+    place
+}
+
+fn held(n: u64, dof: u64) -> Vec<bool> {
+    let fixed: Vec<bool> = Vec.new()
+    for i in 0..n { fixed.push(i == dof) }
+    fixed
+}
+
+test "a chain pulled at its end moves linearly, whatever the numbering" {
+    let place = scattered()
+    let k = chain(place.view_of())
+    let fixed = held(101, place[0])
+    let factor = factorize(k, fixed.view_of(), 1000000)?
+    let load = zeros(101)
+    load[place[100]] = 1.0
+    let d = factor.substitute(load.view_of())
+    for i in 0..101u64 { assert std.f64.abs(d[place[i]] - i.to_f64()) < 1e-10 }
+}
+
+test "reordering keeps the profile of a scattered chain at its bandwidth" {
+    let place = scattered()
+    let k = chain(place.view_of())
+    let fixed = held(101, place[0])
+    let factor = factorize(k, fixed.view_of(), 1000000)?
+    // 100 free dofs: a diagonal, 99 couplings and the index arrays.
+    assert factor.bytes() == 8 * (199 + 100 + 100 + 101)
+}
+
+test "the factor is refused one byte below its size and built at its size" {
+    let place = scattered()
+    let k = chain(place.view_of())
+    let fixed = held(101, place[0])
+    let needed = 8u64 * (199 + 100 + 100 + 101)
+    assert factorize(k, fixed.view_of(), needed)?.bytes() == needed
+    let _refused = try { factorize(k, fixed.view_of(), needed - 1)? } catch {
+        SolveError.Memory { needed: asked, .. } => {
+            assert asked == needed
+            return
+        },
+        _ => { assert false; return },
+    }
+    assert false
+}
+
+test "a chain without support is singular" {
+    let place = scattered()
+    let k = chain(place.view_of())
+    let fixed = held(101, 101)
+    let _refused = try { factorize(k, fixed.view_of(), 1000000)? } catch {
+        SolveError.Singular { .. } => return,
+        _ => { assert false; return },
+    }
+    assert false
+}
+
+test "a singular matrix is refused even without loads" {
+    let place = scattered()
+    let k = chain(place.view_of())
+    let fixed = held(101, 101)
+    let none = zeros(101)
+    let _refused = try {
+        solve_with(k, fixed.view_of(), none.view_of(), none.view_of(), wide(1.0), Method.Direct { limit: 1000000 })?
+    } catch {
+        SolveError.Singular { .. } => return,
+        _ => { assert false; return },
+    }
+    assert false
+}

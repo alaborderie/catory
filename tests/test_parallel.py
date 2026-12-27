@@ -60,6 +60,9 @@ class ParallelTests(BarTestCase):
         self.assertEqual(used(100_000, CATORY_THREADS="4096"), 8)  # pool width
         self.assertEqual(used(100_000, CATORY_PARALLEL_MIN="200000"), 1)
         self.assertEqual(used(100, CATORY_PARALLEL_MIN="0"), 1)  # a single block
+        # 50000 rows are 13 blocks: the ceiling under a wider pool.
+        wide = run(49_999, CATORY_TIMING="1", BLOOD_THREADS="16", CATORY_THREADS="16")
+        self.assertEqual(used_threads(wide), 13)
 
     def test_timing_is_off_by_default_and_never_on_stdout(self):
         self.assertEqual(run(10).stderr, "")

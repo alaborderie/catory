@@ -66,7 +66,8 @@ the timers. They stay in the program behind `CATORY_TIMING`.
 `fem` is assembly + solve + residual check. It is **sequential at every thread count**.
 `format` is the only parallel part. `wall` is the median of the whole process seen from
 outside, speedup is against 1 thread. `base` is the build of `1f942cb` (no parallel
-output). RSS is the peak from `/usr/bin/time`. 15 rounds in shuffled order, ms.
+output; its `src` and `Makefile` are those of the public snapshot
+`958709affccf0e8d10da3d07ba6b2042c28cb1bb`). RSS is the peak from `/usr/bin/time`. 15 rounds in shuffled order, ms.
 
 Rows to `/dev/null`:
 

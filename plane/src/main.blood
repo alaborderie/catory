@@ -1,6 +1,6 @@
 namespace plane;
 
-const USAGE: str = "usage: plane MODEL_FILE"
+const USAGE: str = "usage: plane [--direct[=MiB]] MODEL_FILE"
 
 fn describe_support(error: SupportError) -> str {
     match error {
@@ -15,7 +15,7 @@ fn describe_support(error: SupportError) -> str {
 
 /// Stresses and equilibrium are computed by the caller so that nothing is
 /// written on failure.
-fn write(model: Model, solution: fem.Solution, stresses: Vec<Stress>, balance: Balance) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+fn write(model: Model, method: fem.Method, solution: fem.Solution, stresses: Vec<Stress>, balance: Balance) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
     let out = std.bytes.Bytes.new()
     let nodes = model.nodes()
     let elements = model.elements()
@@ -31,7 +31,7 @@ fn write(model: Model, solution: fem.Solution, stresses: Vec<Stress>, balance: B
     let mz = balance.mz
     out.push_str("# catory plane: nodes $nodes elements $elements dofs $entries\n")
     out.push_str("# dofs total $entries free $free\n")
-    out.push_str("# solver cg jacobi iterations $iterations relative_residual $residual\n")
+    out.push_str(fem.solver_line(method, iterations, residual, solution.factor_bytes))
     out.push_str("# equilibrium sum_fx_N $fx sum_fy_N $fy sum_mz_Nm $mz\n")
     out.push_str("# node id x_m y_m ux_m uy_m rx_N ry_N\n")
     for i in 0..nodes {
@@ -61,12 +61,15 @@ fn write(model: Model, solution: fem.Solution, stresses: Vec<Stress>, balance: B
 
 /// Exit status: 0 solved, 1 the solve or the output failed, 2 the input was rejected.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let start = std.perf.now_ns()
     let args = std.os.args()
-    if args.len() != 1 {
+    let Some((method, path)) = fem.arguments(args.view_of()) else {
         std.sys.Stdio.eprintln("plane: $USAGE")
         return 2
     }
-    let path = args[0].clone()
+    let plan = try { fem.plan()? } catch {
+        e => { std.sys.Stdio.eprintln("plane: ${fem.describe_plan(e)}"); return 2 },
+    }
     let text = try { std.sys.Fs.read_text(path)? } catch {
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot read '$path'"); return 2 },
         std.Malformed { .. } => { std.sys.Stdio.eprintln("plane: '$path' is not UTF-8 text"); return 2 },
@@ -74,6 +77,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let model = try { parse(text)? } catch {
         e => { std.sys.Stdio.eprintln("plane: ${fem.describe_input(e)}"); return 2 },
     }
+    let parsed = std.perf.now_ns()
     let (stiffness, triangles) = try { assemble(model)? } catch {
         Degenerate { element } => {
             let shown = element + 1
@@ -81,15 +85,20 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             return 2
         },
     }
+    let assembled = std.perf.now_ns()
     try { check_supports(model)? } catch {
         e => { std.sys.Stdio.eprintln("plane: ${describe_support(e)}"); return 2 },
     }
+    let checked = std.perf.now_ns()
     let solution = try {
         let factor = fem.wide(model.young).times(fem.wide(model.thickness))
-        fem.solve(stiffness, model.fixed.view_of(), model.prescribed.view_of(), model.force.view_of(), factor)?
+        provide { std.tasks.PoolTasks } {
+            fem.solve_planned(stiffness, model.fixed.view_of(), model.prescribed.view_of(), model.force.view_of(), factor, method, plan)?
+        }
     } catch {
         e => { std.sys.Stdio.eprintln("plane: ${fem.describe_solve(e)}"); return 1 },
     }
+    let solved = std.perf.now_ns()
     let stresses: Vec<Stress> = Vec.new()
     for e in 0..model.elements() {
         let Some(s) = stress(model, triangles[e], e, solution.v.view_of(), solution.unit) else {
@@ -101,8 +110,20 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let balance = try { equilibrium(model, stiffness, solution)? } catch {
         e => { std.sys.Stdio.eprintln("plane: ${fem.describe_balance(e)}"); return 1 },
     }
-    try { write(model, solution, stresses, balance)? } catch {
+    try { write(model, method, solution, stresses, balance)? } catch {
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot write results"); return 1 },
+    }
+    if std.sys.Env.var("CATORY_TIMING") is .Some(_) {
+        let dofs = model.nodes() * DIM
+        let tasks = if method is .Pcg { provide { std.tasks.PoolTasks } { plan.tasks(dofs) } } else { 1u64 }
+        let parse_ns = parsed - start
+        let assembly_ns = assembled - parsed
+        let supports_ns = checked - assembled
+        let solve_ns = solved - checked
+        let total_ns = std.perf.now_ns() - start
+        std.sys.Stdio.eprintln(
+            "timing tasks=$tasks parse_ns=$parse_ns assembly_ns=$assembly_ns supports_ns=$supports_ns solve_ns=$solve_ns total_ns=$total_ns",
+        )
     }
     0
 }

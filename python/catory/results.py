@@ -24,6 +24,8 @@ class MechanicalResult:
     iterations: int
     residual: float  # relative, recomputed by the solver
     equilibrium: dict  # resultant and moment of loads plus reactions, e.g. sum_fx_N
+    method: str  # "cg" or "ldlt"
+    factor_bytes: int  # storage of the LDLt factor, 0 with "cg"
 
     def write_vtu(self, path):
         """VTK XML unstructured grid for ParaView."""
@@ -49,6 +51,8 @@ class ThermalResult:
     iterations: int
     residual: float
     energy: dict  # source_W, boundary_flux_W, reaction_W, imbalance_W
+    method: str  # "cg" or "ldlt"
+    factor_bytes: int  # largest LDLt factor among the systems solved, 0 with "cg"
 
     def write_vtu(self, path):
         """VTK XML unstructured grid for ParaView."""
@@ -76,25 +80,32 @@ def _named(line, head, names):
     return {name: _number(value, line) for name, value in zip(names, fields[1::2])}
 
 
-def _records(solver, mesh, output, node_values, cell_values, balance_key, balance_names):
-    """Returns (node rows, cell rows, iterations, residual, balance)."""
+_SOLVER_LINES = {
+    "cg": (("#", "solver", "cg", "jacobi"), ("iterations", "relative_residual")),
+    "ldlt": (("#", "solver", "ldlt", "rcm"),
+             ("iterations", "relative_residual", "factor_bytes")),
+}
+
+
+def _records(solver, mesh, output, method, node_values, cell_values, balance_key, balance_names):
+    """Returns (node rows, cell rows, solver diagnostic, balance)."""
     if not output.startswith(f"# catory {solver}:") or not output.endswith("\n"):
         raise OutputError(f"missing or truncated output of the {solver} solver")
     rows = {"node": [], "element": []}
     widths = {"node": mesh.dim + node_values, "element": cell_values}
-    iterations = residual = None
+    diagnostic = None
     balance = None
     for line in output.splitlines():
         fields = line.split()
         if fields[:2] == ["#", "solver"]:
-            if iterations is not None:
+            if diagnostic is not None:
                 raise OutputError(f"repeated solver line: {line!r}")
-            named = _named(line, ("#", "solver", "cg", "jacobi"),
-                           ("iterations", "relative_residual"))
-            iterations, residual = named["iterations"], named["relative_residual"]
-            if iterations < 0 or not iterations.is_integer() or residual < 0:
+            named = _named(line, *_SOLVER_LINES[method])
+            counts = [named["iterations"], named.get("factor_bytes", 0.0)]
+            if any(v < 0 or not v.is_integer() for v in counts) or named["relative_residual"] < 0:
                 raise OutputError(f"impossible solver diagnostic: {line!r}")
-            iterations = int(iterations)
+            diagnostic = {"iterations": int(counts[0]), "residual": named["relative_residual"],
+                          "method": method, "factor_bytes": int(counts[1])}
         elif fields[:2] == ["#", balance_key]:
             if balance is not None:
                 raise OutputError(f"repeated {balance_key} line: {line!r}")
@@ -110,12 +121,12 @@ def _records(solver, mesh, output, node_values, cell_values, balance_key, balanc
     if len(nodes) != len(mesh.points) or len(cells) != len(mesh.cells):
         raise OutputError(f"expected {len(mesh.points)} nodes and {len(mesh.cells)} elements, "
                           f"read {len(nodes)} and {len(cells)}")
-    if iterations is None or balance is None:
+    if diagnostic is None or balance is None:
         raise OutputError(f"solver or {balance_key} line missing from the output")
     for point, row in zip(mesh.points, nodes):
         if not all(math.isclose(a, b, rel_tol=1e-12, abs_tol=0.0) for a, b in zip(point, row)):
             raise OutputError(f"solver echoed coordinates {row[:mesh.dim]} for point {point}")
-    return [row[mesh.dim:] for row in nodes], cells, iterations, residual, balance
+    return [row[mesh.dim:] for row in nodes], cells, diagnostic, balance
 
 
 _EQUILIBRIUM = {
@@ -125,30 +136,30 @@ _EQUILIBRIUM = {
 _ENERGY = ("source_W", "boundary_flux_W", "reaction_W", "imbalance_W")
 
 
-def read_mechanical(solver, mesh, output):
+def read_mechanical(solver, mesh, output, method="cg"):
     dim = mesh.dim
     components = 3 if dim == 2 else 6
-    nodes, cells, iterations, residual, balance = _records(
-        solver, mesh, output, 2 * dim, components + 1, "equilibrium", _EQUILIBRIUM[dim])
+    nodes, cells, diagnostic, balance = _records(
+        solver, mesh, output, method, 2 * dim, components + 1, "equilibrium", _EQUILIBRIUM[dim])
     return MechanicalResult(
         mesh=mesh,
         displacement=[row[:dim] for row in nodes],
         reaction=[row[dim:] for row in nodes],
         stress=[row[:components] for row in cells],
         von_mises=[row[components] for row in cells],
-        iterations=iterations, residual=residual, equilibrium=balance)
+        equilibrium=balance, **diagnostic)
 
 
-def read_thermal(mesh, output, temperature_unit):
-    nodes, cells, iterations, residual, balance = _records(
-        "thermal", mesh, output, 2, mesh.dim, "energy", _ENERGY)
+def read_thermal(mesh, output, temperature_unit, method="cg"):
+    nodes, cells, diagnostic, balance = _records(
+        "thermal", mesh, output, method, 2, mesh.dim, "energy", _ENERGY)
     return ThermalResult(
         mesh=mesh,
         temperature=[row[0] for row in nodes],
         reaction=[row[1] for row in nodes],
         flux=cells,
         temperature_unit=temperature_unit,
-        iterations=iterations, residual=residual, energy=balance)
+        energy=balance, **diagnostic)
 
 
 def _pad(vectors):

@@ -15,6 +15,7 @@ make check                 # type check and lint
 make test                  # build, then tests/ against build/thermal
 make example               # examples/plate.txt and examples/bar.txt
 ./build/thermal MODEL_FILE > results.txt
+./build/thermal --direct MODEL_FILE > results.txt   # sparse LDLt, see ../fem/DIRECT.md
 ```
 
 ## Model file
@@ -127,7 +128,7 @@ leave partial output, with status 1.
   no error estimate.
 - Not detected: overlapping elements, hanging nodes (their facets then count as
   boundary), duplicate coincident nodes (they stay disconnected).
-- Single thread. No transient, anisotropy, multiple materials, temperature
+- Single thread (`CATORY_THREADS` is not read). No transient, anisotropy, multiple materials, temperature
   dependent properties, convection, radiation, nodal point sources or mesh import.
 - No coupling with the mechanical solvers: temperatures do not produce thermal
   strain in `plane` or `solid`.

@@ -72,7 +72,21 @@ Generated meshes are conforming and positively oriented. Wherever a method takes
   two different values on one node raise `ModelError`.
 
 `model.to_text()` returns the model file. `model.solve(binary=None, workdir=None,
-timeout=None)` runs it; with `workdir`, `model.txt` and `results.txt` stay there.
+timeout=None, direct=False)` runs it; with `workdir`, `model.txt` and `results.txt`
+stay there.
+
+### Direct solver
+
+`solve(direct=True)` factorizes the matrix (sparse LDLt, factor limited to
+512 MiB) instead of iterating; `solve(direct=2048)` sets the limit in MiB. A
+factor above the limit raises `SolveFailed`. `result.method` is `"cg"` or
+`"ldlt"`, and `result.factor_bytes` is the size of the factor (0 with `"cg"`;
+the largest one when `thermal` solves several systems). Peak memory is higher
+than the factor. When to use it: [fem/DIRECT.md](../fem/DIRECT.md).
+
+The threads of the conjugate gradient in `plane` and `solid` are chosen with the
+`CATORY_THREADS` environment variable, inherited by the solver process (default 1,
+see [perf/pcg/README.md](../perf/pcg/README.md)).
 
 ### Results and ParaView
 
@@ -86,7 +100,7 @@ timeout=None)` runs it; with `workdir`, `model.txt` and `results.txt` stay there
 | `reaction` (node, thermal) | W | `reaction_W` |
 | `flux` (cell), `q = -k grad T` | W/m2 | `heat_flux_W_m2` |
 
-Results also carry `iterations`, `residual`, and `equilibrium` (mechanics) or
+Results also carry `iterations`, `residual`, `method`, `factor_bytes`, and `equilibrium` (mechanics) or
 `energy` (thermal). `write_vtu(path)` writes an ASCII `.vtu`. To see the deformed
 shape in ParaView, apply *Warp By Vector* on `displacement_m`.
 

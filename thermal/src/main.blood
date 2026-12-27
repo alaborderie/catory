@@ -1,6 +1,6 @@
 namespace thermal;
 
-const USAGE: str = "usage: thermal MODEL_FILE"
+const USAGE: str = "usage: thermal [--direct[=MiB]] MODEL_FILE"
 
 fn describe_element(error: ElementError) -> str {
     match error {
@@ -55,9 +55,10 @@ pub struct Results {
     residual: f64,
     input_power: f64,
     imbalance: f64,
+    factor_bytes: u64,
 }
 
-fn write(model: Model, r: Results) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+fn write(model: Model, method: fem.Method, r: Results) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
     let out = std.bytes.Bytes.new()
     let dim = model.dim
     let nodes = model.nodes()
@@ -72,7 +73,7 @@ fn write(model: Model, r: Results) -> () needs { std.sys.Stdio } fails { std.sys
     let free = r.free
     out.push_str("# catory thermal: dimension $dim nodes $nodes elements $elements parts $parts\n")
     out.push_str("# dofs total $nodes free $free\n")
-    out.push_str("# solver cg jacobi iterations $iterations relative_residual $residual\n")
+    out.push_str(fem.solver_line(method, iterations, residual, r.factor_bytes))
     out.push_str("# energy source_W $source boundary_flux_W $boundary reaction_W $held imbalance_W $imbalance\n")
     out.push_str(if dim == 2 { "# node id x_m y_m T reaction_W\n" } else { "# node id x_m y_m z_m T reaction_W\n" })
     for i in 0..nodes {
@@ -104,11 +105,10 @@ fn write(model: Model, r: Results) -> () needs { std.sys.Stdio } fails { std.sys
 /// Exit status: 0 solved, 1 the solve or the output failed, 2 the input was rejected.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
-    if args.len() != 1 {
+    let Some((method, path)) = fem.arguments(args.view_of()) else {
         std.sys.Stdio.eprintln("thermal: $USAGE")
         return 2
     }
-    let path = args[0].clone()
     let text = try { std.sys.Fs.read_text(path)? } catch {
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("thermal: cannot read '$path'"); return 2 },
         std.Malformed { .. } => { std.sys.Stdio.eprintln("thermal: '$path' is not UTF-8 text"); return 2 },
@@ -132,7 +132,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
 
     let length = if model.dim == 2 { model.thickness } else { assembly.length }
     let factor = fem.wide(model.conductivity).times(fem.wide(length))
-    let field = try { solve_systems(model, assembly.k, factor)? } catch {
+    let field = try { solve_systems(model, assembly.k, factor, method)? } catch {
         e => { std.sys.Stdio.eprintln("thermal: ${describe_system(e)}"); return 1 },
     }
 
@@ -173,8 +173,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         residual: field.residual,
         input_power: balance.held,
         imbalance: balance.imbalance,
+        factor_bytes: field.factor_bytes,
     }
-    try { write(model, results)? } catch {
+    try { write(model, method, results)? } catch {
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("thermal: cannot write results"); return 1 },
     }
     0

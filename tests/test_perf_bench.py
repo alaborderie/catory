@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from test_bar import BAR, TIMEOUT_S
+from test_parallel import run, used_threads
 
 SCRIPT = Path(__file__).resolve().parent.parent / "perf" / "bench.py"
 
@@ -61,7 +62,14 @@ class PerfBenchThreadCountTests(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             results = json.loads(out.read_text())["results"]
         # 1001 rows are one block; 50000 rows are 13 blocks of 4096.
-        blocks = min(13, os.cpu_count())
+        # The pool can be narrower than os.cpu_count() (CPU quota of a cgroup): ask
+        # the engine, on 245 blocks so that only the pool width can bound it.
+        # test_parallel pins the 13-block ceiling itself with an explicit pool.
+        probe = run(1_000_000, CATORY_THREADS="4096", CATORY_TIMING="1")
+        self.assertEqual(probe.returncode, 0, probe.stderr)
+        width = used_threads(probe)
+        self.assertTrue(1 <= width <= os.cpu_count(), width)
+        blocks = min(13, width)
         self.assertEqual(
             [(r["n"], r["requested_threads"], r["effective_threads"]) for r in results],
             [(1000, 1, 1), (1000, 16, 1), (49999, 1, 1), (49999, 16, blocks)],

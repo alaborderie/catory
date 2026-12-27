@@ -38,15 +38,18 @@ class _Model:
         """The model file read by the solver."""
         return "\n".join(self._lines()) + "\n"
 
-    def solve(self, binary=None, workdir=None, timeout=None):
+    def solve(self, binary=None, workdir=None, timeout=None, direct=False):
         """Runs the solver and returns a result.
 
         `binary`: path of the executable (default: see README). `workdir`: keep
         `model.txt` and `results.txt` there. `timeout`: seconds.
+        `direct`: False for the conjugate gradient, True for the sparse LDLt
+        factorization (factor limited to 512 MiB), or the limit in MiB.
         """
+        options = _check.direct(direct)
         text = self.to_text()
-        output = engine.run(self._solver, text, binary, workdir, timeout)
-        return self._read(output)
+        output = engine.run(self._solver, text, binary, workdir, timeout, options)
+        return self._read(output, "ldlt" if options else "cg")
 
 
 class _Mechanical(_Model):
@@ -125,8 +128,8 @@ class _Mechanical(_Model):
             for node, axis, value in self._nodal_forces(load):
                 yield f"force {node + 1} {'xyz'[axis]} {value!r}"
 
-    def _read(self, output):
-        return results.read_mechanical(self._solver, self.mesh, output)
+    def _read(self, output, method):
+        return results.read_mechanical(self._solver, self.mesh, output, method)
 
 
 class PlaneModel(_Mechanical):
@@ -213,5 +216,5 @@ class ThermalModel(_Model):
             yield f"temperature {node + 1} {value!r}"
         yield from self._heat
 
-    def _read(self, output):
-        return results.read_thermal(self.mesh, output, self.temperature_unit)
+    def _read(self, output, method):
+        return results.read_thermal(self.mesh, output, self.temperature_unit, method)

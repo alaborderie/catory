@@ -101,13 +101,8 @@ class Provenance(unittest.TestCase):
 
         report = json.loads((b.ROOT / "validation" / "results.json").read_text(),
                             parse_constant=reject)
-        # results.json predates the thermal package. Its workspace line is the
-        # only source difference, and it leaves the plane binary bit-identical.
-        then = b'Workspace { members: ["fem", "plane/src", "solid/src"] }\n'
-        now = (b.REPOSITORY / "workspace.blood").read_bytes()
-        self.assertEqual(now, then.replace(b'"solid/src"', b'"solid/src", "thermal/src"'))
-        self.assertEqual(report["environment"]["solver_sources_sha256"],
-                         b.sources_sha256({"workspace.blood": then}))
+        self.assertEqual(report["environment"]["solver_sources_sha256"], b.sources_sha256())
+        self.assertTrue(report["passed"])
 
 
 class Oracle(unittest.TestCase):

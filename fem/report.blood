@@ -14,6 +14,21 @@ pub fn describe_solve(error: SolveError) -> str {
         .Breakdown => "conjugate gradient breakdown: the system is too ill-conditioned for f64",
         .NotConverged { iterations, residual } =>
             "not converged after $iterations iterations, relative residual $residual",
+        .Singular { dof } => {
+            let shown = dof + 1
+            "direct factorization: the matrix is singular or too ill-conditioned for f64 (pivot of degree of freedom $shown)"
+        },
+        .Memory { needed, limit } =>
+            "direct factorization needs $needed bytes, above the limit of $limit (raise it with --direct=MiB or use the default solver)",
+    }
+}
+
+/// The `# solver` comment of the output.
+pub fn solver_line(method: Method, iterations: u64, residual: f64, factor_bytes: u64) -> str {
+    match method {
+        .Pcg => "# solver cg jacobi iterations $iterations relative_residual $residual\n",
+        .Direct { .. } =>
+            "# solver ldlt rcm iterations $iterations relative_residual $residual factor_bytes $factor_bytes\n",
     }
 }
 

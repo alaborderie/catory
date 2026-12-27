@@ -15,6 +15,7 @@ make check                 # type check and lint
 make test                  # build, then tests/ against build/plane
 make example               # steel cantilever
 ./build/plane MODEL_FILE > results.txt
+./build/plane --direct MODEL_FILE > results.txt   # sparse LDLt, see ../fem/DIRECT.md
 ```
 
 ## Model file
@@ -193,11 +194,11 @@ convergence order.
 ### Results
 
 Measured with `blood build` of the sources listed in `results.json`: `workspace.blood`,
-`fem/` and `plane/src/`, as in commit `4331f66` of the private development history
-(SHA-256 of paths, lengths and contents `774b48d60f6e28a1...`). A test fails when the
-sources no longer match the recorded hash, with one stated exception: `workspace.blood`
-has since gained `thermal/src`, which leaves the plane binary bit-identical. Full data, hardware and versions are in
-[`validation/results.json`](validation/results.json). All criteria pass.
+`fem/` and `plane/src/`, with the direct solver and the parallel PCG merged (SHA-256 of
+paths, lengths and contents `2451be8374097409...`). A test fails when the sources no
+longer match the recorded hash. These runs use the default PCG on one thread. Full data,
+hardware and versions are in [`validation/results.json`](validation/results.json). All
+criteria pass.
 
 | ny | dofs | raw u error, relative | order | rigid-removed error (m²) | order | stress error, relative | order |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -217,18 +218,18 @@ rigid-removed one by a rigid motion, which the three point supports determine. W
 part converges more slowly was not investigated.
 
 Over all meshes the largest values are: reaction 1.0e-09 of the half-edge force,
-resultant `Fy` 3.2e-10, moment 7.6e-10 of `M`, printed against recomputed stress 4.5e-14
+resultant `Fy` 3.1e-10, moment 7.6e-10 of `M`, printed against recomputed stress 4.5e-14
 of the peak stress. Every prescribed displacement is exactly zero. Strain energy rises
 from 0.9502 to 0.99995 of the exact value.
 
 | dofs | CG iterations | solver residual | global residual (Python) | wall s, median (min to max) | CPU s | peak MiB |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 306 | 173 | 3.8e-11 | 3.8e-11 | below 0.01 | below 0.01 | 2.2 |
-| 1,122 | 369 | 4.6e-11 | 4.6e-11 | 0.01 (0.01 to 0.02) | 0.01 | 2.7 |
-| 4,290 | 764 | 4.3e-11 | 4.3e-11 | 0.10 (0.10 to 0.10) | 0.10 | 4.5 |
-| 16,770 | 1,545 | 5.0e-11 | 5.0e-11 | 0.78 (0.75 to 0.85) | 0.78 | 12.1 |
-| 66,306 | 3,107 | 5.8e-11 | 5.8e-11 | 7.38 (7.27 to 8.07) | 7.34 | 38.3 |
-| 263,682 | 6,239 | 1.3e-10 | 1.3e-10 | 56.66 (52.27 to 59.36) | 55.50 | 139.1 |
+| 306 | 173 | 3.8e-11 | 3.8e-11 | below 0.01 | below 0.01 | 2.4 |
+| 1,122 | 369 | 4.6e-11 | 4.6e-11 | 0.07 (0.02 to 0.09) | 0.02 | 2.9 |
+| 4,290 | 763 | 5.0e-11 | 5.0e-11 | 0.28 (0.24 to 0.29) | 0.14 | 4.8 |
+| 16,770 | 1,545 | 4.9e-11 | 4.9e-11 | 2.29 (2.09 to 3.17) | 1.09 | 12.3 |
+| 66,306 | 3,107 | 5.8e-11 | 5.8e-11 | 16.20 (15.63 to 17.14) | 9.19 | 38.4 |
+| 263,682 | 6,239 | 1.3e-10 | 1.3e-10 | 117.24 (100.18 to 120.60) | 71.45 | 139.2 |
 
 On the largest mesh the residual is above the `1e-10` target and below the accepted
 `1e-8`. GNU time reports hundredths of a second: "below 0.01" means under its resolution,
@@ -244,14 +245,24 @@ solving and writing results.
 
 - One smooth problem on one structured, uniformly diagonal mesh family, one material.
   It says nothing about distorted meshes, singularities, `nu` near 0.5 or slender parts.
-- Timings come from a shared machine with a 1-minute load average of 11.9 before and
-  14.2 after, on 16 logical CPUs. They are not a performance benchmark.
-- 1,051,650 dofs (`ny = 512`) has not been solved in this study.
+- Timings come from a shared machine with a 1-minute load average of 23.4 before and
+  22.4 after, on 16 logical CPUs. They are not a performance benchmark.
+- 1,051,650 dofs (`ny = 512`) is not part of these six meshes. It was solved separately,
+  on the sources before the merge with the direct solver: see
+  [../perf/pcg/README.md](../perf/pcg/README.md).
+
+### Earlier figures
+
+The previous record, on the sequential engine before the direct and parallel solvers
+(source SHA-256 `774b48d60f6e28a1...`), is kept in
+[`validation/history/results-774b48d6.json`](validation/history/results-774b48d6.json).
+Errors and orders agree to the digits shown. It took 764 iterations at 4,290 dofs, and
+its wall medians were 7.38 s and 56.66 s at 66,306 and 263,682 dofs under a lighter load
+(11.9 to 14.2). The two series do not measure a speed difference.
 
 ## Extension
 
-- **Threads:** none today. `fem.multiply_rows` fills a disjoint range of rows, so it could
-  be split across threads. Profile first, keep the sequential path as witness. Vector
-  updates and assembly are also sequential loops.
+- **Threads:** the PCG kernels only, opt-in with `CATORY_THREADS`
+  ([../perf/pcg/README.md](../perf/pcg/README.md)). Assembly is a sequential loop.
 - **3D:** done with 4-node tetrahedra in [`../solid`](../solid/README.md), on the same
   `fem` engine.
