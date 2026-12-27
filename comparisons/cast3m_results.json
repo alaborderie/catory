@@ -1,0 +1,521 @@
+{
+  "regeneration_commands": [
+    "CAST3M=/path/to/launcher /usr/bin/python3 -B comparisons/cast3m.py run",
+    "/usr/bin/python3 -B comparisons/cast3m.py compare"
+  ],
+  "catory_sources_sha256": "90985f1e130f43b6775966b9a3da7d52dfafe30401027197043fd814a4f5ec5a",
+  "catory_environment": {
+    "cpu": "AMD Ryzen 7 3700X 8-Core Processor",
+    "logical_cpus": 16,
+    "system": "Linux 7.0.0-48-generic x86_64",
+    "blood": "blood 0.0.22 (#22a8a91f, store vintage #97d9c993)",
+    "clang": "Homebrew clang version 23.1.7",
+    "python": "3.14.4",
+    "numpy": "2.3.5",
+    "lapack": {
+      "name": "lapack",
+      "version": "3.12.1"
+    },
+    "gnu_time": "time (GNU Time) UNKNOWN"
+  },
+  "thresholds": {
+    "field_gap": 1e-07,
+    "exact_cases_analytic": 1e-08
+  },
+  "cases": {
+    "bar_tension": {
+      "title": "Bar in uniaxial tension, distorted T3, plane stress",
+      "units": [
+        "m",
+        "Pa",
+        "N"
+      ],
+      "levels": {
+        "2": {
+          "nodes": 27,
+          "elements": 32,
+          "catory_against_cast3m": {
+            "primary": 8.145233145189091e-13,
+            "secondary": 1.461826161828057e-11,
+            "reaction": 1.4802791227573157e-11
+          },
+          "catory_against_analytic": {
+            "primary_nodal_rms": 7.191985710720356e-13,
+            "primary_nodal_max_abs": 3.8798344148983227e-16,
+            "secondary_centroid_rms": 5.274771244162985e-12
+          },
+          "cast3m_against_analytic": {
+            "primary_nodal_rms": 9.933112247878527e-15,
+            "primary_nodal_max_abs": 4.195801215379594e-18,
+            "secondary_centroid_rms": 6.3614328525113355e-15
+          },
+          "cast3m": {
+            "cast3m_version": "2026.0",
+            "exit_status": 0,
+            "error_level": 0,
+            "gibiane_sha256": "e9512aae70d1d8a75a01198ebcfab213598569866cfb82b074ab23c2d69f5ede"
+          },
+          "data_sha256": {
+            "nodes.csv": "30443e8d5f4401cc1236bf6d31032f569d1494bddc65f03ba5dadaf9e1bc75f4",
+            "elements.csv": "09040d29427e3d5da514ac7fe1ac424541e829f3b2e9d910f97c33a594f4e3dd",
+            "reactions.csv": "32f4ceff6d7e9a5826ce9b4b76d71b96c255bd0cdd53a47fd9d844cee3e54ce8"
+          },
+          "failures": []
+        },
+        "4": {
+          "nodes": 85,
+          "elements": 128,
+          "catory_against_cast3m": {
+            "primary": 1.8740542971628357e-12,
+            "secondary": 1.0838508605955308e-11,
+            "reaction": 1.0667863534762816e-11
+          },
+          "catory_against_analytic": {
+            "primary_nodal_rms": 2.1036855651607013e-12,
+            "primary_nodal_max_abs": 8.806161095470388e-16,
+            "secondary_centroid_rms": 6.265863299381082e-12
+          },
+          "cast3m_against_analytic": {
+            "primary_nodal_rms": 6.837180395946048e-13,
+            "primary_nodal_max_abs": 3.617633442646249e-16,
+            "secondary_centroid_rms": 4.9501478107988844e-14
+          },
+          "cast3m": {
+            "cast3m_version": "2026.0",
+            "exit_status": 0,
+            "error_level": 0,
+            "gibiane_sha256": "2ad4600069fb1772f604a2c54135cafa9ebfbdd680c995e9050276e4f4ef87b9"
+          },
+          "data_sha256": {
+            "nodes.csv": "2c26222d1a2ec6335ef480ff2e0a7ccb825a3f2badf31dc2ad985fd61dd87e64",
+            "elements.csv": "199beba0b1bcfdd27867ac0a86a6b330c1b252b87d788e3b16d31fa6d46726f5",
+            "reactions.csv": "6b31880d0bb4b5b1e35b4e0f8ba5ed9139737c76a6d3124c346db335451c1220"
+          },
+          "failures": []
+        }
+      }
+    },
+    "patch_t3": {
+      "title": "Patch test, distorted T3, linear boundary displacement",
+      "units": [
+        "m",
+        "Pa",
+        "N"
+      ],
+      "levels": {
+        "4": {
+          "nodes": 25,
+          "elements": 32,
+          "catory_against_cast3m": {
+            "primary": 1.1203422449016857e-14,
+            "secondary": 4.552513040522079e-13,
+            "reaction": 1.4671835527625054e-13
+          },
+          "catory_against_analytic": {
+            "primary_nodal_rms": 9.671371146216273e-15,
+            "primary_nodal_max_abs": 1.5937771935536915e-17,
+            "secondary_centroid_rms": 1.3238909810589856e-13
+          },
+          "cast3m_against_analytic": {
+            "primary_nodal_rms": 2.3662809121608317e-15,
+            "primary_nodal_max_abs": 3.0357660829594124e-18,
+            "secondary_centroid_rms": 1.2910995376603824e-15
+          },
+          "cast3m": {
+            "cast3m_version": "2026.0",
+            "exit_status": 0,
+            "error_level": 0,
+            "gibiane_sha256": "97d56134ebf3eae213938e5fe4e1ab56873c7e3fc65a65815b4010c60d8513a6"
+          },
+          "data_sha256": {
+            "nodes.csv": "343937f45e0d8b3b1c14900308dfd2a3c12f61346ea02e2299176d16e7b5139d",
+            "elements.csv": "3c6c9d23b7746029f86fa73ca6bce98651955cd57d0d87c80d0ae91ef1281aa0",
+            "reactions.csv": "9741ce6b4c45b9ea8879e6b0ac4bacc1cb131f3b889d13bfbabbf57ebce50cb1"
+          },
+          "failures": []
+        }
+      }
+    },
+    "lame_plane": {
+      "title": "Thick cylinder under internal pressure, plane stress, T3",
+      "units": [
+        "m",
+        "Pa",
+        "N"
+      ],
+      "levels": {
+        "8": {
+          "nodes": 153,
+          "elements": 256,
+          "catory_against_cast3m": {
+            "primary": 2.58738880564143e-12,
+            "secondary": 1.0334030672643903e-11,
+            "reaction": 8.956440468646133e-12
+          },
+          "catory_against_analytic": {
+            "primary_nodal_rms": 0.008533079105690665,
+            "primary_nodal_max_abs": 2.113265091493243e-06,
+            "secondary_centroid_rms": 0.09151025633632401
+          },
+          "cast3m_against_analytic": {
+            "primary_nodal_rms": 0.008533079105661331,
+            "primary_nodal_max_abs": 2.1132650915491605e-06,
+            "secondary_centroid_rms": 0.09151025633626216
+          },
+          "cast3m": {
+            "cast3m_version": "2026.0",
+            "exit_status": 0,
+            "error_level": 0,
+            "gibiane_sha256": "9e696e2e224f0bab5d3eefc5a8a93c907a806266450f50d302c7d989c1c92bd3"
+          },
+          "data_sha256": {
+            "nodes.csv": "3809ab391fa8f235215eff71a5d4602d3f3821e348d1e2a6c9458ab73050bf95",
+            "elements.csv": "e1f62c6d2103f948b95b95195529d87e34c02149410dbae5fbcfc21ba2fc9298",
+            "reactions.csv": "751ab6c94b5d619574aa70cf97f6fc8978e29e4446e5f54e800744ba59d24c77"
+          },
+          "failures": []
+        },
+        "16": {
+          "nodes": 561,
+          "elements": 1024,
+          "catory_against_cast3m": {
+            "primary": 2.770112760605563e-12,
+            "secondary": 1.6280122113049993e-11,
+            "reaction": 1.0887093341371648e-11
+          },
+          "catory_against_analytic": {
+            "primary_nodal_rms": 0.0021304289970736456,
+            "primary_nodal_max_abs": 6.142545316622312e-07,
+            "secondary_centroid_rms": 0.04660429373859272
+          },
+          "cast3m_against_analytic": {
+            "primary_nodal_rms": 0.0021304289970056783,
+            "primary_nodal_max_abs": 6.142545315490541e-07,
+            "secondary_centroid_rms": 0.04660429373860187
+          },
+          "cast3m": {
+            "cast3m_version": "2026.0",
+            "exit_status": 0,
+            "error_level": 0,
+            "gibiane_sha256": "cc2d9f9a43fd9e315d6792c0da5a51437eac23a3f8198da1e139af6424f98c2e"
+          },
+          "data_sha256": {
+            "nodes.csv": "256125638b91e4ad5c35586c6ca16b5982a24298c867c30d56e68fc0f17b4b9a",
+            "elements.csv": "867a4c1fba53d851794c7bb7967283197d2998af7425d60386d26d85434ee182",
+            "reactions.csv": "17e51c8e336431f07a5b8b4b546d9151f4e71b2d1bc5cfc7168022a1e0535b31"
+          },
+          "failures": []
+        },
+        "32": {
+          "nodes": 2145,
+          "elements": 4096,
+          "catory_against_cast3m": {
+            "primary": 2.4607724508639336e-12,
+            "secondary": 1.5407668763975296e-11,
+            "reaction": 1.0670206055125728e-11
+          },
+          "catory_against_analytic": {
+            "primary_nodal_rms": 0.0005298324943153531,
+            "primary_nodal_max_abs": 1.740789386390747e-07,
+            "secondary_centroid_rms": 0.02343146568390103
+          },
+          "cast3m_against_analytic": {
+            "primary_nodal_rms": 0.0005298324942680761,
+            "primary_nodal_max_abs": 1.7407893856033452e-07,
+            "secondary_centroid_rms": 0.023431465683916065
+          },
+          "cast3m": {
+            "cast3m_version": "2026.0",
+            "exit_status": 0,
+            "error_level": 0,
+            "gibiane_sha256": "6200f4a8bfe67f3df6c046a71591e585b3d5a299938266e73800bdd22d9e8abf"
+          },
+          "data_sha256": {
+            "nodes.csv": "45143f3ea7908b33c63a722772213c00765b69f4e162bb3f9154d5fdb91f1e9a",
+            "elements.csv": "46835be5dc8a7694855509c045211826cc9caa39ede04bc526758c21419fd9b7",
+            "reactions.csv": "633e9ba9a2933f6a52459f33ef701e513f376bbc860e85c655a4d2ff1da9b165"
+          },
+          "failures": []
+        }
+      }
+    },
+    "bending_solid": {
+      "title": "Pure bending of a prism, 3D elasticity, T4",
+      "units": [
+        "m",
+        "Pa",
+        "N"
+      ],
+      "levels": {
+        "2": {
+          "nodes": 45,
+          "elements": 96,
+          "catory_against_cast3m": {
+            "primary": 2.817768026699559e-12,
+            "secondary": 1.9855981886040083e-11,
+            "reaction": 7.955611610159507e-12
+          },
+          "catory_against_analytic": {
+            "primary_nodal_rms": 0.44715734464981005,
+            "primary_nodal_max_abs": 0.0004437889964045617,
+            "secondary_centroid_rms": 0.6464784005857843
+          },
+          "cast3m_against_analytic": {
+            "primary_nodal_rms": 0.447157344649858,
+            "primary_nodal_max_abs": 0.0004437889964043944,
+            "secondary_centroid_rms": 0.6464784005860917
+          },
+          "cast3m": {
+            "cast3m_version": "2026.0",
+            "exit_status": 0,
+            "error_level": 0,
+            "gibiane_sha256": "7f59f7759f1a1af03b6ca8c2c02de601172e43183e3f0150cae1e46c1277959c"
+          },
+          "data_sha256": {
+            "nodes.csv": "e18c807cba3b8b9a4be23efaada7d0aba0c0055204ff492d4c8189b35293fcf3",
+            "elements.csv": "24be037e9ec7c3cb2a39f35dbe0328b852953772c6a36c6857af92124a5783e3",
+            "reactions.csv": "b9ab165147a3c9535ceddc83ccd76da2f65e188bff4d170b9bf34e57e17541e7"
+          },
+          "failures": []
+        },
+        "4": {
+          "nodes": 225,
+          "elements": 768,
+          "catory_against_cast3m": {
+            "primary": 1.8369035684952375e-12,
+            "secondary": 1.833342917732183e-11,
+            "reaction": 2.4887703242887295e-11
+          },
+          "catory_against_analytic": {
+            "primary_nodal_rms": 0.20017499916125825,
+            "primary_nodal_max_abs": 0.00020129680938717762,
+            "secondary_centroid_rms": 0.461898216011879
+          },
+          "cast3m_against_analytic": {
+            "primary_nodal_rms": 0.2001749991616585,
+            "primary_nodal_max_abs": 0.00020129680938776808,
+            "secondary_centroid_rms": 0.46189821601192144
+          },
+          "cast3m": {
+            "cast3m_version": "2026.0",
+            "exit_status": 0,
+            "error_level": 0,
+            "gibiane_sha256": "c2f441c97f101543c04d0ac5cdb30641688c6b7e20293a8e3809895234317e42"
+          },
+          "data_sha256": {
+            "nodes.csv": "1faf5df1f9940b93fc6a3ca8308fb22868e6de096e37dce97f4435c3ed59ec93",
+            "elements.csv": "3285c53e94ec37a3ff362205a5c94f719d6eb3f93d8323d266325350ca021e75",
+            "reactions.csv": "927b793cf85b4877b9830d38d2a2e68442a15be28185ad129e262e6dba6c771e"
+          },
+          "failures": []
+        }
+      }
+    },
+    "annulus_thermal2d": {
+      "title": "Radial conduction in an annulus, T3",
+      "units": [
+        "degC",
+        "W/m2",
+        "W"
+      ],
+      "levels": {
+        "8": {
+          "nodes": 153,
+          "elements": 256,
+          "catory_against_cast3m": {
+            "primary": 8.945733043219644e-14,
+            "secondary": 1.4789162265000013e-12,
+            "reaction": 8.218093404165663e-13
+          },
+          "catory_against_analytic": {
+            "primary_nodal_rms": 0.00010356269818415736,
+            "primary_nodal_max_abs": 0.009453121414061627,
+            "secondary_centroid_rms": 0.022443133602778144
+          },
+          "cast3m_against_analytic": {
+            "primary_nodal_rms": 0.00010356269818566793,
+            "primary_nodal_max_abs": 0.009453121409997323,
+            "secondary_centroid_rms": 0.02244313360277828
+          },
+          "cast3m": {
+            "cast3m_version": "2026.0",
+            "exit_status": 0,
+            "error_level": 0,
+            "gibiane_sha256": "fe272b2ead3e8f3523a50aaaafa5947d8a70cf4063303138f17de36bab43d6cc"
+          },
+          "data_sha256": {
+            "nodes.csv": "7010ccf94ea7c64f1ed9f9b0aec4e65d3fb911610ea3a87a16daf5153e9fe6b3",
+            "elements.csv": "135e809e63f72d82d6a3fcefd7feb1f536922fc2104366b35e46419a3937ec36",
+            "reactions.csv": "8c66b0913c89a6a0e4216dab1ac1b7e4c9e7e22b127cd3232f9fc4e64bf3da55"
+          },
+          "failures": []
+        },
+        "16": {
+          "nodes": 561,
+          "elements": 1024,
+          "catory_against_cast3m": {
+            "primary": 6.455991297116257e-13,
+            "secondary": 2.406851470232685e-11,
+            "reaction": 1.300630932978193e-11
+          },
+          "catory_against_analytic": {
+            "primary_nodal_rms": 2.71302819369087e-05,
+            "primary_nodal_max_abs": 0.002373036906078596,
+            "secondary_centroid_rms": 0.01121194408185067
+          },
+          "cast3m_against_analytic": {
+            "primary_nodal_rms": 2.7130281938530833e-05,
+            "primary_nodal_max_abs": 0.0023730368520205047,
+            "secondary_centroid_rms": 0.011211944081850644
+          },
+          "cast3m": {
+            "cast3m_version": "2026.0",
+            "exit_status": 0,
+            "error_level": 0,
+            "gibiane_sha256": "bde8c882d5e6cc816d5b9a888b185c8601a712a2776aa067a22d2c38dfa734b3"
+          },
+          "data_sha256": {
+            "nodes.csv": "34fb440070182a81b74270a3275616084942a372c42a40e0e10ed1712f3db9ae",
+            "elements.csv": "7ef2e2c634a39e2a4350408addddf75354b620c4579529d71086a985f005c174",
+            "reactions.csv": "f02abdca8767e258676835fb7765766d467363d9f4d4c8fe63c60604c9890b2c"
+          },
+          "failures": []
+        },
+        "32": {
+          "nodes": 2145,
+          "elements": 4096,
+          "catory_against_cast3m": {
+            "primary": 8.440537158094213e-13,
+            "secondary": 4.6190766294299334e-11,
+            "reaction": 2.611376286393041e-11
+          },
+          "catory_against_analytic": {
+            "primary_nodal_rms": 6.9396108970565535e-06,
+            "primary_nodal_max_abs": 0.0005938756324681549,
+            "secondary_centroid_rms": 0.005604771952556111
+          },
+          "cast3m_against_analytic": {
+            "primary_nodal_rms": 6.939610897365618e-06,
+            "primary_nodal_max_abs": 0.0005938755944896457,
+            "secondary_centroid_rms": 0.00560477195255611
+          },
+          "cast3m": {
+            "cast3m_version": "2026.0",
+            "exit_status": 0,
+            "error_level": 0,
+            "gibiane_sha256": "9985b5a31104b0fa15f487524811fa898150c3591406c7cca5b6a27161e7fb58"
+          },
+          "data_sha256": {
+            "nodes.csv": "c6490586ac474c9cacadbb395f22591dbd3de67ddd57cd7bad3ed672317b7777",
+            "elements.csv": "8d3cc49f9151f15e22b8bdd5ea90ba99892275ff5b95c0ad3e90c256ead484a1",
+            "reactions.csv": "46759cffa12862c6e522732842579ca90304c2099678f47a1c9850d9991346eb"
+          },
+          "failures": []
+        }
+      }
+    },
+    "slab_thermal3d": {
+      "title": "Slab with source and entering flux, T4",
+      "units": [
+        "degC",
+        "W/m2",
+        "W"
+      ],
+      "levels": {
+        "2": {
+          "nodes": 45,
+          "elements": 96,
+          "catory_against_cast3m": {
+            "primary": 4.376698290500804e-13,
+            "secondary": 1.7780316284547297e-12,
+            "reaction": 5.529698469794643e-13
+          },
+          "catory_against_analytic": {
+            "primary_nodal_rms": 0.004574013881082557,
+            "primary_nodal_max_abs": 8.401909060030675,
+            "secondary_centroid_rms": 0.046738540851877085
+          },
+          "cast3m_against_analytic": {
+            "primary_nodal_rms": 0.004574013881025283,
+            "primary_nodal_max_abs": 8.401909059794775,
+            "secondary_centroid_rms": 0.04673854085187708
+          },
+          "cast3m": {
+            "cast3m_version": "2026.0",
+            "exit_status": 0,
+            "error_level": 0,
+            "gibiane_sha256": "dcbd4240e43f89370324089fa3dd6584a8d957569965fa2124b62104827ca3c0"
+          },
+          "data_sha256": {
+            "nodes.csv": "f4728d781fa1d25b37ec84c19c5f013b8a3ca6d98f04a9081d53ac559bae1fd9",
+            "elements.csv": "6c5cc79dda1932f2b46f98db3451b555c3afebfcd705d998474156073f078334",
+            "reactions.csv": "89e9f91ba38782ae096ade63dce58027389f617f8ad3ea97982366aad327f1b7"
+          },
+          "failures": []
+        },
+        "4": {
+          "nodes": 225,
+          "elements": 768,
+          "catory_against_cast3m": {
+            "primary": 4.687613027825167e-13,
+            "secondary": 2.69838257844696e-12,
+            "reaction": 8.730683745582481e-13
+          },
+          "catory_against_analytic": {
+            "primary_nodal_rms": 0.001065840659548553,
+            "primary_nodal_max_abs": 2.855077228232176,
+            "secondary_centroid_rms": 0.02411312574847914
+          },
+          "cast3m_against_analytic": {
+            "primary_nodal_rms": 0.001065840659551636,
+            "primary_nodal_max_abs": 2.855077228132018,
+            "secondary_centroid_rms": 0.024113125748479156
+          },
+          "cast3m": {
+            "cast3m_version": "2026.0",
+            "exit_status": 0,
+            "error_level": 0,
+            "gibiane_sha256": "95f44d3294deb107c9c188a57c6e8890b98f6e8066be5073d793a565b82fb34a"
+          },
+          "data_sha256": {
+            "nodes.csv": "a825d0c3debd51053bb41d55e5452b96d7cddc359b33ff28426769d067207d59",
+            "elements.csv": "1afcf30fd6a900a30a414867fae87a8bf597d26aeb2a0ef77dc772b22247d1df",
+            "reactions.csv": "eedca382b86448827917351e98f43ac753366f647ec7454f9f28982220b9a2d8"
+          },
+          "failures": []
+        },
+        "8": {
+          "nodes": 1377,
+          "elements": 6144,
+          "catory_against_cast3m": {
+            "primary": 1.545449878755353e-12,
+            "secondary": 7.765364233689078e-12,
+            "reaction": 5.297281358286337e-12
+          },
+          "catory_against_analytic": {
+            "primary_nodal_rms": 0.00023574583064051366,
+            "primary_nodal_max_abs": 0.9019622249893473,
+            "secondary_centroid_rms": 0.012192714895506409
+          },
+          "cast3m_against_analytic": {
+            "primary_nodal_rms": 0.00023574583070850308,
+            "primary_nodal_max_abs": 0.9019622253609896,
+            "secondary_centroid_rms": 0.012192714895506397
+          },
+          "cast3m": {
+            "cast3m_version": "2026.0",
+            "exit_status": 0,
+            "error_level": 0,
+            "gibiane_sha256": "489f92d748ae8ff3397bd5a2058b56539f76130c6f374978490046b59d88b390"
+          },
+          "data_sha256": {
+            "nodes.csv": "103fb2783b7fa4f0b9d8ea7cde574b236c17c543854649afe242cfe29d9c78f8",
+            "elements.csv": "c0b8a6afd653ce66a4b26fdd3ae5fef3dd68367ca78cdccd6945f8fa0680355b",
+            "reactions.csv": "50e9d263aff8958e4d006848b5ee598bc9bec4fdbac863256f66e13e848dec8e"
+          },
+          "failures": []
+        }
+      }
+    }
+  }
+}

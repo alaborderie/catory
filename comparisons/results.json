@@ -1,0 +1,532 @@
+{
+  "command": "/usr/bin/python3 -B comparisons/run.py --repeat 5",
+  "solver_build": "blood build <name>.main --opt 2, from a copy of fem/, */src/ and workspace.blood",
+  "sources_sha256": "90985f1e130f43b6775966b9a3da7d52dfafe30401027197043fd814a4f5ec5a",
+  "binary_sha256": {
+    "plane": "9aa61316cecfe1df0e470ae8a63cf29e91df6e55d8026f0739dfce557204e412",
+    "solid": "efffa1af574c574d564c153b03acffe32009761ecb96ec61cc9ea5fe385ae058",
+    "thermal": "71a2f85312a373e1a4d0db7d481fb8f799ecc55ba06cb72c78e50bc987654ed5"
+  },
+  "environment": {
+    "cpu": "AMD Ryzen 7 3700X 8-Core Processor",
+    "logical_cpus": 16,
+    "system": "Linux 7.0.0-48-generic x86_64",
+    "blood": "blood 0.0.22 (#22a8a91f, store vintage #97d9c993)",
+    "clang": "Homebrew clang version 23.1.7",
+    "python": "3.14.4",
+    "numpy": "2.3.5",
+    "lapack": {
+      "name": "lapack",
+      "version": "3.12.1"
+    },
+    "gnu_time": "time (GNU Time) UNKNOWN"
+  },
+  "load_average_1min": {
+    "before": 17.13427734375,
+    "after": 11.36865234375
+  },
+  "runs_per_mesh": 5,
+  "thresholds": {
+    "field_against_oracle": 1e-07,
+    "residual": 1e-08,
+    "min_order": {
+      "primary": 1.5,
+      "secondary": 0.8
+    }
+  },
+  "cases": {
+    "lame_plane": {
+      "title": "Thick cylinder under internal pressure, plane stress, T3",
+      "units": {
+        "primary": "m",
+        "secondary": "Pa",
+        "reaction": "N"
+      },
+      "levels": [
+        {
+          "level": 8,
+          "h_m": 0.0125,
+          "nodes": 153,
+          "elements": 256,
+          "dofs": 306,
+          "against_analytic": {
+            "primary_nodal_rms": 0.008533079105690665,
+            "primary_nodal_max_abs": 2.113265091493243e-06,
+            "secondary_centroid_rms": 0.09151025633632401
+          },
+          "oracle_against_analytic": {
+            "primary_nodal_rms": 0.008533079105673764,
+            "primary_nodal_max_abs": 2.113265091551329e-06,
+            "secondary_centroid_rms": 0.09151025633626132
+          },
+          "against_oracle": {
+            "primary": 2.5929660051863495e-12,
+            "secondary": 1.0333555333203683e-11,
+            "reaction": 8.96514265839034e-12
+          },
+          "residual_independent": 4.680920101623163e-11,
+          "solver_relative_residual": 4.6808142491244767e-11,
+          "solver_iterations": 143,
+          "wall_s": {
+            "median": 0.017111942055635154,
+            "min": 0.009167107986286283,
+            "max": 0.044633056968450546
+          },
+          "peak_rss_KiB": 2492
+        },
+        {
+          "level": 16,
+          "h_m": 0.00625,
+          "nodes": 561,
+          "elements": 1024,
+          "dofs": 1122,
+          "against_analytic": {
+            "primary_nodal_rms": 0.0021304289970736456,
+            "primary_nodal_max_abs": 6.142545316622312e-07,
+            "secondary_centroid_rms": 0.04660429373859272
+          },
+          "oracle_against_analytic": {
+            "primary_nodal_rms": 0.0021304289969351084,
+            "primary_nodal_max_abs": 6.142545315386322e-07,
+            "secondary_centroid_rms": 0.04660429373860242
+          },
+          "against_oracle": {
+            "primary": 2.8849143893750393e-12,
+            "secondary": 1.6311173404088516e-11,
+            "reaction": 1.0906468977741156e-11
+          },
+          "residual_independent": 4.623178466338226e-11,
+          "solver_relative_residual": 4.623465037833509e-11,
+          "solver_iterations": 309,
+          "wall_s": {
+            "median": 0.022446500952355564,
+            "min": 0.01931902696378529,
+            "max": 0.0576080740429461
+          },
+          "peak_rss_KiB": 3048
+        },
+        {
+          "level": 32,
+          "h_m": 0.003125,
+          "nodes": 2145,
+          "elements": 4096,
+          "dofs": 4290,
+          "against_analytic": {
+            "primary_nodal_rms": 0.0005298324943153531,
+            "primary_nodal_max_abs": 1.740789386390747e-07,
+            "secondary_centroid_rms": 0.02343146568390103
+          },
+          "oracle_against_analytic": {
+            "primary_nodal_rms": 0.0005298324940491058,
+            "primary_nodal_max_abs": 1.7407893852200798e-07,
+            "secondary_centroid_rms": 0.023431465683916557
+          },
+          "against_oracle": {
+            "primary": 2.8282181109484575e-12,
+            "secondary": 1.5443961898260258e-11,
+            "reaction": 1.0526948616605996e-11
+          },
+          "residual_independent": 4.768027068291977e-11,
+          "solver_relative_residual": 4.767631010196922e-11,
+          "solver_iterations": 636,
+          "wall_s": {
+            "median": 0.17547934607136995,
+            "min": 0.1521056960336864,
+            "max": 0.18174840498249978
+          },
+          "peak_rss_KiB": 5072
+        }
+      ],
+      "observed_order": {
+        "primary": 2.007535739012569,
+        "secondary": 0.9920156787150571
+      },
+      "failures": []
+    },
+    "bending_solid": {
+      "title": "Pure bending of a prism, 3D elasticity, T4",
+      "units": {
+        "primary": "m",
+        "secondary": "Pa",
+        "reaction": "N"
+      },
+      "levels": [
+        {
+          "level": 2,
+          "h_m": 0.25,
+          "nodes": 45,
+          "elements": 96,
+          "dofs": 135,
+          "against_analytic": {
+            "primary_nodal_rms": 0.44715734464981005,
+            "primary_nodal_max_abs": 0.0004437889964045617,
+            "secondary_centroid_rms": 0.6464784005857843
+          },
+          "oracle_against_analytic": {
+            "primary_nodal_rms": 0.4471573446498568,
+            "primary_nodal_max_abs": 0.0004437889964043993,
+            "secondary_centroid_rms": 0.6464784005860917
+          },
+          "against_oracle": {
+            "primary": 2.825075224853796e-12,
+            "secondary": 1.9855624221728294e-11,
+            "reaction": 7.92756017421209e-12
+          },
+          "residual_independent": 4.715079054566848e-11,
+          "solver_relative_residual": 4.715112806716921e-11,
+          "solver_iterations": 89,
+          "wall_s": {
+            "median": 0.007516312994994223,
+            "min": 0.006301668006926775,
+            "max": 0.03238584799692035
+          },
+          "peak_rss_KiB": 2520
+        },
+        {
+          "level": 4,
+          "h_m": 0.125,
+          "nodes": 225,
+          "elements": 768,
+          "dofs": 675,
+          "against_analytic": {
+            "primary_nodal_rms": 0.20017499916125825,
+            "primary_nodal_max_abs": 0.00020129680938717762,
+            "secondary_centroid_rms": 0.461898216011879
+          },
+          "oracle_against_analytic": {
+            "primary_nodal_rms": 0.2001749991627158,
+            "primary_nodal_max_abs": 0.00020129680938873237,
+            "secondary_centroid_rms": 0.461898216011905
+          },
+          "against_oracle": {
+            "primary": 2.3200645374425803e-12,
+            "secondary": 1.8628875048320658e-11,
+            "reaction": 2.4869970861066615e-11
+          },
+          "residual_independent": 4.620663498369805e-11,
+          "solver_relative_residual": 4.620783835633072e-11,
+          "solver_iterations": 196,
+          "wall_s": {
+            "median": 0.017404763959348202,
+            "min": 0.01663375797215849,
+            "max": 0.038457351038232446
+          },
+          "peak_rss_KiB": 3164
+        },
+        {
+          "level": 8,
+          "h_m": 0.0625,
+          "nodes": 1377,
+          "elements": 6144,
+          "dofs": 4131,
+          "against_analytic": {
+            "primary_nodal_rms": 0.06690170440534439,
+            "primary_nodal_max_abs": 6.837515082856445e-05,
+            "secondary_centroid_rms": 0.2723713006978332
+          },
+          "oracle_against_analytic": {
+            "primary_nodal_rms": 0.06690170442146326,
+            "primary_nodal_max_abs": 6.837515084087437e-05,
+            "secondary_centroid_rms": 0.27237130069838816
+          },
+          "against_oracle": {
+            "primary": 1.5346155978773597e-11,
+            "secondary": 4.503074254191024e-11,
+            "reaction": 6.186858239367301e-11
+          },
+          "residual_independent": 4.471498666553128e-11,
+          "solver_relative_residual": 4.471597320685085e-11,
+          "solver_iterations": 421,
+          "wall_s": {
+            "median": 0.26315351494122297,
+            "min": 0.23763412598054856,
+            "max": 0.30722633888944983
+          },
+          "peak_rss_KiB": 7996
+        },
+        {
+          "level": 10,
+          "h_m": 0.05,
+          "nodes": 2541,
+          "elements": 12000,
+          "dofs": 7623,
+          "against_analytic": {
+            "primary_nodal_rms": 0.04556083087536348,
+            "primary_nodal_max_abs": 4.683616668065536e-05,
+            "secondary_centroid_rms": 0.22363287279421107
+          },
+          "oracle_against_analytic": {
+            "primary_nodal_rms": 0.045560830899138864,
+            "primary_nodal_max_abs": 4.683616670068122e-05,
+            "secondary_centroid_rms": 0.22363287279328517
+          },
+          "against_oracle": {
+            "primary": 2.2188008731584438e-11,
+            "secondary": 8.290777644238906e-11,
+            "reaction": 1.7214558595057549e-10
+          },
+          "residual_independent": 4.7676025181745665e-11,
+          "solver_relative_residual": 4.767434426464767e-11,
+          "solver_iterations": 535,
+          "wall_s": {
+            "median": 0.5170233700191602,
+            "min": 0.40106296399608254,
+            "max": 0.6215927029261366
+          },
+          "peak_rss_KiB": 13272
+        }
+      ],
+      "observed_order": {
+        "primary": 1.7216543614953126,
+        "secondary": 0.8835588741464
+      },
+      "failures": []
+    },
+    "annulus_thermal2d": {
+      "title": "Radial conduction in an annulus, T3",
+      "units": {
+        "primary": "degC",
+        "secondary": "W/m2",
+        "reaction": "W"
+      },
+      "levels": [
+        {
+          "level": 8,
+          "h_m": 0.0125,
+          "nodes": 153,
+          "elements": 256,
+          "dofs": 153,
+          "against_analytic": {
+            "primary_nodal_rms": 0.00010356269818415736,
+            "primary_nodal_max_abs": 0.009453121414061627,
+            "secondary_centroid_rms": 0.022443133602778144
+          },
+          "oracle_against_analytic": {
+            "primary_nodal_rms": 0.00010356269818389153,
+            "primary_nodal_max_abs": 0.009453121409841003,
+            "secondary_centroid_rms": 0.02244313360277825
+          },
+          "against_oracle": {
+            "primary": 8.874678769643651e-14,
+            "secondary": 1.4805895872450771e-12,
+            "reaction": 8.139825847935522e-13
+          },
+          "residual_independent": 9.065367562527017e-13,
+          "solver_relative_residual": 1.1599013785283776e-12,
+          "solver_iterations": 7,
+          "wall_s": {
+            "median": 0.004346358007751405,
+            "min": 0.004197575966827571,
+            "max": 0.005721686058677733
+          },
+          "peak_rss_KiB": 2328,
+          "support_heat": {
+            "computed_W": 27.235144547149662,
+            "exact_W": 27.19416085096316,
+            "relative_error": 0.0015070770674303624
+          }
+        },
+        {
+          "level": 16,
+          "h_m": 0.00625,
+          "nodes": 561,
+          "elements": 1024,
+          "dofs": 561,
+          "against_analytic": {
+            "primary_nodal_rms": 2.71302819369087e-05,
+            "primary_nodal_max_abs": 0.002373036906078596,
+            "secondary_centroid_rms": 0.01121194408185067
+          },
+          "oracle_against_analytic": {
+            "primary_nodal_rms": 2.713028193703224e-05,
+            "primary_nodal_max_abs": 0.002373036851892607,
+            "secondary_centroid_rms": 0.011211944081850675
+          },
+          "against_oracle": {
+            "primary": 6.45741238258779e-13,
+            "secondary": 2.4077831365007444e-11,
+            "reaction": 1.3007092889594473e-11
+          },
+          "residual_independent": 6.639468507389427e-12,
+          "solver_relative_residual": 8.244171241861932e-12,
+          "solver_iterations": 18,
+          "wall_s": {
+            "median": 0.00747902097646147,
+            "min": 0.006671875016763806,
+            "max": 0.011683266959153116
+          },
+          "peak_rss_KiB": 2708,
+          "support_heat": {
+            "computed_W": 27.20440957960709,
+            "exact_W": 27.19416085096316,
+            "relative_error": 0.00037687239919259596
+          }
+        },
+        {
+          "level": 32,
+          "h_m": 0.003125,
+          "nodes": 2145,
+          "elements": 4096,
+          "dofs": 2145,
+          "against_analytic": {
+            "primary_nodal_rms": 6.9396108970565535e-06,
+            "primary_nodal_max_abs": 0.0005938756324681549,
+            "secondary_centroid_rms": 0.005604771952556111
+          },
+          "oracle_against_analytic": {
+            "primary_nodal_rms": 6.939610900500062e-06,
+            "primary_nodal_max_abs": 0.0005938755948164953,
+            "secondary_centroid_rms": 0.005604771952556103
+          },
+          "against_oracle": {
+            "primary": 8.421352504228707e-13,
+            "secondary": 4.621338795636698e-11,
+            "reaction": 2.61153304264564e-11
+          },
+          "residual_independent": 9.707917990446652e-12,
+          "solver_relative_residual": 1.187166968723471e-11,
+          "solver_iterations": 42,
+          "wall_s": {
+            "median": 0.017163768061436713,
+            "min": 0.016801340971142054,
+            "max": 0.018343382980674505
+          },
+          "peak_rss_KiB": 4376,
+          "support_heat": {
+            "computed_W": 27.19672321353717,
+            "exact_W": 27.19416085096316,
+            "relative_error": 9.422473405407139e-05
+          }
+        }
+      ],
+      "observed_order": {
+        "primary": 1.9669773616433146,
+        "secondary": 1.0003088754049736
+      },
+      "failures": []
+    },
+    "slab_thermal3d": {
+      "title": "Slab with source and entering flux, T4",
+      "units": {
+        "primary": "degC",
+        "secondary": "W/m2",
+        "reaction": "W"
+      },
+      "levels": [
+        {
+          "level": 2,
+          "h_m": 0.025,
+          "nodes": 45,
+          "elements": 96,
+          "dofs": 45,
+          "against_analytic": {
+            "primary_nodal_rms": 0.004574013881082557,
+            "primary_nodal_max_abs": 8.401909060030675,
+            "secondary_centroid_rms": 0.046738540851877085
+          },
+          "oracle_against_analytic": {
+            "primary_nodal_rms": 0.004574013881024972,
+            "primary_nodal_max_abs": 8.401909059796367,
+            "secondary_centroid_rms": 0.04673854085187708
+          },
+          "against_oracle": {
+            "primary": 4.4094825473585024e-13,
+            "secondary": 1.7792394663941586e-12,
+            "reaction": 5.578204596722693e-13
+          },
+          "residual_independent": 7.91841556956455e-12,
+          "solver_relative_residual": 8.41736547457285e-12,
+          "solver_iterations": 23,
+          "wall_s": {
+            "median": 0.0036936650285497308,
+            "min": 0.0035814420552924275,
+            "max": 0.006828789017163217
+          },
+          "peak_rss_KiB": 2200,
+          "support_heat": {
+            "computed_W": -375.00000000000625,
+            "exact_W": -375.0,
+            "relative_error": 1.6653345369377348e-14
+          }
+        },
+        {
+          "level": 4,
+          "h_m": 0.0125,
+          "nodes": 225,
+          "elements": 768,
+          "dofs": 225,
+          "against_analytic": {
+            "primary_nodal_rms": 0.001065840659548553,
+            "primary_nodal_max_abs": 2.855077228232176,
+            "secondary_centroid_rms": 0.02411312574847914
+          },
+          "oracle_against_analytic": {
+            "primary_nodal_rms": 0.0010658406595510132,
+            "primary_nodal_max_abs": 2.8550772281361105,
+            "secondary_centroid_rms": 0.024113125748479132
+          },
+          "against_oracle": {
+            "primary": 4.729680292371938e-13,
+            "secondary": 2.706480357960665e-12,
+            "reaction": 8.641254866938593e-13
+          },
+          "residual_independent": 1.1846724404595023e-11,
+          "solver_relative_residual": 1.3384332150117839e-11,
+          "solver_iterations": 47,
+          "wall_s": {
+            "median": 0.008292519021779299,
+            "min": 0.007841279031708837,
+            "max": 0.010785049060359597
+          },
+          "peak_rss_KiB": 2712,
+          "support_heat": {
+            "computed_W": -375.00000000000813,
+            "exact_W": -375.0,
+            "relative_error": 2.1760371282653068e-14
+          }
+        },
+        {
+          "level": 8,
+          "h_m": 0.00625,
+          "nodes": 1377,
+          "elements": 6144,
+          "dofs": 1377,
+          "against_analytic": {
+            "primary_nodal_rms": 0.00023574583064051366,
+            "primary_nodal_max_abs": 0.9019622249893473,
+            "secondary_centroid_rms": 0.012192714895506409
+          },
+          "oracle_against_analytic": {
+            "primary_nodal_rms": 0.0002357458307103174,
+            "primary_nodal_max_abs": 0.9019622253757689,
+            "secondary_centroid_rms": 0.012192714895506407
+          },
+          "against_oracle": {
+            "primary": 1.534948988776133e-12,
+            "secondary": 7.769863433354541e-12,
+            "reaction": 5.266510530583621e-12
+          },
+          "residual_independent": 3.4774518739386574e-11,
+          "solver_relative_residual": 4.732393751653245e-11,
+          "solver_iterations": 91,
+          "wall_s": {
+            "median": 0.04028233792632818,
+            "min": 0.03621352498885244,
+            "max": 0.05228045105468482
+          },
+          "peak_rss_KiB": 5592,
+          "support_heat": {
+            "computed_W": -374.9999999999751,
+            "exact_W": -375.0,
+            "relative_error": 6.639133687258436e-14
+          }
+        }
+      ],
+      "observed_order": {
+        "primary": 2.176687614013294,
+        "secondary": 0.9837992774976956
+      },
+      "failures": []
+    }
+  }
+}

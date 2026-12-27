@@ -107,6 +107,15 @@ Parallel computation here means the PCG kernels (matrix-vector product, vector u
 reductions). It gives the same output bytes at every thread count. Systems under 50,000
 dofs stay on one thread. It is distinct from the output formatting threads below.
 
+## Comparisons
+
+[comparisons/README.md](comparisons/README.md): `plane`, `solid` and `thermal` against closed
+forms, a small independent solve in Python and Cast3M 26.0 run as a black box on the same 14
+meshes. Catory and Cast3M fields differ by at most 4.7e-11 in relative terms. That agreement
+is about the discrete problem, not its accuracy: coarse tetrahedra in bending are 46 % off in
+stress in both. Only numerical syntheses are published; Cast3M is optional and needed only to
+regenerate its outputs.
+
 ## Output formatting threads
 
 These settings apply to the 1D bar only.
@@ -149,11 +158,12 @@ make -C thermal check test                        # heat conduction
 (cd python && python3 -m unittest discover -s tests -v)  # after the three builds above
 make -C fem check test                            # direct solver
 python3 -m unittest discover -s perf/pcg -v       # parallel PCG, after the plane and solid builds
+(cd comparisons && python3 -m unittest -v)        # needs NumPy and GNU time, not Cast3M
 make tsan                                         # parallel formatting under ThreadSanitizer
 make clean bar && python3 -I perf/validate_load.py  # loads of +/-1e308 N up to 1e6 elements
 ```
 
-The tests run the real binaries and compare them with analytical solutions or with values recomputed in Python. Python 3.9+, standard library only. The bending checker also needs Linux and GNU `/usr/bin/time`.
+The tests run the real binaries and compare them with analytical solutions or with values recomputed in Python. Python 3.9+, standard library only, except the comparisons (NumPy). The bending checker also needs Linux and GNU `/usr/bin/time`.
 
 ## Measurements
 
