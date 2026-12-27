@@ -1,0 +1,50 @@
+namespace thermal;
+
+@derive(Copy)
+pub enum ReferenceError {
+    Orphan { node: u64 },
+    Floating { node: u64, nodes: u64, parts: u64 },
+}
+
+/// Elements sharing a node belong to the same part. Returns the number of parts.
+/// Fails when a node belongs to no element, or a part has no prescribed
+/// temperature (its temperature would be undetermined).
+pub fn references(model: Model) -> u64 fails { ReferenceError } {
+    let nodes = model.nodes()
+    let corners = model.corners()
+    let parent: Vec<u64> = Vec.new()
+    let used: Vec<bool> = Vec.new()
+    for i in 0..nodes {
+        parent.push(i)
+        used.push(false)
+    }
+    for e in 0..model.elements() {
+        for k in 0..corners {
+            let node = model.conn[corners * e + k]
+            used[node] = true
+            let a = fem.root(mut parent, node)
+            let b = fem.root(mut parent, model.conn[corners * e])
+            parent[a] = b
+        }
+    }
+    for node in 0..nodes {
+        if !used[node] { fail ReferenceError.Orphan { node } }
+    }
+    let (part, parts) = fem.classes(mut parent)
+    let held: Vec<bool> = Vec.new()
+    for _ in 0..parts { held.push(false) }
+    for node in 0..nodes {
+        if model.fixed[node] { held[part[node]] = true }
+    }
+    for node in 0..nodes {
+        let p = part[node]
+        if !held[p] {
+            let size = 0u64
+            for other in 0..nodes {
+                if part[other] == p { size = size + 1 }
+            }
+            fail ReferenceError.Floating { node, nodes: size, parts }
+        }
+    }
+    parts
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "thermal"
+    version: "0.1.0"
+    entry: "thermal.main"
+    deps: [ Dep { name: "fem", source: .Path { path: "../../fem" } } ]
+}

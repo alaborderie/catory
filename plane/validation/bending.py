@@ -132,26 +132,57 @@ def number(text):
     return value
 
 
+# Every comment line the solver prints: I is an unsigned integer, X a finite number.
+COMMENTS = {name: shape.split() for name, shape in (
+    ("title", "# catory plane: nodes I elements I dofs I"),
+    ("dofs", "# dofs total I free I"),
+    ("solver", "# solver cg jacobi iterations I relative_residual X"),
+    ("equilibrium", "# equilibrium sum_fx_N X sum_fy_N X sum_mz_Nm X"),
+    ("node", "# node id x_m y_m ux_m uy_m rx_N ry_N"),
+    ("element", "# element id sxx_Pa syy_Pa sxy_Pa von_mises_Pa"))}
+ROW_FIELDS = {"node": 8, "element": 6}
+
+
+def comment(fields):
+    """-> (name, values) of a comment line that has one of the known shapes."""
+    for name, shape in COMMENTS.items():
+        if len(fields) == len(shape) and all(
+                w == s or s == "X" or (s == "I" and w.isascii() and w.isdigit())
+                for w, s in zip(fields, shape)):
+            return name, [number(w) for w, s in zip(fields, shape) if s in ("I", "X")]
+    raise ValueError(f"malformed line in the solver output: {' '.join(fields)!r}")
+
+
 def read_output(lines):
     """-> u (flat), reactions (flat), element stresses, solver diagnostics.
-    Every number the solver prints must be finite, used here or not."""
+    Node and element ids must each run 1, 2, ..., n in order (evaluate checks n
+    against the mesh), every line must be well formed and every number the
+    solver prints must be finite, used here or not."""
     u, reaction, stress, solver = [], [], [], {}
+    seen = {"node": 0, "element": 0}
     for line in lines:
         f = line.split()
-        if f[0] == "node":
-            _, _, ux, uy, rx, ry = [number(v) for v in f[2:]]
+        kind = f[0] if f else ""
+        if kind == "#":
+            name, values = comment(f)
+            if name == "dofs":
+                solver.update(dofs_total=int(values[0]), dofs_free=int(values[1]))
+            elif name == "solver":
+                solver.update(iterations=int(values[0]), relative_residual=values[1])
+            continue
+        if len(f) != ROW_FIELDS.get(kind):
+            raise ValueError(f"malformed line in the solver output: {line.rstrip()!r}")
+        seen[kind] += 1
+        # Text equality also rejects 1.0, 01, nan and inf.
+        if f[1] != str(seen[kind]):
+            raise ValueError(f"{kind} id {f[1]!r} in the solver output, expected {seen[kind]}")
+        values = [number(v) for v in f[2:]]
+        if kind == "node":
+            _, _, ux, uy, rx, ry = values
             u += (ux, uy)
             reaction += (rx, ry)
-        elif f[0] == "element":
-            sxx, syy, sxy, _ = [number(v) for v in f[2:]]
-            stress.append((sxx, syy, sxy))
-        elif f[1] == "dofs":  # "# dofs total N free M"
-            solver.update(dofs_total=int(f[3]), dofs_free=int(f[5]))
-        elif f[1] == "solver":
-            solver.update(iterations=int(f[5]), relative_residual=number(f[7]))
-        elif f[1] == "equilibrium":
-            for v in f[3::2]:
-                number(v)
+        else:
+            stress.append(tuple(values[:3]))
     return u, reaction, stress, solver
 
 
@@ -359,11 +390,14 @@ def source_files():
     return files
 
 
-def sources_sha256():
-    """Over each path and content, in the order of source_files()."""
+def sources_sha256(replaced=None):
+    """Over each path and content, in the order of source_files(). `replaced`
+    gives other content for some paths."""
     digest = hashlib.sha256()
     for name in source_files():
-        content = (REPOSITORY / name).read_bytes()
+        content = (replaced or {}).get(name)
+        if content is None:
+            content = (REPOSITORY / name).read_bytes()
         digest.update(f"{name}\0{len(content)}\0".encode() + content)
     return digest.hexdigest()
 

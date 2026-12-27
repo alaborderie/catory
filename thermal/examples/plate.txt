@@ -1,0 +1,19 @@
+# Plate 0.2 m x 0.1 m, thickness 0.01 m, k = 50 W/(m K). Left edge held at 100,
+# 2000 W/m2 entering through the right edge, other edges adiabatic.
+# Exact solution: T = 100 + 40 x, qx = -2000 W/m2. SI units, ids count from 1.
+dimension 2
+conductivity 50
+thickness 0.01
+node 1 0 0
+node 2 0.1 0
+node 3 0.2 0
+node 4 0 0.1
+node 5 0.1 0.1
+node 6 0.2 0.1
+element 1 1 2 5
+element 2 1 5 4
+element 3 2 3 6
+element 4 2 6 5
+temperature 1 100
+temperature 4 100
+flux 3 6 2000

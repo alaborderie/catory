@@ -1,0 +1,75 @@
+namespace thermal;
+
+/// A reaction below this share of its terms is rounding noise.
+const NEGLIGIBLE: f64 = 1e-12
+
+/// Smallest size of the terms of a reaction that can absorb a term lost to
+/// underflow: below it, the loss exceeds rounding.
+const RESOLVED: f64 = std.f64.MIN_POSITIVE / std.f64.EPSILON
+
+@derive(Copy)
+pub enum EnergyError { Range, Underflow, Open }
+
+/// Rounding allowed between the printed totals: each is one rounding of an
+/// exact sum.
+const CLOSURE: f64 = 4.0 * std.f64.EPSILON
+
+/// `reaction` holds K T - F per node (W): the heat supplied by each prescribed
+/// temperature, the residual on free nodes. `held` is the sum over prescribed
+/// nodes and `imbalance` is sources + boundary fluxes + `held`, both from the
+/// exact loads, not from their nodal roundings.
+pub struct Energy { reaction: Vec<f64>, held: f64, imbalance: f64 }
+
+/// Conductances are applied to temperature differences, so a common temperature
+/// cancels exactly, and every total is an exact sum of the terms: flows between
+/// two prescribed nodes, or opposed loads on two nodes, cancel and cannot hide a
+/// smaller heat.
+pub fn energy(model: Model, k: fem.Csr, factor: fem.Wide, field: Field) -> Energy fails { EnergyError } {
+    let reaction = fem.zeros(model.nodes())
+    let held = exact()
+    for node in 0..model.nodes() {
+        if !model.fixed[node] {
+            reaction[node] = field.residual_w[node]
+            continue
+        }
+        let own = exact()
+        let terms = std.f64.abs(model.load[node])
+        let lost = false
+        for at in k.start[node]..k.start[node + 1] {
+            let other = k.col[at]
+            if other == node || k.val[at] == 0.0 { continue }
+            let dt = field.difference(node, other)
+            if !std.f64.is_finite(dt) { fail EnergyError.Range }
+            let exactly = fem.wide(k.val[at]).times(factor).times(fem.wide(dt))
+            let term = exactly.value()
+            if !std.f64.is_finite(term) { fail EnergyError.Range }
+            if exactly.mantissa != 0.0 && std.f64.abs(term) < std.f64.MIN_POSITIVE { lost = true }
+            terms = terms + std.f64.abs(term)
+            own.add(term)
+            held.add(term)
+        }
+        own.add(0.0 - model.load[node])
+        if lost && terms < RESOLVED { fail EnergyError.Underflow }
+        let value = own.value()
+        if !std.f64.is_finite(value) { fail EnergyError.Range }
+        if value != 0.0 && std.f64.abs(value) < std.f64.MIN_POSITIVE && std.f64.abs(value) > NEGLIGIBLE * terms {
+            fail EnergyError.Range
+        }
+        reaction[node] = value
+    }
+    held.merge(model.on_supports, -1)
+    let imbalance = exact()
+    imbalance.merge(held, 1)
+    imbalance.merge(model.supplied, 1)
+    let out = Energy { reaction, held: held.value(), imbalance: imbalance.value() }
+    let totals = [out.held, out.imbalance, model.source, model.boundary]
+    for total in totals {
+        if !std.f64.is_finite(total) { fail EnergyError.Range }
+    }
+    // Guards the output: source + boundary + reaction must give the imbalance.
+    let gap = exact()
+    for total in [model.source, model.boundary, out.held, 0.0 - out.imbalance] { gap.add(total) }
+    let size = std.f64.abs(model.source) + std.f64.abs(model.boundary) + std.f64.abs(out.held) + std.f64.abs(out.imbalance)
+    if std.f64.abs(gap.value()) > CLOSURE * size { fail EnergyError.Open }
+    out
+}

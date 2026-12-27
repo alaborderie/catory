@@ -1,0 +1,33 @@
+namespace thermal;
+
+/// Nodes and elements are indexed from 0 here; files and messages count from 1.
+/// `dim` is 2 (T3) or 3 (T4). `coords` holds `dim` values per node and `conn`
+/// `dim + 1` node indices per element. `fixed` marks prescribed temperatures,
+/// whose value is in `temperature`. `load` is the heat input of each node (W)
+/// from volume sources and boundary fluxes, whose totals are `source` and
+/// `boundary`. `load` is rounded once per node; `shares` keeps the terms it is
+/// the sum of, and `smallest` the smallest non-zero share one statement puts on
+/// the node (infinite without one). `supplied` (all nodes) and `on_supports`
+/// (prescribed nodes) keep the same heat exactly, for the global balance. `thickness` is 1 in 3D. SI units.
+pub struct Model {
+    dim: u64,
+    conductivity: f64,
+    thickness: f64,
+    coords: Vec<f64>,
+    conn: Vec<u64>,
+    fixed: Vec<bool>,
+    temperature: Vec<f64>,
+    load: Vec<f64>,
+    shares: Shares,
+    smallest: Vec<f64>,
+    source: f64,
+    boundary: f64,
+    supplied: Exact,
+    on_supports: Exact,
+}
+
+pub fn Model.nodes(m: Model) -> u64 { m.coords.len() / m.dim }
+
+pub fn Model.corners(m: Model) -> u64 { m.dim + 1 }
+
+pub fn Model.elements(m: Model) -> u64 { m.conn.len() / m.corners() }

@@ -101,7 +101,13 @@ class Provenance(unittest.TestCase):
 
         report = json.loads((b.ROOT / "validation" / "results.json").read_text(),
                             parse_constant=reject)
-        self.assertEqual(report["environment"]["solver_sources_sha256"], b.sources_sha256())
+        # results.json predates the thermal package. Its workspace line is the
+        # only source difference, and it leaves the plane binary bit-identical.
+        then = b'Workspace { members: ["fem", "plane/src", "solid/src"] }\n'
+        now = (b.REPOSITORY / "workspace.blood").read_bytes()
+        self.assertEqual(now, then.replace(b'"solid/src"', b'"solid/src", "thermal/src"'))
+        self.assertEqual(report["environment"]["solver_sources_sha256"],
+                         b.sources_sha256({"workspace.blood": then}))
 
 
 class Oracle(unittest.TestCase):
@@ -176,6 +182,29 @@ class Oracle(unittest.TestCase):
             for bad in ("nan", "inf", "-inf"):
                 with self.subTest(line=line, bad=bad), self.assertRaisesRegex(ValueError, "non-finite"):
                     b.read_output([line.format(bad)])
+
+    def test_rejects_ids_that_are_not_the_sequence_one_to_n(self):
+        rows = {"node": "node {} 0 0 0 0 0 0", "element": "element {} 0 0 0 0"}
+        for kind, row in rows.items():
+            u, _, stress, _ = b.read_output([row.format(1), row.format(2)])
+            self.assertEqual(len(u) // 2 + len(stress), 2)
+            for ids in (("1", "1"), ("0",), ("2",), ("1", "3"), ("2", "1"), ("-1",),
+                        ("1.0",), ("1.5",), ("1e0",), ("01",), ("x",), ("nan",), ("inf",)):
+                with self.subTest(kind=kind, ids=ids), self.assertRaisesRegex(ValueError, " id "):
+                    b.read_output([row.format(i) for i in ids])
+
+    def test_rejects_malformed_lines(self):
+        for line in ("", "   ", "#", "node", "node 1 0 0 0 0 0", "node 1 0 0 0 0 0 0 0",
+                     "element 1 0 0 0", "element 1 0 0 0 0 0", "nodes 1 0 0 0 0 0 0",
+                     "error: no convergence", "# unknown", "# dofs total 54",
+                     "# dofs total 54.0 free 48", "# equilibrium sum_fx_N 0"):
+            with self.subTest(line=line), self.assertRaisesRegex(ValueError, "malformed"):
+                b.read_output([line])
+
+    def test_rejects_values_that_are_not_numbers(self):
+        for line in ("node 1 0 0 abc 0 0 0", "element 1 0 0 0 abc"):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                b.read_output([line])
 
     def test_rejects_non_finite_metrics(self):
         levels = study(self.good)

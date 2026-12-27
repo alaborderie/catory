@@ -1,0 +1,133 @@
+# Catory thermal
+
+Steady-state isotropic heat conduction, `div(k grad T) + Q = 0`, with 3-node
+triangles (T3, 2D) and 4-node tetrahedra (T4, 3D), written in Blood.
+Sparse matrix, solver and number handling come from `../fem`, shared with
+`../plane` and `../solid`.
+
+## Build, test, run
+
+Needs Blood at `~/.local/bin/blood` (override with `BLOOD=/path`), Clang and Python 3.
+
+```sh
+make thermal               # build/thermal
+make check                 # type check and lint
+make test                  # build, then tests/ against build/thermal
+make example               # examples/plate.txt and examples/bar.txt
+./build/thermal MODEL_FILE > results.txt
+```
+
+## Model file
+
+One statement per line, fields separated by spaces or tabs, `#` starts a comment.
+`dimension` must come before any `node`, `element` or `flux`; other statements
+come in any order. SI units. Temperatures may be in K or degrees C: conduction
+only depends on differences, and results use the scale of the input.
+
+| Statement | Meaning |
+| --- | --- |
+| `dimension 2` or `3` | once |
+| `conductivity k` | once, W/(m K), `k > 0`, one material |
+| `thickness t` | once, m, required in 2D, refused in 3D |
+| `node id x y [z]` | ids are 1, 2, 3, ... in file order |
+| `element id n1 n2 n3 [n4]` | ids are 1, 2, 3, ... in file order; either orientation |
+| `temperature node T` | prescribed temperature, once per node |
+| `source element Q` | volume heat generation, W/m^3; repeated lines add up |
+| `flux n1 n2 [n3] q` | boundary heat flux, W/m^2, on an edge (2D) or face (3D) |
+
+**Flux sign: a positive `q` enters the body**, a negative one leaves it. `flux`
+is accepted only on an edge or face that belongs to exactly one element; repeated
+lines add up. A boundary with neither `flux` nor `temperature` is adiabatic.
+There is no convection or radiation condition.
+
+Numbers must be finite; non-zero values below about 2.23e-308 are rejected.
+Limits: 1,000,000 nodes and 2,000,000 elements.
+
+## Output
+
+Text on stdout, one record per line. `#` lines carry diagnostics and column names.
+
+```
+# solver cg jacobi iterations n relative_residual r
+# energy source_W a boundary_flux_W b reaction_W c imbalance_W d
+node id x_m y_m [z_m] T reaction_W
+element id qx_W_m2 qy_W_m2 [qz_W_m2]
+```
+
+- `element` lines give the heat flux density vector `q = -k grad T`, constant per
+  element, pointing from hot to cold. It is not the input sign convention: on a
+  face with outward normal `n`, the entering flux is `-q . n`.
+- `reaction_W` is `K T - F`: on a prescribed node, the heat the support must
+  supply to the body (negative: it removes heat). On a free node it is the
+  residual, near zero.
+- **Nodal rounding:** the load `F` of a node is its exact sum rounded once to
+  f64. Beside opposed fluxes of 1e20 W, a 1 W source on the same node is below
+  that rounding: the node's `reaction_W` does not show it, and adding the printed
+  nodal reactions does not give the total. Read totals from the `# energy` line,
+  which uses the exact loads. On a free node the solver works with the rounded
+  load, and heat lost that way shows in `imbalance_W`.
+- Energy: `source_W + boundary_flux_W + reaction_W = 0` up to `imbalance_W`,
+  the exact sum of all loads (before nodal rounding) and support flows. `source_W + boundary_flux_W
+  + reaction_W`, added from the printed values, can differ from it by rounding.
+  A run where a free system does not balance within the rounding and solver
+  tolerance, or whose balance is not resolved (see Limits), is refused.
+- `iterations` is the total over the free systems, `relative_residual` the
+  worst of them.
+- `parts` in the first line counts the connected parts of the mesh (elements
+  sharing a node). Each needs at least one prescribed temperature.
+
+Exit status: 0 solved, 2 input or model rejected, 1 solve or output failed.
+Nothing is written to stdout on rejection or failed solve. A write error can
+leave partial output, with status 1.
+
+## Method
+
+- CSR conductance assembled for `k = 1`, conjugate gradient with Jacobi
+  preconditioner from `../fem`, with its acceptance rule per independent system.
+- Each free system (free nodes linked by non-zero conductances) is solved on its
+  own, for `T` minus the middle of the prescribed temperatures it touches, with
+  its own scale, residual test and heat balance. A large common offset does not
+  cost digits, and a huge temperature elsewhere, even across a prescribed node,
+  cannot hide a source. Fluxes and reactions are computed from temperature
+  differences, so recomputing them from the printed `T` can be less accurate
+  than the printed values.
+- The heat of each node, `source_W`, `boundary_flux_W`, `reaction_W` and
+  `imbalance_W` are exact sums of their terms rounded once: statements that
+  cancel do so in any order.
+- Sources and fluxes are integrated exactly for constants: each node of the
+  element, edge or face receives an equal share.
+- An element is degenerate when the determinant of its edge matrix is below
+  `1e-10 * longest_edge^dim`.
+
+## Limits
+
+- Inside one free system, f64 precision is shared: where temperatures differ by
+  more than about 16 orders of magnitude, the small ones carry no digits.
+- The densities given on one element or face are summed exactly before they are
+  converted to watts, so statements that cancel there leave nothing. A face is
+  integrated from its nodes in a fixed order, whatever order a `flux` lists them in.
+- A source or flux can be rounded away beside much larger heat. Free systems
+  with a source or flux are grouped by shared supports, and the net heat of a
+  group is summed exactly. A group is refused (status 1):
+  - when one statement's nodal share is below about 2e-13 (1000 ulps) of the
+    largest nodal load or prescribed-temperature drive of the group, and either
+    the rounding of the shares (4 ulps of their summed magnitudes) or the gap
+    between the net heat and the support flows exceeds 1e-6 of the net heat. A
+    zero net beside such a share is therefore refused unless every share cancels
+    exactly on its own element or face;
+  - otherwise, when rounding the nodal loads drops more than 1e-6 of a net heat
+    that is larger than the rounding of the shares.
+- Those tests are estimates, not an error bound. A net heat within the rounding
+  of much larger shares, with no tiny share, is not tested, and solver error
+  beyond these tests shows only in `imbalance_W`. Check `imbalance_W` when large
+  heats nearly cancel. Areas and volumes are rounded, so equal and opposite
+  fluxes on two different faces of equal size need not cancel exactly. No
+  iterative refinement or extended precision is used to solve the refused cases.
+- First-order elements: temperature converges as h^2, flux only as h. There is
+  no error estimate.
+- Not detected: overlapping elements, hanging nodes (their facets then count as
+  boundary), duplicate coincident nodes (they stay disconnected).
+- Single thread. No transient, anisotropy, multiple materials, temperature
+  dependent properties, convection, radiation, nodal point sources or mesh import.
+- No coupling with the mechanical solvers: temperatures do not produce thermal
+  strain in `plane` or `solid`.

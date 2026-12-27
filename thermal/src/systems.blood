@@ -1,0 +1,257 @@
+namespace thermal;
+
+/// A share smaller than this many ulps of the largest heat flow of its system
+/// may have been rounded away.
+const SHARE_ULPS: f64 = 1000.0
+
+/// Largest heat that may be lost, relative to the net heat of a group.
+const UNRESOLVED_BALANCE: f64 = 1e-6
+
+/// Rounding of the shares themselves (density times a computed length, area or
+/// volume), relative to the sum of their magnitudes.
+const SHARE_ROUNDING: f64 = 4.0 * std.f64.EPSILON
+
+@derive(Copy)
+pub enum SystemError {
+    Range,
+    Solve { error: fem.SolveError },
+    Balance { error: fem.BalanceError },
+    Unresolved { node: u64 },
+}
+
+/// Temperature of every node as `base + offset`, kept apart so that small
+/// differences survive a large base. A prescribed node has its temperature as
+/// base and no offset. `residual_w` is the heat residual of free nodes (W), zero
+/// on prescribed ones.
+pub struct Field {
+    base: Vec<f64>,
+    offset: Vec<f64>,
+    residual_w: Vec<f64>,
+    free: u64,
+    iterations: u64,
+    residual: f64,
+}
+
+pub fn Field.temperature(f: Field, node: u64) -> f64 { f.base[node] + f.offset[node] }
+
+/// T(to) - T(from).
+pub fn Field.difference(f: Field, from: u64, to: u64) -> f64 {
+    (f.base[to] - f.base[from]) + (f.offset[to] - f.offset[from])
+}
+
+/// Solves each free system on its own: the free nodes linked by non-zero
+/// conductances, and the prescribed nodes they touch. Each has its own reference
+/// temperature (the middle of the temperatures it touches), scale, residual test
+/// and heat balance, so that another system, even one sharing a prescribed node,
+/// cannot hide its heat. `factor` is the scalar taken out of `k`.
+pub fn solve_systems(model: Model, k: fem.Csr, factor: fem.Wide) -> Field fails { SystemError } {
+    let nodes = model.nodes()
+    let parts = fem.components(k, model.fixed.view_of())
+    let start: Vec<u64> = Vec.new()
+    for _ in 0..parts.count + 1 { start.push(0) }
+    let free = 0u64
+    for node in 0..nodes {
+        if model.fixed[node] { continue }
+        start[parts.of_dof[node] + 1] = start[parts.of_dof[node] + 1] + 1
+        free = free + 1
+    }
+    for c in 0..parts.count { start[c + 1] = start[c + 1] + start[c] }
+    let members: Vec<u64> = Vec.new()
+    for _ in 0..free { members.push(0) }
+    let filled: Vec<u64> = Vec.new()
+    for c in 0..parts.count { filled.push(start[c]) }
+    for node in 0..nodes {
+        if model.fixed[node] { continue }
+        let c = parts.of_dof[node]
+        members[filled[c]] = node
+        filled[c] = filled[c] + 1
+    }
+
+    let field = Field {
+        base: Vec.new(), offset: fem.zeros(nodes), residual_w: fem.zeros(nodes),
+        free, iterations: 0, residual: 0.0,
+    }
+    for node in 0..nodes { field.base.push(model.temperature[node]) }
+    // Index of a node in the system being solved, `nodes` outside it.
+    let local: Vec<u64> = Vec.new()
+    for _ in 0..nodes { local.push(nodes) }
+
+    let references: Vec<f64> = Vec.new()
+    for c in 0..parts.count {
+        let used: Vec<u64> = Vec.new()
+        let low = std.f64.INFINITY
+        let high = std.f64.NEG_INFINITY
+        for m in start[c]..start[c + 1] {
+            local[members[m]] = 0
+            used.push(members[m])
+        }
+        for m in start[c]..start[c + 1] {
+            let row = members[m]
+            for at in k.start[row]..k.start[row + 1] {
+                let col = k.col[at]
+                if !model.fixed[col] || k.val[at] == 0.0 || local[col] != nodes { continue }
+                local[col] = 0
+                used.push(col)
+                low = std.num.min(low, model.temperature[col])
+                high = std.num.max(high, model.temperature[col])
+            }
+        }
+        // A system that touches no prescribed temperature is singular.
+        if low > high { fail SystemError.Solve { error: fem.SolveError.Breakdown } }
+        let reference = low * 0.5 + high * 0.5
+        // Global order, so that the columns of the local matrix stay sorted.
+        used.sort()
+        for i in 0..used.len() { local[used[i]] = i }
+
+        let sub = fem.Csr { start: Vec.new(), col: Vec.new(), val: Vec.new() }
+        sub.start.push(0)
+        let fixed: Vec<bool> = Vec.new()
+        let relative = fem.zeros(used.len())
+        let load = fem.zeros(used.len())
+        for i in 0..used.len() {
+            let row = used[i]
+            fixed.push(model.fixed[row])
+            if model.fixed[row] {
+                relative[i] = model.temperature[row] - reference
+                if !std.f64.is_finite(relative[i]) { fail SystemError.Range }
+            } else {
+                load[i] = model.load[row]
+                for at in k.start[row]..k.start[row + 1] {
+                    if k.val[at] == 0.0 { continue }
+                    sub.col.push(local[k.col[at]])
+                    sub.val.push(k.val[at])
+                }
+            }
+            sub.start.push(sub.col.len())
+        }
+        let solution = try {
+            fem.solve(sub, fixed.view_of(), relative.view_of(), load.view_of(), factor)?
+        } catch {
+            error => fail SystemError.Solve { error },
+        }
+
+        // Heat entering the system must leave it through its prescribed nodes.
+        let balance = fem.Sum {}
+        for i in 0..used.len() {
+            if fixed[i] { continue }
+            let p = solution.load[i]
+            for at in sub.start[i]..sub.start[i + 1] {
+                let j = sub.col[at]
+                if fixed[j] { p = p + sub.val[at] * (solution.v[i] - solution.v[j]) }
+            }
+            balance = balance.add(p, fem.magnitude(sub, solution.v.view_of(), i) + std.f64.abs(solution.load[i]))
+        }
+        let _imbalance = try { balance.close(solution.force_unit)? } catch {
+            error => fail SystemError.Balance { error },
+        }
+
+        for i in 0..used.len() {
+            let node = used[i]
+            local[node] = nodes
+            if fixed[i] { continue }
+            field.base[node] = reference
+            field.offset[node] = solution.u[i]
+            field.residual_w[node] = solution.reaction[i]
+        }
+        references.push(reference)
+        field.iterations = field.iterations + solution.iterations
+        field.residual = std.num.max(field.residual, solution.residual)
+    }
+    resolved(model, k, factor, field, start.view_of(), members.view_of(), references.view_of())?
+    field
+}
+
+/// Heat of the loaded systems that meet at common supports.
+struct Group { first: u64, net: Exact, gap: Exact, dropped: Exact, gross: f64, smallest: f64, largest: f64 }
+
+/// The solver judges each system against its largest terms, so heat that f64
+/// drops beside them (in a nodal load or in a temperature) passes its tests, and
+/// shows only where the flows of several systems meet. So systems with a source
+/// or flux are grouped by shared supports, and the net heat of each group is
+/// summed exactly from its shares. When a statement's share is tiny beside the
+/// largest heat flow of its group, both the rounding of the shares and the gap
+/// between that net heat and the support flows of the temperatures must stay
+/// small beside it. Otherwise the heat dropped by rounding the nodal loads must,
+/// unless the net heat is itself rounding noise. Systems driven only by
+/// temperatures stay out, so their large flows cause no refusal.
+fn resolved(
+    model: Model, k: fem.Csr, factor: fem.Wide, field: Field,
+    start: [u64], members: [u64], references: [f64],
+) -> () fails { SystemError } {
+    let nodes = model.nodes()
+    let parent: Vec<u64> = Vec.new()
+    for i in 0..nodes { parent.push(i) }
+    let loaded: Vec<bool> = Vec.new()
+    for c in 0..references.len() {
+        let any = false
+        for m in start[c]..start[c + 1] {
+            if std.f64.is_finite(model.smallest[members[m]]) { any = true }
+        }
+        loaded.push(any)
+        if !any { continue }
+        for m in start[c]..start[c + 1] {
+            let row = members[m]
+            for at in k.start[row]..k.start[row + 1] {
+                if k.val[at] == 0.0 { continue }
+                let a = fem.root(mut parent, k.col[at])
+                let b = fem.root(mut parent, members[start[c]])
+                parent[a] = b
+            }
+        }
+    }
+
+    // Group of each root node, `nodes` before it has one.
+    let slot: Vec<u64> = Vec.new()
+    for _ in 0..nodes { slot.push(nodes) }
+    let groups: Vec<Group> = Vec.new()
+    for c in 0..references.len() {
+        if !loaded[c] { continue }
+        let root = fem.root(mut parent, members[start[c]])
+        if slot[root] == nodes {
+            slot[root] = groups.len()
+            groups.push(Group {
+                first: members[start[c]], net: exact(), gap: exact(), dropped: exact(),
+                gross: 0.0, smallest: std.f64.INFINITY, largest: 0.0,
+            })
+        }
+        let g = slot[root]
+        for m in start[c]..start[c + 1] {
+            let row = members[m]
+            groups[g].dropped.add(0.0 - model.load[row])
+            groups[g].smallest = std.num.min(groups[g].smallest, model.smallest[row])
+            groups[g].largest = std.num.max(groups[g].largest, std.f64.abs(model.load[row]))
+            for at in k.start[row]..k.start[row + 1] {
+                let col = k.col[at]
+                if !model.fixed[col] || k.val[at] == 0.0 { continue }
+                let conductance = fem.wide(k.val[at]).times(factor)
+                let drive = conductance.times(fem.wide(model.temperature[col] - references[c])).value()
+                let flow = conductance.times(fem.wide(field.difference(col, row))).value()
+                if !std.f64.is_finite(drive) || !std.f64.is_finite(flow) { fail SystemError.Balance { error: fem.BalanceError.Range } }
+                groups[g].largest = std.num.max(groups[g].largest, std.f64.abs(drive))
+                groups[g].gap.add(flow)
+            }
+        }
+    }
+    for i in 0..model.shares.node.len() {
+        let node = model.shares.node[i]
+        if model.fixed[node] { continue }
+        let g = slot[fem.root(mut parent, node)]
+        if g == nodes { continue }
+        let value = model.shares.value[i]
+        groups[g].net.add(value)
+        groups[g].gap.add(value)
+        groups[g].dropped.add(value)
+        groups[g].gross = groups[g].gross + std.f64.abs(value)
+    }
+    for g in 0..groups.len() {
+        let net = std.f64.abs(groups[g].net.value())
+        let tolerated = UNRESOLVED_BALANCE * net
+        let rounding = SHARE_ROUNDING * groups[g].gross
+        let lost = if groups[g].smallest < SHARE_ULPS * std.f64.EPSILON * groups[g].largest {
+            rounding > tolerated || std.f64.abs(groups[g].gap.value()) > tolerated
+        } else {
+            net > rounding && std.f64.abs(groups[g].dropped.value()) > tolerated
+        }
+        if lost { fail SystemError.Unresolved { node: groups[g].first } }
+    }
+}

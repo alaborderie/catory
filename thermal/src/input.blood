@@ -1,0 +1,136 @@
+namespace thermal;
+
+const MAX_NODES: u64 = 1000000
+const MAX_ELEMENTS: u64 = 2000000
+
+/// A `source` (element) or `flux` (boundary facet) statement, applied once the
+/// whole mesh is known. `nodes` is unused by `source`.
+@derive(Copy)
+pub struct Heat { line: u64, element: u64, nodes: [u64; 3], value: f64 }
+
+/// What the text states, before the geometry is known.
+pub struct Input {
+    model: Model,
+    element_lines: Vec<u64>,
+    sources: Vec<Heat>,
+    fluxes: Vec<Heat>,
+}
+
+fn positive(line: u64, name: str, text: str) -> f64 fails { fem.InputError } {
+    let value = fem.number(line, text)?
+    if !(value > 0.0) { fail fem.InputError.Line { line, reason: "$name must be greater than zero" } }
+    value
+}
+
+/// Reads the text format documented in the README.
+pub fn parse(text: str) -> Input fails { fem.InputError } {
+    let input = Input {
+        model: Model {
+            dim: 0,
+            conductivity: 0.0,
+            thickness: 0.0,
+            coords: Vec.new(),
+            conn: Vec.new(),
+            fixed: Vec.new(),
+            temperature: Vec.new(),
+            load: Vec.new(),
+            shares: Shares { node: Vec.new(), value: Vec.new() },
+            smallest: Vec.new(),
+            source: 0.0,
+            boundary: 0.0,
+            supplied: exact(),
+            on_supports: exact(),
+        },
+        element_lines: Vec.new(),
+        sources: Vec.new(),
+        fluxes: Vec.new(),
+    }
+    let temperatures: Vec<fem.Load> = Vec.new()
+    let line: u64 = 0
+    for raw in text.split("\n") {
+        line = line + 1
+        let fields = fem.fields(raw)
+        if fields.is_empty() { continue }
+        let f = fields.view_of()
+        let dim = input.model.dim
+        if dim == 0 && (f[0] == "node" || f[0] == "element" || f[0] == "flux") {
+            fail fem.InputError.Line { line, reason: "'dimension' must come before nodes, elements and fluxes" }
+        }
+        if f[0] == "dimension" {
+            fem.expect(line, f, 2, "dimension 2|3")?
+            if dim != 0 { fail fem.InputError.Line { line, reason: "dimension is given twice" } }
+            if f[1] == "2" { input.model.dim = 2 }
+            else if f[1] == "3" { input.model.dim = 3 }
+            else { fail fem.InputError.Line { line, reason: "dimension must be 2 or 3" } }
+        } else if f[0] == "conductivity" {
+            fem.expect(line, f, 2, "conductivity k_W_per_mK")?
+            if input.model.conductivity > 0.0 { fail fem.InputError.Line { line, reason: "conductivity is given twice" } }
+            input.model.conductivity = positive(line, "conductivity", f[1])?
+        } else if f[0] == "thickness" {
+            fem.expect(line, f, 2, "thickness t_m")?
+            if input.model.thickness > 0.0 { fail fem.InputError.Line { line, reason: "thickness is given twice" } }
+            input.model.thickness = positive(line, "thickness", f[1])?
+        } else if f[0] == "node" {
+            fem.expect(line, f, 2 + dim, if dim == 2 { "node id x_m y_m" } else { "node id x_m y_m z_m" })?
+            let next = input.model.nodes() + 1
+            if next > MAX_NODES { fail fem.InputError.Line { line, reason: "more than $MAX_NODES nodes" } }
+            if fem.id(line, f[1])? != next { fail fem.InputError.Line { line, reason: "node ids must be 1, 2, 3, ... in order; expected $next" } }
+            for k in 2..2 + dim { input.model.coords.push(fem.number(line, f[k])?) }
+        } else if f[0] == "element" {
+            fem.expect(line, f, 3 + dim, if dim == 2 { "element id n1 n2 n3" } else { "element id n1 n2 n3 n4" })?
+            let next = input.model.elements() + 1
+            if next > MAX_ELEMENTS { fail fem.InputError.Line { line, reason: "more than $MAX_ELEMENTS elements" } }
+            if fem.id(line, f[1])? != next { fail fem.InputError.Line { line, reason: "element ids must be 1, 2, 3, ... in order; expected $next" } }
+            for k in 2..3 + dim { input.model.conn.push(fem.id(line, f[k])? - 1) }
+            input.element_lines.push(line)
+        } else if f[0] == "temperature" {
+            fem.expect(line, f, 3, "temperature node T")?
+            temperatures.push(fem.Load { line, node: fem.id(line, f[1])? - 1, axis: 0, value: fem.number(line, f[2])? })
+        } else if f[0] == "source" {
+            fem.expect(line, f, 3, "source element Q_W_per_m3")?
+            input.sources.push(Heat { line, element: fem.id(line, f[1])? - 1, nodes: [0u64; 3], value: fem.number(line, f[2])? })
+        } else if f[0] == "flux" {
+            fem.expect(line, f, 2 + dim, if dim == 2 { "flux n1 n2 q_W_per_m2" } else { "flux n1 n2 n3 q_W_per_m2" })?
+            let nodes = [0u64; 3]
+            for k in 0..dim { nodes[k] = fem.id(line, f[k + 1])? - 1 }
+            input.fluxes.push(Heat { line, element: 0, nodes, value: fem.number(line, f[dim + 1])? })
+        } else {
+            let word = f[0].clone()
+            fail fem.InputError.Line { line, reason: "unknown keyword '$word'" }
+        }
+    }
+    let dim = input.model.dim
+    if dim == 0 { fail fem.InputError.Model { reason: "missing 'dimension' line" } }
+    if !(input.model.conductivity > 0.0) { fail fem.InputError.Model { reason: "missing 'conductivity' line" } }
+    if dim == 2 && !(input.model.thickness > 0.0) { fail fem.InputError.Model { reason: "missing 'thickness' line (required in 2D)" } }
+    if dim == 3 {
+        if input.model.thickness > 0.0 { fail fem.InputError.Model { reason: "'thickness' is only valid in 2D" } }
+        input.model.thickness = 1.0
+    }
+    if input.model.elements() == 0 { fail fem.InputError.Model { reason: "the mesh has no element" } }
+
+    let nodes = input.model.nodes()
+    let corners = input.model.corners()
+    for e in 0..input.model.elements() {
+        for k in 0..corners {
+            let node = input.model.conn[corners * e + k]
+            if node >= nodes {
+                let shown = node + 1
+                fail fem.InputError.Line { line: input.element_lines[e], reason: "node $shown does not exist" }
+            }
+        }
+    }
+    for _ in 0..nodes {
+        input.model.fixed.push(false)
+        input.model.temperature.push(0.0)
+        input.model.load.push(0.0)
+        input.model.smallest.push(std.f64.INFINITY)
+    }
+    for t in temperatures {
+        if t.node >= nodes { fail fem.InputError.Line { line: t.line, reason: "node does not exist" } }
+        if input.model.fixed[t.node] { fail fem.InputError.Line { line: t.line, reason: "the temperature of this node is already given" } }
+        input.model.fixed[t.node] = true
+        input.model.temperature[t.node] = t.value
+    }
+    input
+}

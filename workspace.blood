@@ -1,1 +1,1 @@
-Workspace { members: ["fem", "plane/src", "solid/src"] }
+Workspace { members: ["fem", "plane/src", "solid/src", "thermal/src"] }

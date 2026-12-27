@@ -1,0 +1,129 @@
+# catory (Python)
+
+Builds plane stress, 3D elasticity and steady conduction models, runs the Catory
+Blood solvers on them and exports the results for ParaView. No dependency beyond
+Python 3.9+. The package does no finite element computation itself: it writes
+the solvers' text model files and reads their text output.
+
+## Install
+
+Build the solvers first (needs Blood and Clang), then install the package.
+From the repository root:
+
+```sh
+make -C plane plane && make -C solid solid && make -C thermal thermal
+python3 -m venv .venv
+.venv/bin/pip install ./python
+export CATORY_HOME="$PWD"
+.venv/bin/python python/examples/thermal_plate.py plate.vtu
+```
+
+The wheel contains no binary. Each solver is looked up as: the `binary=` argument
+of `solve`, then `$CATORY_PLANE` / `$CATORY_SOLID` / `$CATORY_THERMAL`, then
+`$CATORY_HOME/<name>/build/<name>`, then the source tree (editable install, or
+`PYTHONPATH=python`). `PATH` and the current directory are not searched.
+
+## Use
+
+```python
+import catory
+
+mesh = catory.rectangle(1.0, 0.1, nx=80, ny=8)          # m
+model = catory.PlaneModel(mesh, young=210e9, poisson=0.3, thickness=0.01)
+model.clamp("xmin")
+model.traction("xmax", ty=-1e6)                          # Pa
+result = model.solve()
+print(min(u[1] for u in result.displacement))           # m
+result.write_vtu("beam.vtu")
+```
+
+Units are SI. **All Python indices count from 0**; model files and solver
+messages count from 1.
+
+### Meshes
+
+| Call | Mesh | Boundary groups |
+| --- | --- | --- |
+| `rectangle(length, height, nx, ny, origin=(0, 0))` | T3, `2 nx ny` triangles | `xmin xmax ymin ymax` |
+| `box(length, width, height, nx, ny, nz, origin=(0, 0, 0))` | T4, `6 nx ny nz` tetrahedra | `xmin xmax ymin ymax zmin zmax` |
+| `Mesh(points, cells, boundaries=None)` | your own | your own |
+
+Generated meshes are conforming and positively oriented. Wherever a method takes
+`where`, give a group name, a node index or an iterable of node indices, e.g.
+`[i for i, (x, y) in enumerate(mesh.points) if x == 0]`.
+
+### Models
+
+| Model | Methods |
+| --- | --- |
+| `PlaneModel(mesh, young, poisson, thickness)` (plane **stress**) | `fix(where, ux=, uy=)`, `clamp(where)`, `force(node, fx=, fy=)`, `traction(group, tx=, ty=)` |
+| `SolidModel(mesh, young, poisson)` | the same with `uz=`, `fz=`, `tz=` |
+| `ThermalModel(mesh, conductivity, thickness=None, temperature_unit="K")` | `temperature(where, T)`, `flux(group, q)`, `source(q, cells=None)` |
+
+- `force` is in N on one node; `traction` is in Pa on boundary facets and is
+  turned into equivalent nodal forces. There is no pressure or body force.
+- `flux` is in W/m2 and **positive into the body**. `source` is in W/m3.
+  A boundary without condition is adiabatic.
+- `thickness` is required for a 2D thermal model and refused in 3D.
+- A traction is converted with the thickness the model has when it is written,
+  so `model.thickness` may be changed between two solves.
+- A call that raises `ModelError` leaves the model unchanged.
+- Loads add up. Prescribing the same value twice is allowed (shared corners);
+  two different values on one node raise `ModelError`.
+
+`model.to_text()` returns the model file. `model.solve(binary=None, workdir=None,
+timeout=None)` runs it; with `workdir`, `model.txt` and `results.txt` stay there.
+
+### Results and ParaView
+
+| Result field | Unit | VTU array |
+| --- | --- | --- |
+| `displacement` (node) | m | `displacement_m` |
+| `reaction` (node, mechanics) | N | `reaction_N` |
+| `stress` (cell): plane `sxx syy sxy`; solid `sxx syy szz sxy syz szx` | Pa | `stress_Pa`, 6 components `XX YY ZZ XY YZ XZ` |
+| `von_mises` (cell) | Pa | `von_mises_Pa` |
+| `temperature` (node) | K or degC | `temperature_K` or `temperature_degC` |
+| `reaction` (node, thermal) | W | `reaction_W` |
+| `flux` (cell), `q = -k grad T` | W/m2 | `heat_flux_W_m2` |
+
+Results also carry `iterations`, `residual`, and `equilibrium` (mechanics) or
+`energy` (thermal). `write_vtu(path)` writes an ASCII `.vtu`. To see the deformed
+shape in ParaView, apply *Warp By Vector* on `displacement_m`.
+
+For heat totals read `energy`: a nodal `reaction` carries the rounding of the
+node's summed load (see the [thermal README](../thermal/README.md)).
+
+`temperature_unit` is only a label: conduction depends on temperature
+differences, so nothing is converted.
+
+## Errors
+
+All derive from `catory.CatoryError`.
+
+| Exception | Cause |
+| --- | --- |
+| `ModelError` | invalid argument, found before any solver run |
+| `BinaryNotFoundError` | solver missing or not executable |
+| `InputRejected` | solver exit 2: material, degenerate element, mechanism, no temperature reference, ... |
+| `SolveFailed` | solver exit 1: no convergence, values outside the f64 range, ... |
+| `SolverError` | base of the two above; also timeout (`returncode` None) or signal |
+| `OutputError` | exit 0 but incomplete or unexpected output |
+
+Solver errors keep `returncode`, `stderr` and, when the message names a line of
+the model file, `input_line`.
+
+## Limits
+
+The limits of each solver apply ([plane](../plane/README.md),
+[solid](../solid/README.md), [thermal](../thermal/README.md)). In particular
+first-order elements are stiff in bending and there is no error estimate:
+refine and compare. Meshes and results are held in Python lists and passed as
+text, which suits small and medium models.
+
+## Tests
+
+The tests run the real binaries against analytical solutions:
+
+```sh
+cd python && python3 -m unittest discover -s tests -v
+```

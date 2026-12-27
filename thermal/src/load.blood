@@ -1,0 +1,242 @@
+namespace thermal;
+
+/// Heat (W) of one statement, split equally between the `count` nodes it loads.
+/// `factors` are the strength, the thickness and the measure of the region.
+fn share(line: u64, factors: [fem.Wide; 3], count: u64) -> f64 fails { fem.InputError } {
+    let total = factors[0].times(factors[1]).times(factors[2])
+    let part = total.over(fem.wide(count.to_f64())).value()
+    if !std.f64.is_finite(total.value()) || (total.mantissa != 0.0 && std.f64.abs(part) < std.f64.MIN_POSITIVE) {
+        fail fem.InputError.Line { line, reason: "the heat of this statement is outside the f64 range" }
+    }
+    part
+}
+
+/// Heats (W), one per loaded node, summed once all are known.
+pub struct Shares { node: Vec<u64>, value: Vec<f64> }
+
+fn Shares.add(mut s: Shares, node: u64, value: f64) {
+    s.node.push(node)
+    s.value.push(value)
+}
+
+/// Statements on the same element or facet, chained in file order: `next[i]` is
+/// the one after `i` (`keys.len()` at the end) and `head[i]` marks the first.
+struct Chains { next: Vec<u64>, head: Vec<bool> }
+
+fn chains(keys: Vec<u64>) -> Chains {
+    let none = keys.len()
+    let out = Chains { next: Vec.new(), head: Vec.new() }
+    let last: Map<u64, u64> = Map.new()
+    for i in 0..none {
+        out.next.push(none)
+        let before = last.lookup(keys[i]) ?? none
+        out.head.push(before == none)
+        if before != none { out.next[before] = i }
+        last.insert(keys[i], i)
+    }
+    out
+}
+
+/// The exact sum of the densities of one chain, as f64 terms that add up to it
+/// exactly, largest first. Statements that cancel therefore leave nothing, and
+/// what one f64 cannot hold beside a large density is kept.
+fn density_terms(statements: Vec<Heat>, next: Vec<u64>, first: u64) -> Vec<f64> fails { fem.InputError } {
+    let rest = exact()
+    let at = first
+    for _ in 0..statements.len() {
+        rest.add(statements[at].value)
+        at = next[at]
+        if at == statements.len() { break }
+    }
+    let terms: Vec<f64> = Vec.new()
+    // Each term removes 53 of the 2098 bits an exact sum can span.
+    for _ in 0..41 {
+        let term = rest.value()
+        if term == 0.0 { break }
+        if !std.f64.is_finite(term) {
+            fail fem.InputError.Line { line: statements[first].line, reason: "the heat of this statement is outside the f64 range" }
+        }
+        terms.push(term)
+        rest.add(0.0 - term)
+    }
+    terms
+}
+
+/// Heat input of each node: the exact sum of its shares, rounded once.
+fn nodal(shares: Shares, mut load: Vec<f64>) -> () fails { fem.InputError } {
+    let nodes = load.len()
+    let start: Vec<u64> = Vec.new()
+    for _ in 0..nodes + 1 { start.push(0) }
+    for node in shares.node { start[node + 1] = start[node + 1] + 1 }
+    for i in 0..nodes { start[i + 1] = start[i + 1] + start[i] }
+    let filled: Vec<u64> = Vec.new()
+    for i in 0..nodes { filled.push(start[i]) }
+    let values = fem.zeros(shares.value.len())
+    for i in 0..shares.node.len() {
+        let node = shares.node[i]
+        values[filled[node]] = shares.value[i]
+        filled[node] = filled[node] + 1
+    }
+    for i in 0..nodes {
+        if start[i] == start[i + 1] { continue }
+        let sum = exact()
+        for at in start[i]..start[i + 1] { sum.add(values[at]) }
+        load[i] = sum.value()
+        if !std.f64.is_finite(load[i]) { fail fem.InputError.Model { reason: "summed heat overflows" } }
+    }
+}
+
+/// The nodes of a facet in increasing order, so that neither its key nor its
+/// measure depends on the order a statement lists them in.
+fn sorted_facet(nodes: [u64; 3], dim: u64) -> [u64; 3] {
+    let sorted: Vec<u64> = Vec.new()
+    for i in 0..dim { sorted.push(nodes[i]) }
+    sorted.sort()
+    let out = [0u64; 3]
+    for i in 0..dim { out[i] = sorted[i] }
+    out
+}
+
+/// Order-independent key of a facet. Fits in u64: the parser accepts at most
+/// 1,000,000 nodes.
+fn facet_key(nodes: [u64; 3], dim: u64, count: u64) -> u64 {
+    let sorted = sorted_facet(nodes, dim)
+    loop (i: u64 = 0, key: u64 = 0) {
+        if i == dim { break key }
+        continue(i + 1, key * count + sorted[i])
+    }
+}
+
+/// Number of elements owning each facet (edge in 2D, face in 3D).
+fn facets(model: Model) -> Map<u64, u64> {
+    let corners = model.corners()
+    let owners: Map<u64, u64> = Map.new()
+    for e in 0..model.elements() {
+        for skipped in 0..corners {
+            let facet = [0u64; 3]
+            let at = 0u64
+            for i in 0..corners {
+                if i != skipped {
+                    facet[at] = model.conn[corners * e + i]
+                    at = at + 1
+                }
+            }
+            let key = facet_key(facet, model.dim, model.nodes())
+            let seen = owners.lookup(key) ?? 0
+            owners.insert(key, seen + 1)
+        }
+    }
+    owners
+}
+
+/// Length (2D) or area (3D) of a facet, without overflow or underflow.
+fn facet_measure(model: Model, nodes: [u64; 3]) -> fem.Wide {
+    let dim = model.dim
+    let edge = [[0.0f64; 3]; 2]
+    let size = 0.0
+    for i in 0..dim - 1 {
+        for a in 0..dim {
+            edge[i][a] = model.coords[dim * nodes[i + 1] + a] - model.coords[dim * nodes[0] + a]
+            size = std.num.max(size, std.f64.abs(edge[i][a]))
+        }
+    }
+    // The caller has checked that the facet belongs to a non-degenerate element.
+    for i in 0..dim - 1 {
+        for a in 0..dim { edge[i][a] = edge[i][a] / size }
+    }
+    let u = edge[0]
+    if dim == 2 { return fem.wide(std.f64.sqrt(u[0] * u[0] + u[1] * u[1])).times(fem.wide(size)) }
+    let w = edge[1]
+    let x = u[1] * w[2] - u[2] * w[1]
+    let y = u[2] * w[0] - u[0] * w[2]
+    let z = u[0] * w[1] - u[1] * w[0]
+    fem.wide(0.5 * std.f64.sqrt(x * x + y * y + z * z)).times(fem.wide(size)).times(fem.wide(size))
+}
+
+/// The smallest non-zero share any statement puts on a node, before statements
+/// are summed: the resolution test needs it.
+fn note_smallest(mut smallest: Vec<f64>, node: u64, part: f64) {
+    if part != 0.0 { smallest[node] = std.num.min(smallest[node], std.f64.abs(part)) }
+}
+
+/// Turns sources and boundary fluxes into consistent nodal heat inputs (W) and
+/// their totals. The densities on one element or facet are summed exactly before
+/// they are converted. A flux is positive when it enters the body and is
+/// accepted only on a facet owned by exactly one element.
+pub fn apply_heat(mut input: Input, simplices: Vec<Simplex>) -> () fails { fem.InputError } {
+    let dim = input.model.dim
+    let corners = input.model.corners()
+    let thickness = fem.wide(input.model.thickness)
+    let shares = Shares { node: Vec.new(), value: Vec.new() }
+    let source = exact()
+    let boundary = exact()
+
+    let volumes: Vec<fem.Wide> = Vec.new()
+    let elements: Vec<u64> = Vec.new()
+    for s in input.sources {
+        if s.element >= input.model.elements() { fail fem.InputError.Line { line: s.line, reason: "element does not exist" } }
+        let size = fem.wide(simplices[s.element].size)
+        let measure = fem.wide(simplices[s.element].measure).times(size).times(size)
+        let volume = if dim == 2 { measure } else { measure.times(size) }
+        let part = share(s.line, [fem.wide(s.value), thickness, volume], corners)?
+        for k in 0..corners { note_smallest(mut input.model.smallest, input.model.conn[corners * s.element + k], part) }
+        volumes.push(volume)
+        elements.push(s.element)
+    }
+    let same = chains(elements)
+    for i in 0..input.sources.len() {
+        if !same.head[i] { continue }
+        let s = input.sources[i]
+        for term in density_terms(input.sources, same.next, i)? {
+            let part = fem.wide(term).times(thickness).times(volumes[i]).over(fem.wide(corners.to_f64())).value()
+            if !std.f64.is_finite(part) { fail fem.InputError.Line { line: s.line, reason: "the heat of this statement is outside the f64 range" } }
+            for k in 0..corners {
+                shares.add(input.model.conn[corners * s.element + k], part)
+                source.add(part)
+            }
+        }
+    }
+
+    // Only needed, and only paid for, when the model has a flux.
+    let owners: Map<u64, u64> = if input.fluxes.is_empty() { Map.new() } else { facets(input.model) }
+    let areas: Vec<fem.Wide> = Vec.new()
+    let keys: Vec<u64> = Vec.new()
+    for f in input.fluxes {
+        for k in 0..dim {
+            if f.nodes[k] >= input.model.nodes() { fail fem.InputError.Line { line: f.line, reason: "node does not exist" } }
+        }
+        let key = facet_key(f.nodes, dim, input.model.nodes())
+        let count = owners.lookup(key) ?? 0
+        if count == 0 { fail fem.InputError.Line { line: f.line, reason: "these nodes are not an edge (2D) or face (3D) of any element" } }
+        if count > 1 { fail fem.InputError.Line { line: f.line, reason: "flux on an interior edge or face; only the boundary is allowed" } }
+        let area = facet_measure(input.model, sorted_facet(f.nodes, dim))
+        let part = share(f.line, [fem.wide(f.value), thickness, area], dim)?
+        for k in 0..dim { note_smallest(mut input.model.smallest, f.nodes[k], part) }
+        areas.push(area)
+        keys.push(key)
+    }
+    let faces = chains(keys)
+    for i in 0..input.fluxes.len() {
+        if !faces.head[i] { continue }
+        let f = input.fluxes[i]
+        let nodes = sorted_facet(f.nodes, dim)
+        for term in density_terms(input.fluxes, faces.next, i)? {
+            let part = fem.wide(term).times(thickness).times(areas[i]).over(fem.wide(dim.to_f64())).value()
+            if !std.f64.is_finite(part) { fail fem.InputError.Line { line: f.line, reason: "the heat of this statement is outside the f64 range" } }
+            for k in 0..dim {
+                shares.add(nodes[k], part)
+                boundary.add(part)
+            }
+        }
+    }
+
+    for i in 0..shares.node.len() {
+        if input.model.fixed[shares.node[i]] { input.model.on_supports.add(shares.value[i]) }
+    }
+    input.model.supplied.merge(source, 1)
+    input.model.supplied.merge(boundary, 1)
+    nodal(shares, mut input.model.load)?
+    input.model.shares = move shares
+    input.model.source = source.value()
+    input.model.boundary = boundary.value()
+}

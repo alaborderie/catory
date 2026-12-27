@@ -6,9 +6,9 @@ Catory is a finite element solver under development in Blood. Its first problem 
 
 ## Development status
 
-This repository publishes milestones as snapshots, with their tests and benchmarks. There is no tagged release. It has three programs: the uniform 1D bar, 2D plane-stress elasticity with linear triangles ([plane](plane/README.md)) and 3D isotropic elasticity with linear tetrahedra ([solid](solid/README.md)). The last two share the engine in `fem/`. Assembly and solution are sequential everywhere; only the formatting of the bar's output rows can use several threads (see [Threads](#threads)).
+This repository publishes milestones as snapshots, with their tests and benchmarks. There is no tagged release. It has four programs: the uniform 1D bar, 2D plane-stress elasticity with linear triangles ([plane](plane/README.md)), 3D isotropic elasticity with linear tetrahedra ([solid](solid/README.md)) and steady heat conduction with triangles or tetrahedra ([thermal](thermal/README.md)). The last three share the engine in `fem/`. A [Python package](python/README.md) builds models for those three, runs them and exports VTU files. Assembly and solution are sequential everywhere; only the formatting of the bar's output rows can use several threads (see [Threads](#threads)).
 
-Milestones so far: the sequential 1D bar, parallel formatting of its output, then 2D and 3D mechanics. The sections on the bar below, including its measurements, are unchanged records of the first two.
+Milestones so far: the sequential 1D bar, parallel formatting of its output, then 2D and 3D mechanics, then heat conduction and the Python package. The sections on the bar below, including its measurements, are unchanged records of the first two.
 
 ## Build and run
 
@@ -57,6 +57,29 @@ Model and output formats, method and limits: [plane/README.md](plane/README.md) 
 [solid/README.md](solid/README.md). Only the plane solver has a convergence study
 ([pure bending](plane/README.md#validation-pure-bending)); the solid solver has none.
 
+## Heat conduction
+
+```sh
+make -C thermal thermal  # thermal/build/thermal
+./thermal/build/thermal thermal/examples/plate.txt
+```
+
+Model and output formats, flux sign, method and limits: [thermal/README.md](thermal/README.md).
+
+## Python
+
+Python 3.9+, standard library only. The package runs the solvers built above and writes
+`.vtu` files for ParaView. From the repository root, without installing:
+
+```sh
+make -C plane plane && make -C solid solid && make -C thermal thermal
+PYTHONPATH=python python3 python/examples/plane_cantilever.py beam.vtu
+PYTHONPATH=python python3 python/examples/solid_tension.py block.vtu
+PYTHONPATH=python python3 python/examples/thermal_plate.py plate.vtu
+```
+
+Installation and API: [python/README.md](python/README.md).
+
 ## Threads
 
 These settings apply to the 1D bar only.
@@ -95,6 +118,8 @@ python3 -m unittest discover -s benchmarks -v
 make -C plane check test                          # 2D
 make -C solid check test                          # 3D
 (cd plane && python3 -m unittest discover -s validation -v)  # bending checker, after the 2D build
+make -C thermal check test                        # heat conduction
+(cd python && python3 -m unittest discover -s tests -v)  # after the three builds above
 make tsan                                         # parallel path under ThreadSanitizer
 make clean bar && python3 -I perf/validate_load.py  # loads of +/-1e308 N up to 1e6 elements
 ```
@@ -136,7 +161,8 @@ sequential finite element part stays near 90 ms at every thread count. See
 ## Limitations
 
 - Linear elasticity only. Meshes are written by hand or by a script in the text format of each program; no mesher and no mesh import.
-- 2D is plane stress only; no body forces or thermal loads in 2D or 3D. See each README.
+- 2D mechanics is plane stress only; no body forces or thermal loads in 2D or 3D. See each README.
+- Heat conduction is steady and isotropic, with one material, and is not coupled to the mechanics.
 
 The points below concern the 1D bar.
 
@@ -154,4 +180,4 @@ counts on the same hardware, with the two phases measured separately.
 
 ## Roadmap
 
-Heat transfer, meshing, visualisation export and a Python interface. One million degrees of freedom is a benchmark target: the 1D bar above reaches that size, which says nothing about sparse 2D or 3D problems; no published run solves a 2D or 3D model of that size.
+General meshing and mesh import; the Python package only generates rectangles and boxes. One million degrees of freedom is a benchmark target: the 1D bar above reaches that size, which says nothing about sparse 2D or 3D problems; no published run solves a 2D or 3D model of that size.

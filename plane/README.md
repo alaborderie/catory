@@ -195,7 +195,8 @@ convergence order.
 Measured with `blood build` of the sources listed in `results.json`: `workspace.blood`,
 `fem/` and `plane/src/`, as in commit `4331f66` of the private development history
 (SHA-256 of paths, lengths and contents `774b48d60f6e28a1...`). A test fails when the
-sources no longer match the recorded hash. Full data, hardware and versions are in
+sources no longer match the recorded hash, with one stated exception: `workspace.blood`
+has since gained `thermal/src`, which leaves the plane binary bit-identical. Full data, hardware and versions are in
 [`validation/results.json`](validation/results.json). All criteria pass.
 
 | ny | dofs | raw u error, relative | order | rigid-removed error (m²) | order | stress error, relative | order |

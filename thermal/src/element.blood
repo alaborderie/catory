@@ -1,0 +1,161 @@
+namespace thermal;
+
+/// Smallest accepted |det of the edge matrix| / (longest edge)^dim. An
+/// equilateral triangle has 0.87, a regular tetrahedron 0.71.
+const MIN_SHAPE: f64 = 1e-10
+
+/// Smallest accepted tetrahedron size relative to the largest one. Below this
+/// the conduction entries of the small element would lose precision.
+const MIN_SIZE_RATIO: f64 = 1e-100
+
+/// Shape-function gradients of a T3 or T4, scaled by the element size `size`:
+/// dN_i/dx_a = g[i][a] / size. `measure` is area / size^2 or volume / size^3,
+/// always positive. In 2D the third component and the fourth corner are zero.
+pub struct Simplex { g: [[f64; 3]; 4], measure: f64, size: f64 }
+
+@derive(Copy)
+pub enum ElementError {
+    Degenerate { element: u64 },
+    TooSmall { element: u64 },
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+fn length2(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let x = a[0] - b[0]
+    let y = a[1] - b[1]
+    let z = a[2] - b[2]
+    x * x + y * y + z * z
+}
+
+/// Either node orientation is accepted. Built from edge vectors divided by the
+/// largest edge component, so no coordinate scale overflows or underflows. A
+/// triangle is treated as a prism of unit height along z.
+fn simplex(model: Model, element: u64) -> Simplex fails { ElementError } {
+    let dim = model.dim
+    let corners = model.corners()
+    let first = model.conn[corners * element]
+    let edge = [[0.0f64; 3]; 3]
+    let size = 0.0
+    for i in 0..dim {
+        let node = model.conn[corners * element + i + 1]
+        for a in 0..dim {
+            edge[i][a] = model.coords[dim * node + a] - model.coords[dim * first + a]
+            size = std.num.max(size, std.f64.abs(edge[i][a]))
+        }
+    }
+    if !(size >= std.f64.MIN_POSITIVE && std.f64.is_finite(size)) { fail ElementError.Degenerate { element } }
+    for i in 0..dim {
+        for a in 0..dim { edge[i][a] = edge[i][a] / size }
+    }
+    let origin = [0.0f64; 3]
+    let longest = 0.0
+    for i in 0..dim {
+        longest = std.num.max(longest, length2(edge[i], origin))
+        for j in 0..i { longest = std.num.max(longest, length2(edge[i], edge[j])) }
+    }
+    if dim == 2 { edge[2] = [0.0, 0.0, 1.0] }
+    // The rows of the inverse of the edge matrix are the gradients of N1..Ndim.
+    let faces = [cross(edge[1], edge[2]), cross(edge[2], edge[0]), cross(edge[0], edge[1])]
+    let det = edge[0][0] * faces[0][0] + edge[0][1] * faces[0][1] + edge[0][2] * faces[0][2]
+    let scale = if dim == 2 { longest } else { longest * std.f64.sqrt(longest) }
+    if !(std.f64.abs(det) > MIN_SHAPE * scale) { fail ElementError.Degenerate { element } }
+    let g = [[0.0f64; 3]; 4]
+    for i in 0..dim {
+        for a in 0..dim {
+            g[i + 1][a] = faces[i][a] / det
+            g[0][a] = g[0][a] - g[i + 1][a]
+        }
+    }
+    Simplex { g, measure: std.f64.abs(det) / if dim == 2 { 2.0 } else { 6.0 }, size }
+}
+
+/// Element geometry in element order.
+pub fn geometry(model: Model) -> Vec<Simplex> fails { ElementError } {
+    let out: Vec<Simplex> = Vec.new()
+    for e in 0..model.elements() {
+        let s = simplex(model, e)?
+        out.push(move s)
+    }
+    out
+}
+
+/// The global conductance is `k * thickness * k_matrix` in 2D and
+/// `k * length * k_matrix` in 3D, `length` (m) being the largest element size
+/// rounded down to a power of two.
+pub struct Assembly { k: fem.Csr, length: f64 }
+
+/// Global conductance over all nodes, prescribed ones included.
+pub fn assemble(model: Model, simplices: Vec<Simplex>) -> Assembly fails { ElementError } {
+    let corners = model.corners()
+    let largest = 0.0
+    for e in 0..model.elements() { largest = std.num.max(largest, simplices[e].size) }
+    let length = f64.from_bits(largest.to_bits() & 0x7ff0_0000_0000_0000)
+    let k = fem.pattern(model.nodes(), model.conn.view_of(), corners, 1)
+    for e in 0..model.elements() {
+        // A triangle's conductance does not depend on its size.
+        let ratio = if model.dim == 2 { 1.0 } else { simplices[e].size / length }
+        if !(ratio > MIN_SIZE_RATIO) { fail ElementError.TooSmall { element: e } }
+        for i in 0..corners {
+            let gi = simplices[e].g[i]
+            for j in 0..corners {
+                let gj = simplices[e].g[j]
+                let value = (gi[0] * gj[0] + gi[1] * gj[1] + gi[2] * gj[2]) * simplices[e].measure
+                k.add(model.conn[corners * e + i], model.conn[corners * e + j], value * ratio)
+            }
+        }
+    }
+    Assembly { k, length }
+}
+
+/// Below this share of the terms it is summed from, a value is rounding noise.
+const NOISE: f64 = 1e-12
+
+/// Heat flux density q = -k grad T of one element (W/m^2), constant over it.
+/// The shape gradients sum to zero, so each component may be taken from the
+/// temperature differences to any corner it depends on. The corner giving the
+/// smallest terms is used, so that the order the nodes are listed in cannot
+/// lose a small difference beside a huge temperature. None when a component
+/// cannot be held.
+pub fn heat_flux(model: Model, s: Simplex, element: u64, field: Field) -> Option<[f64; 3]> {
+    let corners = model.corners()
+    let dt = [[0.0f64; 4]; 4]
+    let top = 0.0
+    for r in 0..corners {
+        for i in 0..corners {
+            let from = model.conn[corners * element + r]
+            dt[r][i] = field.difference(from, model.conn[corners * element + i])
+            if std.f64.is_finite(dt[r][i]) { top = std.num.max(top, std.f64.abs(dt[r][i])) }
+        }
+    }
+    // One power of two, so that the gradient sums stay in range.
+    let exponent = fem.wide(top).exponent
+    let unit = fem.Wide { mantissa: 1.0, exponent }
+    let factor = fem.wide(model.conductivity).times(unit).over(fem.wide(s.size))
+    let q = [0.0f64; 3]
+    for a in 0..model.dim {
+        let gradient = 0.0
+        let terms = std.f64.INFINITY
+        for r in 0..corners {
+            if s.g[r][a] == 0.0 { continue }
+            let sum = 0.0
+            let size = 0.0
+            for i in 0..corners {
+                if s.g[i][a] == 0.0 { continue }
+                let term = fem.shifted(dt[r][i], 0 - exponent) * s.g[i][a]
+                sum = sum + term
+                size = size + std.f64.abs(term)
+            }
+            if size < terms {
+                gradient = sum
+                terms = size
+            }
+        }
+        // No corner has all its differences in the f64 range.
+        if !std.f64.is_finite(terms) { return .None }
+        q[a] = fem.scaled(0.0 - gradient, factor, std.f64.abs(gradient) > NOISE * terms)?
+    }
+    .Some(q)
+}

@@ -1,0 +1,181 @@
+namespace thermal;
+
+const USAGE: str = "usage: thermal MODEL_FILE"
+
+fn describe_element(error: ElementError) -> str {
+    match error {
+        .Degenerate { element } => {
+            let shown = element + 1
+            "element $shown is degenerate (zero or near-zero area or volume)"
+        },
+        .TooSmall { element } => {
+            let shown = element + 1
+            "element $shown is too small compared with the largest element"
+        },
+    }
+}
+
+fn describe_reference(error: ReferenceError) -> str {
+    match error {
+        .Orphan { node } => {
+            let shown = node + 1
+            "node $shown belongs to no element"
+        },
+        .Floating { node, nodes, parts } => {
+            let shown = node + 1
+            "no temperature reference: the connected part containing node $shown ($nodes node(s), mesh has $parts part(s)) has no prescribed temperature"
+        },
+    }
+}
+
+fn describe_system(failure: SystemError) -> str {
+    match failure {
+        .Range => "the range of prescribed temperatures leaves the f64 range",
+        .Solve { error } => fem.describe_solve(error),
+        .Unresolved { node } => {
+            let shown = node + 1
+            "the heat balance of the free system containing node $shown is not resolved in f64: a source or flux is too small beside its largest heat flow, the result is not reliable"
+        },
+        .Balance { error } => match error {
+            .Open => "sources, fluxes and reactions do not balance: the result is not reliable",
+            .Range => "the energy balance leaves the f64 range",
+        },
+    }
+}
+
+/// Temperatures, fluxes and the energy balance are computed by the caller so
+/// that nothing is written on failure.
+pub struct Results {
+    temperature: Vec<f64>,
+    reaction: Vec<f64>,
+    flux: Vec<f64>,
+    parts: u64,
+    free: u64,
+    iterations: u64,
+    residual: f64,
+    input_power: f64,
+    imbalance: f64,
+}
+
+fn write(model: Model, r: Results) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    let dim = model.dim
+    let nodes = model.nodes()
+    let elements = model.elements()
+    let parts = r.parts
+    let iterations = r.iterations
+    let residual = r.residual
+    let source = model.source
+    let boundary = model.boundary
+    let held = r.input_power
+    let imbalance = r.imbalance
+    let free = r.free
+    out.push_str("# catory thermal: dimension $dim nodes $nodes elements $elements parts $parts\n")
+    out.push_str("# dofs total $nodes free $free\n")
+    out.push_str("# solver cg jacobi iterations $iterations relative_residual $residual\n")
+    out.push_str("# energy source_W $source boundary_flux_W $boundary reaction_W $held imbalance_W $imbalance\n")
+    out.push_str(if dim == 2 { "# node id x_m y_m T reaction_W\n" } else { "# node id x_m y_m z_m T reaction_W\n" })
+    for i in 0..nodes {
+        let id = i + 1
+        out.push_str("node $id")
+        for a in 0..dim {
+            let x = model.coords[dim * i + a]
+            out.push_str(" $x")
+        }
+        let t = r.temperature[i]
+        let reaction = r.reaction[i]
+        out.push_str(" $t $reaction\n")
+        fem.flush(mut out, false)?
+    }
+    out.push_str(if dim == 2 { "# element id qx_W_m2 qy_W_m2\n" } else { "# element id qx_W_m2 qy_W_m2 qz_W_m2\n" })
+    for e in 0..elements {
+        let id = e + 1
+        out.push_str("element $id")
+        for a in 0..dim {
+            let q = r.flux[dim * e + a]
+            out.push_str(" $q")
+        }
+        out.push_str("\n")
+        fem.flush(mut out, false)?
+    }
+    fem.flush(mut out, true)?
+}
+
+/// Exit status: 0 solved, 1 the solve or the output failed, 2 the input was rejected.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("thermal: $USAGE")
+        return 2
+    }
+    let path = args[0].clone()
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("thermal: cannot read '$path'"); return 2 },
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("thermal: '$path' is not UTF-8 text"); return 2 },
+    }
+    let input = try { parse(text)? } catch {
+        e => { std.sys.Stdio.eprintln("thermal: ${fem.describe_input(e)}"); return 2 },
+    }
+    let simplices = try { geometry(input.model)? } catch {
+        e => { std.sys.Stdio.eprintln("thermal: ${describe_element(e)}"); return 2 },
+    }
+    try { apply_heat(mut input, simplices)? } catch {
+        e => { std.sys.Stdio.eprintln("thermal: ${fem.describe_input(e)}"); return 2 },
+    }
+    let model = input.model
+    let parts = try { references(model)? } catch {
+        e => { std.sys.Stdio.eprintln("thermal: ${describe_reference(e)}"); return 2 },
+    }
+    let assembly = try { assemble(model, simplices)? } catch {
+        e => { std.sys.Stdio.eprintln("thermal: ${describe_element(e)}"); return 2 },
+    }
+
+    let length = if model.dim == 2 { model.thickness } else { assembly.length }
+    let factor = fem.wide(model.conductivity).times(fem.wide(length))
+    let field = try { solve_systems(model, assembly.k, factor)? } catch {
+        e => { std.sys.Stdio.eprintln("thermal: ${describe_system(e)}"); return 1 },
+    }
+
+    let temperature = fem.zeros(model.nodes())
+    for i in 0..model.nodes() {
+        temperature[i] = field.temperature(i)
+        if !std.f64.is_finite(temperature[i]) {
+            std.sys.Stdio.eprintln("thermal: temperatures leave the f64 range")
+            return 1
+        }
+    }
+    let flux: Vec<f64> = Vec.new()
+    for e in 0..model.elements() {
+        let Some(q) = heat_flux(model, simplices[e], e, field) else {
+            std.sys.Stdio.eprintln("thermal: heat fluxes leave the f64 range")
+            return 1
+        }
+        for a in 0..model.dim { flux.push(q[a]) }
+    }
+    let balance = try { energy(model, assembly.k, factor, field)? } catch {
+        e => {
+            let reason = match e {
+                .Range => "the energy balance leaves the f64 range",
+                .Underflow => "a reaction underflows f64: the result is not reliable",
+                .Open => "sources, fluxes and reactions do not balance: the result is not reliable",
+            }
+            std.sys.Stdio.eprintln("thermal: $reason")
+            return 1
+        },
+    }
+    let results = Results {
+        temperature,
+        reaction: balance.reaction,
+        flux,
+        parts,
+        free: field.free,
+        iterations: field.iterations,
+        residual: field.residual,
+        input_power: balance.held,
+        imbalance: balance.imbalance,
+    }
+    try { write(model, results)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("thermal: cannot write results"); return 1 },
+    }
+    0
+}
