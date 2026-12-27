@@ -1,0 +1,105 @@
+namespace bar;
+
+const MAX_ELEMENTS: u64 = 1000000
+const USAGE: str = "usage: bar L_m A_m2 E_Pa F_N n"
+
+enum InputError {
+    Count { got: u64 },
+    Number { name: str, text: str },
+    NotPositive { name: str, text: str },
+    Elements { text: str },
+}
+
+/// True when the mantissa has a non-zero digit, so the text does not mean zero.
+fn has_nonzero_mantissa(text: str) -> bool {
+    for c in text.chars() {
+        if c == 'e' || c == 'E' { break }
+        if c >= '1' && c <= '9' { return true }
+    }
+    false
+}
+
+fn number(name: str, text: str) -> f64 fails { InputError } {
+    let value = try { std.num.parse_f64(text)? } catch {
+        std.Malformed { .. } => fail InputError.Number { name: name.clone(), text: text.clone() },
+    }
+    // Below the smallest normal f64 the parsed value may be far from the text.
+    let underflow = std.f64.abs(value) < std.f64.MIN_POSITIVE && has_nonzero_mantissa(text)
+    if !std.f64.is_finite(value) || underflow {
+        fail InputError.Number { name: name.clone(), text: text.clone() }
+    }
+    value
+}
+
+fn positive(name: str, text: str) -> f64 fails { InputError } {
+    let value = number(name, text)?
+    if value <= 0.0 { fail InputError.NotPositive { name: name.clone(), text: text.clone() } }
+    value
+}
+
+fn elements(text: str) -> u64 fails { InputError } {
+    let n = try { std.num.parse_u64(text)? } catch {
+        std.Malformed { .. } => fail InputError.Elements { text: text.clone() },
+        std.Overflow { .. } => fail InputError.Elements { text: text.clone() },
+    }
+    if n < 1 || n > MAX_ELEMENTS { fail InputError.Elements { text: text.clone() } }
+    n
+}
+
+fn parse(args: [str]) -> Problem fails { InputError } {
+    if args.len() != 5 { fail .Count { got: args.len() } }
+    Problem {
+        length: positive("L_m", args[0])?,
+        area: positive("A_m2", args[1])?,
+        young: positive("E_Pa", args[2])?,
+        force: number("F_N", args[3])?,
+        n: elements(args[4])?,
+    }
+}
+
+fn describe(error: InputError) -> str {
+    match error {
+        .Count { got } => "expected 5 arguments, got $got\n$USAGE",
+        .Number { name, text } => "$name: '$text' is not a finite decimal number within the normal f64 range",
+        .NotPositive { name, text } => "$name: '$text' must be greater than zero",
+        .Elements { text } => "n: '$text' is not an integer from 1 to $MAX_ELEMENTS",
+    }
+}
+
+fn explain(error: SolveError) -> str {
+    match error {
+        .Stiffness => "element stiffness E*A*n/L is outside the f64 range",
+        .Displacement => "displacement is outside the f64 range",
+        .Equilibrium { node } => "equilibrium check failed at node $node: insufficient f64 precision for these values",
+    }
+}
+
+fn write(solution: Solution) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    for i in 0..solution.x.len() {
+        let x = solution.x[i]
+        let u = solution.u[i]
+        let r = solution.reaction[i]
+        out.push_str("$i $x $u $r\n")
+        if out.len() >= 65536 {
+            std.sys.Stdio.write_out(out.view_of())?
+            out.clear()
+        }
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+}
+
+/// Exit status: 0 solved, 1 the solve or the output failed, 2 the input was rejected.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    let problem = try { parse(args.view_of())? } catch {
+        e => { std.sys.Stdio.eprintln("bar: ${describe(e)}"); return 2 },
+    }
+    let solution = try { solve(problem)? } catch {
+        e => { std.sys.Stdio.eprintln("bar: ${explain(e)}"); return 1 },
+    }
+    try { write(solution)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("bar: cannot write results"); return 1 },
+    }
+    0
+}

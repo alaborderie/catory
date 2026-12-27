@@ -1,0 +1,135 @@
+namespace bar;
+
+/// Uniform axial bar on [0, length], clamped at x = 0, loaded by `force` at x = length.
+/// SI units; `n` two-node linear elements, hence `n + 1` nodes.
+@derive(Copy)
+pub struct Problem { length: f64, area: f64, young: f64, force: f64, n: u64 }
+
+/// Nodal values, one entry per node from the clamp to the loaded end.
+/// `reaction` is K u - f: the support reaction at node 0, the force residual elsewhere.
+pub struct Solution { x: Vec<f64>, u: Vec<f64>, reaction: Vec<f64> }
+
+/// Symmetric tridiagonal global stiffness: `diag` per node, `off[e]` couples nodes e and e + 1.
+struct Stiffness { diag: Vec<f64>, off: Vec<f64> }
+
+@derive(Copy)
+pub enum SolveError {
+    Stiffness,
+    Displacement,
+    Equilibrium { node: u64 },
+}
+
+/// Largest accepted out-of-balance force, relative to the applied force.
+const TOLERANCE: f64 = 1e-8
+
+/// `mantissa` * 2^`exponent`, with the mantissa in [1, 2).
+@derive(Copy)
+struct Scaled { mantissa: f64, exponent: i64 }
+
+/// Exact for a positive finite `value`.
+fn scaled(value: f64) -> Scaled {
+    loop (m: f64 = value, e: i64 = 0) {
+        if m >= 2.0 { continue(m * 0.5, e + 1) }
+        if m < 1.0 { continue(m * 2.0, e - 1) }
+        break Scaled { mantissa: m, exponent: e }
+    }
+}
+
+/// E A n / L. Mantissas and exponents are combined apart, so no intermediate can
+/// overflow or lose digits to underflow. Fails unless the result is a normal f64.
+fn element_stiffness(p: Problem) -> f64 fails { SolveError } {
+    let young = scaled(p.young)
+    let area = scaled(p.area)
+    let length = scaled(p.length)
+    let count = scaled(p.n.to_f64())
+    let ratio = scaled(young.mantissa * area.mantissa / length.mantissa * count.mantissa)
+    let exponent = ratio.exponent + young.exponent + area.exponent - length.exponent + count.exponent
+    if exponent < -1022 || exponent > 1023 { fail .Stiffness }
+    loop (k: f64 = ratio.mantissa, e: i64 = exponent) {
+        if e > 0 { continue(k * 2.0, e - 1) }
+        if e < 0 { continue(k * 0.5, e + 1) }
+        break k
+    }
+}
+
+fn assemble(n: u64, k: f64) -> Stiffness {
+    let diag: Vec<f64> = Vec.new()
+    let off: Vec<f64> = Vec.new()
+    for _ in 0..=n { diag.push(0.0) }
+    for e in 0..n {
+        diag[e] = diag[e] + k
+        diag[e + 1] = diag[e + 1] + k
+        off.push(0.0 - k)
+    }
+    Stiffness { diag, off }
+}
+
+/// Solves K u = f with u[0] = 0 by eliminating from the loaded end towards the clamp.
+/// In that order every pivot of a uniform bar is exactly the element stiffness, so
+/// rounding does not grow through cancellation as `n` increases.
+fn solve_clamped(stiffness: Stiffness, load: [f64]) -> Vec<f64> {
+    let n = stiffness.off.len()
+    let pivot: Vec<f64> = stiffness.diag.clone()
+    let rhs: Vec<f64> = Vec.new()
+    for value in load { rhs.push(value) }
+    loop (i: u64 = n) {
+        if i == 1 { break }
+        let factor = stiffness.off[i - 1] / pivot[i]
+        pivot[i - 1] = pivot[i - 1] - factor * stiffness.off[i - 1]
+        rhs[i - 1] = rhs[i - 1] - factor * rhs[i]
+        continue(i - 1)
+    }
+    let u: Vec<f64> = Vec.new()
+    u.push(0.0)
+    for i in 1..=n {
+        let numerator = rhs[i] - stiffness.off[i - 1] * u[i - 1]
+        // The numerator can overflow while u does not: then divide term by term.
+        let value = if std.f64.is_finite(numerator) {
+            numerator / pivot[i]
+        } else {
+            rhs[i] / pivot[i] - stiffness.off[i - 1] / pivot[i] * u[i - 1]
+        }
+        u.push(value)
+    }
+    u
+}
+
+/// K u - f, summed element by element so that each term is an element's axial force.
+fn out_of_balance(k: f64, u: [f64], load: [f64]) -> Vec<f64> {
+    let r: Vec<f64> = Vec.new()
+    for value in load { r.push(0.0 - value) }
+    for e in 0..u.len() - 1 {
+        let tension = k * (u[e + 1] - u[e])
+        r[e] = r[e] - tension
+        r[e + 1] = r[e + 1] + tension
+    }
+    r
+}
+
+/// Expects finite, normal (or zero `force`) inputs with `length`, `area`, `young` > 0 and `n` >= 1.
+pub fn solve(p: Problem) -> Solution fails { SolveError } {
+    let k = element_stiffness(p)?
+    // Only an interior node sums two element stiffnesses.
+    if p.n > 1 && !std.f64.is_finite(k + k) { fail .Stiffness }
+
+    let load: Vec<f64> = Vec.new()
+    for _ in 0..p.n { load.push(0.0) }
+    load.push(p.force)
+
+    let u = solve_clamped(assemble(p.n, k), load.view_of())
+    for value in u {
+        if !std.f64.is_finite(value) { fail .Displacement }
+    }
+
+    let reaction = out_of_balance(k, u.view_of(), load.view_of())
+    // Free nodes must be in equilibrium, and the support must balance the applied force.
+    let limit = TOLERANCE * std.f64.abs(p.force)
+    for i in 0..=p.n {
+        let error = if i == 0 { reaction[0] + p.force } else { reaction[i] }
+        if !(std.f64.abs(error) <= limit) { fail .Equilibrium { node: i } }
+    }
+
+    let x: Vec<f64> = Vec.new()
+    for i in 0..=p.n { x.push(p.length * (i.to_f64() / p.n.to_f64())) }
+    Solution { x, u, reaction }
+}
