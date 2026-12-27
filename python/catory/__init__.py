@@ -20,6 +20,7 @@ from .errors import (BinaryNotFoundError, CatoryError, InputRejected, ModelError
 from .finite_strain import (FiniteStrainBar, FiniteStrainElement,
                             FiniteStrainElementState, FiniteStrainHistory,
                             FiniteStrainNodeState, FiniteStrainStep)
+from .gmsh import read_gmsh
 from .material import Material
 from .mesh import CellGroup, Mesh, box, rectangle
 from .models import PlaneModel, SolidModel, ThermalModel
@@ -41,5 +42,5 @@ __all__ = [
     "Material", "MechanicalResult", "Mesh", "ModelError", "OutputError", "PlaneModel",
     "PlasticChain", "PlasticHistory", "PlasticMaterial", "PlasticState", "PlasticStep",
     "SolidModel", "SolveFailed", "SolverError", "ThermalModel", "ThermalResult", "box",
-    "rectangle",
+    "read_gmsh", "rectangle",
 ]

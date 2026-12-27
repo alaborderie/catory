@@ -158,9 +158,20 @@ class RecordedResults(unittest.TestCase):
         self.assertEqual(replay["case"], old["case"])
         self.assertEqual(replay["limits"], old["limits"])
         self.assertEqual(len(replay["levels"]), len(old["levels"]))
+        # Reaction residual keys measure rounding, not physics: the single
+        # physical reaction conversion of phase 2 (commit 15a0a1d) moved them
+        # below 1e-12 relative between engine versions. They stay bounded by
+        # the study's own residual limit instead of matching the frozen study
+        # bit for bit; every other value must be exactly reproduced.
+        residual_keys = ("reaction_resultant_error", "reported_reaction_gap",
+                         "free_reaction_gap")
         for prior, current in zip(old["levels"], replay["levels"]):
             for key, value in prior.items():
-                if key not in ("wall_s", "cpu_s", "peak_rss_MiB"):
+                if key in ("wall_s", "cpu_s", "peak_rss_MiB"):
+                    continue
+                if key in residual_keys:
+                    self.assertLessEqual(current[key], le1.MAX_RESIDUAL, key)
+                else:
                     self.assertEqual(current[key], value, key)
             self.assertLessEqual(current["free_reaction_gap"], le1.MAX_RESIDUAL)
         self.assertIs(replay["passed"], False)

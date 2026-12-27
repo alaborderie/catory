@@ -60,6 +60,53 @@ Generated meshes are conforming and positively oriented. Wherever a method takes
 `where`, give a group name, a node index or an iterable of node indices, e.g.
 `[i for i, (x, y) in enumerate(mesh.points) if x == 0]`.
 
+### Gmsh import
+
+`catory.read_gmsh(path)` reads an ASCII Gmsh `.msh` file and returns
+`(mesh, cell_groups)`: a `catory.Mesh` with its boundary groups filled, and a
+`{name: CellGroup}` dict whose groups are bound to that exact `mesh`, ready for
+`assign_material`. Node order is preserved from the file; group facets are
+canonicalised to sorted node tuples and sorted for determinism, and cell group
+indices are sorted by `CellGroup`.
+
+| File version | Mesh dimension | Cell elements | Boundary facet elements | Cell groups | Boundary groups |
+| --- | --- | --- | --- | --- | --- |
+| 2.2 or 4.1 | 2D | type 2 triangles | type 1 lines | surface physical groups (dim 2) | curve physical groups (dim 1) |
+| 2.2 or 4.1 | 3D | type 4 tetrahedra | type 2 triangles | volume physical groups (dim 3) | surface physical groups (dim 2) |
+
+Group names come from `$PhysicalNames` when present; otherwise the numeric
+physical tags are used as names. In format 4.1, element blocks reference entity
+tags and `$Entities` supplies their physical tags. Empty cell groups are
+dropped, and every boundary facet must match a cell edge or face. A name used
+for both a boundary group and a cell group raises `ModelError`.
+
+```python
+import catory
+
+mesh, cell_groups = catory.read_gmsh("plate.msh")
+model = catory.PlaneModel(mesh, young=200e9, poisson=0.0, thickness=1.0)
+model.assign_material(cell_groups["stiff"], catory.Material(young=200e9, poisson=0.0))
+model.assign_material(cell_groups["soft"], catory.Material(young=100e9, poisson=0.0))
+model.fix("left", ux=0.0)
+model.fix(0, uy=0.0)
+model.traction("right", tx=100e6)
+result = model.solve()
+```
+
+Limits: ASCII files only (binary files and the `$MeshFormat` binary flag are
+rejected explicitly); linear elements only (type 1 lines, type 2 triangles and
+type 4 tetrahedra; other element types raise an explicit unsupported-type
+error); no parametric nodes or periodic entities. The supported versions are
+2.2 and 4.1; any other version is rejected with the version found. Format 4.1
+requires an `$Entities` section, and every element block must reference a
+declared entity: physical groups are never dropped silently. Node and element
+ids must be unique and positive, the declared 4.1 tag bounds and section counts
+are cross-checked against the parsed data, and `$Entities` bounding lists must
+carry exactly the tags they declare. A 2D mesh must be planar (constant z);
+files whose z varies are rejected instead of being flattened. A physical name,
+quoted or from the numeric tag fallback, that matches distinct physical tags at
+one dimension is refused instead of silently merging the groups.
+
 ### Models
 
 | Model | Methods |

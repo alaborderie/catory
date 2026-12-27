@@ -1,0 +1,181 @@
+namespace plane;
+
+fn close_abs(got: f64, want: f64, scale: f64, tol: f64) -> bool {
+    std.f64.abs(got - want) <= tol * std.num.max(std.f64.abs(scale), 1.0)
+}
+
+fn close_rel(got: f64, want: f64, tol: f64) -> bool {
+    std.f64.abs(got - want) <= tol * std.num.max(std.f64.abs(want), 1.0)
+}
+
+fn update_material(material: PlasticMaterial, previous: PlasticState, strain: [f64; 3]) -> PlasticStep fails { PlasticError } {
+    let candidate = plastic_trial(material, previous, strain)?
+    plastic_validate(material, candidate)?
+}
+
+test "uniaxial tension and compression yield at sy and harden linearly with lateral -p/2" {
+    let E = 1000.0
+    let nu = 0.3
+    let sy = 100.0
+    let H = 100.0
+    let material = PlasticMaterial.new(E, nu, sy, H)?
+    let virgin = initial_plastic_state()
+    // Yield onset in uniaxial stress: exx = sy/E, eyy = -nu sy/E.
+    let at_yield = [sy / E, -nu * sy / E, 0.0]
+    let onset = plastic_trial(material, virgin, at_yield)?
+    assert !onset.plastic
+    assert close_abs(von_mises(onset.stress), sy, sy, 1e-12)
+    // Past yield: stress s = sy + H p, plastic strain (p, -p/2, 0).
+    for p in [0.01f64, 0.05, 0.2] {
+        let stress = sy + H * p
+        let strain = [stress / E + p, -nu * stress / E - p / 2.0, 0.0]
+        let step = update_material(material, virgin, strain)?
+        assert step.plastic
+        let s = step.stress
+        assert close_abs(s[0], stress, stress, 1e-11)
+        assert close_abs(s[1], 0.0, stress, 1e-10)
+        assert close_abs(s[2], 0.0, stress, 1e-10)
+        let state = step.state
+        assert close_abs(state.p, p, p, 1e-9)
+        let ep = state.eps_p
+        assert close_abs(ep[0], p, p, 1e-8)
+        assert close_abs(ep[1], -p / 2.0, p, 1e-8)
+        assert close_abs(ep[2], 0.0, p, 1e-9)
+        assert close_abs(step.yield_value, sy + H * p, stress, 1e-11)
+    }
+    // Compression has the opposite sign and the same lateral -p/2 law with
+    // signed lateral plastic strain opposite to tension.
+    let pc = 0.04
+    let stress = sy + H * pc
+    let strain = [0.0 - (stress / E + pc), nu * stress / E + pc / 2.0, 0.0]
+    let step = update_material(material, virgin, strain)?
+    let s = step.stress
+    assert step.plastic
+    assert close_abs(s[0], 0.0 - stress, stress, 1e-11)
+    assert close_abs(s[1], 0.0, stress, 1e-10)
+    let ep = step.state.eps_p
+    assert close_abs(ep[0], 0.0 - pc, pc, 1e-8)
+    assert close_abs(ep[1], pc / 2.0, pc, 1e-8)
+}
+
+test "pure shear yields at sqrt(3) times the shear stress" {
+    let E = 1000.0
+    let nu = 0.3
+    let sy = 100.0
+    let H = 50.0
+    let material = PlasticMaterial.new(E, nu, sy, H)?
+    let virgin = initial_plastic_state()
+    let G = E / (2.0 * (1.0 + nu))
+    let tau_y = sy / std.f64.sqrt(3.0)
+    let at_yield = [0.0f64, 0.0, tau_y / G]
+    let onset = plastic_trial(material, virgin, at_yield)?
+    assert !onset.plastic
+    assert close_abs(von_mises(onset.stress), sy, sy, 1e-12)
+    for p in [0.005f64, 0.02] {
+        let tau = (sy + H * p) / std.f64.sqrt(3.0)
+        let gamma = tau / G + std.f64.sqrt(3.0) * p
+        let step = update_material(material, virgin, [0.0, 0.0, gamma])?
+        assert step.plastic
+        let s = step.stress
+        assert close_abs(s[0], 0.0, tau, 1e-11)
+        assert close_abs(s[1], 0.0, tau, 1e-11)
+        assert close_abs(s[2], tau, tau, 1e-11)
+        let state = step.state
+        assert close_abs(von_mises(s), sy + H * p, sy + H * p, 1e-11)
+        assert close_abs(state.p, p, p, 1e-8)
+        assert close_abs(state.eps_p[2], std.f64.sqrt(3.0) * p, p, 1e-8)
+    }
+}
+
+test "equibiaxial opposite-stress state has q = sqrt(3) times its magnitude" {
+    let E = 1000.0
+    let nu = 0.3
+    let sy = 120.0
+    let H = 80.0
+    let material = PlasticMaterial.new(E, nu, sy, H)?
+    let virgin = initial_plastic_state()
+    let s_yield = sy / std.f64.sqrt(3.0)
+    let e_yield = s_yield * (1.0 + nu) / E
+    let onset = plastic_trial(material, virgin, [e_yield, 0.0 - e_yield, 0.0])?
+    assert !onset.plastic
+    assert close_abs(von_mises(onset.stress), sy, sy, 1e-12)
+    let p = 0.03
+    let s = (sy + H * p) / std.f64.sqrt(3.0)
+    let flow = std.f64.sqrt(3.0) / 2.0
+    let elastic = s * (1.0 + nu) / E
+    let strain = [elastic + flow * p, 0.0 - elastic - flow * p, 0.0]
+    let step = update_material(material, virgin, strain)?
+    assert step.plastic
+    let stress = step.stress
+    assert close_abs(stress[0], s, s, 1e-11)
+    assert close_abs(stress[1], 0.0 - s, s, 1e-11)
+    assert close_abs(stress[2], 0.0, s, 1e-11)
+    assert close_abs(von_mises(stress), std.f64.sqrt(3.0) * s, sy + H * p, 1e-11)
+    let ep = step.state.eps_p
+    assert close_abs(ep[0], flow * p, p, 1e-8)
+    assert close_abs(ep[1], 0.0 - flow * p, p, 1e-8)
+}
+
+test "yield roundoff band keeps elastic flow inside and yields on a real overshoot" {
+    let material = PlasticMaterial.new(1000.0, 0.3, 100.0, 0.0)?
+    let virgin = initial_plastic_state()
+    let yield_strain = [0.1f64, -0.03, 0.0]
+    let at_yield = update_material(material, virgin, yield_strain)?
+    let yielded = at_yield.state
+    // Inside the documented machine-epsilon band: elastic, no plastic flow,
+    // p unchanged, elastic tangent.
+    let deltas = [2e-17f64, -2e-17, 5e-17]
+    for delta in deltas {
+        let tiny = [yield_strain[0] + delta, yield_strain[1] - 0.3 * delta, 0.0]
+        let candidate = plastic_trial(material, yielded, tiny)?
+        assert !candidate.plastic
+        let state = candidate.state
+        assert state.p == yielded.p
+        let ep = state.eps_p
+        let old = yielded.eps_p
+        assert ep[0] == old[0] && ep[1] == old[1] && ep[2] == old[2]
+        let elastic = elastic_matrix(material)
+        let tangent = candidate.tangent
+        for i in 0..9u64 { assert tangent.m[i] == elastic.m[i] }
+    }
+    // Real overshoot above the band: plastic flow starts and p increases.
+    let above = [yield_strain[0] + 1e-10, yield_strain[1] - 0.3e-10, 0.0]
+    let candidate = plastic_trial(material, yielded, above)?
+    assert candidate.plastic
+    assert candidate.state.p > yielded.p
+    assert close_abs(von_mises(candidate.stress), 100.0, 100.0, 1e-9)
+}
+
+test "consistent tangent matches forward differences on five plastic strain increments" {
+    let material = PlasticMaterial.new(1000.0, 0.3, 100.0, 100.0)?
+    let virgin = initial_plastic_state()
+    let h = 1e-7
+    let cases = [
+        [0.12f64, -0.05, 0.01],
+        [0.15, -0.055, 0.02],
+        [0.13, -0.06, -0.015],
+        [0.14, -0.045, 0.03],
+        [0.16, -0.065, 0.005],
+    ]
+    for strain in cases {
+        let step = update_material(material, virgin, strain)?
+        assert step.plastic
+        let s = step.stress
+        let c = step.tangent
+        let scale = 0.0
+        for i in 0..9u64 { scale = std.num.max(scale, std.f64.abs(c.m[i])) }
+        assert scale > 0.0
+        for col in 0..3u64 {
+            let bumped = [strain[0], strain[1], strain[2]]
+            bumped[col] = bumped[col] + h
+            let plus = update_material(material, virgin, bumped)?
+            assert plus.plastic
+            let sp = plus.stress
+            for row in 0..3u64 {
+                let fd = (sp[row] - s[row]) / h
+                let want = c.m[3 * row + col]
+                assert std.f64.abs(fd - want) <= 1e-6 * scale
+            }
+        }
+    }
+}

@@ -15,6 +15,45 @@ Blood assemblent et résolvent les systèmes. Le tableau indique des usages
 | Examiner les bilans | Lire `energy` en thermique et `equilibrium` en mécanique |
 | Évaluer un point matériel plastique uniaxial | Créer un `PlasticMaterial` et appeler `history(strains)` |
 
+## Importer un maillage Gmsh
+
+`catory.read_gmsh(path)` lit un fichier `.msh` ASCII Gmsh 2.2 ou 4.1 et renvoie
+`(mesh, cell_groups)`. Le maillage est un `catory.Mesh` avec ses groupes de bord ;
+les groupes de cellules sont des `catory.CellGroup` liés à ce maillage, prêts
+pour `assign_material`. Les noms viennent de `$PhysicalNames` s'il est présent,
+sinon des tags physiques numériques. Les courbes (dim 1) donnent les groupes de
+bord en 2D, les surfaces (dim 2) les groupes de cellules en 2D et les groupes de
+bord en 3D, les volumes (dim 3) les groupes de cellules en 3D.
+
+```python
+import catory
+
+mesh, cell_groups = catory.read_gmsh("plaque.msh")
+plane = catory.PlaneModel(mesh, young=200e9, poisson=0.0, thickness=1.0)
+plane.assign_material(cell_groups["stiff"],
+                      catory.Material(young=200e9, poisson=0.0))
+plane.assign_material(cell_groups["soft"],
+                      catory.Material(young=100e9, poisson=0.0))
+plane.fix("left", ux=0.0)
+plane.fix(0, uy=0.0)
+plane.traction("right", tx=100e6)
+result = plane.solve()
+result.write_vtu("plaque.vtu")
+```
+
+L'[exemple](examples/gmsh_plate.py) lit le maillage de démonstration
+`python/tests/data/series_2d_v41.msh`, résout la traction uniaxiale à deux
+matériaux en série et écrit le VTU. Depuis la racine du dépôt :
+
+```sh
+PYTHONPATH=python python3 python/examples/gmsh_plate.py plaque.vtu
+```
+
+Limites : format ASCII seul, éléments linéaires seuls (types 1, 2 et 4), pas de
+nœuds paramétriques ni d'entités périodiques ; un nom partagé par un groupe de
+bord et un groupe de cellules est refusé, et un groupe de cellules vide est
+ignoré.
+
 ## Échange ciblé avec un outil de post-traitement
 
 Pour examiner le champ fourni par le calcul thermique, exécuter ce script

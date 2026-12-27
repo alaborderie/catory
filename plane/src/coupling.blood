@@ -87,3 +87,50 @@ pub fn thermal_load(model: Model, triangles: [Triangle], stiffness: fem.Wide) ->
     }
     (force, stiffness.times(scale))
 }
+
+/// Same as `thermal_load`, with every applied nodal force scaled by
+/// `load_scale`; thermal equivalent forces keep their full value. Used by the
+/// linear solver on load fractions.
+pub fn thermal_load_fraction(model: Model, triangles: [Triangle], stiffness: fem.Wide, load_scale: f64) -> (Vec<f64>, fem.Wide) fails { fem.SolveError } {
+    let dofs = model.nodes() * DIM
+    let top: Option<i64> = .None
+    let factor = fem.wide(load_scale)
+
+    for i in 0..dofs {
+        let term = fem.wide(model.force[i]).times(factor)
+        if term.mantissa != 0.0 { top = .Some(std.num.max(top ?? term.exponent, term.exponent)) }
+    }
+    for e in 0..model.elements() {
+        let eps = thermal_strain(model, e)
+        if eps.mantissa == 0.0 { continue }
+        let t = triangles[e]
+        let local = fem.wide(model.element_young[e]).times(fem.wide(model.thickness))
+        for p in 0..3 * DIM {
+            let term = element_force(t, local, eps, model.element_poisson[e], p / DIM, p % DIM)
+            if term.mantissa != 0.0 { top = .Some(std.num.max(top ?? term.exponent, term.exponent)) }
+        }
+    }
+
+    let shift = if top is .Some(high) { 0 - high } else { 0i64 }
+    let scale = fem.Wide { mantissa: 1.0, exponent: shift }
+    let force = fem.zeros(dofs)
+    for i in 0..dofs {
+        let term = fem.wide(model.force[i]).times(factor)
+        if term.mantissa != 0.0 { force[i] = force[i] + scaled_term(term, scale)? }
+    }
+    for e in 0..model.elements() {
+        let eps = thermal_strain(model, e)
+        if eps.mantissa == 0.0 { continue }
+        let t = triangles[e]
+        let local = fem.wide(model.element_young[e]).times(fem.wide(model.thickness))
+        for p in 0..3 * DIM {
+            let corner = p / DIM
+            let axis = p % DIM
+            let node = model.conn[3 * e + corner]
+            let row = DIM * node + axis
+            let term = element_force(t, local, eps, model.element_poisson[e], corner, axis)
+            force[row] = force[row] + scaled_term(term, scale)?
+        }
+    }
+    (force, stiffness.times(scale))
+}

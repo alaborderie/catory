@@ -96,12 +96,18 @@ either symmetry support.
 
 ## Replay on the corrected engine
 
-[The new run](replay.json) repeats all eight levels after the correction for cancellation
-of nodal loads. Every previously measured physical quantity is unchanged. The largest
-gap between a printed free component and its reconstructed value, divided by the norm
-of the pressure resultant, is 5.45e-15. The final mesh has 1,050,624 free DOFs.
-The only failed criterion remains the order of the extrapolated estimate. Use the
-command above to write a separate report without overwriting either record.
+[The new run](replay.json) repeats all eight levels on the current sources; it is
+re-recorded whenever the hashed solver sources change. Every measured physical
+quantity is unchanged. The largest gap between a printed free component and its
+reconstructed value, divided by the norm of the pressure resultant, is 5.45e-15.
+The final mesh has 1,050,624 free DOFs. The only failed criterion remains the
+order of the extrapolated estimate. Reaction residual keys
+(`reaction_resultant_error`, `reported_reaction_gap`, `free_reaction_gap`)
+measure rounding, not physics: after the single physical reaction conversion of
+phase 2 they drift below 1e-12 relative between engine versions, so the test
+bounds them by the study's residual limit instead of matching the frozen record
+bit for bit. Use the command above to write a separate report without
+overwriting either record.
 
 ## Historical results
 

@@ -11,6 +11,10 @@ struct MaterialOverride { line: u64, element: u64, young: f64, poisson: f64 }
 @derive(Copy)
 struct ExpansionOverride { line: u64, element: u64, alpha: f64 }
 
+/// A `plastic_element` statement, resolved once every element is known.
+@derive(Copy)
+struct PlasticOverride { line: u64, element: u64, sy: f64, hardening: f64 }
+
 fn axis(line: u64, text: str) -> u64 fails { fem.InputError } {
     if text == "x" { return 0 }
     if text == "y" { return 1 }
@@ -30,6 +34,12 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
         element_young: Vec.new(),
         element_poisson: Vec.new(),
         element_alpha: Vec.new(),
+        has_plastic: false,
+        plastic_sy: 0.0,
+        plastic_hardening: 0.0,
+        element_sy: Vec.new(),
+        element_hardening: Vec.new(),
+        fractions: Vec.new(),
         temperature: Vec.new(),
         coords: Vec.new(),
         conn: Vec.new(),
@@ -43,10 +53,13 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
     let element_lines: Vec<u64> = Vec.new()
     let material_overrides: Vec<MaterialOverride> = Vec.new()
     let expansion_overrides: Vec<ExpansionOverride> = Vec.new()
+    let plastic_overrides: Vec<PlasticOverride> = Vec.new()
     let seen_material: Map<u64, u64> = Map.new()
     let seen_expansion: Map<u64, u64> = Map.new()
+    let seen_plastic: Map<u64, u64> = Map.new()
     let has_thickness = false
     let has_material = false
+    let has_fractions = false
     let line: u64 = 0
     for raw in text.split("\n") {
         line = line + 1
@@ -100,6 +113,36 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
             let alpha = fem.number(line, f[2])?
             seen_expansion.insert(element, line)
             expansion_overrides.push(ExpansionOverride { line, element: element - 1, alpha })
+        } else if f[0] == "plastic" {
+            fem.expect(line, f, 3, "plastic sy_Pa H_Pa")?
+            if model.has_plastic { fail fem.InputError.Line { line, reason: "plastic is given twice" } }
+            model.plastic_sy = fem.number(line, f[1])?
+            model.plastic_hardening = fem.number(line, f[2])?
+            if !(model.plastic_sy > 0.0) { fail fem.InputError.Line { line, reason: "invalid plastic: sy must be greater than zero" } }
+            if !(model.plastic_hardening >= 0.0) { fail fem.InputError.Line { line, reason: "invalid plastic: H must be non-negative" } }
+            model.has_plastic = true
+        } else if f[0] == "plastic_element" {
+            fem.expect(line, f, 4, "plastic_element id sy_Pa H_Pa")?
+            let element = fem.id(line, f[1])?
+            let before = seen_plastic.lookup(element) ?? 0u64
+            if before != 0 {
+                fail fem.InputError.Line { line, reason: "the plastic law of element $element is given twice (first on line $before)" }
+            }
+            let sy = fem.number(line, f[2])?
+            let hardening = fem.number(line, f[3])?
+            if !(sy > 0.0) { fail fem.InputError.Line { line, reason: "invalid plastic: sy must be greater than zero" } }
+            if !(hardening >= 0.0) { fail fem.InputError.Line { line, reason: "invalid plastic: H must be non-negative" } }
+            seen_plastic.insert(element, line)
+            plastic_overrides.push(PlasticOverride { line, element: element - 1, sy, hardening })
+        } else if f[0] == "fractions" {
+            if has_fractions { fail fem.InputError.Line { line, reason: "fractions is given twice" } }
+            if f.len() < 2 { fail fem.InputError.Line { line, reason: "expected: fractions v1 v2 ..." } }
+            for i in 1..f.len() {
+                let value = fem.number(line, f[i])?
+                if !(value >= 0.0) { fail fem.InputError.Line { line, reason: "fraction values must be non-negative" } }
+                model.fractions.push(value)
+            }
+            has_fractions = true
         } else if f[0] == "node" {
             fem.expect(line, f, 4, "node id x_m y_m")?
             let next = model.nodes() + 1
@@ -134,12 +177,19 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
     if !model.has_expansion && !expansion_overrides.is_empty() {
         fail fem.InputError.Model { reason: "'expansion_element' requires an 'expansion' line" }
     }
+    if !model.has_plastic && !plastic_overrides.is_empty() {
+        fail fem.InputError.Model { reason: "'plastic_element' requires a 'plastic' line" }
+    }
 
     let elements = model.elements()
     for _ in 0..elements {
         model.element_young.push(model.young)
         model.element_poisson.push(model.poisson)
         model.element_alpha.push(model.alpha)
+        if model.has_plastic {
+            model.element_sy.push(model.plastic_sy)
+            model.element_hardening.push(model.plastic_hardening)
+        }
     }
     for m in material_overrides {
         if m.element >= elements { fail fem.InputError.Line { line: m.line, reason: "element does not exist" } }
@@ -149,6 +199,11 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
     for x in expansion_overrides {
         if x.element >= elements { fail fem.InputError.Line { line: x.line, reason: "element does not exist" } }
         model.element_alpha[x.element] = x.alpha
+    }
+    for p in plastic_overrides {
+        if p.element >= elements { fail fem.InputError.Line { line: p.line, reason: "element does not exist" } }
+        model.element_sy[p.element] = p.sy
+        model.element_hardening[p.element] = p.hardening
     }
     for e in 0..elements { model.reference_young = std.num.max(model.reference_young, model.element_young[e]) }
 

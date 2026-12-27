@@ -1,6 +1,6 @@
 BLOOD ?= $(HOME)/.local/bin/blood
 
-.PHONY: plane check test example clean
+.PHONY: plane check unit test example clean
 
 plane:
 	@mkdir -p build
@@ -9,7 +9,10 @@ plane:
 check:
 	cd src && "$(BLOOD)" check && "$(BLOOD)" lint
 
-test: plane
+unit:
+	cd src && "$(BLOOD)" test plastic_tests.blood
+
+test: plane unit
 	python3 -m unittest discover -s tests -v
 
 example: plane

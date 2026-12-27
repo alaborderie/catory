@@ -1,0 +1,12 @@
+# catory plane: nodes 4 elements 2 dofs 8
+# dofs total 8 free 0
+# solver ldlt rcm iterations 0 relative_residual 0.0 factor_bytes 8
+# equilibrium sum_fx_N 0.0 sum_fy_N 0.0 sum_mz_Nm 0.0
+# node id x_m y_m ux_m uy_m rx_N ry_N
+node 1 0.0 0.0 0.0 0.0 72000.0 63000.0
+node 2 1.0 0.0 0.0 0.0 -72000.0 72000.0
+node 3 1.0 1.0 0.0 0.0 -63000.0 -72000.0
+node 4 0.0 1.0 0.0 0.0 63000.0 -63000.0
+# element id sxx_Pa syy_Pa sxy_Pa von_mises_Pa
+element 1 -14400000.0 -14400000.0 0.0 14400000.0
+element 2 -12600000.0 -12600000.0 0.0 12600000.0

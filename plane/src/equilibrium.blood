@@ -14,7 +14,7 @@ pub struct Balance { fx: f64, fy: f64, mz: f64 }
 /// force, which also includes the thermal force by stress correction. Fails when
 /// a reaction, resultant or moment leaves the f64 range, or when they do not
 /// close.
-pub fn equilibrium(model: Model, triangles: [Triangle], stresses: [Stress], k: fem.Csr, solution: fem.Solution) -> (Vec<f64>, Balance) fails { fem.BalanceError } {
+fn stress_internal(model: Model, triangles: [Triangle], stresses: [Stress]) -> (Vec<fem.Wide>, Vec<fem.Wide>) {
     let nodes = model.nodes()
     let dofs = nodes * DIM
     let internal: Vec<fem.Wide> = Vec.new()
@@ -45,6 +45,13 @@ pub fn equilibrium(model: Model, triangles: [Triangle], stresses: [Stress], k: f
             terms[dy] = wide_add(terms[dy], wide_add(wide_abs(ux), wide_abs(uy)))
         }
     }
+    (internal, terms)
+}
+
+pub fn equilibrium(model: Model, triangles: [Triangle], stresses: [Stress], k: fem.Csr, solution: fem.Solution) -> (Vec<f64>, Balance) fails { fem.BalanceError } {
+    let nodes = model.nodes()
+    let dofs = nodes * DIM
+    let (internal, terms) = stress_internal(model, triangles, stresses)
     let free = false
     for flag in model.fixed {
         if !flag { free = true }
@@ -86,6 +93,68 @@ pub fn equilibrium(model: Model, triangles: [Triangle], stresses: [Stress], k: f
         // from element stresses; on a free dof only the applied force enters.
         let px = if model.fixed[dx] { internal_x } else { model.force[dx] }
         let py = if model.fixed[dy] { internal_y } else { model.force[dy] }
+        let x = model.coords[dx] / reach
+        let y = model.coords[dy] / reach
+        fx = fx.add(px, nx)
+        fy = fy.add(py, ny)
+        mz = mz.add(x * py, std.f64.abs(x) * ny).add(0.0 - y * px, std.f64.abs(y) * nx)
+    }
+    let balance = Balance {
+        fx: fx.close(fem.wide(1.0))?,
+        fy: fy.close(fem.wide(1.0))?,
+        mz: mz.close(fem.wide(reach))?,
+    }
+    (reactions, balance)
+}
+
+/// Equilibrium and resultants for the final accepted state of a nonlinear
+/// solve. `forces` are the applied nodal forces at that fraction (already
+/// scaled); `u` is in metres, `k` is the normalized tangent and `factor` is
+/// E_ref * thickness, so the solver scale is physical.
+pub fn equilibrium_final(
+    model: Model, triangles: [Triangle], stresses: [Stress], forces: [f64],
+    k: fem.Csr, u: [f64], factor: fem.Wide,
+) -> (Vec<f64>, Balance) fails { fem.BalanceError } {
+    let nodes = model.nodes()
+    let (internal, terms) = stress_internal(model, triangles, stresses)
+    let free = false
+    for flag in model.fixed { if !flag { free = true } }
+    let reactions: Vec<f64> = Vec.new()
+    let scales: Vec<fem.Wide> = Vec.new()
+    for i in 0..forces.len() {
+        let load = fem.wide(forces[i])
+        let x = wide_add(internal[i], wide_neg(load))
+        let scale = wide_add(terms[i], wide_abs(load))
+        if free {
+            let magnitude = fem.magnitude(k, u, i)
+            if std.f64.is_finite(magnitude) {
+                let solver_scale = wide_add(
+                    fem.wide(magnitude).times(factor),
+                    fem.wide(std.f64.abs(forces[i])).times(factor),
+                )
+                scale = wide_add(scale, solver_scale)
+            }
+        }
+        scales.push(scale)
+        let significant = model.fixed[i] && exceeds(x, scale, REACTION_NOISE)
+        let Some(value) = from_wide(x, significant) else { fail fem.BalanceError.Range }
+        reactions.push(value)
+    }
+    let reach = 0.0
+    for c in model.coords { reach = std.num.max(reach, std.f64.abs(c)) }
+    let none = fem.Sum {}
+    let fx = none
+    let fy = none
+    let mz = none
+    for i in 0..nodes {
+        let dx = DIM * i
+        let dy = DIM * i + 1
+        let Some(internal_x) = from_wide(internal[dx], false) else { fail fem.BalanceError.Range }
+        let Some(internal_y) = from_wide(internal[dy], false) else { fail fem.BalanceError.Range }
+        let Some(nx) = from_wide(scales[dx], false) else { fail fem.BalanceError.Range }
+        let Some(ny) = from_wide(scales[dy], false) else { fail fem.BalanceError.Range }
+        let px = if model.fixed[dx] { internal_x } else { forces[dx] }
+        let py = if model.fixed[dy] { internal_y } else { forces[dy] }
         let x = model.coords[dx] / reach
         let y = model.coords[dy] / reach
         fx = fx.add(px, nx)

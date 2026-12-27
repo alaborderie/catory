@@ -17,7 +17,7 @@ This repository publishes tested snapshots. There is no tagged release.
 | Program | Model |
 | --- | --- |
 | [bar](#1d-bar) | Uniform elastic bar clamped at one end |
-| [plane](plane/README.md) | Plane stress with linear triangles |
+| [plane](plane/README.md) | Plane stress with linear triangles, optional von Mises elastoplasticity |
 | [solid](solid/README.md) | 3D elasticity with linear tetrahedra |
 | [thermal](thermal/README.md) | Steady conduction with triangles or tetrahedra |
 | [plastic](plastic/README.md) | Uniaxial small-strain elastoplastic point with linear isotropic hardening |
@@ -85,6 +85,34 @@ python3 -I plane/validation/bilayer/measure.py --json plane/validation/bilayer/r
 python3 -m unittest discover -s plane/validation/bilayer -v
 PYTHONPATH=python python3 python/examples/bilayer.py bilayer.vtu
 ```
+
+### Yield, unload and reverse a 2D strip
+
+```sh
+make -C plane plane
+./plane/build/plane plane/examples/plastic_strip.txt
+```
+
+The [strip example](plane/examples/plastic_strip.txt) pulls a 1 m square
+plane-stress strip to ux = 3.5 mm, unloads to 1.4 mm and drives the edge back
+to zero. Von Mises plasticity with linear isotropic hardening: E = 100 GPa,
+ν = 0, sy = 100 MPa, H = 25 GPa. The `fractions` line scales every nodal
+force and prescribed displacement; the printed records describe the final
+accepted state, and the per-fraction Newton diagnostics go to stderr. The
+field is affine, so the exact uniaxial references are mesh-independent:
+
+| `fractions` line | final σxx | recovered εpxx |
+| --- | ---: | ---: |
+| `0.5` | 1.15e8 Pa | 6e-4 |
+| `1.0` | 1.5e8 Pa | 2e-3 |
+| `1.0 0.4` | −6e7 Pa | 2e-3 |
+| `0.5 1.0 0.4 0.0` (committed) | −1.6e8 Pa | 1.6e-3 |
+
+The committed history crosses the reverse yield surface on the way back to
+zero and leaves `uy = -0.0008 y`. The plastic strain itself is not printed;
+recover it as ε − σ/E. Model statements, method and limits:
+[plane/README.md](plane/README.md); the analytic checks live in
+`plane/tests/test_plane.py` under `make -C plane check test`.
 
 The [plastic cycle example](python/examples/plastic_cycle.py) drives the Blood `plastic`
 point material through the Python API `catory.PlasticMaterial.history(strains)`. It is a
@@ -223,7 +251,12 @@ PYTHONPATH=python python3 python/examples/plane_cantilever.py beam.vtu
 PYTHONPATH=python python3 python/examples/solid_tension.py block.vtu
 PYTHONPATH=python python3 python/examples/thermal_plate.py plate.vtu
 PYTHONPATH=python python3 python/examples/plastic_cycle.py cycle.vtu
+PYTHONPATH=python python3 python/examples/gmsh_plate.py imported.vtu
 ```
+
+Meshes can also come from ASCII Gmsh `.msh` files, versions 2.2 and 4.1,
+with physical groups mapped to boundary groups and cell groups; see
+[python/README.md](python/README.md).
 
 Installation and API: [python/README.md](python/README.md).
 
@@ -389,7 +422,12 @@ sequential finite element part stays near 90 ms at every thread count. See
 ## Limitations
 
 - The Python mesh generators cover rectangles and boxes. Custom meshes require explicit points and connectivity.
-- Mechanics uses linear elasticity. Thermal strain is available for plane stress on T3 elements, with isotropic mechanical materials assigned per cell (or one global material). There is no deformation feedback into conduction.
+- Mechanics: 2D plane stress supports small-strain von Mises elastoplasticity with
+  linear isotropic hardening (`plastic` statements, load control by `fractions`);
+  3D and the other mechanical programs remain linear elastic. Thermal strain is
+  available for plane stress on T3 elements, with isotropic mechanical materials
+  assigned per cell (or one global material). There is no deformation feedback
+  into conduction.
 - Conduction is steady and isotropic. The thermal text format accepts a conductivity per element.
 - Assembly, checks, stresses and text output are sequential. The direct solver is
   single-threaded, its skyline storage grows fast on compact 3D meshes, and its memory limit

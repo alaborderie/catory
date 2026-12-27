@@ -9,10 +9,12 @@ the meshes here are small and well conditioned, so 1e-7 relative holds.
 import itertools
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from fractions import Fraction
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -29,24 +31,33 @@ def run(text, options=()):
 
 
 def model_text(nodes, elements, fixes, forces, e=210e9, nu=0.3, t=0.01,
-               expansion=None, temperatures=None, materials=None, alphas=None):
+               expansion=None, temperatures=None, materials=None, alphas=None,
+               plastic=None, plastic_elements=None, fractions=None):
     """`nodes` [(x, y)], `elements` [(i, j, k)], `fixes` and `forces`
     {(node, axis): value}; indices from 0 here, from 1 in the file.
     `expansion` is (alpha, reference), `temperatures` is one value per node.
-    `materials` maps an element index to (E, nu), `alphas` to alpha."""
+    `materials` maps an element index to (E, nu), `alphas` to alpha.
+    `plastic` is (sy, H), `plastic_elements` maps an element index to
+    (sy, H), `fractions` is a sequence of load/displacement fractions."""
     lines = [f"thickness {t!r}", f"material {e!r} {nu!r}"]
     if expansion is not None:
         lines.append(f"expansion {expansion[0]!r} {expansion[1]!r}")
+    if plastic is not None:
+        lines.append(f"plastic {plastic[0]!r} {plastic[1]!r}")
     lines += [f"node {i + 1} {x!r} {y!r}" for i, (x, y) in enumerate(nodes)]
     lines += [f"element {i + 1} {a + 1} {b + 1} {c + 1}" for i, (a, b, c) in enumerate(elements)]
     lines += [f"material_element {i + 1} {value[0]!r} {value[1]!r}"
               for i, value in (materials or {}).items()]
     lines += [f"expansion_element {i + 1} {value!r}"
               for i, value in (alphas or {}).items()]
+    lines += [f"plastic_element {i + 1} {value[0]!r} {value[1]!r}"
+              for i, value in (plastic_elements or {}).items()]
     if temperatures is not None:
         lines += [f"temperature {i + 1} {value!r}" for i, value in enumerate(temperatures)]
     lines += [f"fix {n + 1} {'xy'[a]} {v!r}" for (n, a), v in fixes.items()]
     lines += [f"force {n + 1} {'xy'[a]} {v!r}" for (n, a), v in forces.items()]
+    if fractions is not None:
+        lines.append("fractions " + " ".join(repr(v) for v in fractions))
     return "\n".join(lines) + "\n"
 
 
@@ -1252,6 +1263,677 @@ class RepeatedForces(Base):
         # Intermediate sums beyond the range are not an error.
         self.assertEqual(self.output([(1, 0, v) for v in (top, top, -top, -top, 1.0)] + [(2, 0, 1.0)]),
                          self.output([(1, 0, 1.0), (2, 0, 1.0)]))
+
+
+
+def parse_fraction_diagnostics(stderr):
+    """Per-fraction stderr lines from the nonlinear or linear-fraction path."""
+    records = {}
+    iteration_re = re.compile(
+        r"^# fraction (?P<f>\S+): iteration (?P<k>\d+) residual_norm (?P<r>\S+)$")
+    summary_re = re.compile(
+        r"^# fraction (?P<f>\S+): newton iterations (?P<n>\d+) "
+        r"accepted_residual_norm (?P<r>\S+)$")
+    for line in stderr.splitlines():
+        match = iteration_re.match(line)
+        if match:
+            item = records.setdefault(float(match.group("f")), {
+                "iterations": [], "newton": None, "accepted": None})
+            item["iterations"].append(
+                (int(match.group("k")), float(match.group("r"))))
+            continue
+        match = summary_re.match(line)
+        if match:
+            item = records.setdefault(float(match.group("f")), {
+                "iterations": [], "newton": None, "accepted": None})
+            item["newton"] = int(match.group("n"))
+            item["accepted"] = float(match.group("r"))
+    return records
+
+
+def uniaxial_series(E, nu, sy, H, stresses, length, elastic_only=False):
+    """Exact uniaxial plane-stress response under prescribed axial stresses.
+
+    E, nu, sy, H, stresses, length are Fractions. Returns a list of
+    (stress, p, eps_axial, eps_transverse) in Fractions.
+    """
+    E, nu, sy, H = Fraction(E), Fraction(nu), Fraction(sy), Fraction(H)
+    p = Fraction(0)
+    out = []
+    for stress in stresses:
+        stress = Fraction(stress)
+        if not elastic_only and H > 0 and stress > sy + H * p:
+            p = (stress - sy) / H
+        elif not elastic_only and H == 0 and stress > sy + H * p:
+            raise ValueError("no static solution for perfectly plastic hardening")
+        eps_axial = stress / E + p
+        eps_trans = -nu * stress / E - p / 2
+        out.append((stress, p, eps_axial, eps_trans))
+    return out
+
+
+def two_material_series_reference(E, nu, sy_a, sy_b, H, fractions, peak_fraction,
+                                  elastic_only=False):
+    """Exact two-zone series solution for the bow-tie strip, in Fractions.
+
+    Both zones have the same length and cross-section; the axial stress is
+    uniform in both, while each zone follows its own uniaxial law
+    eps = sigma/E + p, p = max(previous p, (sigma - sy)/H). Displacement
+    control prescribes the average strain fractions*peak_strain.
+    """
+    def as_fraction(value):
+        return value if isinstance(value, Fraction) else Fraction(str(value))
+    E, nu, sy_a, sy_b, H = map(as_fraction, (E, nu, sy_a, sy_b, H))
+    peak_strain = as_fraction(peak_fraction)
+    p_a = Fraction(0)
+    p_b = Fraction(0)
+    out = []
+
+    def stress_for(total_strain, p_a0, p_b0):
+        # Piecewise linear solve in sigma, including active-set checks.
+        # Candidate states: both elastic; A plastic; both plastic.
+        candidates = []
+        sigma = E * (total_strain - (p_a0 + p_b0) / 2)
+        candidates.append((sigma, p_a0, p_b0))
+        if H > 0:
+            sigma = ((total_strain - p_b0 / 2) + sy_a / (2 * H)) / (
+                Fraction(1) / E + Fraction(1) / (2 * H))
+            p_a_new = (sigma - sy_a) / H
+            if p_a_new > p_a0 and sigma <= sy_b + H * p_b0:
+                candidates.append((sigma, p_a_new, p_b0))
+            sigma = (total_strain + (sy_a + sy_b) / (2 * H)) / (
+                Fraction(1) / E + Fraction(1) / H)
+            p_a_new = (sigma - sy_a) / H
+            p_b_new = (sigma - sy_b) / H
+            if p_a_new > p_a0 and p_b_new > p_b0:
+                candidates.append((sigma, p_a_new, p_b_new))
+        for sigma, pa, pb in candidates:
+            eps_a = sigma / E + pa
+            eps_b = sigma / E + pb
+            if (eps_a + eps_b) / 2 == total_strain:
+                ok = True
+                if sigma > sy_a + H * pa: ok = False
+                if sigma > sy_b + H * pb: ok = False
+                if pa < p_a0 or pb < p_b0: ok = False
+                if ok:
+                    return sigma, pa, pb
+        raise ValueError("no series state")
+
+    peak_stress = None
+    for fraction in fractions:
+        fraction = Fraction(fraction)
+        total = fraction * peak_strain
+        stress, p_a, p_b = stress_for(total, p_a, p_b)
+        peak_stress = stress
+        out.append((fraction, total, stress, p_a, p_b,
+                    stress / E + p_a, stress / E + p_b))
+    return out
+
+
+class Elastoplasticity(Base):
+    E, NU, T = 1000.0, 0.3, 0.1
+
+    def solve_plastic(self, text, options=()):
+        result = run(text, options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out, elements, info = parse(result.stdout)
+        return out, elements, info, result
+
+    def vertical_strip(self, width=0.2, length=1.0, nx=2, ny=4,
+                       sy=100.0, hardening=1000.0, fractions=None,
+                       top_force=None, top_disp=None, e=None, nu=None, t=None,
+                       plastic_elements=None):
+        e = self.E if e is None else e
+        nu = self.NU if nu is None else nu
+        t = self.T if t is None else t
+        nodes, elements = grid(nx, ny, width, length)
+        bottom = list(range(nx + 1))
+        top = [ny * (nx + 1) + i for i in range(nx + 1)]
+        fixes = {(n, 1): 0.0 for n in bottom}
+        fixes[(0, 0)] = 0.0
+        forces = {}
+        if top_disp is not None:
+            for n in top:
+                fixes[(n, 1)] = top_disp
+        if top_force is not None:
+            for index, n in enumerate(top):
+                share = 0.5 if index in (0, nx) else 1.0
+                forces[(n, 1)] = top_force * share / nx
+        return model_text(nodes, elements, fixes, forces, e, nu, t,
+                          plastic=(sy, hardening), fractions=fractions,
+                          plastic_elements=plastic_elements)
+
+    def test_homogeneous_uniaxial_strip_analytic_curve_and_residual(self):
+        E, nu, sy, H, t, width, length = (Fraction(1000), Fraction(3, 10),
+                                          Fraction(100), Fraction(1000),
+                                          Fraction(1, 10), Fraction(1, 5),
+                                          Fraction(1))
+        area = t * width
+        fractions = [Fraction("0.5"), Fraction("1.0"), Fraction("1.15"),
+                     Fraction("1.3"), Fraction("1.0"), Fraction("0.0")]
+        stress_fractions = [f * sy for f in fractions]
+        reference = uniaxial_series(E, nu, sy, H, stress_fractions, length)
+        # Full force at fraction 1 corresponds to sxx = sy = 100 Pa.
+        top_force = float(sy * area)
+        full = self.vertical_strip(width=float(width), length=float(length),
+                                   sy=float(sy), hardening=float(H),
+                                   fractions=[float(f) for f in fractions],
+                                   top_force=top_force)
+
+        def final_state(prefix):
+            text = self.vertical_strip(width=float(width), length=float(length),
+                                       sy=float(sy), hardening=float(H),
+                                       fractions=[float(f) for f in prefix],
+                                       top_force=top_force)
+            out, elements, info, result = self.solve_plastic(text)
+            stderr = parse_fraction_diagnostics(result.stderr)
+            for f in prefix:
+                self.assertIn(float(f), stderr)
+                self.assertEqual(stderr[float(f)]["newton"] >= 0, True)
+                self.assertLessEqual(stderr[float(f)]["accepted"], 1e-8)
+            return out, elements, info, stderr
+
+        # Elastic slope E: force / displacement before yield.
+        elastic_out, _, _, _ = final_state([Fraction("0.5")])
+        # Use averages over all top nodes instead of fixed node count.
+        top_nodes = [j for j in range(len(elastic_out))
+                     if abs(elastic_out[j][1] - float(length)) < 1e-12]
+        bottom_nodes = [j for j in range(len(elastic_out))
+                        if abs(elastic_out[j][1]) < 1e-12]
+        u_top_half = sum(elastic_out[n][3] for n in top_nodes) / len(top_nodes)
+        want_u = float(reference[0][2] * length)
+        self.close(u_top_half, want_u, want_u, 1e-9)
+        measured_force = -sum(elastic_out[n][5] for n in bottom_nodes)
+        want_force = float(reference[0][0] * area)
+        self.close(measured_force, want_force, want_force, 1e-8)
+        slope = measured_force / u_top_half
+        want_slope = float(E) * float(t * width) / float(length)
+        self.close(slope, want_slope, want_slope, 1e-8)
+
+        # Yield exactly at syy = sy: at fraction 1.0 the axial stress equals
+        # sy and the strip is still at the elastic line (p = 0).
+        yield_out, yield_elements, _, _ = final_state(
+            [Fraction("0.5"), Fraction("1.0")])
+        for row in yield_elements:
+            self.close(row[1], float(sy), float(sy), 1e-7)
+            self.close(row[0], 0.0, float(sy), 1e-7)
+            self.close(row[2], 0.0, float(sy), 1e-7)
+        top_yield = [yield_out[n][3] for n in top_nodes]
+        for value in top_yield:
+            self.close(value, float(sy / E * length), float(sy / E * length), 1e-8)
+
+        # Post-yield uniaxial tangent E*H/(E+H) from the force-displacement
+        # curve between two fractions past yield.
+        _, _, _, _ = final_state(fractions[:3])  # peak before yield check
+        peak1_out, peak1_elements, _, _ = final_state(
+            [Fraction("0.5"), Fraction("1.0"), Fraction("1.15")])
+        peak2_out, peak2_elements, _, _ = final_state(fractions[:4])
+        top1 = [peak1_out[j][3] for j in top_nodes]
+        top2 = [peak2_out[j][3] for j in top_nodes]
+        u1 = sum(top1) / len(top1)
+        u2 = sum(top2) / len(top2)
+        f1 = sum(peak1_out[n][4 + 1] for n in range(len(peak1_out))
+                 if abs(peak1_out[n][0]) < 1e-12 and abs(peak1_out[n][1]) < 1e-12)
+        # Reaction at bottom nodes is printed on the bottom nodes; sum ry there.
+        bottom_nodes = [n for n in range(len(peak1_out))
+                        if abs(peak1_out[n][1]) < 1e-12]
+        f1 = sum(peak1_out[n][5] for n in bottom_nodes)
+        f2 = sum(peak2_out[n][5] for n in bottom_nodes)
+        tangent = ((f1 - f2) / (u2 - u1))
+        want_tangent = float(E * H / (E + H)) * float(t * width) / float(length)
+        self.close(tangent, want_tangent, want_tangent, 1e-6)
+
+        # Lateral plastic strain is -p/2 at the peak: subtract the elastic
+        # lateral strain -nu*sigma/E from the measured transverse strain.
+        peak_ref = reference[3]  # fraction 1.3
+        sigma_ref, p_last, eps_ax, eps_tr = [float(v) for v in peak_ref]
+        peak_out, peak_elements, _, _ = final_state(fractions[:4])
+        top_x_peak = [peak_out[n][2] for n in top_nodes]
+        # All left-bottom x is zero; the transverse strain is ux/width at a
+        # side node; use the top-right node's ux (outer corner) / width.
+        right_top = max(top_nodes, key=lambda n: peak_out[n][0])
+        eps_x_measured = peak_out[right_top][2] / float(width)
+        plastic_lateral = eps_x_measured - (-float(nu) * sigma_ref / float(E))
+        self.close(plastic_lateral, -p_last / 2.0, p_last / 2.0, 1e-6)
+        for row in peak_elements:
+            self.close(row[1], sigma_ref, float(sy), 1e-7)
+
+        # Unload to zero force: residual axial strain p_last, transverse -p_last/2.
+        out, elements, info, result = self.solve_plastic(full)
+        top_final = [out[n][3] for n in top_nodes]
+        for value in top_final:
+            self.close(value, p_last * float(length), p_last * float(length), 1e-7)
+        right_top = max(top_nodes, key=lambda n: out[n][0])
+        self.close(out[right_top][2] / float(width), -p_last / 2.0, p_last / 2.0, 1e-6)
+        for row in elements:
+            self.close(row[0], 0.0, float(sy), 1e-6)
+            self.close(row[1], 0.0, float(sy), 1e-6)
+            self.close(row[2], 0.0, float(sy), 1e-6)
+        for value in info["equilibrium"]:
+            self.close(value, 0.0, float(sy * t * width), 1e-6)
+
+    def test_two_material_bowtie_series_displacement_control(self):
+        # Two T3 triangles share one mid-height interface node. Each triangle
+        # carries a uniform uniaxial stress sigma_xx; lateral contraction at
+        # the shared mid-height node is compatible for both zones even when
+        # their plastic lateral strains differ. Zone A: sy=100, Zone B: sy=300.
+        # Exact peak strain 0.20 at fraction 1, H=2000, E=1000:
+        # total strain = sigma/E + p/2; for p=0.04 sigma=180, strain=0.20.
+        E, nu = 1000.0, 0.3
+        t, height = 0.1, 0.2
+        sy_a, sy_b, H = 100.0, 300.0, 2000.0
+        peak_disp = 0.2
+        fractions = ["0.4", "0.8", "1.0", "0.1"]
+        nodes = [(0.0, 0.0), (0.0, height), (0.5, height / 2.0),
+                 (1.0, 0.0), (1.0, height)]
+        elements = [(0, 1, 2), (2, 3, 4)]
+        fixes = {(0, 0): 0.0, (0, 1): 0.0, (1, 0): 0.0,
+                 (3, 0): peak_disp, (4, 0): peak_disp}
+        text = model_text(nodes, elements, fixes, {}, E, nu, t,
+                          plastic=(sy_a, H),
+                          plastic_elements={1: (sy_b, H)},
+                          fractions=[float(f) for f in fractions])
+        result = run(text)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out, out_elements, info = parse(result.stdout)
+        diag = parse_fraction_diagnostics(result.stderr)
+        self.assertEqual(set(diag), {float(f) for f in fractions})
+        for value in info["equilibrium"]:
+            self.close(value, 0.0, 10.0, 1e-6)
+        # Exact reference by Fractions, with the piecewise series solve.
+        frac_vals = [Fraction(f) for f in fractions]
+        ref = two_material_series_reference(E, nu, sy_a, sy_b, H,
+                                            frac_vals, Fraction(str(peak_disp)))
+        peak_ref = ref[2]  # fraction 1.0
+        final_ref = ref[3] # fraction 0.1 unloads to zero stress
+        sigma_peak = peak_ref[2]
+        p_a_peak = peak_ref[3]
+        p_b_peak = peak_ref[4]
+        self.assertEqual(p_b_peak, 0)
+        self.assertEqual(final_ref[2], 0)
+        self.assertEqual(final_ref[3], p_a_peak)
+        self.assertEqual(final_ref[4], p_b_peak)
+        # Fraction 0.8 beyond the first yield and fraction 1.0 peak are
+        # checked by running the prefixes up to them.
+        for prefix_len, expected in ((2, ref[1]), (3, ref[2])):
+            prefix_text = model_text(nodes, elements, fixes, {}, E, nu, t,
+                                     plastic=(sy_a, H),
+                                     plastic_elements={1: (sy_b, H)},
+                                     fractions=[float(f) for f in fractions[:prefix_len]])
+            prefix_result = run(prefix_text)
+            self.assertEqual(prefix_result.returncode, 0, prefix_result.stderr)
+            prefix_out, prefix_elements, _ = parse(prefix_result.stdout)
+            sigma = float(expected[2])
+            for row in prefix_elements:
+                self.close(row[0], sigma, sigma, 1e-7)
+                self.close(row[1], 0.0, sigma, 1e-7)
+                self.close(row[2], 0.0, sigma, 1e-7)
+            # The shared mid-height interface node carries no external load.
+            self.close(prefix_out[2][4], 0.0, 2.0, 1e-6)
+            self.close(prefix_out[2][5], 0.0, 2.0, 1e-6)
+            # Uniform uniaxial stress over the bow-tie cross-section carries
+            # axial force F = t * height * sigma / 2.
+            axial = t * height * sigma / 2.0
+            left_rx = prefix_out[0][4] + prefix_out[1][4]
+            right_rx = prefix_out[3][4] + prefix_out[4][4]
+            self.close(left_rx, -axial, axial, 1e-6)
+            self.close(right_rx, axial, axial, 1e-6)
+            right_x = prefix_out[3][2]
+            self.close(right_x, float(expected[1]), float(expected[1]), 1e-7)
+        # Final residual elongation after unloading to zero force.
+        right = [3, 4]
+        for n in right:
+            self.close(out[n][2], float(final_ref[1]), float(final_ref[1]), 1e-7)
+        for row in out_elements:
+            self.close(row[0], 0.0, float(sigma_peak), 1e-6)
+            self.close(row[1], 0.0, float(sigma_peak), 1e-6)
+            self.close(row[2], 0.0, float(sigma_peak), 1e-6)
+        # Plastic zone slope E*H/(E+H) between fractions 0.8 and 1.0:
+        # total strain increment / stress increment = 0.5*(1/E_t + 1/E).
+        r08 = ref[1]
+        dstrain = ref[2][1] - r08[1]
+        dsigma = ref[2][2] - r08[2]
+        Et = Fraction(E) * Fraction(H) / (Fraction(E) + Fraction(H))
+        self.assertEqual(dsigma / dstrain,
+                         Fraction(2) / (Fraction(1) / Et + Fraction(1) / Fraction(E)))
+
+    def test_newton_quadratic_convergence(self):
+        # Horizontal uniaxial strip, fraction 0.7 past yield, E=1000, sy=100,
+        # H=100. Residuals come from the per-iteration stderr diagnostics.
+        nx, ny, W, Height = 4, 2, 1.0, 0.2
+        E, nu, sy, H, t = 1000.0, 0.3, 100.0, 100.0, 0.1
+        nodes, elements = grid(nx, ny, W, Height)
+        fixes = {(j * (nx + 1), 0): 0.0 for j in range(ny + 1)}
+        fixes[(0, 1)] = 0.0
+        for j in range(ny + 1):
+            fixes[(j * (nx + 1) + nx, 0)] = 0.2
+        text = model_text(nodes, elements, fixes, {}, E, nu, t,
+                          plastic=(sy, H), fractions=[0.7])
+        result = run(text)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        residuals = [value for _, value in
+                     parse_fraction_diagnostics(result.stderr)[0.7]["iterations"]]
+        usable = [value for value in residuals if value > 1e-15]
+        self.assertGreaterEqual(len(usable), 5)
+        orders = []
+        for k in range(1, len(usable) - 1):
+            e0, e1, e2 = usable[k - 1], usable[k], usable[k + 1]
+            if e0 > e1 > e2 > 0.0:
+                orders.append(math.log(e1 / e2) / math.log(e0 / e1))
+        self.assertGreaterEqual(len(orders), 3, residuals)
+        strong = sum(1 for value in orders[-3:] if value >= 1.9)
+        self.assertEqual(strong, 3, orders)
+
+    def test_solver_line_reports_accepted_newton_residual(self):
+        # The `# solver` line carries the accepted relative residual of the
+        # final fraction, not a placeholder zero. It must equal the stderr
+        # summary of that fraction and be nonzero on a plastic case.
+        nx, ny, W, Height = 4, 2, 1.0, 0.2
+        E, nu, sy, H, t = 1000.0, 0.3, 100.0, 100.0, 0.1
+        nodes, elements = grid(nx, ny, W, Height)
+        fixes = {(j * (nx + 1), 0): 0.0 for j in range(ny + 1)}
+        fixes[(0, 1)] = 0.0
+        for j in range(ny + 1):
+            fixes[(j * (nx + 1) + nx, 0)] = 0.2
+        text = model_text(nodes, elements, fixes, {}, E, nu, t,
+                          plastic=(sy, H), fractions=[0.7])
+        result = run(text)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        _, _, info = parse(result.stdout)
+        accepted = parse_fraction_diagnostics(result.stderr)[0.7]["accepted"]
+        self.assertGreater(accepted, 0.0)
+        self.assertEqual(info["residual"], accepted)
+
+    def test_factor_bytes_resets_per_fraction(self):
+        # A direct-method factor belongs to the fraction that built it: a
+        # final fraction accepted without any Newton correction reports
+        # factor_bytes 0 even after an earlier corrected fraction.
+        nx, ny, W, Height = 4, 2, 1.0, 0.2
+        E, nu, sy, H, t = 1000.0, 0.3, 100.0, 100.0, 0.1
+        nodes, elements = grid(nx, ny, W, Height)
+        fixes = {(j * (nx + 1), 0): 0.0 for j in range(ny + 1)}
+        fixes[(0, 1)] = 0.0
+        for j in range(ny + 1):
+            fixes[(j * (nx + 1) + nx, 0)] = 0.2
+        text = model_text(nodes, elements, fixes, {}, E, nu, t,
+                          plastic=(sy, H), fractions=[1.0, 1.0])
+        result = run(text, options=("--direct",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summaries = [line for line in result.stderr.splitlines()
+                     if "newton iterations" in line]
+        self.assertEqual(len(summaries), 2, result.stderr)
+        counts = [int(re.search(r"newton iterations (\d+)", line).group(1))
+                  for line in summaries]
+        self.assertGreater(counts[0], 0)  # first pass builds a factor
+        self.assertEqual(counts[1], 0)     # repeat pass needs no correction
+        solver = [line for line in result.stdout.splitlines()
+                  if line.startswith("# solver")][0]
+        self.assertTrue(solver.endswith("factor_bytes 0"), solver)
+
+    def test_force_control_perfect_plastic_limit_fails_cleanly(self):
+        # Perfectly plastic strip (H=0) pulled by twice its limit load: no
+        # static solution exists. Exit 1, empty stdout, fraction and iteration
+        # named on stderr.
+        nx, ny, W, Height = 4, 2, 1.0, 0.2
+        E, nu, sy, t = 1000.0, 0.3, 100.0, 0.1
+        nodes, elements = grid(nx, ny, W, Height)
+        fixes = {(j * (nx + 1), 0): 0.0 for j in range(ny + 1)}
+        fixes[(0, 1)] = 0.0
+        limit = sy * t * Height
+        forces = {}
+        for j in range(ny + 1):
+            node = j * (nx + 1) + nx
+            share = 0.5 if j in (0, ny) else 1.0
+            forces[(node, 0)] = 2.0 * limit * share / ny
+        text = model_text(nodes, elements, fixes, forces, E, nu, t,
+                          plastic=(sy, 0.0), fractions=[1.0])
+        result = run(text)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("fraction 1.0", result.stderr)
+        self.assertIn("iteration", result.stderr)
+
+    def test_plastic_statement_rejections(self):
+        nodes = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]
+        elements = [(0, 1, 2)]
+        fixes = {(0, 0): 0.0, (0, 1): 0.0, (1, 1): 0.0}
+        base = model_text(nodes, elements, fixes, {(1, 0): 1.0},
+                          1000.0, 0.3, 0.1)
+        good = base + "plastic 100 100\nfractions 0.5 1\n"
+        self.assertEqual(run(good).returncode, 0)
+        bad = [
+            (base + "plastic 100 100\nplastic 100 100\n", "given twice"),
+            (base + "plastic 0 100\n", "sy must be greater than zero"),
+            (base + "plastic -1 100\n", "sy must be greater than zero"),
+            (base + "plastic 100 -1\n", "H must be non-negative"),
+            (base + "plastic nan 100\n", "not finite"),
+            (base + "plastic 100 inf\n", "not finite"),
+            (base + "plastic 100\n", "expected: plastic sy_Pa H_Pa"),
+            (base + "plastic 100 100 2\n", "expected: plastic sy_Pa H_Pa"),
+            (base + "plastic_element 1 100 100\n", "requires a 'plastic' line"),
+            (base + "plastic 100 100\nplastic_element 1 100\n",
+             "expected: plastic_element id sy_Pa H_Pa"),
+            (base + "plastic 100 100\nplastic_element 1 0 100\n",
+             "sy must be greater than zero"),
+            (base + "plastic 100 100\nplastic_element 1 100 -1\n",
+             "H must be non-negative"),
+            (base + "plastic 100 100\nplastic_element 1 nan 100\n", "not finite"),
+            (base + "plastic 100 100\nplastic_element 3 100 100\n",
+             "element does not exist"),
+            (base + "plastic 100 100\nplastic_element 0 100 100\n",
+             "start at 1"),
+            (base + "plastic 100 100\nplastic_element x 100 100\n",
+             "positive integer"),
+            (base + "plastic 100 100\nplastic_element 1 100 100\n"
+                   "plastic_element 1 200 200\n", "given twice"),
+            (base + "plastic 100 100\nfractions\n", "expected: fractions"),
+            (base + "plastic 100 100\nfractions -0.1\n", "non-negative"),
+            (base + "plastic 100 100\nfractions 1 nan\n", "not finite"),
+            (base + "plastic 100 100\nfractions 1 inf\n", "not finite"),
+            (base + "plastic 100 100\nfractions nope\n", "not a number"),
+            (base + "plastic 100 100\nfractions 1\nfractions 2\n", "given twice"),
+        ]
+        for text, message in bad:
+            with self.subTest(message=message):
+                result = run(text)
+                self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
+                self.assertIn(message, result.stderr)
+
+    def test_free_residual_equilibrium_at_every_accepted_fraction(self):
+        # Recompute the free residual from the printed stresses and external
+        # forces at each prefix fraction of the homogeneous strip.
+        fractions = ["0.5", "1.0", "1.3", "0.0"]
+        E, nu, sy, H, t, width, length = 1000.0, 0.3, 100.0, 1000.0, 0.1, 0.2, 1.0
+        top_force = sy * t * width
+        nodes, elements = grid(2, 4, width, length)
+
+        bottom = list(range(3))
+        top = [12, 13, 14]
+        forces = {(n, 1): top_force * (0.5 if n in (top[0], top[-1]) else 1.0) / 2
+                  for n in top}
+        fixes = {(n, 1): 0.0 for n in bottom}
+        fixes[(0, 0)] = 0.0
+        for index in range(1, len(fractions) + 1):
+            prefix = [float(Fraction(f)) for f in fractions[:index]]
+            text = model_text(nodes, elements, fixes, forces, E, nu, t,
+                              plastic=(sy, H), fractions=prefix)
+            result = run(text)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            out, out_elements, info = parse(result.stdout)
+            diag = parse_fraction_diagnostics(result.stderr)
+            self.assertLessEqual(diag[prefix[-1]]["accepted"], 1e-8)
+            # Independent internal nodal forces from printed constant stresses.
+            internal = [[0.0, 0.0] for _ in nodes]
+            for tri, stress in zip(elements, out_elements):
+                (x1, y1), (x2, y2), (x3, y3) = (nodes[i] for i in tri)
+                det = (x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1)
+                area = abs(det) / 2.0
+                grad = [((y2 - y3) / det, (x3 - x2) / det),
+                        ((y3 - y1) / det, (x1 - x3) / det),
+                        ((y1 - y2) / det, (x2 - x1) / det)]
+                sxx, syy, sxy = stress[:3]
+                for (gx, gy), node in zip(grad, tri):
+                    internal[node][0] += t * area * (gx * sxx + gy * sxy)
+                    internal[node][1] += t * area * (gy * syy + gx * sxy)
+            scale = max(abs(stress[0]) for stress in out_elements) * t * width + top_force
+            for n, (x, y) in enumerate(nodes):
+                for axis in (0, 1):
+                    applied = forces.get((n, axis), 0.0) * prefix[-1]
+                    residual = internal[n][axis] - applied
+                    if (n, axis) in fixes:
+                        self.close(out[n][4 + axis], residual, scale, 1e-6)
+                    else:
+                        self.close(residual, 0.0, scale, 1e-6)
+            for value in info["equilibrium"]:
+                self.close(value, 0.0, scale, 1e-6)
+
+    def test_linear_fractions_final_output_is_byte_identical(self):
+        nx, ny, W, Height = 4, 2, 1.0, 0.5
+        E, nu, t = 210e9, 0.3, 0.01
+        nodes, elements = grid(nx, ny, W, Height, distort=0.15)
+        fixes = {(j * (nx + 1), a): 0.0 for j in range(ny + 1) for a in (0, 1)}
+        forces = {(ny * (nx + 1) + nx, 1): -1000.0,
+                  (ny * (nx + 1) + nx, 0): 250.0}
+        base = model_text(nodes, elements, fixes, forces, E, nu, t)
+        split = model_text(nodes, elements, fixes, forces, E, nu, t,
+                           fractions=[0.5, 1.0])
+        single = run(base)
+        sequenced = run(split)
+        self.assertEqual(single.returncode, 0, single.stderr)
+        self.assertEqual(sequenced.returncode, 0, sequenced.stderr)
+        self.assertEqual(single.stdout, sequenced.stdout)
+        diag = parse_fraction_diagnostics(sequenced.stderr)
+        self.assertEqual(set(diag), {0.5, 1.0})
+        self.assertTrue(all(item["newton"] == 0 for item in diag.values()))
+        # Same check with a thermoelastic model and thermal full at each fraction.
+        temps = [300.0 + 20.0 * x for x, _ in nodes]
+        thermal_base = model_text(nodes, elements, fixes, forces, E, nu, t,
+                                  expansion=(1.2e-5, 300.0), temperatures=temps)
+        thermal_split = model_text(nodes, elements, fixes, forces, E, nu, t,
+                                   expansion=(1.2e-5, 300.0), temperatures=temps,
+                                   fractions=[0.5, 1.0])
+        a = run(thermal_base)
+        b = run(thermal_split)
+        self.assertEqual(a.returncode, 0, a.stderr)
+        self.assertEqual(b.returncode, 0, b.stderr)
+        self.assertEqual(a.stdout, b.stdout)
+
+    def test_plastic_direct_and_threads_agree(self):
+        # The bow-tie series model through --direct and CATORY_THREADS=2.
+        nodes = [(0.0, 0.0), (0.0, 0.2), (0.5, 0.1),
+                 (1.0, 0.0), (1.0, 0.2)]
+        elements = [(0, 1, 2), (2, 3, 4)]
+        fixes = {(0, 0): 0.0, (0, 1): 0.0, (1, 0): 0.0,
+                 (3, 0): 0.2, (4, 0): 0.2}
+        text = model_text(nodes, elements, fixes, {}, 1000.0, 0.3, 0.1,
+                          plastic=(100.0, 2000.0),
+                          plastic_elements={1: (300.0, 2000.0)},
+                          fractions=[0.8, 1.0])
+        cg = run(text)
+        direct = run(text, ("--direct",))
+        self.assertEqual(cg.returncode, 0, cg.stderr)
+        self.assertEqual(direct.returncode, 0, direct.stderr)
+        cg_out, cg_el, _ = parse(cg.stdout)
+        d_out, d_el, d_info = parse(direct.stdout)
+        self.assertGreater(d_info["iterations"], 0)
+        for a, b in zip(cg_out, d_out):
+            for x, y in zip(a[2:], b[2:]):
+                self.close(x, y, max(abs(x), abs(y), 1.0), 1e-7)
+        for a, b in zip(cg_el, d_el):
+            for x, y in zip(a, b):
+                self.close(x, y, max(abs(x), abs(y), 1.0), 1e-7)
+        env = dict(os.environ, CATORY_THREADS="2", CATORY_PARALLEL_MIN="0")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "model.txt"
+            path.write_text(text)
+            threaded = subprocess.run(
+                [str(BINARY), str(path)], capture_output=True, text=True,
+                timeout=120, env=env)
+        self.assertEqual(threaded.returncode, 0, threaded.stderr)
+        self.assertEqual(threaded.stdout, cg.stdout)
+        self.assertEqual(threaded.stderr, cg.stderr)
+
+
+
+class ByteIdentity(unittest.TestCase):
+    """Linear models must keep the exact stdout bytes recorded from the
+    21916da solver, the last purely linear public engine. The golden files
+    live in golden/ next to this file and were recorded from a build of
+    git archive 21916da; they contain no path, no timing and no thread
+    count, so the comparison is deterministic and needs no git history."""
+
+    GOLDEN = ROOT / "tests" / "golden"
+
+    def test_linear_models_match_recorded_golden_outputs(self):
+        models = []
+        models.append(("cantilever_example",
+                       (ROOT / "examples" / "cantilever.txt").read_text(), ()))
+        # Patch test general linear field.
+        nodes, elements = grid(4, 3, 2.0, 1.0, distort=0.25)
+        field = lambda x, y: (1e-4 + 2e-3 * x + 5e-4 * y,
+                              -3e-4 - 7e-4 * x + 1e-3 * y)
+        width = max(x for x, _ in nodes)
+        height = max(y for _, y in nodes)
+        boundary = [n for n, (x, y) in enumerate(nodes)
+                    if x in (0.0, width) or y in (0.0, height)]
+        fixes = {(n, a): field(*nodes[n])[a]
+                 for n in boundary for a in (0, 1)}
+        models.append(("patch_linear_field",
+                       model_text(nodes, elements, fixes, {}, 70e9, 0.33, 0.002), ()))
+        # Uniaxial traction with distorted mesh.
+        nodes, elements = grid(6, 3, 2.0, 0.5, distort=0.2)
+        left = [j * 7 for j in range(4)]
+        right = [j * 7 + 6 for j in range(4)]
+        fixes = {(n, 0): 0.0 for n in left}
+        fixes[(left[0], 1)] = 0.0
+        sigma, t = 100e6, 0.01
+        segment = sigma * t * 0.5 / 3
+        forces = {(n, 0): segment * (0.5 if n in (right[0], right[-1]) else 1.0)
+                  for n in right}
+        models.append(("uniaxial_traction",
+                       model_text(nodes, elements, fixes, forces, 210e9, 0.3, t), ()))
+        # Two materials in series.
+        nx, ny = 8, 2
+        nodes, elements = grid(nx, ny, 2.0, 1.0)
+        props = [(210e9, 0.3), (70e9, 0.2)]
+        materials = {}
+        for i, tri in enumerate(elements):
+            center = sum(nodes[n][0] for n in tri) / 3.0
+            materials[i] = props[0] if center < 1.0 else props[1]
+        fixes = {(n, 1): 0.0 for n in range(len(nodes))}
+        for j in range(ny + 1):
+            fixes[(j * (nx + 1), 0)] = 0.0
+        forces = {}
+        seg = 50e6 * 0.01 * 1.0 / ny
+        for j in range(ny + 1):
+            node = j * (nx + 1) + nx
+            forces[(node, 0)] = seg * (0.5 if j in (0, ny) else 1.0)
+        models.append(("two_materials",
+                       model_text(nodes, elements, fixes, forces, 1.0, 0.4, 0.01,
+                                  materials=materials), ()))
+        # Free thermal expansion and constrained thermal with per-element alpha.
+        nodes, elements = grid(4, 3, 2.0, 1.0, distort=0.2)
+        fixes = {(0, 0): 0.0, (0, 1): 0.0, (4, 1): 0.0}
+        temps = [300.0 + 20.0 * x for x, _ in nodes]
+        models.append(("free_thermal",
+                       model_text(nodes, elements, fixes, {}, 210e9, 0.3, 0.01,
+                                  expansion=(2.3e-5, 300.0), temperatures=temps), ()))
+        square = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+        two = [(0, 1, 2), (0, 2, 3)]
+        all_fixed = {(n, a): 0.0 for n in range(4) for a in (0, 1)}
+        models.append(("thermal_local_materials",
+                       model_text(square, two, all_fixed, {}, 1.0, 0.4, 0.01,
+                                  expansion=(1e-5, 10.0),
+                                  temperatures=[11.0, 14.0, 17.0, 20.0],
+                                  materials={0: (210e9, 0.3), 1: (70e9, 0.2)},
+                                  alphas={0: 1.2e-5, 1: 2.4e-5}), ("--direct",)))
+        for name, text, options in models:
+            with self.subTest(model=name):
+                result = run(text, options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+                expected = (self.GOLDEN / f"{name}.stdout").read_bytes()
+                self.assertEqual(result.stdout.encode(), expected)
 
 
 if __name__ == "__main__":

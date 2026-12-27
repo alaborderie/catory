@@ -1,0 +1,159 @@
+{
+  "case": {
+    "name": "pure bending, plane stress, T3",
+    "length_m": 2.0,
+    "height_m": 1.0,
+    "thickness_m": 0.01,
+    "young_Pa": 210000000000.0,
+    "poisson": 0.3,
+    "sigma_max_Pa": 100000000.0,
+    "curvature_per_m": 0.0009523809523809524,
+    "moment_Nm": 166666.66666666666,
+    "exact_strain_energy_J": 158.73015873015873
+  },
+  "environment": {
+    "cpu": "AMD Ryzen 7 3700X 8-Core Processor",
+    "physical_cores": 8,
+    "logical_cpus": 16,
+    "memory_total": "31719044 kB",
+    "kernel": "Linux 7.0.0-48-generic x86_64",
+    "python": "3.15.3",
+    "blood": "blood 0.0.22 (#22a8a91f, store vintage #97d9c993)",
+    "clang": "Homebrew clang version 23.1.7",
+    "solver_sources": [
+      "workspace.blood",
+      "fem/balance.blood",
+      "fem/components.blood",
+      "fem/direct.blood",
+      "fem/direct_tests.blood",
+      "fem/package.blood",
+      "fem/parallel.blood",
+      "fem/rank.blood",
+      "fem/report.blood",
+      "fem/solve.blood",
+      "fem/sparse.blood",
+      "fem/text.blood",
+      "fem/wide.blood",
+      "plane/src/coupling.blood",
+      "plane/src/element.blood",
+      "plane/src/equilibrium.blood",
+      "plane/src/input.blood",
+      "plane/src/main.blood",
+      "plane/src/mechanism.blood",
+      "plane/src/model.blood",
+      "plane/src/package.blood"
+    ],
+    "solver_sources_sha256": "950ad966fcfe4eef37d23b91951db51bb08bb68d471caa29b87f4f0aa7d52929",
+    "solver_binary_sha256": "d0df2bc5b6480e4b8d24b9c0d435db6033139e2ce0f36b7ef3f34105991e66fb",
+    "requested_thread_environment": {
+      "CATORY_THREADS": 4,
+      "BLOOD_THREADS": 4
+    }
+  },
+  "repeat": 1,
+  "load_average_before_after": [
+    [
+      12.4,
+      11.0,
+      9.7
+    ],
+    [
+      15.3,
+      13.9,
+      11.5
+    ]
+  ],
+  "levels": [
+    {
+      "nx": 512,
+      "ny": 256,
+      "nodes": 131841,
+      "elements": 262144,
+      "dofs": 263682,
+      "h_m": 0.00390625,
+      "prescribed_u_error_max_m": 0.0,
+      "l2_u_m2": 1.266944582396871e-07,
+      "l2_u_relative": 9.76436758105742e-05,
+      "l2_u_strain_part_m2": 1.6766907904723727e-08,
+      "l2_stress_Pa_m": 608327.4168918552,
+      "l2_stress_relative": 0.007450458839651025,
+      "true_relative_residual": 1.277952437219578e-10,
+      "reaction_max_over_half_edge_force": 1.0103945200423681e-09,
+      "reported_reaction_gap_over_half_edge_force": 1.8189894035458564e-18,
+      "sum_fx_over_half_edge_force": 1.126571467224835e-12,
+      "sum_fy_over_half_edge_force": 3.127102708528895e-10,
+      "sum_mz_over_moment": 7.569509614313575e-10,
+      "stress_vs_displacement_max_over_sigma_max": 4.483648808673024e-14,
+      "strain_energy_J": 158.72180287671435,
+      "strain_energy_over_exact": 0.9999473581233004,
+      "free_dofs": 263679,
+      "solver_iterations": 6239,
+      "solver_reported_residual": 1.2770545845049587e-10,
+      "identical_output_across_runs": true,
+      "wall_s": {
+        "median": 38.39,
+        "min": 38.39,
+        "max": 38.39
+      },
+      "cpu_s": {
+        "median": 101.42,
+        "min": 101.42,
+        "max": 101.42
+      },
+      "peak_rss_MiB": {
+        "median": 159.1,
+        "min": 159.1,
+        "max": 159.1
+      },
+      "model_bytes": 12851314
+    },
+    {
+      "nx": 1024,
+      "ny": 512,
+      "nodes": 525825,
+      "elements": 1048576,
+      "dofs": 1051650,
+      "h_m": 0.001953125,
+      "prescribed_u_error_max_m": 0.0,
+      "l2_u_m2": 3.4759262128415996e-08,
+      "l2_u_relative": 2.678903378915582e-05,
+      "l2_u_strain_part_m2": 4.191577805389242e-09,
+      "l2_stress_Pa_m": 304185.15056312166,
+      "l2_stress_relative": 0.003725492031059218,
+      "true_relative_residual": 4.626334761062385e-10,
+      "reaction_max_over_half_edge_force": 4.057408510561799e-09,
+      "reported_reaction_gap_over_half_edge_force": 4.547473508864641e-19,
+      "sum_fx_over_half_edge_force": 4.3542554584163896e-13,
+      "sum_fy_over_half_edge_force": 1.2571928532651989e-09,
+      "sum_mz_over_moment": 3.04305638292135e-09,
+      "stress_vs_displacement_max_over_sigma_max": 8.967210305854679e-14,
+      "strain_energy_J": 158.72806990079397,
+      "strain_energy_over_exact": 0.999986840375002,
+      "free_dofs": 1051647,
+      "solver_iterations": 12508,
+      "solver_reported_residual": 4.624179538927103e-10,
+      "identical_output_across_runs": true,
+      "wall_s": {
+        "median": 273.34,
+        "min": 273.34,
+        "max": 273.34
+      },
+      "cpu_s": {
+        "median": 835.5,
+        "min": 835.5,
+        "max": 835.5
+      },
+      "peak_rss_MiB": {
+        "median": 599.2,
+        "min": 599.2,
+        "max": 599.2
+      },
+      "model_bytes": 55084032,
+      "order_u": 1.8658840587518872,
+      "order_u_strain_part": 2.000051342034447,
+      "order_stress": 0.9998983003396925
+    }
+  ],
+  "failures": [],
+  "passed": true
+}

@@ -1,0 +1,75 @@
+# Uniaxial elastoplastic strip, plane stress, von Mises with hardening.
+# E = 100 GPa, nu = 0, sy = 100 MPa, H = 25 GPa. Right edge pulled to
+# ux = 3.5 mm, unloaded to 1.4 mm, then driven back to zero: reverse flow.
+thickness 1.0
+material 100000000000.0 0.0
+plastic 100000000.0 25000000000.0
+fractions 0.5 1.0 0.4 0.0
+node 1 0.0 0.0
+node 2 0.25 0.0
+node 3 0.5 0.0
+node 4 0.75 0.0
+node 5 1.0 0.0
+node 6 0.0 0.25
+node 7 0.25 0.25
+node 8 0.5 0.25
+node 9 0.75 0.25
+node 10 1.0 0.25
+node 11 0.0 0.5
+node 12 0.25 0.5
+node 13 0.5 0.5
+node 14 0.75 0.5
+node 15 1.0 0.5
+node 16 0.0 0.75
+node 17 0.25 0.75
+node 18 0.5 0.75
+node 19 0.75 0.75
+node 20 1.0 0.75
+node 21 0.0 1.0
+node 22 0.25 1.0
+node 23 0.5 1.0
+node 24 0.75 1.0
+node 25 1.0 1.0
+element 1 1 2 7
+element 2 1 7 6
+element 3 2 3 8
+element 4 2 8 7
+element 5 3 4 9
+element 6 3 9 8
+element 7 4 5 10
+element 8 4 10 9
+element 9 6 7 12
+element 10 6 12 11
+element 11 7 8 13
+element 12 7 13 12
+element 13 8 9 14
+element 14 8 14 13
+element 15 9 10 15
+element 16 9 15 14
+element 17 11 12 17
+element 18 11 17 16
+element 19 12 13 18
+element 20 12 18 17
+element 21 13 14 19
+element 22 13 19 18
+element 23 14 15 20
+element 24 14 20 19
+element 25 16 17 22
+element 26 16 22 21
+element 27 17 18 23
+element 28 17 23 22
+element 29 18 19 24
+element 30 18 24 23
+element 31 19 20 25
+element 32 19 25 24
+fix 1 x 0.0
+fix 6 x 0.0
+fix 11 x 0.0
+fix 16 x 0.0
+fix 21 x 0.0
+fix 1 y 0.0
+fix 5 x 0.0035
+fix 10 x 0.0035
+fix 15 x 0.0035
+fix 20 x 0.0035
+fix 25 x 0.0035

@@ -8,8 +8,8 @@
     "logical_cpus": 16,
     "memory_total": "31719044 kB",
     "physical_cores": 8,
-    "plane_binary_sha256": "d0df2bc5b6480e4b8d24b9c0d435db6033139e2ce0f36b7ef3f34105991e66fb",
-    "plane_sources_sha256": "950ad966fcfe4eef37d23b91951db51bb08bb68d471caa29b87f4f0aa7d52929",
+    "plane_binary_sha256": "cb987d0c9538f7843dc60d78b1f5eb15e3f2b7189e13eec438d66c0d94da45f1",
+    "plane_sources_sha256": "71d56cd79c46bc912c484d238d1ec864f51d1e2d8665f51be7864317529a78e1",
     "python": "3.15.3",
     "solver_sources": [
       "workspace.blood",
@@ -32,7 +32,10 @@
       "plane/src/main.blood",
       "plane/src/mechanism.blood",
       "plane/src/model.blood",
+      "plane/src/nonlinear.blood",
       "plane/src/package.blood",
+      "plane/src/plastic_tests.blood",
+      "plane/src/plasticity.blood",
       "thermal/src/element.blood",
       "thermal/src/energy.blood",
       "thermal/src/input.blood",
@@ -44,7 +47,7 @@
       "thermal/src/sum.blood",
       "thermal/src/systems.blood"
     ],
-    "solver_sources_sha256": "bc143fd94627516167f733e7865ed29961e192ea5b5a4b3e24ebad7fcc3f9f0e",
+    "solver_sources_sha256": "e9c4d9048c304c9b6fe7a8527d3deb4125c1aab16995e1625d0fe870327f562b",
     "thermal_binary_sha256": "b554d641e454f8cc57eb5e7600ab0a8fd02d13d2bce31de76093c6a0b9a9ebcc",
     "thermal_sources_sha256": "fa456dcd454268f05fd5519845af5483fb4eb37d62df49469d7c5e458adbb8cb"
   },

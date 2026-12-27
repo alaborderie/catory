@@ -30,6 +30,9 @@ Statements may come in any order. SI units: m, N, Pa.
 | `material_element id E nu` | optional, once per element; overrides `E` and `nu` for the T3 element `id` |
 | `expansion alpha T_ref` | optional, once; `alpha` in 1/K, `T_ref` in the same unit as the temperatures; required by `expansion_element` |
 | `expansion_element id alpha` | optional, once per element; overrides `alpha` for the T3 element `id` |
+| `plastic sy H` | optional, once; enables small-strain plane-stress von Mises plasticity for every element by default, `sy > 0` Pa, `H >= 0` Pa |
+| `plastic_element id sy H` | optional, once per element; overrides `sy` and `H` for the T3 element `id`; requires a `plastic` line |
+| `fractions v1 v2 ...` | optional, once; solve the load history at the load/displacement fractions `v_k`, each finite and `>= 0` |
 | `node id x y` | ids are 1, 2, 3, ... in file order |
 | `element id n1 n2 n3` | ids are 1, 2, 3, ... in file order; either orientation |
 | `temperature id T` | nodal temperature, required once for every node when `expansion` is given |
@@ -39,7 +42,15 @@ Statements may come in any order. SI units: m, N, Pa.
 Element override ids are 1-based and follow the `element` lines; the override
 statements may appear in any order, including before the mesh. A duplicate
 override or an unknown element id is refused. The global `material` line is
-still required; `expansion_element` requires an `expansion` line.
+still required; `expansion_element` requires an `expansion` line, and
+`plastic_element` requires a `plastic` line. `plastic` without any
+`plastic_element` applies the same law to every element. Without `plastic` the
+model stays linear elastic. With `plastic`, each element has one accepted
+history (three plastic-strain Voigt components and accumulated plastic strain
+`p`), kept across fractions. At fraction `v` every nodal force and prescribed
+displacement is multiplied by `v`; temperatures and thermal strains keep their
+full value at every fraction. Without `fractions` there is one solve at
+fraction 1, unchanged from the linear model when `plastic` is absent.
 
 With `expansion`, each element carries the isotropic thermal strain
 `alpha_i * (mean(T) - T_ref)`, where `mean(T)` is the average of its three nodal
@@ -84,6 +95,23 @@ Exit status: 0 solved, 2 input or model rejected, 1 the solve, an equilibrium or
 check, or the output failed. Nothing is written to stdout on a rejection or a failed
 solve or check. A write error (full disk) can leave partial output, with status 1. A
 closed pipe ends the program with SIGPIPE.
+
+With `plastic` or with `fractions`, per-fraction diagnostics go to stderr only, as
+`#` comment lines; stdout keeps the same records and byte format for the final
+accepted state:
+
+```
+# fraction V: iteration K residual_norm R        (nonlinear Newton, each evaluation)
+# fraction V: newton iterations N accepted_residual_norm R
+# fraction V: newton iterations 0 accepted_residual_norm R   (linear fractions)
+```
+
+For a nonlinear final state, the `# solver` line reports the Newton iterations
+of the final fraction and its accepted relative residual; `factor_bytes` is from
+the last direct correction (0 for CG or an uncorrected fraction). A linear model
+without `fractions` prints nothing on stderr, as before. A nonlinear or
+fractioned solve failure exits 1 with no stdout and a diagnostic naming the
+fraction and Newton iteration.
 
 ## Method
 
@@ -143,6 +171,47 @@ closed pipe ends the program with SIGPIPE.
 - A triangle is degenerate when `2 area <= 1e-10 * longest_edge^2`, or when its size is
   below the normal f64 range.
 
+### Nonlinear plane-stress plasticity
+
+- **Constitutive kernel** (`src/plasticity.blood`). Small-strain plane-stress
+  J2 plasticity with linear isotropic hardening. Stress and strain are Voigt
+  `(xx, yy, xy)` with engineering shear; `q = sqrt(sxx^2 + syy^2 - sxx syy + 3 sxy^2)`
+  and `f = q - (sy + H p)` where `p` is accumulated plastic strain. The zz
+  plastic component is `-(exx_p + eyy_p)`, traceless automatically, so the
+  local system closes on `(sxx, syy, sxy, dl)`. Trial states come from the
+  accepted history and current element strain; closest-point return mapping
+  solves the associated-flow equations
+  `sigma = D (eps - eps_p_n - dl m(sigma))`, `q(sigma) = sy + H (p_n + dl)`
+  by local Newton on `dl` and `sigma`, capped at 100 iterations with a clean
+  failure path. An elastic trial within `4 * machine_eps` of the larger of the
+  elastic stress scale and current yield gives `dl = 0` and the elastic tangent.
+  `p` never decreases. Each candidate passes `plastic_validate` before the
+  accepted history is written back. Candidate history is never mutated by a
+  failed iteration.
+- **Consistent tangent.** Derived from the converged local closest-point
+  linearization. With `A = I + dl D M`, `a = D m`, `M = dm/dsigma`,
+  `C = A^{-1} D - (A^{-1} a)(m^T A^{-1} D) / (H + m^T A^{-1} a)`, where the
+  flow derivative is `M = G/(2q) - g g^T/(4 q^3)` with
+  `g = (2 sxx - syy, 2 syy - sxx, 6 sxy)` and `G = diag-block[[2,-1],[-1,2]]`
+  plus `6` in shear. It reduces to the plane-stress `D` on elastic steps and to
+  `E H/(E + H)` for uniaxial tension past yield.
+- **Global Newton-Raphson.** Each fraction solves
+  `u <- u + K_t(u)^{-1} (f_ext(v) - f_int(u))`, with `K_t` assembled from the
+  consistent tangents (`E_ref t` scaling as for the linear stiffness) and the
+  existing `fem` PCG or `--direct` engine (`CATORY_THREADS` honored by the
+  engine). A backtracking line search keeps the free residual decreasing.
+  Free dofs are grouped by mesh connectivity; acceptance requires, per
+  component, `||r_F|| <= max(1e-14 * ||r_initial||, 1.5e-14 * ||terms||)`, where
+  `r_initial` is the free residual at the start of the fraction and `terms`
+  sums absolute element internal-force and applied-force contributions. This
+  is tighter than the linear solver's accepted `1e-8` / target `1e-10`. The
+  Newton cap is 50 iterations per fraction. Linear models with `fractions` use
+  the existing linear solve at each fraction; the final fraction writes the
+  same stdout bytes as a single full-load solve when it ends at 1.
+- **Final check.** Stresses, reactions, resultants and moments are recomputed
+  from the final accepted element stresses and the fraction-scaled applied
+  forces using the same noise and closure criteria as the linear path.
+
 ### Residuals
 
 Four different numbers are called a residual here:
@@ -176,6 +245,11 @@ matters when the right-hand side is only noise (a prescribed rigid motion).
   and thermal `alpha` may vary by T3 element; thickness, `T_ref` and nodal
   temperatures stay global. Thermal expansion is isotropic and constant per
   element (the average of its nodal temperatures).
+- Plasticity is plane stress only, small strain, von Mises with linear
+  isotropic hardening (`sy > 0`, `H >= 0`; no softening). One constant state is
+  stored per T3 element. Load history is driven only by explicit `fractions`;
+  there is no arc-length or automatic load stepping. Prescribed-interface
+  thinking (contact, cracks, coupling to another mesh) stays out of scope here.
 - The mixed-material swallowed-term check only refuses a term that disappears
   completely; a partial loss is not detected. Couplings below `1e-12` of its
   local scale are accepted as geometry noise, including nearly aligned
