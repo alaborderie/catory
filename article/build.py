@@ -41,6 +41,23 @@ SOURCES = {
     "dynamic": ("dynamics/validation/results.json",
                 "make -C dynamics dynamics && python3 -I dynamics/validation/measure.py "
                 "--json dynamics/validation/results.json"),
+    "contact": ("contact/validation/results.json",
+                "make -C contact contact && "
+                "python3 -I contact/validation/measure.py --json contact/validation/results.json && "
+                "python3 -I -m unittest discover -s contact/validation"),
+    "contact_note": ("contact/validation/README.md",
+                     "python3 -I -m unittest discover -s contact/validation"),
+    "scenarios": ("python/SCENARIOS.md",
+                  "make -C plastic plastic && make -C contact contact && "
+                  "make -C dynamics dynamics && PYTHONPATH=python "
+                  "python3 python/examples/preload_branches.py butee.vtu"),
+    "finite": ("finite_strain/validation/results.json",
+               "make -C finite_strain finite_strain && "
+               "python3 -I finite_strain/validation/work.py "
+               "--json finite_strain/validation/results.json && "
+               "python3 -I -m unittest discover -s finite_strain/validation"),
+    "finite_note": ("finite_strain/validation/README.md",
+                    "python3 -I -m unittest discover -s finite_strain/validation"),
     "plastic": ("plastic/validation/results.json",
                 "make -C plastic plastic && "
                 "python3 -I plastic/validation/measure.py --json plastic/validation/results.json"),
@@ -149,7 +166,7 @@ class Doc:
         return f'<a class="ref" href="#src-{key}">[{self.used.index(key) + 1}]</a>'
 
     def n(self, key, path, kind="int", op="", other=None):
-        """Un nombre d'un fichier JSON. `op` : ratio (path/other), mib, pct, ns, mega, mm."""
+        """Un nombre d'un fichier JSON. `op` : ratio (path/other), mib, pct, ns, mega, mm, micro."""
         value = self.get(key, path)
         if op == "ratio":
             value = value / self.get(key, other)
@@ -168,6 +185,8 @@ class Doc:
             value = value * 1e3
         elif op == "giga":
             value = value / 1e9
+        elif op == "micro":
+            value = value * 1e6
         self.ref(key)
         return (f'<data value="{value!r}" data-s="{key}" data-p="{esc(path)}" data-op="{op}">'
                 f"{fmt(value, kind)}</data>")
@@ -2791,6 +2810,7 @@ def reproduce(d):
         ("plastic", "provenance/binary_sha256"),
         ("chain", "provenance/sources_sha256"),
         ("chain", "provenance/binary_sha256"),
+        ("contact", "binary_sha256"), ("finite", "binary_sha256"),
     ]
     labels = {"environment/solver_sources_sha256": "sources", "sources_sha256": "sources",
               "catory_sources_sha256": "sources", "source/engine_matches_commit": "commit public du moteur",
@@ -2803,7 +2823,9 @@ def reproduce(d):
               "provenance/point_sources_sha256": "sources plastic",
               "provenance/binary_sha256": "binaire plastic"}
     labels_by_key = {("chain", "provenance/sources_sha256"): "sources barre",
-                     ("chain", "provenance/binary_sha256"): "binaire barre"}
+                     ("chain", "provenance/binary_sha256"): "binaire barre",
+                     ("contact", "binary_sha256"): "binaire contact",
+                     ("finite", "binary_sha256"): "binaire barre hyperélastique"}
     rows = [[f"<code>{esc(SOURCES[k][0])}</code>",
              labels_by_key.get((k, p), labels.get(p, p)),
              f'<code><data value="{esc(d.get(k, p))}" data-s="{k}" data-p="{p}" data-op="str">'
@@ -4136,7 +4158,14 @@ def dynamics(d):
 
     close(report.get("period_s"), period, "période continue")
     close(report.get("omega_rad_s"), omega, "pulsation continue")
-    claim(re.fullmatch("[0-9a-f]{64}", report.get("binary_sha256", "")), "empreinte dynamique")
+    fingerprints = report.get("sources")
+    claim(isinstance(fingerprints, dict) and set(fingerprints) == {
+        "workspace.blood", "src/input.blood", "src/main.blood", "src/package.blood",
+        "src/solver.blood", "validation/mode.py", "validation/measure.py"},
+        "liste des sources dynamiques")
+    for digest in [report.get("binary_sha256"), *fingerprints.values()]:
+        claim(isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest)
+              and digest != "0" * 64, "empreinte dynamique")
     tables = []
     for series, title in (("space", "Dispersion spatiale à pas de temps constant"),
                           ("time", "Retard de phase à maillage constant")):
@@ -4202,13 +4231,545 @@ libre ne permet pas de conclure sur les modes supérieurs ou la réponse forcée
 </section>"""
 
 
+def contact_chart(ident, steps):
+    """Déplacements des deux butées le long du cycle de charge."""
+    series = [
+        ("déplacement gauche (µm)", [step["u_m"][0] * 1e6 for step in steps]),
+        ("déplacement droit (µm)", [step["u_m"][1] * 1e6 for step in steps]),
+    ]
+    loads = [step["load_each_N"] for step in steps]
+    height, left, right, top, bottom = 340, 74, 620, 24, 270
+    xs = loads
+    ys = [y for _, values in series for y in values]
+    xlo, xhi, ylo, yhi = min(xs), max(xs), min(ys), max(ys)
+    xpad = 0.08 * (xhi - xlo) or 1.0
+    ypad = 0.12 * (yhi - ylo) or 1.0
+    xlo, xhi, ylo, yhi = xlo - xpad, xhi + xpad, ylo - ypad, yhi + ypad
+
+    def px(x):
+        return left + (x - xlo) / (xhi - xlo) * (right - left)
+
+    def py(y):
+        return bottom - (y - ylo) / (yhi - ylo) * (bottom - top)
+
+    def ticks(lo, hi, target=5):
+        span = hi - lo
+        raw = span / target
+        mag = 10.0 ** math.floor(math.log10(raw))
+        step = next(m * mag for m in (1.0, 2.0, 2.5, 5.0, 10.0) if m * mag >= raw)
+        value = math.ceil(lo / step) * step
+        result = []
+        while value <= hi + step * 1e-9:
+            result.append(0.0 if abs(value) < step * 1e-9 else value)
+            value += step
+        return result
+
+    body = []
+    for value in ticks(ylo, yhi):
+        y = py(value)
+        body.append(f'<line class="grid" x1="{left}" y1="{y:.1f}" x2="{right}" y2="{y:.1f}"/>'
+                    f'<text x="{left - 8}" y="{y + 4:.1f}" text-anchor="end">{short(value)}</text>')
+    for value in ticks(xlo, xhi):
+        x = px(value)
+        body.append(f'<line class="grid" x1="{x:.1f}" y1="{top}" x2="{x:.1f}" y2="{bottom}"/>'
+                    f'<text x="{x:.1f}" y="{bottom + 18}" text-anchor="middle">{short(value)}</text>')
+    body.append(f'<text x="{(left + right) / 2:.0f}" y="{height - 8}" text-anchor="middle">'
+                f'charge par point F (N)</text>'
+                f'<text transform="translate(14 {(top + bottom) / 2:.0f}) rotate(-90)" '
+                f'text-anchor="middle">déplacement (µm)</text>')
+    for index, (name, values) in enumerate(series, 1):
+        line = " ".join(f"{px(x):.1f},{py(y):.1f}" for x, y in zip(xs, values))
+        body.append(f'<polyline class="line s{index}" points="{line}"/>')
+        for step_index, (x, y) in enumerate(zip(xs, values), 1):
+            cx, cy = px(x), py(y)
+            if index == 1:
+                mark = f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="4.5" class="mark s1"'
+                tag = "circle"
+            else:
+                mark = f'<rect x="{cx - 4:.1f}" y="{cy - 4:.1f}" width="8" height="8" class="mark s2"'
+                tag = "rect"
+            body.append(f'{mark} data-y="{y!r}"><title>{esc(name)}, pas {step_index} : '
+                        f'{short(y)} µm à {short(x)} N</title></{tag}>')
+    return figure(
+        ident,
+        "Réponse des deux butées au cycle de charge",
+        "Déplacement des nœuds gauche et droit en micromètres en fonction de la charge "
+        "égale appliquée à chaque nœud, dans l’ordre des pas du cycle avec montée, "
+        "descente et inversion. Les butées se ferment aux deux seuils puis se rouvrent.",
+        "".join(body), height, [name for name, _ in series], True)
+
+
+def contact(d):
+    try:
+        return _contact(d)
+    except (KeyError, TypeError, IndexError, ValueError, ZeroDivisionError) as exc:
+        raise SystemExit("les résultats de contact ne soutiennent plus cette phrase : "
+                         + repr(exc))
+
+
+def _contact(d):
+    key = "contact"
+    raw = d.data(key)
+
+    def num(value, where):
+        claim(isinstance(value, (int, float)) and not isinstance(value, bool)
+              and math.isfinite(value), where + " : nombre fini attendu")
+        return float(value)
+
+    def fingerprint(value, where):
+        claim(isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
+              and value != "0" * 64, where + " : empreinte SHA-256 attendue")
+
+    def finite(node, where):
+        if isinstance(node, dict):
+            for name, value in node.items():
+                finite(value, where + "/" + str(name))
+        elif isinstance(node, list):
+            for index, value in enumerate(node):
+                finite(value, f"{where}/{index}")
+        elif isinstance(node, (bool, str)) or node is None:
+            return
+        elif isinstance(node, (int, float)):
+            claim(math.isfinite(node), where + " : nombre fini attendu")
+        else:
+            claim(False, where + " : type JSON inattendu")
+
+    def reference(load):
+        if load <= 10 / 3:
+            a, b = load / 5, 3 * load / 10
+        elif load <= 10:
+            a, b = (load + 10) / 20, 1.0
+        else:
+            a = b = 1.0
+        left, right = 10 * a, 10 * (b - a)
+        return a, b, load - left + right, load - right, -left, 5 * (a * a + (b - a) ** 2) * 1e-6
+
+    claim(isinstance(raw, dict), "le rapport de contact est un objet JSON")
+    for field in ("binary_sha256", "sources", "thresholds_N", "levels"):
+        claim(field in raw, f"le rapport de contact contient le champ {field}")
+    fingerprint(raw["binary_sha256"], "binaire contact")
+    sources = raw["sources"]
+    claim(isinstance(sources, dict), "les sources de contact forment un objet")
+    required_sources = {
+        "src/input.blood", "src/main.blood", "src/package.blood", "src/solver.blood",
+        "tests/test_contact.py", "validation/measure.py", "workspace.blood",
+    }
+    claim(required_sources <= set(sources), "la provenance de contact est complète")
+    for name, digest in sources.items():
+        claim(isinstance(name, str) and name and not name.startswith("/")
+              and ".." not in name.split("/"), "chemin relatif de source contact")
+        fingerprint(digest, "source contact " + name)
+    finite(sources, key + "/sources")
+
+    thresholds = raw["thresholds_N"]
+    claim(isinstance(thresholds, list) and len(thresholds) == 2,
+          "deux seuils de contact sont enregistrés")
+    low, high = num(thresholds[0], "seuil bas"), num(thresholds[1], "seuil haut")
+    claim(math.isclose(low, 10 / 3, rel_tol=1e-12, abs_tol=1e-12)
+          and math.isclose(high, 10.0, rel_tol=1e-12, abs_tol=1e-12),
+          "les seuils de contact correspondent au banc à deux butées")
+
+    levels = raw["levels"]
+    claim(isinstance(levels, list) and len(levels) == 8,
+          "les huit maillages de contact sont présents")
+    expected_elements = [2, 4, 8, 16, 32, 64, 128, 256]
+    expected_loads = [0.0, 2.0, 10 / 3, 6.0, 10.0, 15.0, 10.0, 6.0, 10 / 3, 2.0, 0.0, -5.0, 0.0]
+    maxima_keys = {"displacement_m", "force_N", "energy_J", "work_J",
+                   "equilibrium_N", "penetration_m", "complementarity_J"}
+    maxima_limits = {"displacement_m": 1e-15, "force_N": 1e-9, "energy_J": 1e-15,
+                     "work_J": 1e-15, "equilibrium_N": 1e-9,
+                     "penetration_m": 1e-15, "complementarity_J": 1e-15}
+    for level_index, (level, elements) in enumerate(zip(levels, expected_elements)):
+        where = f"contact/levels/{level_index}"
+        claim(isinstance(level, dict), where + " : objet attendu")
+        for field in ("elements", "steps", "maxima"):
+            claim(field in level, f"{where} : champ {field} présent")
+        finite(level, where)
+        claim(level["elements"] == elements, f"{where} : nombre d’éléments attendu")
+        maxima = level["maxima"]
+        claim(isinstance(maxima, dict) and set(maxima) == maxima_keys,
+              f"{where} : erreurs maximales complètes")
+        for name, limit in maxima_limits.items():
+            value = num(maxima[name], f"{where}/maxima/{name}")
+            claim(0 <= value <= limit, f"{where}/maxima/{name} : écart dans la tolérance")
+        steps = level["steps"]
+        claim(isinstance(steps, list) and len(steps) == len(expected_loads),
+              f"{where} : les treize pas du cycle sont présents")
+        previous_load = previous_sum = work = 0.0
+        for step_index, (step, expected_load) in enumerate(zip(steps, expected_loads)):
+            spot = f"{where}/steps/{step_index}"
+            claim(isinstance(step, dict), spot + " : objet attendu")
+            for field in ("load_each_N", "u_m", "stop_forces_N", "reaction_N",
+                          "energy_J", "integrated_work_J"):
+                claim(field in step, f"{spot} : champ {field} présent")
+            finite(step, spot)
+            load = num(step["load_each_N"], spot + "/load_each_N")
+            claim(math.isclose(load, expected_load, rel_tol=1e-12, abs_tol=1e-12),
+                  f"{spot} : charge du cycle attendue")
+            a, b, stop_left, stop_right, reaction, energy = reference(load)
+            displacements = step["u_m"]
+            claim(isinstance(displacements, list) and len(displacements) == 2,
+                  f"{spot} : deux déplacements de butées")
+            u_left, u_right = [num(value, spot + "/u_m") for value in displacements]
+            claim(abs(u_left - a * 1e-6) <= 1e-15 and abs(u_right - b * 1e-6) <= 1e-15,
+                  f"{spot} : déplacements conformes aux branches analytiques")
+            forces = step["stop_forces_N"]
+            claim(isinstance(forces, list) and len(forces) == 2,
+                  f"{spot} : deux efforts de butée")
+            f_left, f_right = [num(value, spot + "/stop_forces_N") for value in forces]
+            claim(abs(f_left - stop_left) <= 1e-9 and abs(f_right - stop_right) <= 1e-9,
+                  f"{spot} : efforts de butée conformes à l’équilibre")
+            claim(abs(num(step["reaction_N"], spot + "/reaction_N") - reaction) <= 1e-9,
+                  f"{spot} : réaction d’appui conforme")
+            energy_j = num(step["energy_J"], spot + "/energy_J")
+            claim(abs(energy_j - energy) <= 1e-15,
+                  f"{spot} : énergie stockée conforme à la référence")
+            work += (load + previous_load) * ((u_left + u_right) - previous_sum) / 2
+            integrated = num(step["integrated_work_J"], spot + "/integrated_work_J")
+            claim(abs(integrated - work) <= 1e-15,
+                  f"{spot} : travail intégré conforme aux déplacements du rapport")
+            claim(abs(integrated - energy_j) <= 1e-15,
+                  f"{spot} : travail intégré égal à l’énergie stockée")
+            claim(abs(num(step["reaction_N"], spot + "/reaction_N")
+                      + 2 * load - (f_left + f_right)) <= 1e-9,
+                  f"{spot} : équilibre global vérifié")
+            previous_load, previous_sum = load, u_left + u_right
+
+    rows = []
+    for j in range(13):
+        p = f"levels/0/steps/{j}/"
+        rows.append([
+            d.n(key, p + "load_each_N", "f2"),
+            d.n(key, p + "u_m/0", "f3", "micro"),
+            d.n(key, p + "u_m/1", "f3", "micro"),
+            d.n(key, p + "stop_forces_N/0", "f2"),
+            d.n(key, p + "stop_forces_N/1", "f2"),
+            d.n(key, p + "reaction_N", "f2"),
+            d.n(key, p + "energy_J", "f3", "micro"),
+            d.n(key, p + "integrated_work_J", "f3", "micro"),
+        ])
+    cycle_table = table(
+        "Cycle de charge et réponse analytique au maillage le plus grossier",
+        ["charge par point (N)", "déplacement gauche (µm)", "déplacement droit (µm)",
+         "butée gauche (N)", "butée droite (N)", "réaction (N)",
+         "énergie stockée (µJ)", "travail intégré (µJ)"],
+        rows, d.ref(key))
+
+    maxima_rows = []
+    for i in range(8):
+        p = f"levels/{i}/maxima/"
+        maxima_rows.append([
+            d.n(key, f"levels/{i}/elements"),
+            d.n(key, p + "displacement_m", "s2"),
+            d.n(key, p + "force_N", "s2"),
+            d.n(key, p + "energy_J", "s2"),
+            d.n(key, p + "work_J", "s2"),
+            d.n(key, p + "equilibrium_N", "s2"),
+            d.n(key, p + "penetration_m", "s2"),
+            d.n(key, p + "complementarity_J", "s2"),
+        ])
+    maxima_table = table(
+        "Écarts maximaux du rapport de contact par maillage",
+        ["éléments", "déplacement (m)", "force (N)", "énergie (J)", "travail (J)",
+         "équilibre (N)", "pénétration (m)", "complémentarité (J)"],
+        maxima_rows, d.ref(key))
+
+    figure_svg = contact_chart("fig-contact", raw["levels"][0]["steps"])
+    return f"""
+<section id="contact"><h2>Contact unilatéral à deux butées</h2>
+<p>La barre élastique en deux moitiés mesure {d.lit("contact_note", "2 m")}, avec un
+module de {d.lit("contact_note", "100 GPa")} et une section de {d.lit("contact_note", "100 mm²")} ;
+chaque moitié a une raideur de {d.lit("contact_note", "10 N/µm")}. Deux charges égales F
+poussent vers deux butées rigides sans frottement, de jeu initial {d.lit("contact_note", "1 µm")},
+placées aux nœuds intermédiaire et droit. Les seuils de fermeture enregistrés valent
+{d.n(key, "thresholds_N/0", "f3")} N et {d.n(key, "thresholds_N/1", "f0")} N.
+Les déplacements a et b des nœuds intermédiaire et droit sont exprimés en µm,
+les efforts en N et l’énergie W en µJ.</p>
+<div class="eq">F ≤ 10/3 : a = F/5, b = 3F/10 &nbsp;·&nbsp;
+10/3 ≤ F ≤ 10 : a = (F + 10)/20, b = 1 &nbsp;·&nbsp; F ≥ 10 : a = b = 1</div>
+<div class="eq">R<sub>g</sub> = F − 10a + 10(b − a) &nbsp;·&nbsp;
+R<sub>d</sub> = F − 10(b − a) &nbsp;·&nbsp; R<sub>appui</sub> = −10a &nbsp;·&nbsp;
+W = 5[a² + (b − a)²]</div>
+<p>Le cycle traverse les deux seuils à la montée et à la descente, puis la charge devient négative. À la charge maximale de {d.n(key, "levels/0/steps/5/load_each_N", "f0")} N
+par point, les butées reprennent {d.n(key, "levels/0/steps/5/stop_forces_N/0", "f0")} N et
+{d.n(key, "levels/0/steps/5/stop_forces_N/1", "f0")} N, la réaction d’appui vaut
+{d.n(key, "levels/0/steps/5/reaction_N", "f0")} N, et l’énergie stockée atteint
+{d.n(key, "levels/0/steps/5/energy_J", "f0", "micro")} µJ. Le travail intégré par trapèzes
+entre les pas suit cette énergie à la tolérance du banc. Le rapport de référence
+{d.ref(key)} provient du banc de validation {d.ref("contact_note")}.</p>
+{cycle_table}
+{figure_svg}
+{maxima_table}
+<p>Les maillages vont de {d.n(key, "levels/0/elements")} à {d.n(key, "levels/7/elements")} éléments.
+Sur chaque intervalle, le travail est la force moyenne multipliée par la variation de
+la somme des déplacements. Le champ analytique est affine par morceaux : tous les
+maillages le représentent exactement. L’étude mesure donc la précision numérique et les
+changements de contact, pas un ordre de convergence spatial. Le terme instantané
+<span class="eq">F(a + b)</span> du solveur diffère de l’intégrale de travail le long du chemin.</p>
+<h3>Précharge partagée entre libération dynamique et branche statique</h3>
+<p>Un scénario séparé réutilise la même précharge élastique pour deux calculs indépendants :
+une libération dynamique sans butée et une branche statique de contact avec une butée
+placée à {d.lit("scenarios", "0,705")} mm. La précharge vaut {d.lit("scenarios", "4 968,12")} N
+pour un déplacement imposé de {d.lit("scenarios", "0,47")} mm ; à charge double, la butée
+reprend {d.lit("scenarios", "2 484,06")} N. Le calcul de contact contrôle la précharge puis
+résout chaque équilibre sous les charges totales spécifiées ; seule la branche dynamique
+utilise les déplacements comme condition initiale. Le scénario compare le champ initial
+de la libération dynamique au champ statique maintenu et vérifie la conservation de
+l'énergie en vibration. Un pas de précharge plastique est refusé, même après décharge
+élastique {d.ref("scenarios")}.</p>
+<pre>make -C contact contact
+python3 -I contact/validation/measure.py --json contact/validation/results.json
+python3 -I -m unittest discover -s contact/validation
+make -C plastic plastic &amp;&amp; make -C contact contact &amp;&amp; make -C dynamics dynamics
+PYTHONPATH=python python3 python/examples/preload_branches.py butee.vtu
+PYTHONPATH=python python3 -m unittest discover -s python/tests -q</pre>
+<h3>Limites</h3>
+<ul>
+<li>Élasticité linéaire unidimensionnelle en petites déformations, butées rigides unilatérales sans frottement, uniquement du côté positif ; ni plasticité, ni dynamique, ni grandes déformations, ni pénalité.</li>
+<li>Géométrie fixe et maillages réguliers ; le cycle mesure la précision et les transitions de contact, sans ordre de convergence spatial. L’équilibre de chaque pas est indépendant du chemin ; seule l’intégrale de travail en dépend.</li>
+<li>La précharge partagée ne transfère qu’un champ élastique, sans état plastique, sans amortissement ni choc ; la branche dynamique part d’une vitesse initiale nulle.</li>
+<li>Les empreintes des sources et du binaire sont locales à la plateforme ; l’article vérifie leur format et la cohérence des sorties sans figer ces empreintes.</li>
+</ul>
+</section>"""
+
+
+def finite_strain(d):
+    try:
+        return _finite_strain(d)
+    except (KeyError, TypeError, IndexError, ValueError, ZeroDivisionError) as exc:
+        raise SystemExit("les résultats de la barre hyperélastique ne soutiennent plus cette phrase : "
+                         + repr(exc))
+
+
+def _finite_strain(d):
+    key = "finite"
+    raw = d.data(key)
+    bar = ((1.0, 2e-4, 100e9), (1.5, 5e-5, 210e9), (0.5, 1e-4, 150e9))
+
+    def num(value, where):
+        claim(isinstance(value, (int, float)) and not isinstance(value, bool)
+              and math.isfinite(value), where + " : nombre fini attendu")
+        return float(value)
+
+    def fingerprint(value, where):
+        claim(isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
+              and value != "0" * 64, where + " : empreinte SHA-256 attendue")
+
+    def finite(node, where):
+        if isinstance(node, dict):
+            for name, value in node.items():
+                finite(value, where + "/" + str(name))
+        elif isinstance(node, list):
+            for index, value in enumerate(node):
+                finite(value, f"{where}/{index}")
+        elif isinstance(node, (bool, str)) or node is None:
+            return
+        elif isinstance(node, (int, float)):
+            claim(math.isfinite(node), where + " : nombre fini attendu")
+        else:
+            claim(False, where + " : type JSON inattendu")
+
+    def reference(force):
+        displacement = energy = compliance = 0.0
+        for length, area, young in bar:
+            rigidity = area * young
+            log_f = math.asinh(force / rigidity)
+            stretch = math.exp(log_f)
+            displacement += length * math.expm1(log_f)
+            energy += length * (force * stretch - rigidity * log_f) / 2
+            compliance += length * stretch / math.hypot(force, rigidity)
+        return displacement, energy, 1 / compliance
+
+    claim(isinstance(raw, dict), "le rapport hyperélastique est un objet JSON")
+    for field in ("binary_sha256", "sources", "ramps"):
+        claim(field in raw, f"le rapport hyperélastique contient le champ {field}")
+    fingerprint(raw["binary_sha256"], "binaire barre hyperélastique")
+    sources = raw["sources"]
+    claim(isinstance(sources, dict), "les sources hyperélastiques forment un objet")
+    required_sources = {"examples/python_client.py", "src/main.blood", "src/package.blood",
+                        "validation/work.py", "workspace.blood"}
+    claim(required_sources <= set(sources), "la provenance hyperélastique est complète")
+    for name, digest in sources.items():
+        claim(isinstance(name, str) and name and not name.startswith("/")
+              and ".." not in name.split("/"), "chemin relatif de source hyperélastique")
+        fingerprint(digest, "source hyperélastique " + name)
+    finite(sources, key + "/sources")
+
+    ramps = raw["ramps"]
+    claim(isinstance(ramps, list) and len(ramps) == 2,
+          "les deux rampes hyperélastiques sont présentes")
+    expected_targets = [-1e7, 2e7]
+    expected_intervals = [4, 8, 16, 32, 64, 128, 256]
+    maxima_keys = {"force_N", "residual_N", "displacement_m", "stretch",
+                   "energy_J", "tangent_N_m", "work_sum_J"}
+    maxima_limits = {"force_N": 1e-3, "residual_N": 1e-3, "displacement_m": 1e-10,
+                     "stretch": 1e-10, "energy_J": 1e-3, "tangent_N_m": 1e-3,
+                     "work_sum_J": 1e-3}
+    level_fields = ("intervals", "maxima", "work_J", "exact_energy_J",
+                    "end_displacement_m", "relative_work_error", "max_iterations")
+    for ramp_index, (ramp, target) in enumerate(zip(ramps, expected_targets)):
+        where = f"finite/ramps/{ramp_index}"
+        claim(isinstance(ramp, dict), where + " : objet attendu")
+        for field in ("target_N", "levels"):
+            claim(field in ramp, f"{where} : champ {field} présent")
+        finite(ramp, where)
+        force_target = num(ramp["target_N"], where + "/target_N")
+        claim(math.isclose(force_target, target, rel_tol=1e-12, abs_tol=1e-9),
+              f"{where} : effort de rampe attendu")
+        ref_displacement, ref_energy, _ = reference(force_target)
+        levels = ramp["levels"]
+        claim(isinstance(levels, list) and len(levels) == len(expected_intervals),
+              f"{where} : les sept niveaux de raffinement sont présents")
+        previous_error = previous_end = previous_energy = None
+        for level_index, (level, intervals) in enumerate(zip(levels, expected_intervals)):
+            spot = f"{where}/levels/{level_index}"
+            claim(isinstance(level, dict), spot + " : objet attendu")
+            for field in level_fields:
+                claim(field in level, f"{spot} : champ {field} présent")
+            if level_index == 0:
+                claim("order" not in level, spot + " : pas d’ordre au premier niveau")
+            else:
+                claim("order" in level, spot + " : ordre présent")
+            finite(level, spot)
+            claim(level["intervals"] == intervals, f"{spot} : nombre d’intervalles attendu")
+            iterations = level["max_iterations"]
+            claim(isinstance(iterations, int) and not isinstance(iterations, bool)
+                  and 0 <= iterations <= 60, f"{spot} : itérations Newton dans la borne")
+            work = num(level["work_J"], spot + "/work_J")
+            exact_energy = num(level["exact_energy_J"], spot + "/exact_energy_J")
+            displacement = num(level["end_displacement_m"], spot + "/end_displacement_m")
+            relative = num(level["relative_work_error"], spot + "/relative_work_error")
+            claim(work > 0 and exact_energy > 0 and relative >= 0,
+                  f"{spot} : travail et énergie positifs")
+            claim(abs(displacement - ref_displacement) <= 1e-9 + 1e-9 * abs(ref_displacement),
+                  f"{spot} : déplacement de bout conforme à la loi inverse")
+            claim(abs(exact_energy - ref_energy) <= 1e-6 + 1e-9 * abs(ref_energy),
+                  f"{spot} : énergie exacte conforme à l’intégrale de la loi")
+            claim(abs(relative - abs(work / exact_energy - 1)) <= 1e-12,
+                  f"{spot} : erreur relative cohérente avec travail et énergie")
+            maxima = level["maxima"]
+            claim(isinstance(maxima, dict) and set(maxima) == maxima_keys,
+                  f"{spot} : écarts maximaux complets")
+            for name, limit in maxima_limits.items():
+                value = num(maxima[name], f"{spot}/maxima/{name}")
+                claim(0 <= value <= limit, f"{spot}/maxima/{name} : écart dans la tolérance")
+            if previous_error is None:
+                previous_end, previous_energy = displacement, exact_energy
+            else:
+                claim(relative < previous_error, f"{spot} : erreur de travail décroissante")
+                order = num(level["order"], spot + "/order")
+                expected_order = math.log2(previous_error / relative)
+                claim(math.isclose(order, expected_order, rel_tol=1e-9, abs_tol=1e-12),
+                      f"{spot} : ordre recalculé depuis les erreurs successives")
+                claim(1.95 <= order <= 2.05, f"{spot} : ordre dans la plage admise")
+                claim(abs(displacement - previous_end) <= 1e-12
+                      and abs(exact_energy - previous_energy) <= 1e-6,
+                      f"{spot} : même état final de référence")
+            previous_error = relative
+
+    def level_rows(ramp_index):
+        p = f"ramps/{ramp_index}/levels/"
+        out = []
+        for i in range(7):
+            q = f"{p}{i}/"
+            out.append([
+                d.n(key, q + "intervals"),
+                d.n(key, q + "work_J", "f6"),
+                d.n(key, q + "exact_energy_J", "f6"),
+                d.n(key, q + "relative_work_error", "s4"),
+                d.n(key, q + "order", "f5") if i else "—",
+                d.n(key, q + "max_iterations"),
+            ])
+        return out
+
+    head = ["intervalles", "travail (J)", "énergie exacte (J)", "erreur relative",
+            "ordre", "itérations max."]
+    compression = table("Travail cumulé en compression", head, level_rows(0), d.ref(key))
+    traction = table("Travail cumulé en traction", head, level_rows(1), d.ref(key))
+    maxima_rows = []
+    for ramp_index, label in ((0, "compression"), (1, "traction")):
+        p = f"ramps/{ramp_index}/levels/6/maxima/"
+        maxima_rows.append([label] + [d.n(key, p + name, "s2") for name in
+                                      ("force_N", "residual_N", "displacement_m", "stretch",
+                                       "energy_J", "tangent_N_m", "work_sum_J")])
+    maxima_table = table(
+        "Écarts maximaux de la loi et de la tangente au maillage le plus fin",
+        ["rampe", "force (N)", "résidu (N)", "déplacement (m)", "étirement",
+         "énergie (J)", "tangente (N/m)", "somme des trapèzes (J)"],
+        maxima_rows, d.ref(key))
+    series = []
+    for ramp_index, name in ((0, "compression"), (1, "traction")):
+        points = [(row["intervals"], row["relative_work_error"])
+                  for row in d.get(key, f"ramps/{ramp_index}/levels")]
+        series.append((name, points))
+    work_figure = loglog(
+        "fig-travail",
+        "Erreur relative du travail cumulé",
+        "Erreur relative du travail des trapèzes par rapport à l’énergie exacte, en "
+        "échelles logarithmiques, en fonction du nombre d’intervalles doublé à chaque "
+        "niveau, pour la compression et la traction. Les pentes tendent vers −2, soit un ordre de quadrature de 2.",
+        "nombre d’intervalles", "erreur relative", series)
+
+    return f"""
+<section id="grandes-deformations"><h2>Barre hyperélastique hétérogène à grandes déformations</h2>
+<p>Trois éléments en série de longueurs, aires et modules élastiques distincts
+subissent deux rampes indépendantes de déplacement imposé, déduites de la loi inverse :
+une compression jusqu’à {d.n(key, "ramps/0/target_N", "f0", "mega")} MN et une traction
+jusqu’à {d.n(key, "ramps/1/target_N", "f0", "mega")} MN. Pour chaque effort de référence N,
+le déplacement de bout est imposé au solveur, qui ne reçoit que les déplacements et les
+données des sections. Ses forces, réaction, résidu, étirements, travail et énergie sont
+comparés à la solution analytique.</p>
+<div class="eq">W(F) = E/4 (F² − 1 − 2 ln F) &nbsp;·&nbsp;
+P(F) = E/2 (F − 1/F) &nbsp;·&nbsp; C(F) = E/2 (1 + 1/F²)</div>
+<div class="eq">F = exp(asinh(N/R)) &nbsp;·&nbsp; R = EA &nbsp;·&nbsp;
+k<sub>glob</sub> = [Σ L F / √(N² + R²)]⁻¹</div>
+<p>L’étirement F est le rapport entre longueur actuelle et longueur initiale.
+La contrainte nominale P (Pa) donne l’effort axial N = AP avec la section initiale A.
+W est la densité d’énergie par volume initial (J/m³). La tangente C = dP/dF
+reste strictement positive. Le diagnostic de travail cumule les trapèzes
+dans le plan déplacement-effort ; le rapport le recalcule depuis les forces de sortie et
+compare le travail final à l’énergie exacte. Le nombre d’intervalles est doublé de
+{d.n(key, "ramps/0/levels/0/intervals")} à {d.n(key, "ramps/0/levels/6/intervals")}.
+L’ordre observé est le logarithme en base deux du rapport des erreurs relatives
+successives ; la plage admise par le banc est de {d.lit("finite_note", "1,95")} à
+{d.lit("finite_note", "2,05")} {d.ref("finite_note")}.</p>
+{compression}
+{traction}
+{work_figure}
+<p>Au dernier doublement du nombre d’intervalles, l’ordre de quadrature vaut
+{d.n(key, "ramps/0/levels/6/order", "f5")} en compression et
+{d.n(key, "ramps/1/levels/6/order", "f5")} en traction. Les écarts maximaux de la loi et de
+la tangente restent sous les tolérances absolues du banc : {d.lit("finite_note", "10⁻¹⁰ m")}
+en déplacement, {d.lit("finite_note", "10⁻¹⁰")} en étirement,
+{d.lit("finite_note", "10⁻³ N")} sur les efforts et résidus,
+{d.lit("finite_note", "10⁻³ N/m")} sur la tangente et {d.lit("finite_note", "10⁻³ J")}
+sur l’énergie et la reproduction de la somme des trapèzes. Le rapport {d.ref(key)} consigne les écarts et les empreintes des sources et du binaire.</p>
+{maxima_table}
+<p>Le maillage reste fixe : ce test porte sur la quadrature du travail, pas sur une
+convergence spatiale. Les états extrêmes sont des essais numériques de la loi
+unidimensionnelle, sans prétention de représenter le domaine élastique réel d’un métal.</p>
+<h3>Reproduction</h3>
+<pre>make -C finite_strain finite_strain
+python3 -I finite_strain/validation/work.py --json finite_strain/validation/results.json
+python3 -I -m unittest discover -s finite_strain/validation</pre>
+<h3>Limites</h3>
+<ul>
+<li>Barre unidimensionnelle hyperélastique réversible en série, sans plasticité, endommagement, thermique, dynamique ni contact ; les rampes sont imposées par déplacement.</li>
+<li>Maillage fixe à trois éléments hétérogènes : l’ordre mesuré est celui de la quadrature temporelle du travail, pas celui d’une discrétisation spatiale.</li>
+<li>Les efforts extrêmes testent la loi unidimensionnelle sans décrire le domaine élastique réel d’un métal ; près de l’effondrement total, la formulation nodale perd de la précision relative.</li>
+<li>Les empreintes des sources et du binaire dépendent du moteur et de la plateforme ; les écarts d’arrondi sont contrôlés par des bornes, jamais figés à une valeur exacte.</li>
+</ul>
+</section>"""
+
+
 def render(root=ROOT):
     d = Doc(root)
     for key in [k for k in SOURCES if k.startswith("public")]:
         del SOURCES[key]
     # L'ordre des sections fixe la numérotation des sources.
     sections = [intro(d), model(d), convergence(d), thermoelastic(d), bilayer(d), plastic(d), chain(d),
-                dynamics(d), scale(d), costs(d), solvers(d), cast3m(d), outlook(d)]
+                dynamics(d), contact(d), finite_strain(d), scale(d), costs(d), solvers(d),
+                cast3m(d), outlook(d)]
     sections.append(reproduce(d))
     toc = "".join(f'<li><a href="#{i}">{t}</a></li>' for i, t in
                   re.findall(r'<section id="([^"]+)"><h2>(.*?)</h2>', "".join(sections), re.S)

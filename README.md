@@ -3,7 +3,8 @@
 # Catory
 
 Catory is a finite element solver written in Blood for linear elasticity, steady
-heat conduction, uniaxial elastoplasticity and longitudinal vibrations. The [scientific article in French](article/catory.html) presents the
+heat conduction, uniaxial elastoplasticity, longitudinal vibrations and
+frictionless contact in bars. It also supports finite-strain hyperelastic bars. The [scientific article in French](article/catory.html) presents the
 equations, validation results and limitations. Download the HTML and open it locally
 to view its figures and tables offline.
 
@@ -20,6 +21,8 @@ This repository publishes tested snapshots. There is no tagged release.
 | [plastic](plastic/README.md) | Uniaxial small-strain elastoplastic point with linear isotropic hardening |
 | [dynamics](dynamics/README.md) | Linear elastic bar with consistent mass and average-acceleration Newmark integration |
 | [plastic chain](plastic/CHAIN.md) | Displacement-controlled elastoplastic bar with heterogeneous sections |
+| [finite strain](finite_strain/README.md) | Hyperelastic bar under prescribed end displacement |
+| [contact](contact/README.md) | Elastic bar with rigid unilateral stops under nodal loads |
 
 The [Python package](python/README.md) runs Blood models and exports results
 for visualization. The plane, solid and thermal programs share the sparse engine
@@ -28,7 +31,7 @@ sequential. The mechanical PCG kernels can use several threads on request.
 The elastic bar has separate parallel output formatting. The elastoplastic
 bar solves a tridiagonal system at each Newton iteration.
 
-The current mechanical solvers preserve small forces during cancellation. Earlier
+The plane and solid solvers preserve small forces during cancellation. Earlier
 versions could lose the 1 N remainder when adding 10¹⁶ N, 1 N and −10¹⁶ N at the
 same degree of freedom. Recheck older models with strongly cancelling nodal loads.
 

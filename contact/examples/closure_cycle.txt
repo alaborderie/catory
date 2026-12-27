@@ -1,0 +1,25 @@
+# One elastic bar with one unilateral stop at node 1.
+# k = E A / L = 200e9 * 1e-4 / 1 = 2e7 N/m.
+# Stop gap 5e-5 m gives closure load k*g = 1000 N.
+material steel 200e9
+element 1.0 1e-4 steel
+stop 1 5e-5
+
+# zero load: open, undeformed
+step
+load 1 0
+# below closure: open
+step
+load 1 500
+# beyond closure: contact, holding u = 5e-5 m, lambda = 500 N
+step
+load 1 1500
+# holding under larger load: lambda = 1000 N
+step
+load 1 2000
+# unload below closure: release and reopen
+step
+load 1 250
+# compression: open with larger gap
+step
+load 1 -300

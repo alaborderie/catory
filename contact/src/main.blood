@@ -1,0 +1,63 @@
+namespace contact;
+
+const USAGE: str = "usage: contact MODEL_FILE"
+
+fn write_solution(input: Input, steps: Vec<StepResult>) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("# contact: 1D quasi-static frictionless unilateral bar in series\n")
+    out.push_str("# columns step iterations active_stops max_penetration_m min_gap_m max_complementarity_N_m max_equilibrium_residual_N energy_residual_J reaction_left_N total_load_N total_contact_force_N stored_energy_J load_work_term_J contact_term_J min_contact_force_N\n")
+    out.push_str("# columns node step node x_m u_m\n")
+    out.push_str("# columns element step element strain stress_Pa force_N stored_energy_J\n")
+    out.push_str("# columns stop step stop node gap_m u_m clearance_m contact_force_N status\n")
+
+    let positions: Vec<f64> = Vec.with_capacity(input.elements.len() + 1)
+    positions.push(0.0)
+    let x = 0.0
+    for e in 0..input.elements.len() {
+        x = x + input.elements[e].length
+        positions.push(x)
+    }
+
+    let step_index = 0u64
+    for result in steps {
+        step_index = step_index + 1
+        out.push_str("step $step_index ${result.iterations} ${result.active_count} ${result.max_penetration} ${result.min_gap} ${result.max_complementarity} ${result.max_equilibrium_residual} ${result.energy_residual} ${result.reaction_left} ${result.total_load} ${result.total_contact} ${result.stored_energy} ${result.load_work} ${result.contact_term} ${result.min_contact_force}\n")
+        for i in 0..result.nodes.len() {
+            out.push_str("node $step_index $i ${positions[i]} ${result.nodes[i]}\n")
+        }
+        for e in 0..result.elements.len() {
+            let item = result.elements[e]
+            out.push_str("element $step_index $e ${item.strain} ${item.stress} ${item.force} ${item.stored_energy}\n")
+        }
+        for a in 0..result.stops.len() {
+            let item = result.stops[a]
+            let status = if item.active { "contact" } else { "open" }
+            out.push_str("stop $step_index ${item.stop} ${item.node} ${item.gap} ${item.u} ${item.clearance} ${item.force} $status\n")
+        }
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+}
+
+/// Exit status: 0 solved, 2 input rejected, 1 computation or output failed.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("contact: $USAGE")
+        return 2
+    }
+    let path = args[0].clone()
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("contact: cannot read '$path'"); return 2 },
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("contact: '$path' is not UTF-8 text"); return 2 },
+    }
+    let input = try { parse_input(text)? } catch {
+        e => { std.sys.Stdio.eprintln("contact: ${describe_input(e)}"); return 2 },
+    }
+    let steps = try { solve_steps(input)? } catch {
+        e => { std.sys.Stdio.eprintln("contact: ${describe_solve(e)}"); return 1 },
+    }
+    try { write_solution(input, steps)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("contact: cannot write results"); return 1 },
+    }
+    0
+}

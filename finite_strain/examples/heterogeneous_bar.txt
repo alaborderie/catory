@@ -1,0 +1,13 @@
+# Three-element heterogeneous bar in series.
+# Reference total length 3 m; prescribed right displacement in m.
+material soft 100e9
+material mid 150e9
+material stiff 210e9
+element 1.0 2e-4 soft
+element 1.5 0.5e-4 stiff
+element 0.5 1e-4 mid
+displacement 0.0
+displacement 0.5
+displacement -0.4
+displacement 0.0
+displacement 0.5

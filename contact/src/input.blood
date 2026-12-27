@@ -1,0 +1,251 @@
+namespace contact;
+
+// Text input for the 1D quasi-static frictionless unilateral contact bar.
+// All quantities are SI and finite normal f64. Structural statements
+// (material, element, stop) precede the first `step`; each `step` starts a
+// new load step and subsequent `load` lines belong to it.
+
+const MAX_ELEMENTS: u64 = 100000
+const MAX_STEPS: u64 = 100000
+const MAX_LOADS: u64 = 1000000
+
+@derive(Copy)
+struct Element {
+    length: f64,
+    area: f64,
+    young: f64,
+}
+
+@derive(Copy)
+struct Stop {
+    node: u64,
+    gap: f64,
+}
+
+@derive(Copy)
+struct LoadEntry {
+    line: u64,
+    node: u64,
+    force: f64,
+}
+
+struct Input {
+    elements: Vec<Element>,
+    stops: Vec<Stop>,
+    loads: Vec<LoadEntry>,
+    step_starts: Vec<u64>,
+}
+
+pub enum InputError {
+    Line { line: u64, reason: str },
+    Model { reason: str },
+}
+
+pub fn describe_input(error: InputError) -> str {
+    match error {
+        .Line { line, reason } => "line $line: $reason",
+        .Model { reason } => "$reason",
+    }
+}
+
+struct NamedMaterial {
+    name: str,
+    young: f64,
+}
+
+struct PendingElement {
+    line: u64,
+    length: f64,
+    area: f64,
+    material: str,
+}
+
+@derive(Copy)
+struct PendingStop {
+    line: u64,
+    node: u64,
+    gap: f64,
+}
+
+fn fields(line: str) -> Vec<str> {
+    let clean = line.replace("\t", " ").replace("\r", " ")
+    let out: Vec<str> = Vec.new()
+    for prefix in clean.split("#") {
+        for part in prefix.split(" ") {
+            if !part.is_empty() { out.push(part.clone()) }
+        }
+        break
+    }
+    out
+}
+
+fn has_nonzero_mantissa(text: str) -> bool {
+    for c in text.chars() {
+        if c == 'e' || c == 'E' { break }
+        if c >= '1' && c <= '9' { return true }
+    }
+    false
+}
+
+fn number(line: u64, text: str) -> f64 fails { InputError } {
+    let value = try { std.num.parse_f64(text)? } catch {
+        std.Malformed { .. } => fail InputError.Line { line, reason: "'$text' is not a number" },
+    }
+    let underflow = std.f64.abs(value) < std.f64.MIN_POSITIVE && has_nonzero_mantissa(text)
+    if !std.f64.is_finite(value) || underflow {
+        fail InputError.Line { line, reason: "'$text' is not finite or is outside the normal f64 range" }
+    }
+    value
+}
+
+fn node_index(line: u64, text: str) -> u64 fails { InputError } {
+    let value = try { std.num.parse_u64(text)? } catch {
+        std.Malformed { .. } => fail InputError.Line { line, reason: "'$text' is not a node index" },
+        std.Overflow { .. } => fail InputError.Line { line, reason: "'$text' is too large" },
+    }
+    value
+}
+
+fn expect(line: u64, f: [str], count: u64, usage: str) -> () fails { InputError } {
+    if f.len() != count { fail InputError.Line { line, reason: "expected: $usage" } }
+}
+
+fn find_material(materials: [NamedMaterial], name: str) -> Option<f64> {
+    let found: Option<f64> = .None
+    for m in materials {
+        if m.name == name { found = .Some(m.young) }
+    }
+    found
+}
+
+/// Reads the documented text format:
+///   material NAME E_Pa
+///   element L_m A_m2 NAME
+///   stop NODE_INDEX GAP_m
+///   step
+///   load NODE_INDEX F_N
+pub fn parse_input(text: str) -> Input fails { InputError } {
+    let materials: Vec<NamedMaterial> = Vec.new()
+    let pending_elements: Vec<PendingElement> = Vec.new()
+    let pending_stops: Vec<PendingStop> = Vec.new()
+    let loads: Vec<LoadEntry> = Vec.new()
+    let step_starts: Vec<u64> = Vec.new()
+    let line: u64 = 0
+    for raw in text.split("\n") {
+        line = line + 1
+        let parts = fields(raw)
+        if parts.is_empty() { continue }
+        let f = parts.view_of()
+        if f[0] == "material" {
+            expect(line, f, 3, "material NAME E_Pa")?
+            if !step_starts.is_empty() {
+                fail InputError.Line { line, reason: "material statement after the first 'step'" }
+            }
+            if find_material(materials.view_of(), f[1]).is_some() {
+                fail InputError.Line { line, reason: "material '${f[1]}' is given twice" }
+            }
+            let young = number(line, f[2])?
+            if !(young > 0.0) {
+                fail InputError.Line { line, reason: "material E must be greater than zero" }
+            }
+            materials.push(NamedMaterial { name: f[1].clone(), young })
+        } else if f[0] == "element" {
+            expect(line, f, 4, "element L_m A_m2 NAME")?
+            if !step_starts.is_empty() {
+                fail InputError.Line { line, reason: "element statement after the first 'step'" }
+            }
+            if pending_elements.len() >= MAX_ELEMENTS {
+                fail InputError.Line { line, reason: "more than $MAX_ELEMENTS elements" }
+            }
+            let length = number(line, f[1])?
+            let area = number(line, f[2])?
+            if !(length > 0.0) {
+                fail InputError.Line { line, reason: "element length must be greater than zero" }
+            }
+            if !(area > 0.0) {
+                fail InputError.Line { line, reason: "element area must be greater than zero" }
+            }
+            pending_elements.push(PendingElement { line, length, area, material: f[3].clone() })
+        } else if f[0] == "stop" {
+            expect(line, f, 3, "stop NODE_INDEX GAP_m")?
+            if !step_starts.is_empty() {
+                fail InputError.Line { line, reason: "stop statement after the first 'step'" }
+            }
+            if pending_stops.len() >= MAX_ELEMENTS {
+                fail InputError.Line { line, reason: "more than $MAX_ELEMENTS stops" }
+            }
+            let node = node_index(line, f[1])?
+            let gap = number(line, f[2])?
+            if !(gap >= 0.0) {
+                fail InputError.Line { line, reason: "stop gap must be non-negative" }
+            }
+            pending_stops.push(PendingStop { line, node, gap })
+        } else if f[0] == "step" {
+            expect(line, f, 1, "step")?
+            if step_starts.len() >= MAX_STEPS {
+                fail InputError.Line { line, reason: "more than $MAX_STEPS steps" }
+            }
+            step_starts.push(loads.len())
+        } else if f[0] == "load" {
+            if step_starts.is_empty() {
+                fail InputError.Line { line, reason: "'load' appears before the first 'step'" }
+            }
+            expect(line, f, 3, "load NODE_INDEX F_N")?
+            if loads.len() >= MAX_LOADS {
+                fail InputError.Line { line, reason: "more than $MAX_LOADS load lines" }
+            }
+            let node = node_index(line, f[1])?
+            let force = number(line, f[2])?
+            loads.push(LoadEntry { line, node, force })
+        } else {
+            let word = f[0].clone()
+            fail InputError.Line { line, reason: "unknown keyword '$word'" }
+        }
+    }
+    if materials.is_empty() { fail InputError.Model { reason: "missing 'material' line" } }
+    if pending_elements.is_empty() { fail InputError.Model { reason: "missing 'element' line" } }
+    if step_starts.is_empty() { fail InputError.Model { reason: "missing 'step' line" } }
+
+    let elements: Vec<Element> = Vec.with_capacity(pending_elements.len())
+    for item in pending_elements {
+        let Some(young) = find_material(materials.view_of(), item.material) else {
+            fail InputError.Line { line: item.line, reason: "unknown material '${item.material}'" }
+        }
+        elements.push(Element { length: item.length, area: item.area, young })
+    }
+    let n = elements.len()
+
+    let stops: Vec<Stop> = Vec.with_capacity(pending_stops.len())
+    let seen_stop: Vec<u8> = Vec.with_capacity(n + 1)
+    for _ in 0..=n { seen_stop.push(0) }
+    for item in pending_stops {
+        if item.node < 1 || item.node > n {
+            fail InputError.Line { line: item.line, reason: "stop node index must be between 1 and $n (node 0 is fixed)" }
+        }
+        if seen_stop[item.node] != 0 {
+            fail InputError.Line { line: item.line, reason: "stop for node ${item.node} is given twice" }
+        }
+        seen_stop[item.node] = 1
+        stops.push(Stop { node: item.node, gap: item.gap })
+    }
+
+    let marks: Vec<u64> = Vec.with_capacity(n + 1)
+    for _ in 0..=n { marks.push(0) }
+    for s in 0..step_starts.len() {
+        let start = step_starts[s]
+        let end = if s + 1 < step_starts.len() { step_starts[s + 1] } else { loads.len() }
+        let step_index = s + 1
+        for idx in start..end {
+            let item = loads[idx]
+            if item.node > n {
+                fail InputError.Line { line: item.line, reason: "load node index must be between 0 and $n" }
+            }
+            if marks[item.node] == step_index {
+                fail InputError.Line { line: item.line, reason: "load for node ${item.node} is given twice in step $step_index" }
+            }
+            marks[item.node] = step_index
+        }
+    }
+
+    Input { elements, stops, loads, step_starts }
+}

@@ -1,0 +1,26 @@
+# Two heterogeneous sections in series with a stop at node 1.
+# k0 = 70e9 * 2e-4 / 0.5 = 2.8e7 N/m.
+# k1 = 210e9 * 1e-4 / 1.2 = 1.75e7 N/m.
+# Stop gap 1e-4 m: closure when f1 + f2 = k0 * gap = 2800 N.
+material aluminium 70e9
+material steel 210e9
+element 0.5 2e-4 aluminium
+element 1.2 1e-4 steel
+stop 1 1e-4
+
+# total 1500 N: open
+step
+load 1 1000
+load 2 500
+# total 3500 N: node 1 in contact, lambda = 700 N
+step
+load 1 1500
+load 2 2000
+# total 1500 N: release and reopen
+step
+load 1 500
+load 2 1000
+# compression: open
+step
+load 1 -500
+load 2 100

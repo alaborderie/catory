@@ -112,7 +112,7 @@ class Article(unittest.TestCase):
                     value /= resolve(key, second)
                 value = {"mib": value / 2 ** 20, "pct": value * 100, "ns": value / 1e9,
                          "mega": value / 1e6, "kilo": value / 1e3, "mm": value * 1e3,
-                         "giga": value / 1e9}.get(op, value)
+                         "giga": value / 1e9, "micro": value * 1e6}.get(op, value)
                 self.assertEqual(float(item["value"]), value)
                 number, half = shown(item["text"])
                 self.assertLessEqual(abs(number - value), half * 1.000001)
@@ -187,6 +187,27 @@ class Article(unittest.TestCase):
         self.assertIn("convention numérique", self.text)
         self.assertIn('id="dynamique"', self.text)
 
+    def test_contact_section_is_rendered_with_its_source(self):
+        self.assertIn('id="contact"', self.text)
+        self.assertIn('id="fig-contact"', self.text)
+        self.assertIn("contact/validation/results.json", self.text)
+        self.assertIn("python3 -I contact/validation/measure.py", self.text)
+        self.assertIn("contact/validation/README.md", self.text)
+        self.assertIn("python/SCENARIOS.md", self.text)
+        self.assertIn("Précharge partagée", self.text)
+
+    def test_finite_strain_section_is_rendered_with_its_source(self):
+        self.assertIn('id="grandes-deformations"', self.text)
+        self.assertIn('id="fig-travail"', self.text)
+        self.assertIn("finite_strain/validation/results.json", self.text)
+        self.assertIn("python3 -I finite_strain/validation/work.py", self.text)
+        self.assertIn("finite_strain/validation/README.md", self.text)
+        self.assertIn("loi et de la tangente", self.text)
+        self.assertIn("les empreintes des sources et du binaire", self.text)
+        self.assertIn("contrainte nominale P (Pa)", self.text)
+        self.assertIn("densité d’énergie par volume initial (J/m³)", self.text)
+        self.assertIn("Les pentes tendent vers −2", self.text)
+
 
 class Update(unittest.TestCase):
     """Régénération des résultats et ajout d'un cas public, sur une copie des sources."""
@@ -223,6 +244,9 @@ class Update(unittest.TestCase):
     def test_dynamic_dispersion(self):
         self.assertIn('id="dynamique"', build.render(self.root))
         self.refused("dynamic", lambda d: d.update(period_s=.01))
+        self.refused("dynamic", lambda d: d.update(binary_sha256="0" * 64))
+        self.refused("dynamic", lambda d: d["sources"].update({"src/main.blood": "0" * 64}))
+        self.refused("dynamic", lambda d: d["sources"].pop("src/solver.blood"))
         self.refused("dynamic", lambda d: d["time"].pop())
         for series in ("space", "time"):
             for field in ("order", "initial_omega_rad_s", "phase_rate_rad_s", "time_error",
@@ -604,6 +628,94 @@ class Update(unittest.TestCase):
         (self.root / build.SOURCES["chain"][0]).unlink()
         with self.assertRaisesRegex(SystemExit, "résultat absent"):
             build.render(self.root)
+
+    def test_contact_report_mutations_stop_the_build(self):
+        changes = [
+            lambda d: d.update(thresholds_N=[1.0, 10.0]),
+            lambda d: d["thresholds_N"].pop(),
+            lambda d: d.update(binary_sha256="0" * 64),
+            lambda d: d["sources"].pop("src/main.blood"),
+            lambda d: d["sources"].update({"src/main.blood": "0" * 64}),
+            lambda d: d["levels"].pop(),
+            lambda d: d["levels"][0].update(elements=3),
+            lambda d: d["levels"][0]["maxima"].pop("work_J"),
+            lambda d: d["levels"][0]["maxima"].update(force_N=1e-6),
+            lambda d: d["levels"][0]["maxima"].update(displacement_m=float("nan")),
+            lambda d: d["levels"][0]["maxima"].update(complementarity_J=-1.0),
+            lambda d: d["levels"][0]["steps"].pop(),
+            lambda d: d["levels"][0]["steps"][1].update(load_each_N=2.5),
+            lambda d: d["levels"][0]["steps"][1].update(u_m=[9e-7, 6e-7]),
+            lambda d: d["levels"][0]["steps"][1].update(stop_forces_N=[1.0, 0.0]),
+            lambda d: d["levels"][0]["steps"][1].update(reaction_N=-3.0),
+            lambda d: d["levels"][0]["steps"][1].update(energy_J=2e-6),
+            lambda d: d["levels"][0]["steps"][1].update(integrated_work_J=2e-6),
+            lambda d: d["levels"][0]["steps"][5].update(stop_forces_N=[4.0, 15.0]),
+        ]
+        for index, change in enumerate(changes):
+            with self.subTest(mutation=index):
+                self.refused("contact", change)
+
+    def test_a_missing_contact_result_stops_the_build(self):
+        (self.root / build.SOURCES["contact"][0]).unlink()
+        with self.assertRaisesRegex(SystemExit, "résultat absent"):
+            build.render(self.root)
+
+    def test_finite_strain_report_mutations_stop_the_build(self):
+        changes = [
+            lambda d: d.update(binary_sha256="0" * 64),
+            lambda d: d["sources"].pop("src/main.blood"),
+            lambda d: d["sources"].update({"src/main.blood": "x"}),
+            lambda d: d["ramps"].pop(),
+            lambda d: d["ramps"][0].update(target_N=-1e6),
+            lambda d: d["ramps"][0]["levels"].pop(),
+            lambda d: d["ramps"][0]["levels"][0].update(intervals=5),
+            lambda d: d["ramps"][0]["levels"][1].pop("order"),
+            lambda d: d["ramps"][0]["levels"][1].update(order=1.5),
+            lambda d: d["ramps"][0]["levels"][1].update(order=2.1),
+            lambda d: d["ramps"][0]["levels"][0].update(work_J=0.0),
+            lambda d: d["ramps"][0]["levels"][0].update(exact_energy_J=0.0),
+            lambda d: d["ramps"][0]["levels"][0].update(end_displacement_m=0.0),
+            lambda d: d["ramps"][0]["levels"][0].update(relative_work_error=0.0),
+            lambda d: d["ramps"][0]["levels"][0].update(max_iterations=-1),
+            lambda d: d["ramps"][0]["levels"][0].update(max_iterations=61),
+            lambda d: d["ramps"][0]["levels"][0]["maxima"].pop("tangent_N_m"),
+            lambda d: d["ramps"][0]["levels"][0]["maxima"].update(force_N=1.0),
+            lambda d: d["ramps"][0]["levels"][0]["maxima"].update(displacement_m=1e-8),
+            lambda d: d["ramps"][0]["levels"][0]["maxima"].update(stretch=-1.0),
+            lambda d: d["ramps"][0]["levels"][0]["maxima"].update(tangent_N_m=float("nan")),
+            lambda d: d["ramps"][0]["levels"][1].update(
+                relative_work_error=d["ramps"][0]["levels"][0]["relative_work_error"]),
+            lambda d: d["ramps"][1]["levels"][-1].update(end_displacement_m=-1.0),
+            lambda d: d["ramps"][1]["levels"][-1].update(exact_energy_J=1.0),
+        ]
+        for index, change in enumerate(changes):
+            with self.subTest(mutation=index):
+                self.refused("finite", change)
+
+    def test_a_missing_finite_strain_result_stops_the_build(self):
+        (self.root / build.SOURCES["finite"][0]).unlink()
+        with self.assertRaisesRegex(SystemExit, "résultat absent"):
+            build.render(self.root)
+
+    def test_contact_and_finite_reports_accept_regenerated_fingerprints_and_rounding(self):
+        def change_contact(data):
+            data["binary_sha256"] = "a" * 64
+            data["sources"]["src/main.blood"] = "b" * 64
+            data["levels"][0]["maxima"]["force_N"] = 1e-12
+            data["levels"][0]["maxima"]["energy_J"] = 0.0
+
+        def change_finite(data):
+            data["binary_sha256"] = "c" * 64
+            data["sources"]["src/main.blood"] = "d" * 64
+            data["ramps"][0]["levels"][-1]["maxima"]["tangent_N_m"] = 5e-4
+            data["ramps"][1]["levels"][-1]["maxima"]["force_N"] = 2e-4
+
+        self.edit("contact", change_contact)
+        self.edit("finite", change_finite)
+        page = build.render(self.root)
+        self.assertIn("a" * 16, page)
+        self.assertIn("c" * 16, page)
+        self.assertEqual(Page(page).errors, [])
 
     def test_a_public_case_is_rendered_once_it_has_a_result(self):
         self.assertIn("critère initial de convergence d’ordre deux a échoué", build.render(self.root))

@@ -1,7 +1,7 @@
 # catory (Python)
 
 Builds plane stress, 3D elasticity and steady conduction models, exposes the
-uniaxial elastoplastic material point, bar chain and elastic dynamics, runs the Catory Blood
+uniaxial elastoplastic material point, bar chain, unilateral contact, finite strain and elastic dynamics, runs the Catory Blood
 binaries on them and exports finite element results for ParaView. No dependency
 beyond Python 3.9+. The package does no finite element or constitutive
 computation itself: it writes the binaries' text model files and reads their
@@ -15,7 +15,8 @@ From the repository root:
 ```sh
 make -C plane plane && make -C solid solid && make -C thermal thermal
 make -C plastic plastic          # uniaxial material point and bar chain binary
-make -C dynamics dynamics
+make -C dynamics dynamics && make -C contact contact
+make -C finite_strain finite_strain
 python3 -m venv .venv
 .venv/bin/pip install ./python
 export CATORY_HOME="$PWD"
@@ -23,8 +24,8 @@ export CATORY_HOME="$PWD"
 ```
 
 The wheel contains no binary. Each binary is looked up as: the `binary=` argument
-of `solve`, `PlasticMaterial.history`, `PlasticChain.history` or `DynamicBar.history`, then
-`$CATORY_PLANE` / `$CATORY_SOLID` / `$CATORY_THERMAL` / `$CATORY_PLASTIC` / `$CATORY_DYNAMICS`, then
+of `solve`, `PlasticMaterial.history`, `PlasticChain.history` `ContactBar.history`, `FiniteStrainBar.history` or `DynamicBar.history`, then
+`$CATORY_PLANE` / `$CATORY_SOLID` / `$CATORY_THERMAL` / `$CATORY_PLASTIC` / `$CATORY_DYNAMICS` / `$CATORY_CONTACT` / `$CATORY_FINITE_STRAIN`, then
 `$CATORY_HOME/<name>/build/<name>`, then the source tree (editable install, or
 `PYTHONPATH=python`). `PATH` and the current directory are not searched.
 

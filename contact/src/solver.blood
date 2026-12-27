@@ -1,0 +1,583 @@
+namespace contact;
+
+// 1D linear elastic bar in series with rigid unilateral stops at free nodes.
+// Left node 0 fixed (u_0 = 0). Nodal load f_j positive in +x. A stop at node i
+// with initial gap g_i >= 0 enforces u_i <= g_i; its contact multiplier
+// lambda_i >= 0 is the magnitude of the force exerted by the stop on the bar
+// in the -x direction. Free-node equilibrium:
+//   (K u)_j - f_j + lambda_j = 0,    lambda_j = 0 without an active stop.
+// Active stops are found by an exact active-set loop with release, without
+// penalty parameters. Each equality subproblem is solved by block Thomas
+// elimination on the inactive free segments.
+
+const ACTIVE_REL_TOL: f64 = 1e-11
+const VERIFY_REL_TOL: f64 = 1e-9
+const MACHINE_EPS: f64 = 2.220446049250313e-16
+
+@derive(Copy)
+struct ElementResult {
+    strain: f64,
+    stress: f64,
+    force: f64,
+    stored_energy: f64,
+}
+
+@derive(Copy)
+struct StopResult {
+    stop: u64,
+    node: u64,
+    gap: f64,
+    u: f64,
+    clearance: f64,
+    force: f64,
+    active: bool,
+}
+
+struct StepResult {
+    iterations: u64,
+    active_count: u64,
+    max_penetration: f64,
+    min_gap: f64,
+    max_complementarity: f64,
+    max_equilibrium_residual: f64,
+    energy_residual: f64,
+    reaction_left: f64,
+    total_load: f64,
+    total_contact: f64,
+    stored_energy: f64,
+    load_work: f64,
+    contact_term: f64,
+    min_contact_force: f64,
+    nodes: Vec<f64>,
+    elements: Vec<ElementResult>,
+    stops: Vec<StopResult>,
+}
+
+pub enum SolveError {
+    Setup { what: str },
+    Range { step: u64, what: str },
+    Factor { step: u64, what: str },
+    Active { step: u64, iterations: u64 },
+    Verify { step: u64, what: str },
+}
+
+pub fn describe_solve(error: SolveError) -> str {
+    match error {
+        .Setup { what } => "model: $what",
+        .Range { step, what } => "step $step: value out of the finite f64 range: $what",
+        .Factor { step, what } => "step $step: linear solve failed: $what",
+        .Active { step, iterations } => "step $step: active set did not converge after $iterations iterations",
+        .Verify { step, what } => "step $step: verification failed: $what",
+    }
+}
+
+struct EqualitySolution {
+    u: Vec<f64>,
+    lam_raw: Vec<f64>,
+}
+
+fn finite(x: f64) -> bool { std.f64.is_finite(x) }
+
+fn element_stiffness(e: Element) -> f64 {
+    // A subnormal intermediate can lose significant bits even if the
+    // final stiffness is normal. Change the order before rounding it.
+    let product = e.young * e.area
+    if finite(product) && product >= std.f64.MIN_POSITIVE {
+        return product / e.length
+    }
+    let ratio = e.young / e.length
+    if finite(ratio) && ratio >= std.f64.MIN_POSITIVE {
+        return ratio * e.area
+    }
+    let geometric = e.area / e.length
+    if finite(geometric) && geometric >= std.f64.MIN_POSITIVE {
+        return geometric * e.young
+    }
+    0.0
+}
+
+/// Solve the equality problem for a given active set: active stops have
+/// u_node = gap, inactive free nodes satisfy (K u)_j = f_j. Inactive free
+/// nodes are split into contiguous blocks separated by node 0 and active
+/// stops; each block is a symmetric positive-definite tridiagonal system.
+fn solve_equality(k: [f64], stops: [Stop], active: [u8], f: [f64], n: u64, step: u64)
+    -> EqualitySolution fails { SolveError }
+{
+    let m = stops.len()
+    let u: Vec<f64> = Vec.with_capacity(n + 1)
+    let known: Vec<u8> = Vec.with_capacity(n + 1)
+    for _ in 0..=n {
+        u.push(0.0)
+        known.push(0)
+    }
+    known[0] = 1
+    for a in 0..m {
+        if active[a] != 0 {
+            let node = stops[a].node
+            u[node] = stops[a].gap
+            known[node] = 1
+        }
+    }
+
+    let j = 1u64
+    while j <= n {
+        if known[j] != 0 {
+            j = j + 1
+            continue
+        }
+        let l = j
+        while j <= n && known[j] == 0 { j = j + 1 }
+        let r = j - 1
+        let size = r - l + 1
+        let diag: Vec<f64> = Vec.with_capacity(size)
+        let rhs: Vec<f64> = Vec.with_capacity(size)
+        for i in 0..size {
+            let node = l + i
+            let d = k[node - 1]
+            if node < n { d = d + k[node] }
+            if !finite(d) || !(d > 0.0) {
+                fail SolveError.Range { step, what: "stiffness diagonal at node $node" }
+            }
+            diag.push(d)
+            if !finite(f[node]) {
+                fail SolveError.Range { step, what: "nodal load at node $node" }
+            }
+            rhs.push(f[node])
+        }
+        let left = l - 1
+        let add_left = k[left] * u[left]
+        if !finite(add_left) {
+            fail SolveError.Range { step, what: "left boundary term at node $l" }
+        }
+        rhs[0] = rhs[0] + add_left
+        if !finite(rhs[0]) {
+            fail SolveError.Range { step, what: "right-hand side at node $l" }
+        }
+        if r < n {
+            let add_right = k[r] * u[r + 1]
+            if !finite(add_right) {
+                fail SolveError.Range { step, what: "right boundary term at node $r" }
+            }
+            rhs[size - 1] = rhs[size - 1] + add_right
+            if !finite(rhs[size - 1]) {
+                fail SolveError.Range { step, what: "right-hand side at node $r" }
+            }
+        }
+
+        for i in 1..size {
+            let node = l + i
+            let pivot = diag[i - 1]
+            if !finite(pivot) || !(pivot > 0.0) {
+                fail SolveError.Factor { step, what: "non-positive pivot at node ${node - 1}" }
+            }
+            let off = 0.0 - k[node - 1]
+            let factor = off / pivot
+            if !finite(factor) {
+                fail SolveError.Factor { step, what: "non-finite elimination factor at node $node" }
+            }
+            let next_diag = diag[i] - factor * off
+            let next_rhs = rhs[i] - factor * rhs[i - 1]
+            if !finite(next_diag) || !(next_diag > 0.0) {
+                fail SolveError.Factor { step, what: "non-positive pivot at node $node" }
+            }
+            if !finite(next_rhs) {
+                fail SolveError.Range { step, what: "elimination right-hand side at node $node" }
+            }
+            diag[i] = next_diag
+            rhs[i] = next_rhs
+        }
+
+        let i = size
+        while i > 0 {
+            i = i - 1
+            let node = l + i
+            let value = rhs[i] / diag[i]
+            if i + 1 < size {
+                let upper = 0.0 - k[node]
+                value = (rhs[i] - upper * u[node + 1]) / diag[i]
+            }
+            if !finite(value) {
+                fail SolveError.Range { step, what: "displacement at node $node" }
+            }
+            u[node] = value
+        }
+    }
+
+    let lam_raw: Vec<f64> = Vec.with_capacity(m)
+    for a in 0..m {
+        let lam = 0.0
+        if active[a] != 0 {
+            let node = stops[a].node
+            let left = k[node - 1] * (u[node] - u[node - 1])
+            let ku = left
+            if node < n {
+                ku = ku + k[node] * (u[node] - u[node + 1])
+            }
+            if !finite(ku) {
+                fail SolveError.Range { step, what: "internal force at stop node $node" }
+            }
+            lam = f[node] - ku
+            if !finite(lam) {
+                fail SolveError.Range { step, what: "contact reaction at stop node $node" }
+            }
+        }
+        lam_raw.push(lam)
+    }
+    EqualitySolution { u, lam_raw }
+}
+
+fn solve_step(k: [f64], elements: [Element], stops: [Stop], f: [f64], n: u64, step_index: u64)
+    -> StepResult fails { SolveError }
+{
+    let m = stops.len()
+    let active: Vec<u8> = Vec.with_capacity(m)
+    for _ in 0..m { active.push(0) }
+
+    let u_final: Vec<f64> = Vec.with_capacity(n + 1)
+    for _ in 0..=n { u_final.push(0.0) }
+    let lam_raw_final: Vec<f64> = Vec.with_capacity(m)
+    for _ in 0..m { lam_raw_final.push(0.0) }
+
+    let max_iterations = 64 + 4 * m
+    let iterations = 0u64
+    let converged = false
+    while !converged {
+        if iterations >= max_iterations {
+            fail SolveError.Active { step: step_index, iterations }
+        }
+        iterations = iterations + 1
+        let eq = solve_equality(k, stops, active.view_of(), f, n, step_index)?
+        let any_add_mask: Vec<u8> = Vec.with_capacity(m)
+        for _ in 0..m { any_add_mask.push(0) }
+        let any_add = false
+        for a in 0..m {
+            if active[a] == 0 {
+                let node = stops[a].node
+                let gap = stops[a].gap
+                let scale = std.num.max(std.f64.abs(eq.u[node]), std.f64.abs(gap))
+                let tol = ACTIVE_REL_TOL * scale
+                if eq.u[node] - gap > tol {
+                    any_add_mask[a] = 1
+                    any_add = true
+                }
+            }
+        }
+        if any_add {
+            for a in 0..m {
+                if any_add_mask[a] != 0 { active[a] = 1 }
+            }
+            continue
+        }
+        let any_drop = false
+        for a in 0..m {
+            if active[a] != 0 {
+                let node = stops[a].node
+                let left = k[node - 1] * (eq.u[node] - eq.u[node - 1])
+                let ku = left
+                if node < n {
+                    ku = ku + k[node] * (eq.u[node] - eq.u[node + 1])
+                }
+                let scale = std.num.max(std.f64.abs(f[node]), std.f64.abs(ku))
+                let tol = ACTIVE_REL_TOL * scale
+                if eq.lam_raw[a] < 0.0 - tol {
+                    any_drop = true
+                }
+            }
+        }
+        if any_drop {
+            for a in 0..m {
+                if active[a] != 0 {
+                    let node = stops[a].node
+                    let left = k[node - 1] * (eq.u[node] - eq.u[node - 1])
+                    let ku = left
+                    if node < n {
+                        ku = ku + k[node] * (eq.u[node] - eq.u[node + 1])
+                    }
+                    let scale = std.num.max(std.f64.abs(f[node]), std.f64.abs(ku))
+                    let tol = ACTIVE_REL_TOL * scale
+                    if eq.lam_raw[a] < 0.0 - tol {
+                        active[a] = 0
+                    }
+                }
+            }
+            continue
+        }
+        for j in 0..=n { u_final[j] = eq.u[j] }
+        for a in 0..m { lam_raw_final[a] = eq.lam_raw[a] }
+        converged = true
+    }
+
+    // Contact multipliers: non-negative; snap negative roundoff inside the
+    // active tolerance to zero before diagnostics and output.
+    let lambda: Vec<f64> = Vec.with_capacity(m)
+    let active_count = 0u64
+    let total_contact = 0.0
+    let min_contact_force = 0.0
+    for a in 0..m {
+        let value = 0.0
+        if active[a] != 0 {
+            active_count = active_count + 1
+            let raw = lam_raw_final[a]
+            if raw > 0.0 { value = raw }
+        }
+        if !finite(value) || value < 0.0 {
+            fail SolveError.Range { step: step_index, what: "contact multiplier at stop ${a + 1}" }
+        }
+        if a == 0 {
+            min_contact_force = value
+        } else {
+            min_contact_force = std.num.min(min_contact_force, value)
+        }
+        total_contact = total_contact + value
+        if !finite(total_contact) {
+            fail SolveError.Range { step: step_index, what: "total contact force" }
+        }
+        lambda.push(value)
+    }
+
+    let element_results: Vec<ElementResult> = Vec.with_capacity(n)
+    let stored_energy = 0.0
+    for e in 0..n {
+        let elem = elements[e]
+        let du = u_final[e + 1] - u_final[e]
+        if !finite(du) {
+            fail SolveError.Range { step: step_index, what: "displacement jump at element ${e + 1}" }
+        }
+        let strain = du / elem.length
+        let stress = elem.young * strain
+        let force = k[e] * du
+        let energy = 0.5 * force * du
+        if !finite(strain) || !finite(stress) || !finite(force) {
+            fail SolveError.Range { step: step_index, what: "element ${e + 1} strain, stress or force" }
+        }
+        if !finite(energy) {
+            fail SolveError.Range { step: step_index, what: "element ${e + 1} stored energy" }
+        }
+        stored_energy = stored_energy + energy
+        if !finite(stored_energy) {
+            fail SolveError.Range { step: step_index, what: "total stored energy" }
+        }
+        element_results.push(ElementResult { strain, stress, force, stored_energy: energy })
+    }
+
+    let total_load = 0.0
+    let load_abs = 0.0
+    for j in 0..=n {
+        total_load = total_load + f[j]
+        load_abs = load_abs + std.f64.abs(f[j])
+        if !finite(total_load) || !finite(load_abs) {
+            fail SolveError.Range { step: step_index, what: "total nodal load" }
+        }
+    }
+
+    let lambda_node: Vec<f64> = Vec.with_capacity(n + 1)
+    for _ in 0..=n { lambda_node.push(0.0) }
+    for a in 0..m {
+        lambda_node[stops[a].node] = lambda[a]
+    }
+
+    // Left support reaction: force exerted by the clamp on the bar (+x).
+    let term0 = k[0] * (u_final[0] - u_final[1])
+    let reaction_left = term0 - f[0]
+    if !finite(term0) || !finite(reaction_left) {
+        fail SolveError.Range { step: step_index, what: "left support reaction" }
+    }
+
+    let max_equilibrium_residual = 0.0
+    for j in 1..=n {
+        let term_left = k[j - 1] * (u_final[j] - u_final[j - 1])
+        let term_right = 0.0
+        if j < n {
+            term_right = k[j] * (u_final[j] - u_final[j + 1])
+        }
+        let ku = term_left + term_right
+        let residual = ku - f[j] + lambda_node[j]
+        if !finite(term_left) || !finite(term_right) || !finite(ku) || !finite(residual) {
+            fail SolveError.Range { step: step_index, what: "free-node residual at node $j" }
+        }
+        let local_scale = std.num.max(
+            std.num.max(std.f64.abs(term_left), std.f64.abs(term_right)),
+            std.num.max(std.f64.abs(f[j]), std.f64.abs(lambda_node[j]))
+        )
+        let roundoff = 8.0 * MACHINE_EPS * k[j - 1] * std.num.max(std.f64.abs(u_final[j]), std.f64.abs(u_final[j - 1]))
+        if j < n {
+            roundoff = roundoff + 8.0 * MACHINE_EPS * k[j] * std.num.max(std.f64.abs(u_final[j]), std.f64.abs(u_final[j + 1]))
+        }
+        if !finite(roundoff) { roundoff = 0.0 }
+        let tolerance = VERIFY_REL_TOL * local_scale + roundoff
+        if std.f64.abs(residual) > tolerance {
+            fail SolveError.Verify {
+                step: step_index,
+                what: "equilibrium residual $residual N at node $j exceeds $tolerance N",
+            }
+        }
+        max_equilibrium_residual = std.num.max(max_equilibrium_residual, std.f64.abs(residual))
+    }
+
+    let global_residual = reaction_left + total_load - total_contact
+    if !finite(global_residual) {
+        fail SolveError.Range { step: step_index, what: "global equilibrium residual" }
+    }
+    let global_scale = std.num.max(
+        std.num.max(std.f64.abs(reaction_left), std.f64.abs(total_load)),
+        std.num.max(std.f64.abs(total_contact), load_abs)
+    )
+    let global_roundoff = 16.0 * MACHINE_EPS * (load_abs + total_contact + std.f64.abs(term0))
+    if !finite(global_roundoff) { global_roundoff = 0.0 }
+    let global_tolerance = VERIFY_REL_TOL * global_scale + global_roundoff
+    if std.f64.abs(global_residual) > global_tolerance {
+        fail SolveError.Verify {
+            step: step_index,
+            what: "global equilibrium residual $global_residual N exceeds $global_tolerance N",
+        }
+    }
+    max_equilibrium_residual = std.num.max(max_equilibrium_residual, std.f64.abs(global_residual))
+
+    let stop_results: Vec<StopResult> = Vec.with_capacity(m)
+    let max_penetration = 0.0
+    let min_gap = 0.0
+    let max_complementarity = 0.0
+    for a in 0..m {
+        let stop = stops[a]
+        let node = stop.node
+        let uu = u_final[node]
+        let clearance = stop.gap - uu
+        if !finite(clearance) {
+            fail SolveError.Range { step: step_index, what: "clearance at stop ${a + 1}" }
+        }
+        let penetration = uu - stop.gap
+        if penetration > max_penetration { max_penetration = penetration }
+        if a == 0 {
+            min_gap = clearance
+        } else {
+            min_gap = std.num.min(min_gap, clearance)
+        }
+        let product = lambda[a] * clearance
+        if !finite(product) {
+            fail SolveError.Range { step: step_index, what: "complementarity product at stop ${a + 1}" }
+        }
+        let magnitude = std.f64.abs(product)
+        if magnitude > max_complementarity { max_complementarity = magnitude }
+        let gap_scale = std.num.max(std.f64.abs(uu), std.f64.abs(stop.gap))
+        let gap_tolerance = VERIFY_REL_TOL * gap_scale
+        if clearance < 0.0 - gap_tolerance {
+            fail SolveError.Verify {
+                step: step_index,
+                what: "stop ${a + 1} at node $node penetrates by ${0.0 - clearance} m",
+            }
+        }
+        let comp_tolerance = VERIFY_REL_TOL * std.f64.abs(lambda[a]) * gap_scale
+        if magnitude > comp_tolerance {
+            fail SolveError.Verify {
+                step: step_index,
+                what: "complementarity ${lambda[a] * clearance} N m at stop ${a + 1} exceeds $comp_tolerance N m",
+            }
+        }
+        stop_results.push(StopResult {
+            stop: a,
+            node,
+            gap: stop.gap,
+            u: uu,
+            clearance,
+            force: lambda[a],
+            active: active[a] != 0,
+        })
+    }
+
+    let load_work = 0.0
+    let load_work_abs = 0.0
+    for j in 0..=n {
+        let term = f[j] * u_final[j]
+        if !finite(term) {
+            fail SolveError.Range { step: step_index, what: "nodal load work term at node $j" }
+        }
+        load_work = load_work + term
+        load_work_abs = load_work_abs + std.f64.abs(term)
+        if !finite(load_work) || !finite(load_work_abs) {
+            fail SolveError.Range { step: step_index, what: "load work term" }
+        }
+    }
+    let contact_term = 0.0
+    let contact_term_abs = 0.0
+    for a in 0..m {
+        let term = lambda[a] * u_final[stops[a].node]
+        if !finite(term) {
+            fail SolveError.Range { step: step_index, what: "contact work term at stop ${a + 1}" }
+        }
+        contact_term = contact_term + term
+        contact_term_abs = contact_term_abs + std.f64.abs(term)
+        if !finite(contact_term) || !finite(contact_term_abs) {
+            fail SolveError.Range { step: step_index, what: "contact energy term" }
+        }
+    }
+    let energy_residual = 2.0 * stored_energy - load_work + contact_term
+    if !finite(energy_residual) {
+        fail SolveError.Range { step: step_index, what: "energy residual" }
+    }
+    let energy_scale = 2.0 * stored_energy + load_work_abs + contact_term_abs
+    let energy_tolerance = VERIFY_REL_TOL * energy_scale
+    if std.f64.abs(energy_residual) > energy_tolerance {
+        fail SolveError.Verify {
+            step: step_index,
+            what: "energy residual $energy_residual J exceeds $energy_tolerance J",
+        }
+    }
+
+    let nodes: Vec<f64> = Vec.with_capacity(n + 1)
+    for j in 0..=n { nodes.push(u_final[j]) }
+
+    StepResult {
+        iterations,
+        active_count,
+        max_penetration,
+        min_gap,
+        max_complementarity,
+        max_equilibrium_residual,
+        energy_residual,
+        reaction_left,
+        total_load,
+        total_contact,
+        stored_energy,
+        load_work,
+        contact_term,
+        min_contact_force,
+        nodes,
+        elements: element_results,
+        stops: stop_results,
+    }
+}
+
+pub fn solve_steps(input: Input) -> Vec<StepResult> fails { SolveError } {
+    let n = input.elements.len()
+    let x = 0.0
+    for e in 0..n {
+        let next = x + input.elements[e].length
+        if !finite(next) || !(next > x) {
+            fail SolveError.Setup { what: "nodal positions leave the finite f64 range" }
+        }
+        x = next
+    }
+    let k: Vec<f64> = Vec.with_capacity(n)
+    for e in 0..n {
+        let ke = element_stiffness(input.elements[e])
+        if !finite(ke) || ke < std.f64.MIN_POSITIVE {
+            fail SolveError.Setup { what: "element ${e + 1} axial stiffness leaves the normal positive range" }
+        }
+        k.push(ke)
+    }
+    let results: Vec<StepResult> = Vec.with_capacity(input.step_starts.len())
+    for s in 0..input.step_starts.len() {
+        let step_index = s + 1
+        let f: Vec<f64> = Vec.with_capacity(n + 1)
+        for _ in 0..=n { f.push(0.0) }
+        let start = input.step_starts[s]
+        let end = if s + 1 < input.step_starts.len() { input.step_starts[s + 1] } else { input.loads.len() }
+        for idx in start..end {
+            let item = input.loads[idx]
+            f[item.node] = item.force
+        }
+        let result = solve_step(k.view_of(), input.elements.view_of(), input.stops.view_of(), f.view_of(), n, step_index)?
+        results.push(result)
+    }
+    results
+}

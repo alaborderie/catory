@@ -1,0 +1,13 @@
+# Single-element bar: E=200 GPa, L=2 m, A=1e-4 m^2.
+# Reference stretch F = 1 + D/2. Large tension, compression, and return to
+# previously visited displacements (path-independent hyperelastic response).
+material steel 200e9
+element 2.0 1e-4 steel
+displacement 0.0
+displacement 1.0
+displacement 2.0
+displacement 0.5
+displacement -1.0
+displacement 0.5
+displacement 2.0
+displacement 0.0

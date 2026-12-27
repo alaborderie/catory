@@ -1,0 +1,5 @@
+Package {
+    name: "finite_strain"
+    version: "0.1.0"
+    entry: "finite_strain.main"
+}

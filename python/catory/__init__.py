@@ -7,10 +7,16 @@ in the binaries.
 
 from .chain import (ChainElement, ChainElementState, ChainHistory, ChainNodeState,
                     ChainStep, PlasticChain)
+from .contact import (ContactBar, ContactElement, ContactElementState,
+                      ContactHistory, ContactNodeState, ContactStep,
+                      ContactStop, ContactStopState)
 from .dynamics import (DynamicBar, DynamicElement, DynamicElementState,
                        DynamicHistory, DynamicNodeState, DynamicStep)
 from .errors import (BinaryNotFoundError, CatoryError, InputRejected, ModelError,
                      OutputError, SolveFailed, SolverError)
+from .finite_strain import (FiniteStrainBar, FiniteStrainElement,
+                            FiniteStrainElementState, FiniteStrainHistory,
+                            FiniteStrainNodeState, FiniteStrainStep)
 from .material import Material
 from .mesh import CellGroup, Mesh, box, rectangle
 from .models import PlaneModel, SolidModel, ThermalModel
@@ -19,9 +25,13 @@ from .results import MechanicalResult, ThermalResult
 
 __all__ = [
     "BinaryNotFoundError", "CatoryError", "CellGroup", "ChainElement",
-    "ChainElementState", "ChainHistory", "ChainNodeState", "ChainStep", "DynamicBar",
-    "DynamicElement", "DynamicElementState", "DynamicHistory", "DynamicNodeState",
-    "DynamicStep", "InputRejected",
+    "ChainElementState", "ChainHistory", "ChainNodeState", "ChainStep",
+    "ContactBar", "ContactElement", "ContactElementState", "ContactHistory",
+    "ContactNodeState", "ContactStep", "ContactStop", "ContactStopState",
+    "DynamicBar", "DynamicElement", "DynamicElementState", "DynamicHistory",
+    "DynamicNodeState", "DynamicStep", "FiniteStrainBar", "FiniteStrainElement",
+    "FiniteStrainElementState", "FiniteStrainHistory", "FiniteStrainNodeState",
+    "FiniteStrainStep", "InputRejected",
     "Material", "MechanicalResult", "Mesh", "ModelError", "OutputError", "PlaneModel",
     "PlasticChain", "PlasticHistory", "PlasticMaterial", "PlasticState", "PlasticStep",
     "SolidModel", "SolveFailed", "SolverError", "ThermalModel", "ThermalResult", "box",

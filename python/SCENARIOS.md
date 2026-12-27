@@ -131,3 +131,52 @@ Les conditions aux limites restent le nœud 0 fixe et une force nodale à
 l'extrémité droite, avec un pas de temps constant et une vitesse initiale
 toujours nulle. Les incompatibilités et entrées invalides lèvent `ModelError`
 avant tout lancement de binaire.
+
+## Deux calculs à partir de la même précharge
+
+Le [scénario à trois modèles](examples/preload_branches.py) utilise la chaîne
+précédente. Après la mise en tension, deux essais indépendants partent du
+même déplacement de 0,47 mm. L'un libère la barre en vibration sans butée.
+L'autre maintient l'effort, le double puis le retire en présence d'une butée
+à 0,705 mm. Le script compare le champ initial de la dynamique avec le champ
+statique au maintien, puis vérifie la conservation de l'énergie en vibration.
+
+```sh
+make -C plastic plastic && make -C contact contact && make -C dynamics dynamics
+PYTHONPATH=python python3 python/examples/preload_branches.py butee.vtu
+```
+
+Le fichier `butee.vtu` montre le pas à charge double, butée fermée.
+La précharge vaut 4 968,12 N. La butée se ferme à une fois et demie cette
+force. À charge double, elle reprend donc 2 484,06 N. Le calcul de contact
+[contrôle la précharge](CONTACT.md) puis résout chaque équilibre sous les
+charges totales spécifiées. Seule la branche dynamique utilise les déplacements
+comme condition initiale. Ce scénario ne traite pas les chocs.
+
+## Substituer une loi hyperélastique à la plasticité
+
+Pour isoler l'effet du choix de loi, garder les sections, les modules et
+la suite des déplacements imposés. Construire les deux exécutables avec
+`make -C plastic plastic && make -C finite_strain finite_strain`.
+
+```python
+import catory
+
+chain = catory.PlasticChain([
+    (0.5, 1e-4, catory.PlasticMaterial(200e9, 200e6, 20e9)),
+    (1.5, 2e-4, catory.PlasticMaterial(100e9, 150e6, 10e9)),
+])
+plastic = chain.history([d * 1e-6 for d in (0, 2000, 5500, 7700, 4500, 1300, -3100, 500)])
+bar = catory.FiniteStrainBar.from_plastic_chain(chain)
+elastic = bar.history(plastic.displacements)
+for p, e in zip(plastic, elastic):
+    print(p.displacement_m, p.force_n, e.force_n)
+```
+
+Au retour à 0,5 mm, l'effort plastique est pratiquement nul. La barre
+hyperélastique fournit encore 4 999,38 N. Elle repart de la configuration
+de référence et rejoue les déplacements sans hériter des déformations
+plastiques. La comparaison change à la fois la loi et la cinématique.
+L'[exemple](examples/finite_strain.py) exporte le dernier état hyperélastique
+avec `PYTHONPATH=python python3 python/examples/finite_strain.py barre.vtu`.
+Les [limites de la loi](FINITE_STRAIN.md) précisent les mesures de contrainte.
