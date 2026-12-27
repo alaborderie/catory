@@ -42,6 +42,12 @@ The [portability bench](portability/README.md) builds the programs, checks their
 results against analytical solutions and records timing and peak memory.
 The four cases passed on Linux x86-64. Apple Silicon remains untested on hardware.
 
+### Compare Catory and Cast3M on Apple Silicon
+
+The [Mac Studio instructions in French](comparisons/scale3d/README.md) cover
+the T4 traction cube with 1,014,300 free degrees of freedom. The kit requires
+a separate native Cast3M installation. Native timings are still pending.
+
 ### 1D bar
 
 Needs Blood at `~/.local/bin/blood` (override with `make bar BLOOD=/path/to/blood`) and Clang.
