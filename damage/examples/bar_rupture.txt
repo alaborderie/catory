@@ -1,0 +1,11 @@
+# Heterogeneous bar with the interface inside a section at x = 0.5 m.
+# A single displacement jump crosses the peak and complete-rupture thresholds.
+# The bar then closes in compression and reopens without restoring tension.
+material soft 200e9
+element 1.0 1e-4 soft
+interface 0.5 1e-4 1e13 30e6 10000
+displacement 0.0
+displacement 8e-4
+displacement 2e-4
+displacement -1e-5
+displacement 3e-4

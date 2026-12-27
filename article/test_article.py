@@ -208,6 +208,36 @@ class Article(unittest.TestCase):
         self.assertIn("densité d’énergie par volume initial (J/m³)", self.text)
         self.assertIn("Les pentes tendent vers −2", self.text)
 
+    def test_cohesive_section_is_rendered_with_its_sources(self):
+        self.assertIn('id="cohesive"', self.text)
+        self.assertIn('id="fig-cohesive"', self.text)
+        self.assertIn("benchmarks/cohesive/results.json", self.text)
+        self.assertIn("benchmarks/cohesive/README.md", self.text)
+        self.assertIn("damage/README.md", self.text)
+        self.assertIn("python3 -I benchmarks/cohesive/measure.py", self.text)
+        self.assertIn("python3 -I -m unittest discover -s benchmarks/cohesive", self.text)
+        self.assertIn("6 195 états", self.text)
+        self.assertIn("100/101", self.text)
+        self.assertIn("trajet fidèle avec décharges", self.text)
+        self.assertIn("point médian", self.text)
+        self.assertIn("aucune propagation spatiale", self.text)
+        self.assertIn("C_el k_s &lt; 1", self.text)
+        self.assertIn("0,07", self.text)
+        self.assertIn("0,5", self.text)
+        self.assertIn("subdivide_1", self.text)
+
+    def test_integrated_bending_and_synthesis_are_rendered(self):
+        for text in (
+                "perf/pcg/results/bending-integrated-ny512-t4.json",
+                "perf/pcg/results/bending-ny512-t8.json",
+                "perf/pcg/results/ny512.json",
+                "CATORY_THREADS=4 BLOOD_THREADS=4 nice -n 10",
+                "quatre tâches demandées", "un seul essai partagé",
+                "historique à huit tâches demandées", "Aucune accélération",
+                "Ces trois validations restent unidimensionnelles",
+                "sans amortissement ni force extérieure ; rien sur les modes supérieurs"):
+            self.assertIn(text, self.text)
+
 
 class Update(unittest.TestCase):
     """Régénération des résultats et ajout d'un cas public, sur une copie des sources."""
@@ -219,6 +249,7 @@ class Update(unittest.TestCase):
         entries = json.loads((ROOT / build.CASES).read_text(encoding="utf-8"))
         paths = [v[0] for k, v in build.SOURCES.items() if not k.startswith("public")]
         paths.extend(c["result"]["file"] for c in entries if c.get("result"))
+        paths.extend(build.solver_source_files(ROOT))
         for path in paths:
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / path, self.root / path)
@@ -236,10 +267,71 @@ class Update(unittest.TestCase):
     def refused(self, key, change, message="ne soutiennent plus"):
         path = self.root / build.SOURCES[key][0]
         original = path.read_bytes()
-        self.edit(key, change)
-        with self.assertRaisesRegex(SystemExit, message):
+        try:
+            self.edit(key, change)
+            with self.assertRaisesRegex(SystemExit, message):
+                build.render(self.root)
+        finally:
+            path.write_bytes(original)
+
+    def test_integrated_bending_report_mutations_stop_the_build(self):
+        changes = [
+            lambda d: d.update(passed=False),
+            lambda d: d.update(failures=["controle"]),
+            lambda d: d.update(repeat=2),
+            lambda d: d["environment"]["requested_thread_environment"].update(CATORY_THREADS=8),
+            lambda d: d["environment"]["requested_thread_environment"].update(BLOOD_THREADS=1),
+            lambda d: d["environment"].pop("requested_thread_environment"),
+            lambda d: d["environment"].update(kernel="Darwin 25.0 arm64"),
+            lambda d: d["environment"].update(solver_binary_sha256="0" * 64),
+            lambda d: d["environment"]["solver_sources"].pop(),
+            lambda d: d["environment"].update(solver_sources_sha256="0" * 64),
+            lambda d: d.update(load_average_before_after=[[1.0, 2.0], [3.0, 4.0]]),
+            lambda d: d["case"].update(exact_strain_energy_J=0.0),
+            lambda d: d["levels"].pop(),
+            lambda d: d["levels"].reverse(),
+            lambda d: d["levels"][0].update(free_dofs=1),
+            lambda d: d["levels"][0].update(prescribed_u_error_max_m=1e-9),
+            lambda d: d["levels"][0].update(true_relative_residual=1.0),
+            lambda d: d["levels"][0].update(strain_energy_over_exact=1.1),
+            lambda d: d["levels"][0].update(strain_energy_over_exact=1.0),
+            lambda d: d["levels"][0].update(l2_u_relative=float("nan")),
+            lambda d: d["levels"][1].update(sum_fx_over_half_edge_force=1e-9),
+            lambda d: d["levels"][0].update(sum_mz_over_moment=1e-10),
+            lambda d: d["levels"][1].update(order_u=1.5),
+            lambda d: d["levels"][1].update(order_u=1.87),
+            lambda d: d["levels"][0]["wall_s"].update(median=1.0),
+            lambda d: d["levels"][0]["cpu_s"].update(min=0.0),
+            lambda d: d["levels"][0]["peak_rss_MiB"].pop("max"),
+            lambda d: d["levels"][0].update(solver_iterations=0),
+            lambda d: d["levels"][0].update(identical_output_across_runs=False),
+            lambda d: d["levels"][0].update(model_bytes=0),
+            lambda d: d["levels"][0].update(solver_reported_residual=1.0),
+        ]
+        for index, change in enumerate(changes):
+            with self.subTest(mutation=index):
+                self.refused("m2di", change)
+        self.refused("m2dv", lambda d: d["levels"][0].update(solver_iterations=1))
+        self.refused("m2dv", lambda d: d.update(passed=False))
+
+    def test_integrated_bending_source_mismatch_stops_the_build(self):
+        path = self.root / "plane/src/package.blood"
+        original = path.read_bytes()
+        try:
+            path.write_bytes(original + b"\n")
+            with self.assertRaisesRegex(SystemExit, "ne soutiennent plus"):
+                build.render(self.root)
+        finally:
+            path.write_bytes(original)
+        (self.root / "fem/direct.blood").unlink()
+        with self.assertRaisesRegex(SystemExit, "ne soutiennent plus"):
             build.render(self.root)
-        path.write_bytes(original)
+
+    def test_a_new_integrated_timing_reaches_the_page(self):
+        self.edit("m2di", lambda d: d["levels"][1]["wall_s"].update(
+            median=123.45, min=123.45, max=123.45))
+        page = build.render(self.root)
+        self.assertIn("123,45</data>", page)
 
     def test_dynamic_dispersion(self):
         self.assertIn('id="dynamique"', build.render(self.root))
@@ -694,6 +786,78 @@ class Update(unittest.TestCase):
 
     def test_a_missing_finite_strain_result_stops_the_build(self):
         (self.root / build.SOURCES["finite"][0]).unlink()
+        with self.assertRaisesRegex(SystemExit, "résultat absent"):
+            build.render(self.root)
+
+    def test_cohesive_report_mutations_stop_the_build(self):
+        changes = [
+            lambda d: d.update(binary_sha256="0" * 64),
+            lambda d: d.update(binary_sha256="a" * 63),
+            lambda d: d.update(binary_sha256="g" * 64),
+            lambda d: d.pop("sources"),
+            lambda d: d["sources"].pop("damage/src/main.blood"),
+            lambda d: d["sources"].update({"benchmarks/cohesive/check.py": "0" * 64}),
+            lambda d: d["sources"].update({"benchmarks/cohesive/check.py": "x"}),
+            lambda d: d["sources"].update({"damage/examples/extra.py": "a" * 64}),
+            lambda d: d["levels"].pop(),
+            lambda d: d["levels"][0].update(sections=4),
+            lambda d: d["levels"][0].pop("paths"),
+            lambda d: d["levels"][0]["paths"].pop("midpoint"),
+            lambda d: d["levels"][0]["paths"]["jump_to_failure"].update(steps=5),
+            lambda d: d["levels"][0]["paths"]["midpoint"].update(steps=12),
+            lambda d: d["levels"][0]["paths"]["midpoint"]["maxima"].pop("balance_j"),
+            lambda d: d["levels"][0]["paths"]["midpoint"]["maxima"].update(force_n=1e-6),
+            lambda d: d["levels"][0]["paths"]["midpoint"]["maxima"].update(force_n=-1.0),
+            lambda d: d["levels"][0]["paths"]["midpoint"]["maxima"].update(damage=float("nan")),
+            lambda d: d["levels"][0]["paths"]["midpoint"]["maxima"].update(balance_j=1e-9),
+            lambda d: d["levels"][0]["paths"]["midpoint"].update(final_dissipation_J=1.0),
+            lambda d: d["levels"][0]["paths"]["midpoint"].update(final_work_J=0.0),
+            lambda d: d["levels"][0]["paths"]["midpoint"].pop("history"),
+            lambda d: d["levels"][0]["paths"]["midpoint"]["history"].pop(),
+            lambda d: d["levels"][0]["paths"]["midpoint"]["history"][3].pop("work_J"),
+            lambda d: d["levels"][0]["paths"]["midpoint"]["history"][3].update(work_J=0.0),
+            lambda d: d["levels"][0]["paths"]["midpoint"]["history"][3].update(damage=0.5),
+            lambda d: d["levels"][0]["paths"]["midpoint"]["history"][3].update(force_N=400.0),
+            lambda d: d["levels"][0]["paths"]["midpoint"]["history"][3].update(dissipated_J=0.0),
+            lambda d: d["levels"][0]["paths"]["midpoint"]["history"][3].update(stored_J=0.0),
+            lambda d: d["levels"][0]["paths"]["midpoint"]["history"][3].update(displacement_m=0.0),
+            lambda d: d["levels"][0]["paths"]["midpoint"]["history"][3].update(opening_m=0.0),
+            lambda d: d["levels"][0]["paths"]["partial_reloads"]["history"][1].update(force_N=700.0),
+            lambda d: d["levels"][0]["paths"]["partial_reloads"]["history"].reverse(),
+            lambda d: d["levels"][0]["paths"]["subdivide_1"]["history"][1].update(force_N=999.0),
+            lambda d: d["levels"][0]["paths"]["jump_to_failure"]["history"][1].update(force_N=100.0),
+            lambda d: d["levels"][0]["paths"]["subdivide_2"].update(history=[]),
+            lambda d: d["levels"][0]["paths"]["subdivide_64"].update(steps=1024),
+            lambda d: d["levels"][0]["paths"]["subdivide_64"].update(final_work_J=0.4),
+            lambda d: d["levels"][1]["paths"]["midpoint"]["history"][3].update(damage=0.5),
+            lambda d: d["levels"][2]["paths"]["jump_to_failure"]["history"][1].update(force_N=100.0),
+        ]
+        for index, change in enumerate(changes):
+            with self.subTest(mutation=index):
+                self.refused("cohesive", change)
+
+    def test_cohesive_source_mismatch_stops_the_build(self):
+        path = self.root / "benchmarks/cohesive/check.py"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("changed\n", encoding="utf-8")
+        with self.assertRaisesRegex(SystemExit, "ne soutiennent plus"):
+            build.render(self.root)
+
+    def test_cohesive_report_accepts_regenerated_fingerprints_and_rounding(self):
+        def change(data):
+            data["binary_sha256"] = "e" * 64
+            data["sources"]["benchmarks/cohesive/check.py"] = "f" * 64
+            data["levels"][0]["paths"]["midpoint"]["maxima"]["force_n"] = 1e-12
+            data["levels"][0]["paths"]["jump_to_failure"]["maxima"]["displacement_m"] = 0.0
+
+        self.edit("cohesive", change)
+        page = build.render(self.root)
+        self.assertIn("e" * 16, page)
+        self.assertIn("f" * 16, page)
+        self.assertEqual(Page(page).errors, [])
+
+    def test_a_missing_cohesive_result_stops_the_build(self):
+        (self.root / build.SOURCES["cohesive"][0]).unlink()
         with self.assertRaisesRegex(SystemExit, "résultat absent"):
             build.render(self.root)
 

@@ -11,6 +11,7 @@ notent la source dans la page. Les phrases qui dépendent d'une valeur sont gard
 """
 
 import argparse
+import hashlib
 import html
 import json
 import math
@@ -58,6 +59,12 @@ SOURCES = {
                "python3 -I -m unittest discover -s finite_strain/validation"),
     "finite_note": ("finite_strain/validation/README.md",
                     "python3 -I -m unittest discover -s finite_strain/validation"),
+    "cohesive": ("benchmarks/cohesive/results.json",
+                 "make -C damage check test && python3 -I benchmarks/cohesive/measure.py "
+                 "--json /tmp/cohesive.json && python3 -I -m unittest discover -s benchmarks/cohesive"),
+    "cohesive_ref": ("benchmarks/cohesive/README.md",
+                     "python3 -I -m unittest discover -s benchmarks/cohesive -p test_reference.py"),
+    "damage_note": ("damage/README.md", "make -C damage check test"),
     "plastic": ("plastic/validation/results.json",
                 "make -C plastic plastic && "
                 "python3 -I plastic/validation/measure.py --json plastic/validation/results.json"),
@@ -79,6 +86,9 @@ SOURCES = {
             "python3 -I perf/pcg/bench.py --ny 512 --threads 1 8 --rounds 1 --witness $W --out new-ny512.json"),
     "m2dv": ("perf/pcg/results/bending-ny512-t8.json",
              "CATORY_THREADS=8 python3 -I plane/validation/bending.py --ny 256 512 --repeat 1 --json new-bending.json"),
+    "m2di": ("perf/pcg/results/bending-integrated-ny512-t4.json",
+             "make -C plane plane && CATORY_THREADS=4 BLOOD_THREADS=4 nice -n 10 "
+             "python3 -I plane/validation/bending.py --ny 256 512 --repeat 1 --json linux-4.json"),
     "t256": ("perf/pcg/results/ny256.json",
              "python3 -I perf/pcg/bench.py --ny 256 --rounds 3 --witness $W --out new-ny256.json"),
     "thr": ("perf/pcg/results/threshold.json",
@@ -108,6 +118,7 @@ C3M_LEVELS = {"bar_tension": {"2", "4"}, "patch_t3": {"4"}, "lame_plane": {"8", 
 ASKED = {1: "une", 2: "deux", 4: "quatre", 8: "huit", 16: "seize"}
 SUP = str.maketrans("-0123456789", "⁻⁰¹²³⁴⁵⁶⁷⁸⁹")
 NNBSP = "\u202f"
+SOLVER_SOURCE_PATTERNS = ("workspace.blood", "fem/*.blood", "plane/src/*.blood")
 
 
 def esc(text):
@@ -117,6 +128,26 @@ def esc(text):
 def claim(condition, sentence):
     if not condition:
         raise SystemExit("les résultats ne soutiennent plus cette phrase : " + sentence)
+
+
+def solver_source_files(root):
+    """Chemins relatifs des sources du moteur, dans l'ordre de bending.py."""
+    root = Path(root)
+    files = []
+    for pattern in SOLVER_SOURCE_PATTERNS:
+        found = sorted(p.relative_to(root).as_posix() for p in root.glob(pattern) if p.is_file())
+        claim(found, f"les sources publiées existent pour {pattern}")
+        files += found
+    return files
+
+
+def solver_sources_sha256(root):
+    """Empreinte identique à plane/validation/bending.py : chemin, longueur, contenu."""
+    digest = hashlib.sha256()
+    for name in solver_source_files(root):
+        content = (Path(root) / name).read_bytes()
+        digest.update(f"{name}\0{len(content)}\0".encode() + content)
+    return digest.hexdigest()
 
 
 def fmt(value, kind):
@@ -311,8 +342,8 @@ def intro(d):
         ["Plus d'un million de DDL libres en 3D, Linux",
          f'{d.n("s3d", f"stages/{last}/figures/free_dofs")} DDL libres', "champ exact linéaire : patch test à grande échelle"],
         ["Plus d'un million de DDL libres en 2D",
-         f'{d.n("m2dv", "levels/1/free_dofs")} DDL libres sous Linux, avant la fusion avec le solveur direct',
-         "non remesuré sur le moteur intégré"],
+         f'{d.n("m2di", "levels/1/free_dofs")} DDL libres sous Linux, moteur intégré, quatre tâches demandées',
+         "un seul essai partagé, sans mesure des tâches actives ni d'accélération"],
         ["Couplage thermique vers mécanique T3",
          "dilatation libre, empêchée et gradient homogène à un matériau, puis bicouche à deux matériaux, sur quatre niveaux",
          "unidirectionnel, T3 en contraintes planes seulement"],
@@ -320,6 +351,17 @@ def intro(d):
         ["GPU", "aucune", "aucun code, aucune mesure"],
         ["Non-linéaire", "point matériel plastique uniaxial et barre élastoplastique 1D en série avec API Python",
          "hors plasticité plane ou 3D et assemblages généraux"],
+        ["Contact unilatéral à deux butées",
+         "barre élastique à deux butées rigides sans frottement, cycle de charge et précharge partagée",
+         "unidimensionnel, côté positif, géométrie fixe, sans ordre spatial"],
+        ["Grandes déformations hyperélastiques",
+         "barre hétérogène à trois éléments en série, deux rampes, travail quadratique vérifié",
+         "unidimensionnel réversible, maillage fixe, sans contact ni dynamique"],
+        ["Endommagement cohésif en mode I",
+         "barre élastique à interface fixe bilinéaire, décharges sécantes, dix trajets sur trois maillages",
+         "interface fixe, aucune propagation spatiale, stabilité sous déplacement seulement"],
+        ["Dynamique", "vibration longitudinale du premier mode libre d'une barre homogène, schéma de Newmark",
+         "sans amortissement ni réponse forcée, modes supérieurs non étudiés"],
     ])
     return f"""
 <section id="resume"><h2>Résumé</h2>
@@ -329,6 +371,8 @@ def intro(d):
 Sur des problèmes à solution connue, les ordres de convergence observés approchent ceux attendus des
 éléments linéaires, avec un retard pour les T4 en flexion. Un cube 3D de
 {d.n("s3d", f"stages/{last}/figures/free_dofs")} degrés de liberté libres a été résolu et contrôlé.
+En 2D, une flexion pure à {d.n("m2di", "levels/1/free_dofs")} DDL libres a été mesurée une fois sur le
+moteur intégré sous Linux avec quatre tâches demandées, sans en déduire d'accélération.
 La précision n'est pas acquise pour autant : en flexion 3D, l'erreur de contrainte vaut encore
 {d.n("c3m", c3, "f0", "pct")}&nbsp;% au niveau comparé avec Cast3M, qui commet la même.
 Le couplage thermoélastique stationnaire T3 transmet directement le champ thermique au modèle
@@ -341,6 +385,15 @@ raffinement : au maillage le plus fin, les ordres observés valent
 analytique vaut {d.n("bilayer", "levels/3/cg/interface_jump_error_scaled", "f2", "pct")}&nbsp;%.
 La barre élastoplastique unidimensionnelle en série est par ailleurs validée contre une
 référence rationnelle exacte, avec une API Python immuable.
+Une barre hyperélastique hétérogène unidimensionnelle vérifie la loi et sa tangente sur deux rampes,
+avec une quadrature du travail du second ordre à maillage fixe. Un contact unilatéral à deux butées
+rigides reproduit le cycle analytique et le partage d'une précharge élastique. La vibration
+longitudinale d'une barre encastrée converge au second ordre en espace et en temps pour son premier
+mode libre. Ces trois validations restent unidimensionnelles et leurs limites propres figurent
+ci-dessous. Une interface cohésive fixe en mode I complète ce tableau unidimensionnel : le dommage
+irréversible, les décharges et la rupture sur dix trajets répétés sur trois maillages sont
+reproduits sur {d.lit("cohesive_ref", "6 195 états")}, avec une dissipation finale de
+{d.lit("cohesive_ref", "0,5")} J.
 Les mesures viennent d'une seule machine Linux, le plus souvent chargée, et de plusieurs
 constructions successives des sources. Elles ne classent aucun logiciel.</p>
 </section>
@@ -2400,6 +2453,145 @@ CUBE_LIMITS = {
 }
 
 
+def check_integrated_bending(d):
+    key = "m2di"
+    raw = d.data(key)
+
+    def num(value, where):
+        claim(isinstance(value, (int, float)) and not isinstance(value, bool)
+              and math.isfinite(value), where + " : nombre fini attendu")
+        return float(value)
+
+    def finite(node, where):
+        if isinstance(node, dict):
+            for name, value in node.items():
+                finite(value, where + "/" + str(name))
+        elif isinstance(node, list):
+            for index, value in enumerate(node):
+                finite(value, f"{where}/{index}")
+        elif isinstance(node, (bool, str)) or node is None:
+            return
+        elif isinstance(node, (int, float)):
+            claim(math.isfinite(node), where + " : nombre fini attendu")
+        else:
+            claim(False, where + " : type JSON inattendu")
+
+    claim(isinstance(raw, dict), "le rapport intégré est un objet JSON")
+    for field in ("case", "environment", "repeat", "load_average_before_after", "levels",
+                  "failures", "passed"):
+        claim(field in raw, f"le rapport intégré contient le champ {field}")
+    finite(raw, key)
+    claim(raw["passed"] is True and raw["failures"] == [], "la mesure intégrée réussit sans échec")
+    claim(type(raw["repeat"]) is int and raw["repeat"] == 1,
+          "la mesure intégrée est un seul essai par niveau")
+    env = raw["environment"]
+    claim(isinstance(env, dict), "l'environnement intégré est un objet")
+    claim(env.get("requested_thread_environment") == {"CATORY_THREADS": 4, "BLOOD_THREADS": 4},
+          "la mesure intégrée demande quatre tâches dans CATORY_THREADS et BLOOD_THREADS")
+    claim(isinstance(env.get("kernel"), str) and env["kernel"].startswith("Linux "),
+          "la mesure intégrée est sous Linux")
+    digest = env.get("solver_binary_sha256")
+    claim(isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest) is not None
+          and digest != "0" * 64, "empreinte binaire intégrée valide")
+    claim(env.get("solver_sources") == solver_source_files(d.root),
+          "les sources intégrées sont les fichiers publiés workspace.blood, fem/*.blood et plane/src/*.blood")
+    claim(env.get("solver_sources_sha256") == solver_sources_sha256(d.root),
+          "l'empreinte des sources intégrées correspond aux fichiers plane et fem publiés")
+    load = raw["load_average_before_after"]
+    claim(isinstance(load, list) and len(load) == 2
+          and all(isinstance(row, list) and len(row) == 3 for row in load),
+          "les charges sur une minute avant et après sont enregistrées")
+
+    case = raw["case"]
+    claim(isinstance(case, dict), "le cas intégré est un objet")
+    exact_energy = num(case.get("exact_strain_energy_J"), key + "/case/exact_strain_energy_J")
+    claim(exact_energy > 0, "énergie exacte intégrée positive")
+
+    levels = raw["levels"]
+    claim(isinstance(levels, list) and len(levels) == 2,
+          "les deux niveaux de la mesure intégrée sont présents")
+    claim([level.get("ny") for level in levels if isinstance(level, dict)] == [256, 512],
+          "les niveaux intégrés sont ny 256 puis 512")
+    residuals = ("true_relative_residual", "reaction_max_over_half_edge_force",
+                 "reported_reaction_gap_over_half_edge_force", "sum_fx_over_half_edge_force",
+                 "sum_fy_over_half_edge_force", "sum_mz_over_moment",
+                 "stress_vs_displacement_max_over_sigma_max")
+    timings = ("wall_s", "cpu_s", "peak_rss_MiB")
+    for index, (level, ny) in enumerate(zip(levels, (256, 512))):
+        where = f"{key}/levels/{index}"
+        claim(isinstance(level, dict), where + " : objet attendu")
+        for field in ("nx", "ny", "nodes", "elements", "dofs", "free_dofs", "h_m",
+                      "prescribed_u_error_max_m", "l2_u_m2", "l2_u_relative",
+                      "l2_u_strain_part_m2", "l2_stress_Pa_m", "l2_stress_relative",
+                      "strain_energy_J", "strain_energy_over_exact", "solver_iterations",
+                      "solver_reported_residual", "identical_output_across_runs", "model_bytes",
+                      *residuals, *timings):
+            claim(field in level, f"{where} : champ {field} présent")
+        nx = 2 * ny
+        nodes = (nx + 1) * (ny + 1)
+        elements = 2 * nx * ny
+        dofs = 2 * nodes
+        claim(level["nx"] == nx and level["ny"] == ny and level["nodes"] == nodes
+              and level["elements"] == elements and level["dofs"] == dofs
+              and level["free_dofs"] == dofs - 3, f"{where} : maillage et DDL attendus")
+        claim(math.isclose(num(level["h_m"], where + "/h_m"), 1.0 / ny,
+                           rel_tol=1e-12, abs_tol=0.0), f"{where} : pas de maillage attendu")
+        claim(num(level["prescribed_u_error_max_m"], where + "/prescribed_u_error_max_m") == 0.0,
+              f"{where} : valeurs imposées exactes")
+        for name in residuals:
+            value = num(level[name], where + "/" + name)
+            claim(0.0 <= value <= 1e-8, f"{where}/{name} : résidu sous le seuil")
+        energy = num(level["strain_energy_J"], where + "/strain_energy_J")
+        ratio = num(level["strain_energy_over_exact"], where + "/strain_energy_over_exact")
+        claim(energy > 0 and 0 < ratio <= 1.0 + 1e-8, f"{where} : énergie stockée bornée")
+        claim(math.isclose(ratio, energy / exact_energy, rel_tol=1e-11, abs_tol=0.0),
+              f"{where} : rapport d'énergie cohérent")
+        iterations = num(level["solver_iterations"], where + "/solver_iterations")
+        claim(iterations > 0 and iterations == int(iterations), f"{where} : itérations positives")
+        reported = num(level["solver_reported_residual"], where + "/solver_reported_residual")
+        true = num(level["true_relative_residual"], where + "/true_relative_residual")
+        claim(reported > 0 and abs(reported - true) <= 0.01 * true + 1e-12,
+              f"{where} : résidu annoncé cohérent avec le résidu vrai")
+        claim(num(level["l2_u_relative"], where + "/l2_u_relative") > 0
+              and num(level["l2_stress_relative"], where + "/l2_stress_relative") > 0,
+              f"{where} : erreurs relatives positives")
+        claim(level["identical_output_across_runs"] is True,
+              f"{where} : sortie identique dans l'unique essai enregistré")
+        claim(num(level["model_bytes"], where + "/model_bytes") > 0,
+              f"{where} : taille de modèle positive")
+        for name in timings:
+            timing = level[name]
+            claim(isinstance(timing, dict) and set(timing) == {"median", "min", "max"},
+                  f"{where}/{name} : médiane, min et max présents")
+            values = [num(timing[k], f"{where}/{name}/{k}") for k in ("min", "median", "max")]
+            claim(values[0] > 0 and values[0] == values[1] == values[2],
+                  f"{where}/{name} : un seul essai, trois valeurs égales et positives")
+    ratio_h = math.log(levels[0]["h_m"] / levels[1]["h_m"])
+    for name, source, low, high in (
+            ("order_u", "l2_u_m2", 1.8, 2.2),
+            ("order_u_strain_part", "l2_u_strain_part_m2", 1.8, 2.2),
+            ("order_stress", "l2_stress_Pa_m", 0.9, 1.1)):
+        value = num(levels[1][name], f"{key}/levels/1/{name}")
+        computed = math.log(levels[0][source] / levels[1][source]) / ratio_h
+        claim(math.isclose(value, computed, rel_tol=1e-9, abs_tol=1e-12),
+              f"{name} : ordre recalculé depuis les erreurs successives")
+        claim(low <= value <= high, f"{name} : ordre dans la plage admise")
+
+    historical = d.data("m2dv")
+    claim(isinstance(historical, dict) and historical.get("passed") is True
+          and isinstance(historical.get("levels"), list) and len(historical["levels"]) == 2,
+          "le contrôle historique à huit tâches reste disponible")
+    expected_changes = {"reported_reaction_gap_over_half_edge_force",
+                        "wall_s", "cpu_s", "peak_rss_MiB"}
+    for index, (level, old) in enumerate(zip(levels, historical["levels"])):
+        claim(isinstance(old, dict) and level.keys() == old.keys(),
+              f"{key}/levels/{index} : mêmes champs que la mesure historique")
+        changes = {name for name in level if level[name] != old[name]}
+        claim(changes == expected_changes,
+              f"{key}/levels/{index} : différences historiques inattendues "
+              f"{sorted(changes ^ expected_changes)}")
+
+
 def scale(d):
     stages = d.get("s3d", "stages")
     before = d.get("s3dh", "stages")
@@ -2504,10 +2696,10 @@ constituent pas une étude d'accélération. Le temps CPU passe de {d.n("s3d", p
         m2rows.append([label, asked, "–" if key == "witness" else d.n("m2d", c + "tasks"),
                        d.n("m2d", c + "wall_s", "f1"), d.n("m2d", c + "cpu_s", "f0"),
                        d.n("m2d", c + "peak_rss_MiB", "f0"), d.n("m2d", c + "load_1min", "f1")])
-    out.append(f"""<h3>2D, avant la fusion des solveurs</h3>
+    out.append(f"""<h3>2D, mesures historiques avant la fusion des solveurs</h3>
 <p>Flexion pure, {d.n("m2dv", "levels/1/elements")} triangles et {d.n("m2dv", "levels/1/free_dofs")} DDL
-libres. Ces exécutions précèdent l'intégration du solveur direct et n'ont pas été refaites sur le
-moteur fusionné.</p>""")
+libres. Ces exécutions historiques précèdent l'intégration du solveur direct et du choix de solveur ;
+leurs fichiers sont conservés. Le moteur intégré est mesuré ci-dessous.</p>""")
     out.append(table("Million en 2D, un essai par configuration",
                      ["configuration", "tâches demandées", "tâches réelles", "temps total (s)", "CPU (s)",
                       "médiane des pics RSS (Mio)", "charge"], m2rows, d.ref("m2d")))
@@ -2518,6 +2710,45 @@ un résidu relatif vrai de {d.n("m2dv", "levels/1/true_relative_residual", "s2")
 relatives de {d.n("m2dv", "levels/1/l2_u_relative", "s3")} en déplacement et
 {d.n("m2dv", "levels/1/l2_stress_relative", "s3")} en contrainte. Contrairement au cube, ce cas mesure
 une erreur de discrétisation.</p>
+<h3>2D, moteur intégré sous Linux, quatre tâches demandées</h3>""")
+    integrated_rows = []
+    for i in range(2):
+        p = f"levels/{i}/"
+        integrated_rows.append([
+            d.n("m2di", p + "ny"),
+            d.n("m2di", p + "free_dofs"),
+            d.n("m2di", p + "solver_iterations"),
+            d.n("m2di", p + "wall_s/median", "f2"),
+            d.n("m2di", p + "cpu_s/median", "f2"),
+            d.n("m2di", p + "peak_rss_MiB/median", "f1"),
+            d.n("m2di", p + "true_relative_residual", "s3"),
+            d.n("m2di", p + "l2_u_relative", "s3"),
+            d.n("m2di", p + "l2_stress_relative", "s3"),
+            d.n("m2di", p + "strain_energy_over_exact", "f6"),
+        ])
+    out.append(f"""<p>Le même cas de flexion pure a été remesuré sur le moteur intégré sous Linux
+({d.s("m2di", "environment/kernel")}), avec une seule exécution partagée entre les deux niveaux
+{d.n("m2di", "levels/0/ny")} et {d.n("m2di", "levels/1/ny")} ({d.n("m2di", "repeat")} essai par niveau).
+L'environnement demande quatre tâches (<code>CATORY_THREADS</code> =
+{d.n("m2di", "environment/requested_thread_environment/CATORY_THREADS")}, <code>BLOOD_THREADS</code> =
+{d.n("m2di", "environment/requested_thread_environment/BLOOD_THREADS")}) ; le rapport n'enregistre pas
+les tâches réellement actives. Les sources <code>workspace.blood</code>, <code>fem/*.blood</code> et
+<code>plane/src/*.blood</code> ont la même empreinte que les fichiers publiés. La charge moyenne sur
+une minute vaut {d.n("m2di", "load_average_before_after/0/0", "f1")} avant l'essai et
+{d.n("m2di", "load_average_before_after/1/0", "f1")} après.</p>""")
+    out.append(table("Flexion pure 2D, moteur intégré sous Linux, quatre tâches demandées, un essai partagé",
+                     ["ny", "DDL libres", "itérations", "total (s)", "CPU (s)", "pic RSS (Mio)",
+                      "résidu vrai", "L² u relative", "L² contrainte relative", "énergie / exacte"],
+                     integrated_rows, d.ref("m2di")))
+    out.append(f"""<p>Le contrôle réussit sans échec. Les ordres observés valent
+{d.n("m2di", "levels/1/order_u", "f2")} en déplacement,
+{d.n("m2di", "levels/1/order_u_strain_part", "f2")} pour la part de déformation et
+{d.n("m2di", "levels/1/order_stress", "f2")} en contrainte. Les itérations, le résidu, les erreurs
+L², l'énergie et les ordres coïncident exactement avec la mesure historique à huit tâches demandées
+avant la fusion ; seuls les temps, la mémoire et l'écart de réaction rapportée diffèrent. Ce n'est
+pas une étude d'accélération : un seul essai a été fait sur le moteur intégré, à une seule demande
+de tâches, sur une machine partagée, et l'essai historique à huit tâches précède la fusion avec le
+solveur direct. Aucune accélération n'en est extrapolée.</p>
 </section>""")
     return "".join(out)
 
@@ -2774,13 +3005,17 @@ tridimensionnelle et les assemblages généraux restent hors des mesures présen
     out.append("""
 <section id="limites"><h2>Limites générales</h2>
 <ul>
-<li>Élasticité et conduction linéaires ; la plasticité reste limitée au point matériel uniaxial et à la barre 1D ; maillages écrits à la main ou par script, sans mailleur ni import.</li>
+<li>Élasticité linéaire et conduction stationnaire, hors barre hyperélastique et contact unidimensionnels décrits ci-dessous ; la plasticité reste limitée au point matériel uniaxial et à la barre 1D ; maillages écrits à la main ou par script, sans mailleur ni import.</li>
 <li>Couplage thermique stationnaire unidirectionnel limité aux T3 en contraintes planes, avec un ou plusieurs matériaux isotropes par élément et leur propre dilatation α ; rien en 3D, en transitoire ni en retour thermique.</li>
 <li>T3 et T4 rigides en flexion et proches du verrouillage quand ν approche un demi ; aucun estimateur d'erreur.</li>
 <li>Maillages structurés pour les études de convergence ; rien sur les singularités ni les maillages très distordus.</li>
 <li>Assemblage, contraintes et écriture séquentiels ; LDLᵀ monofil.</li>
 <li>Temps sur machine chargée, souvent un seul essai : ni référence de performance, ni loi d'échelle.</li>
-<li>Les jeux de résultats proviennent de constructions différentes des sources.</li>
+<li>Contact : barre élastique unidimensionnelle en petites déformations, butées rigides unilatérales sans frottement du côté positif seulement ; géométrie fixe et maillages réguliers, sans ordre de convergence spatial, ni plasticité, dynamique, grandes déformations ou pénalité.</li>
+<li>Grandes déformations : barre unidimensionnelle hyperélastique réversible en série à maillage fixe, sans plasticité, endommagement, thermique, dynamique ni contact ; l'ordre mesuré est celui de la quadrature temporelle du travail.</li>
+<li>Endommagement cohésif : barre unidimensionnelle en petites déformations avec une seule interface fixe en mode I, loi bilinéaire adoucissante et décharges sécantes ; stabilité sous déplacement seulement avec rejet du snap-back, aucune propagation spatiale, aucun champ d'endommagement réparti, ni plasticité, viscosité, dynamique ou thermique.</li>
+<li>Dynamique : vibration longitudinale du premier mode libre d'une barre homogène sans amortissement ni force extérieure ; rien sur les modes supérieurs ni la réponse forcée.</li>
+<li>La plupart des jeux de résultats proviennent de constructions différentes des sources ; la mesure de flexion 2D sur le moteur intégré utilise les sources publiées.</li>
 </ul>
 </section>""")
     return "".join(out)
@@ -2804,6 +3039,7 @@ def reproduce(d):
         ("s3d", "source/engine_matches_commit"), ("s3d", "source/binary_sha256"),
         ("s3dh", "source/binary_sha256"),
         ("m2d", "environment/solver_sources_sha256"), ("m2dv", "environment/solver_sources_sha256"),
+        ("m2di", "environment/solver_sources_sha256"), ("m2di", "environment/solver_binary_sha256"),
         ("t256", "environment/solver_sources_sha256"), ("thr", "environment/solver_sources_sha256"),
         ("port", "versions/sources_sha256"), ("bar", "meta/binary_sha256"),
         ("plastic", "provenance/point_sources_sha256"),
@@ -2811,11 +3047,12 @@ def reproduce(d):
         ("chain", "provenance/sources_sha256"),
         ("chain", "provenance/binary_sha256"),
         ("contact", "binary_sha256"), ("finite", "binary_sha256"),
+        ("cohesive", "binary_sha256"),
     ]
     labels = {"environment/solver_sources_sha256": "sources", "sources_sha256": "sources",
               "catory_sources_sha256": "sources", "source/engine_matches_commit": "commit public du moteur",
               "source/binary_sha256": "binaire", "versions/sources_sha256": "sources",
-              "meta/binary_sha256": "binaire",
+              "meta/binary_sha256": "binaire", "environment/solver_binary_sha256": "binaire",
               "environment/plane_sources_sha256": "sources plan",
               "environment/thermal_sources_sha256": "sources thermique",
               "environment/plane_binary_sha256": "binaire plane",
@@ -2825,7 +3062,8 @@ def reproduce(d):
     labels_by_key = {("chain", "provenance/sources_sha256"): "sources barre",
                      ("chain", "provenance/binary_sha256"): "binaire barre",
                      ("contact", "binary_sha256"): "binaire contact",
-                     ("finite", "binary_sha256"): "binaire barre hyperélastique"}
+                     ("finite", "binary_sha256"): "binaire barre hyperélastique",
+                     ("cohesive", "binary_sha256"): "binaire cohésif"}
     rows = [[f"<code>{esc(SOURCES[k][0])}</code>",
              labels_by_key.get((k, p), labels.get(p, p)),
              f'<code><data value="{esc(d.get(k, p))}" data-s="{k}" data-p="{p}" data-op="str">'
@@ -2870,7 +3108,7 @@ figure{margin:1rem 0}figcaption,.legend{color:var(--soft);font-size:.82rem}
 .legend i.s1{background:var(--s1);border-radius:50%}.legend i.s2{background:var(--s2)}
 cite{font-style:normal}cite.ref{font-size:1em}svg{width:100%;height:auto}svg text{fill:var(--soft);font-size:12px}.grid{stroke:var(--rule);stroke-width:1}
 .line{fill:none;stroke-width:2}.line.s1{stroke:var(--s1)}.line.s2{stroke:var(--s2);stroke-dasharray:6 3}
-.mark.s1{fill:var(--s1)}.mark.s2{fill:var(--s2)}.arrow{fill:var(--soft)}
+.mark.s1{fill:var(--s1)}.mark.s2{fill:var(--s2)}.arrow{fill:var(--soft)}.shade{fill:var(--s1);opacity:.12}
 code,pre{font-size:.85em;overflow-wrap:anywhere}pre{white-space:pre-wrap}.sources{list-style:none;padding:0}
 @media print{:root{--bg:#fff;--ink:#000;--soft:#333;--rule:#bbb;--s1:#1a5fb4;--s2:#a8430f}
 body{max-width:none;font-size:10pt;padding:0}figure,tr,.eq{break-inside:avoid}h2,h3,caption{break-after:avoid}
@@ -4762,13 +5000,413 @@ python3 -I -m unittest discover -s finite_strain/validation</pre>
 </section>"""
 
 
+def cohesive_chart(ident, history, midpoint_index):
+    """Effort-déplacement du trajet fidèle, décharges comprises, avec le point médian."""
+    xs = [row["displacement_m"] * 1e6 for row in history]
+    ys = [row["force_N"] for row in history]
+    peak = max(range(len(history)), key=lambda index: history[index]["force_N"])
+    rupture = next(index for index, row in enumerate(history)
+                   if row["force_N"] <= 1e-12 and row["opening_m"] >= 1e-3 - 1e-12)
+    height, left, right, top, bottom = 340, 74, 620, 26, 270
+    xlo, xhi = -40.0, 1200.0
+    ylo, yhi = -60.0, 1080.0
+
+    def px(x):
+        return left + (x - xlo) / (xhi - xlo) * (right - left)
+
+    def py(y):
+        return bottom - (y - ylo) / (yhi - ylo) * (bottom - top)
+
+    def ticks(lo, hi, target=5):
+        span = hi - lo
+        raw = span / target
+        mag = 10.0 ** math.floor(math.log10(raw))
+        step = next(m * mag for m in (1.0, 2.0, 2.5, 5.0, 10.0) if m * mag >= raw)
+        value = math.ceil(lo / step) * step
+        result = []
+        while value <= hi + step * 1e-9:
+            result.append(0.0 if abs(value) < step * 1e-9 else value)
+            value += step
+        return result
+
+    body = []
+    # Aire du triangle de rupture, égale à la dissipation finale.
+    body.append(
+        f'<polygon class="shade" points="{px(0):.1f},{py(0):.1f} '
+        f'{px(xs[peak]):.1f},{py(ys[peak]):.1f} {px(xs[rupture]):.1f},{py(0):.1f}">'
+        f'<title>Triangle de rupture, dissipation finale</title></polygon>')
+    for value in ticks(ylo, yhi):
+        y = py(value)
+        body.append(f'<line class="grid" x1="{left}" y1="{y:.1f}" x2="{right}" y2="{y:.1f}"/>'
+                    f'<text x="{left - 8}" y="{y + 4:.1f}" text-anchor="end">{short(value)}</text>')
+    for value in ticks(xlo, xhi):
+        x = px(value)
+        body.append(f'<line class="grid" x1="{x:.1f}" y1="{top}" x2="{x:.1f}" y2="{bottom}"/>'
+                    f'<text x="{x:.1f}" y="{bottom + 18}" text-anchor="middle">{short(value)}</text>')
+    body.append(
+        f'<text x="{(left + right) / 2:.0f}" y="{height - 8}" text-anchor="middle">'
+        f'déplacement imposé D (µm, 1 µm = 10⁻⁶ m)</text>'
+        f'<text transform="translate(14 {(top + bottom) / 2:.0f}) rotate(-90)" '
+        f'text-anchor="middle">effort axial N (N)</text>')
+    line = " ".join(f"{px(x):.1f},{py(y):.1f}" for x, y in zip(xs, ys))
+    body.append(f'<polyline class="line s1" points="{line}"/>')
+    for step_index, (row, x, y) in enumerate(zip(history, xs, ys), 1):
+        body.append(
+            f'<circle cx="{px(x):.1f}" cy="{py(y):.1f}" r="3.5" class="mark s1" '
+            f'data-y="{row["force_N"]!r}"><title>trajet fidèle, état {step_index} : '
+            f'{x:.1f} µm, {y:.3f} N, dommage {row["damage"]:.4f}, '
+            f'dissipation {row["dissipated_J"]:.4f} J</title></circle>')
+    mid = history[midpoint_index]
+    body.append(
+        f'<circle cx="{px(xs[midpoint_index]):.1f}" cy="{py(ys[midpoint_index]):.1f}" r="7" '
+        f'class="mark s2" data-y="{mid["force_N"]!r}">'
+        f'<title>point médian : {xs[midpoint_index]:.0f} µm, {ys[midpoint_index]:.0f} N</title></circle>')
+    for index, label, dx, dy in (
+            (peak, "pic", -8, -10), (midpoint_index, "médian", 8, 16),
+            (rupture, "rupture", -8, -10)):
+        tx, ty = px(xs[index]), py(ys[index])
+        anchor = "end" if dx < 0 else "start"
+        body.append(f'<text x="{tx + dx:.1f}" y="{ty + dy:.1f}" text-anchor="{anchor}">'
+                    f'{esc(label)} ({xs[index]:.0f} µm, {ys[index]:.0f} N)</text>')
+    return figure(
+        ident,
+        "Effort-déplacement du trajet fidèle avec décharges",
+        "Courbe effort-déplacement de la barre à interface cohésive. Le déplacement imposé D "
+        "est en micromètres, avec 1 µm = 10⁻⁶ m ; l’effort axial N est en newtons. Le trajet "
+        "fidèle complet comprend les décharges et recharges sécantes, de l’origine au pic, au "
+        "point médian puis à la rupture. L’aire du triangle de rupture vaut la dissipation "
+        "finale. Le point médian est marqué sur la courbe.",
+        "".join(body), height, ["trajet fidèle avec décharges", "point médian"], True)
+
+
+def cohesive(d):
+    try:
+        return _cohesive(d)
+    except (KeyError, TypeError, IndexError, ValueError, ZeroDivisionError) as exc:
+        raise SystemExit("les résultats cohésifs ne soutiennent plus cette phrase : "
+                         + repr(exc))
+
+
+def _cohesive(d):
+    key = "cohesive"
+    raw = d.data(key)
+    length_m, area_m2, young_pa = 1.0, 1e-4, 1e11
+    stiffness_pa_m, strength_pa, gc_j_m2 = 1e12, 1e7, 5000.0
+    k_bar = young_pa * area_m2 / length_m
+    a_k = area_m2 * stiffness_pa_m
+    w0 = strength_pa / stiffness_pa_m
+    wc = 2 * gc_j_m2 / strength_pa
+    fracture_work = area_m2 * gc_j_m2
+    peak_force = strength_pa * area_m2
+
+    def num(value, where):
+        claim(isinstance(value, (int, float)) and not isinstance(value, bool)
+              and math.isfinite(value), where + " : nombre fini attendu")
+        return float(value)
+
+    def fingerprint(value, where):
+        claim(isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
+              and value != "0" * 64, where + " : empreinte SHA-256 attendue")
+
+    def finite(node, where):
+        if isinstance(node, dict):
+            for name, value in node.items():
+                finite(value, where + "/" + str(name))
+        elif isinstance(node, list):
+            for index, value in enumerate(node):
+                finite(value, f"{where}/{index}")
+        elif isinstance(node, (bool, str)) or node is None:
+            return
+        elif isinstance(node, (int, float)):
+            claim(math.isfinite(node), where + " : nombre fini attendu")
+        else:
+            claim(False, where + " : type JSON inattendu")
+
+    claim(isinstance(raw, dict), "le rapport cohésif est un objet JSON")
+    claim(set(raw) == {"binary_sha256", "sources", "levels"},
+          "le rapport cohésif contient le binaire, les sources et les niveaux")
+    finite(raw, key)
+    fingerprint(raw["binary_sha256"], "binaire cohésif")
+    sources = raw["sources"]
+    claim(isinstance(sources, dict), "les sources cohésives forment un objet")
+    required_sources = {
+        "benchmarks/cohesive/check.py", "benchmarks/cohesive/measure.py",
+        "benchmarks/cohesive/reference.py", "damage/examples/python_client.py",
+        "damage/src/main.blood", "damage/src/package.blood", "damage/workspace.blood",
+    }
+    claim(set(sources) == required_sources, "la provenance cohésive est complète et sans surplus")
+    for name, digest in sources.items():
+        claim(isinstance(name, str) and name and not name.startswith("/")
+              and ".." not in name.split("/"), "chemin relatif de source cohésive")
+        fingerprint(digest, "source cohésive " + name)
+        path = d.root / name
+        if path.is_file():
+            claim(hashlib.sha256(path.read_bytes()).hexdigest() == digest,
+                  "l'empreinte de la source cohésive correspond au fichier publié : " + name)
+
+    steps = {"jump_to_failure": 4, "partial_reloads": 11, "midpoint": 11,
+             **{f"subdivide_{n}": 16 * n + 1 for n in (1, 2, 4, 8, 16, 32, 64)}}
+    expected_paths = {"jump_to_failure", "partial_reloads", "midpoint", "subdivide_1",
+                      "subdivide_2", "subdivide_4", "subdivide_8", "subdivide_16",
+                      "subdivide_32", "subdivide_64"}
+    limits = {"force_n": 1e-7, "reaction_n": 1e-7, "opening_m": 1e-13, "damage": 1e-10,
+              "stored_j": 1e-10, "dissipated_j": 1e-10, "work_j": 1e-10,
+              "balance_j": 1e-10, "displacement_m": 1e-13}
+    checkpoints = (
+        (0, 0, 0, 0, 0),
+        (55, 5, 500, 0, 0),
+        (110, 10, 1000, 0, 0),
+        (555, 505, 500, 100 / 101, 250000),
+        (277.5, 252.5, 250, 100 / 101, 250000),
+        (0, 0, 0, 100 / 101, 250000),
+        (555, 505, 500, 100 / 101, 250000),
+        (1000, 1000, 0, 1, 500000),
+        (1150, 1150, 0, 1, 500000),
+        (0, 0, 0, 1, 500000),
+        (55, 55, 0, 1, 500000),
+    )
+    trapezoid_expected = {"jump_to_failure": 0.0, "partial_reloads": 0.07,
+                          "midpoint": fracture_work, "subdivide_1": fracture_work}
+    levels = raw["levels"]
+    claim(isinstance(levels, list) and len(levels) == 3, "les trois maillages cohésifs sont présents")
+    claim([level.get("sections") for level in levels if isinstance(level, dict)] == [2, 8, 32],
+          "les maillages cohésifs sont deux, huit et trente-deux sections")
+    total_states = 0
+    for level_index, level in enumerate(levels):
+        where = f"{key}/levels/{level_index}"
+        claim(isinstance(level, dict) and set(level) == {"sections", "paths"},
+              where + " : sections et trajets attendus")
+        paths = level["paths"]
+        claim(isinstance(paths, dict) and set(paths) == expected_paths,
+              where + " : les dix trajets cohésifs sont présents")
+        level_states = 0
+        for name, path in paths.items():
+            spot = f"{where}/paths/{name}"
+            claim(isinstance(path, dict), spot + " : objet attendu")
+            fields = {"steps", "maxima", "final_dissipation_J", "final_work_J"}
+            if steps[name] <= 17:
+                fields = fields | {"history"}
+            claim(set(path) == fields, spot + " : champs attendus")
+            finite(path, spot)
+            claim(path["steps"] == steps[name] and type(path["steps"]) is int,
+                  f"{spot} : nombre d’états attendu")
+            level_states += path["steps"]
+            final_dissipation = num(path["final_dissipation_J"], spot + "/final_dissipation_J")
+            final_work = num(path["final_work_J"], spot + "/final_work_J")
+            claim(math.isclose(final_dissipation, fracture_work, rel_tol=1e-12, abs_tol=1e-12),
+                  f"{spot} : dissipation finale conforme à l’aire de rupture")
+            claim(math.isclose(final_work, fracture_work, rel_tol=1e-12, abs_tol=1e-12)
+                  and abs(final_work - final_dissipation) <= 1e-12,
+                  f"{spot} : travail final exact égal à la dissipation")
+            maxima = path["maxima"]
+            claim(isinstance(maxima, dict) and set(maxima) == set(limits),
+                  f"{spot} : écarts maximaux complets")
+            for field, limit in limits.items():
+                value = num(maxima[field], f"{spot}/maxima/{field}")
+                claim(0 <= value <= limit, f"{spot}/maxima/{field} : écart dans la tolérance")
+            if "history" not in path:
+                continue
+            history = path["history"]
+            claim(isinstance(history, list) and len(history) == path["steps"],
+                  f"{spot} : historique complet")
+            previous_dissipation = previous_damage = 0.0
+            for index, row in enumerate(history):
+                at = f"{spot}/history/{index}"
+                claim(isinstance(row, dict) and set(row) == {
+                    "displacement_m", "opening_m", "force_N", "damage",
+                    "stored_J", "dissipated_J", "work_J"}, at + " : champs attendus")
+                finite(row, at)
+                displacement = num(row["displacement_m"], at + "/displacement_m")
+                opening = num(row["opening_m"], at + "/opening_m")
+                force = num(row["force_N"], at + "/force_N")
+                damage = num(row["damage"], at + "/damage")
+                stored = num(row["stored_J"], at + "/stored_J")
+                dissipated = num(row["dissipated_J"], at + "/dissipated_J")
+                work = num(row["work_J"], at + "/work_J")
+                claim(abs((displacement - opening) - force / k_bar) <= 1e-12,
+                      at + " : ouverture déduite de la série barre et interface")
+                claim(abs(stored - force * displacement / 2) <= 1e-12,
+                      at + " : énergie stockée élastique et sécante")
+                claim(abs(work - stored - dissipated) <= 1e-12,
+                      at + " : bilan travail, énergie stockée et dissipation")
+                claim(-1e-12 <= opening and -1e-12 <= displacement
+                      and -1e-9 <= force <= peak_force + 1e-7,
+                      at + " : ouverture, déplacement et effort physiques")
+                claim(-1e-12 <= damage <= 1 + 1e-12 and -1e-12 <= dissipated <= fracture_work + 1e-12,
+                      at + " : dommage et dissipation bornés")
+                claim(damage >= previous_damage - 1e-12
+                      and dissipated >= previous_dissipation - 1e-12,
+                      at + " : dommage et dissipation monotones")
+                if opening > 1e-15:
+                    secant_damage = 1 - force / (a_k * opening)
+                    claim(abs(damage - secant_damage) <= 1e-9,
+                          at + " : dommage déduit de la raideur sécante")
+                if opening >= wc - 1e-12:
+                    claim(force <= 1e-9, at + " : traction nulle après rupture complète")
+                previous_damage, previous_dissipation = damage, dissipated
+            trap = sum((b["displacement_m"] - a["displacement_m"])
+                       * (b["force_N"] + a["force_N"]) / 2
+                       for a, b in zip(history, history[1:]))
+            claim(math.isclose(trap, trapezoid_expected[name], rel_tol=1e-9, abs_tol=1e-9),
+                  f"{spot} : travail des trapèzes sur les états demandés")
+            claim(abs(history[-1]["dissipated_J"] - final_dissipation) <= 1e-12
+                  and abs(history[-1]["work_J"] - final_work) <= 1e-12,
+                  f"{spot} : état final conforme aux totaux")
+            if name == "midpoint":
+                claim(len(history) == len(checkpoints), spot + " : points médians attendus")
+                for index, (row, expected) in enumerate(zip(history, checkpoints)):
+                    displacement, opening, force, damage, loss = expected
+                    at = f"{spot}/history/{index}"
+                    for field, actual, target, tol in (
+                            ("displacement_m", row["displacement_m"], displacement * 1e-6, 1e-12),
+                            ("opening_m", row["opening_m"], opening * 1e-6, 1e-12),
+                            ("force_N", row["force_N"], force, 1e-9),
+                            ("damage", row["damage"], damage, 1e-12),
+                            ("dissipated_J", row["dissipated_J"], loss * 1e-6, 1e-12),
+                            ("stored_J", row["stored_J"], force * displacement * 0.5e-6, 1e-12),
+                            ("work_J", row["work_J"],
+                             (force * displacement / 2 + loss) * 1e-6, 1e-12)):
+                        claim(abs(actual - target) <= tol,
+                              f"{at}/{field} : point de référence médian")
+        claim(level_states == 2065, where + " : 2 065 états")
+        total_states += level_states
+    claim(total_states == 6195, "les trois maillages totalisent 6 195 états")
+
+    def path_row(name):
+        base = f"levels/0/paths/{name}/"
+        return [f"<code>{esc(name)}</code>", d.n(key, base + "steps"),
+                d.n(key, base + "final_dissipation_J", "f2"),
+                d.n(key, base + "final_work_J", "f2"),
+                d.n(key, base + "maxima/force_n", "s3")]
+
+    order = ("jump_to_failure", "partial_reloads", "midpoint", "subdivide_1",
+             "subdivide_2", "subdivide_4", "subdivide_8", "subdivide_16",
+             "subdivide_32", "subdivide_64")
+    path_table = table(
+        "Trajets cohésifs et écarts maximaux au maillage à deux sections",
+        ["trajet", "états demandés", "dissipation finale (J)", "travail final (J)",
+         "écart max. effort (N)"],
+        [path_row(name) for name in order], d.ref(key))
+    faithful = d.get(key, "levels/0/paths/subdivide_1/history")
+    midpoint_index = 7
+    history_rows = []
+    for index, row in enumerate(faithful):
+        base = f"levels/0/paths/subdivide_1/history/{index}/"
+        history_rows.append([
+            d.n(key, base + "displacement_m", "f1", "micro"),
+            d.n(key, base + "opening_m", "f1", "micro"),
+            d.n(key, base + "force_N", "f1"),
+            d.n(key, base + "damage", "f4"),
+            d.n(key, base + "dissipated_J", "f3"),
+            d.n(key, base + "work_J", "f4"),
+        ])
+    history_table = table(
+        "Trajet fidèle avec décharges, états successifs",
+        ["D (µm)", "ouverture (µm)", "effort (N)", "dommage", "dissipation (J)", "travail (J)"],
+        history_rows, d.ref(key))
+    chart = cohesive_chart("fig-cohesive", faithful, midpoint_index)
+    work_rows = []
+    for name, trap in (("jump_to_failure", "0"), ("partial_reloads", "0,07"),
+                       ("midpoint", "0,5"), ("subdivide_1", "0,5")):
+        base = f"levels/0/paths/{name}/"
+        work_rows.append([f"<code>{esc(name)}</code>", d.n(key, base + "steps"),
+                          d.n(key, base + "final_work_J", "f2"),
+                          d.lit("cohesive_ref", trap)])
+    work_table = table(
+        "Travail exact et trapèzes sur les seuls états demandés",
+        ["trajet", "états demandés", "travail exact (J)", "trapèzes (J)"],
+        work_rows, d.ref("cohesive_ref"))
+    source_rows = [[f"<code>{esc(name)}</code>",
+                    f'<code>{d.lit(key, digest[:16])}</code>']
+                   for name, digest in sorted(raw["sources"].items())]
+    source_table = table(
+        "Sources et débuts d’empreintes du rapport cohésif",
+        ["source", "début d’empreinte"], source_rows, d.ref(key))
+    binary_prefix = d.lit(key, raw["binary_sha256"][:16])
+    mid = "levels/0/paths/midpoint/history/3/"
+    return f"""
+<section id="cohesive"><h2>Endommagement irréversible et rupture cohésive en mode I</h2>
+<p>Une barre élastique de longueur {d.lit("cohesive_ref", "1 m")} et de section
+{d.lit("cohesive_ref", "100 mm²")}, de module {d.lit("cohesive_ref", "100 GPa")}, comporte une
+interface cohésive fixe en son centre. Sa raideur surfacique vaut
+{d.lit("cohesive_ref", "10¹² Pa/m")}, sa traction maximale {d.lit("cohesive_ref", "10 MPa")} et
+son énergie de rupture {d.lit("cohesive_ref", "5 000 J/m²")}. La traction décroît linéairement
+après le pic ; le dommage est irréversible et les décharges suivent la sécante entre l’origine
+et le maximum atteint. La compression referme l’interface sans restaurer sa résistance.</p>
+<div class="eq">t(w) = K w avant w₀ ; t(w) = f_t (w_c − w)/(w_c − w₀) sur la branche adoucissante ;
+t(w) = 0 après rupture</div>
+<div class="eq">w₀ = f_t / K = 10 µm · w_c = 2 G_c / f_t = 1 000 µm · G_f = A G_c = 0,5 J</div>
+<div class="eq">d = 1 − K_sec(w_max) / K · D_cum = A G_c (w_max − w₀)/(w_c − w₀) ·
+W = U_bar + U_int + D_cum</div>
+<div class="eq">D = C_el N + w · C_el = L/(A E) · stabilité sous déplacement : C_el k_s &lt; 1</div>
+<div class="eq">1 µm = 10⁻⁶ m · 1 mm = 10⁻³ m · 1 mm² = 10⁻⁶ m² · 1 MPa = 10⁶ Pa · 1 J = 10⁶ µJ</div>
+<p>Les dix trajets sont répétés sur trois maillages de {d.n(key, "levels/0/sections")},
+{d.n(key, "levels/1/sections")} et {d.n(key, "levels/2/sections")} sections élastiques, soit
+{d.lit("cohesive_ref", "6 195 états")} mesurés. Les seuils absolus portent sur
+{d.lit("cohesive_ref", "10⁻⁷ N")} pour les efforts et réactions,
+{d.lit("cohesive_ref", "10⁻¹³ m")} pour les déplacements et ouvertures,
+{d.lit("cohesive_ref", "10⁻¹⁰ J")} pour les énergies et {d.lit("cohesive_ref", "10⁻¹⁰")} pour le
+dommage. Les sections restent élastiques et l’interface reste au centre. La loi bilinéaire, la
+stabilité et les limites de cette interface sont celles décrites dans {d.ref("damage_note")}.</p>
+{path_table}
+<p>Le trajet médian vérifie notamment le dommage {d.lit("cohesive_ref", "100/101")} pour une
+ouverture de {d.lit("cohesive_ref", "505 µm")}. À ce point, le déplacement imposé vaut
+{d.n(key, mid + "displacement_m", "f0", "micro")} µm, l’ouverture
+{d.n(key, mid + "opening_m", "f0", "micro")} µm, l’effort {d.n(key, mid + "force_N", "f0")} N,
+le dommage {d.n(key, mid + "damage", "f4")}, la dissipation
+{d.n(key, mid + "dissipated_J", "f2")} J soit {d.n(key, mid + "dissipated_J", "f0", "micro")} µJ,
+l’énergie stockée {d.n(key, mid + "stored_J", "f5")} J et le travail
+{d.n(key, mid + "work_J", "f5")} J. La dissipation finale atteint
+{d.n(key, "levels/0/paths/midpoint/final_dissipation_J", "f2")} J, soit
+{d.n(key, "levels/0/paths/midpoint/final_dissipation_J", "f0", "micro")} µJ, pour une ouverture
+ultime de {d.lit("cohesive_ref", "1 000 µm")} et une ouverture au pic de
+{d.lit("cohesive_ref", "10 µm")}.</p>
+{chart}
+<p>Le trajet fidèle complet, découplé en décharges et recharges, occupe le tableau suivant. Les
+unités y sont explicites : déplacement et ouverture en micromètres, effort en newtons,
+dissipation et travail en joules ; la conversion vers les unités SI de base figure sous les
+équations.</p>
+{history_table}
+<p>Le travail exact n’est pas la somme des trapèzes entre les seuls états demandés lorsque des
+changements de pente sont omis. Les deux trajets grossiers donnent respectivement
+{d.lit("cohesive_ref", "0")} et {d.lit("cohesive_ref", "0,07")} J au lieu de
+{d.lit("cohesive_ref", "0,5")} J. Le trajet médian et la subdivision fidèle retrouvent
+{d.lit("cohesive_ref", "0,5")} J par les trapèzes.</p>
+{work_table}
+<p>Le binaire mesuré porte l’empreinte {binary_prefix} et le rapport consigne celles de ses sept
+sources. La construction vérifie le format des empreintes, refuse une valeur nulle et contrôle
+la concordance des fichiers présents.</p>
+{source_table}
+<h3>Reproduction</h3>
+<pre>make -C damage check test
+python3 -I benchmarks/cohesive/measure.py --json /tmp/cohesive.json
+python3 -I -m unittest discover -s benchmarks/cohesive
+python3 -I -m unittest discover -s benchmarks/cohesive -p test_reference.py</pre>
+<p>Le test de référence vérifie les identités analytiques sans binaire ; la seconde commande
+rejoue les trajets sur le moteur Blood. Le rapport est écrit dans
+<code>benchmarks/cohesive/results.json</code> par la mesure complète.</p>
+<h3>Limites</h3>
+<ul>
+<li>Barre unidimensionnelle en petites déformations, sections linéairement élastiques, interface
+unique fixe en mode I : aucune propagation spatiale, aucun champ d’endommagement réparti.</li>
+<li>Loi bilinéaire adoucissante avec décharges sécantes et compression refermante ; ni plasticité,
+ni viscosité, ni dynamique, ni couplage thermique, ni chargement mixte.</li>
+<li>Stabilité sous déplacement seulement, avec rejet du retour arrière élastique lorsque la
+condition de stabilité est atteinte ; ni contrôle en effort, ni longueur d’arc.</li>
+<li>Les trois maillages répètent la même histoire et ne mesurent aucun ordre de convergence
+spatial.</li>
+</ul>
+</section>"""
+
+
 def render(root=ROOT):
     d = Doc(root)
     for key in [k for k in SOURCES if k.startswith("public")]:
         del SOURCES[key]
+    check_integrated_bending(d)
     # L'ordre des sections fixe la numérotation des sources.
     sections = [intro(d), model(d), convergence(d), thermoelastic(d), bilayer(d), plastic(d), chain(d),
-                dynamics(d), contact(d), finite_strain(d), scale(d), costs(d), solvers(d),
+                dynamics(d), contact(d), finite_strain(d), cohesive(d), scale(d), costs(d), solvers(d),
                 cast3m(d), outlook(d)]
     sections.append(reproduce(d))
     toc = "".join(f'<li><a href="#{i}">{t}</a></li>' for i, t in

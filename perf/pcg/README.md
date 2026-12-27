@@ -60,8 +60,9 @@ The public snapshot `a7a374a1475f570667dd0ff5ee97be912d968e2d` has the same
 `fem`, `plane/src` and `solid/src` sources as the witness. Rebuilding it here reproduced
 the witness binary hash recorded in `results/ny512.json`.
 
-These measurements predate integration of the direct solver and its solver selection
-code. The commands below run the integrated engine. Use the binary and source hashes
+These historical measurements predate integration of the direct solver and its solver selection
+code. The integrated engine has since been measured once on the same bending case
+(`results/bending-integrated-ny512-t4.json`, below). Use the binary and source hashes
 in each benchmark report to distinguish builds when comparing results.
 
 ### 263,682 dofs (ny=256), 3 shuffled rounds, `results/ny256.json`
@@ -119,9 +120,39 @@ The unchanged checker also passed on ny 256 and 512 with 8 threads
 (`results/bending-ny512-t8.json`): observed orders 1.87 in u, 2.00 in the strain part of u and
 1.00 in stress, 8 threads, 490 s wall and 490 MiB at ny=512.
 
+### Integrated engine, 1,051,650 dofs (ny=512), four requested threads, one shared run
+
+`results/bending-integrated-ny512-t4.json` records one Linux execution of the integrated engine on
+ny 256 and 512, with `CATORY_THREADS=4`, `BLOOD_THREADS=4`, `nice -n 10` and `--repeat 1`. The
+report records the requested environment only, not the active task count. It is a single shared run
+on a loaded machine (one-minute load 12.4 before and 15.3 after), so it does not measure scaling or
+speedup.
+
+| ny | free dofs | iterations | wall s | CPU s | peak RSS MiB | true relative residual | L2 u relative | L2 stress relative |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 256 | 263,679 | 6,239 | 38.39 | 101.42 | 159.1 | 1.28e-10 | 9.76e-5 | 7.45e-3 |
+| 512 | 1,051,647 | 12,508 | 273.34 | 835.5 | 599.2 | 4.63e-10 | 2.68e-5 | 3.73e-3 |
+
+Both levels pass the independent checker (`passed: true`, empty `failures`). At ny=512 the energy
+ratio is 0.999986840375002 and the observed orders are 1.87 in u, 2.00 in the strain part of u and
+1.00 in stress. The physical metrics and energy match the historical eight-requested-thread run in
+`results/bending-ny512-t8.json` exactly; only times, memory and the reported reaction gap differ.
+That historical report predates integration and does not record its requested environment. The two
+runs are not a speedup comparison: the engines, source hashes and machine loads differ, and each run
+is a single sample.
+
+The report's source list covers `workspace.blood`, `fem/*.blood` and `plane/src/*.blood` (including
+`fem/direct.blood`), and `environment/solver_sources_sha256` equals the hash of those published files
+at the measured revision. Its binary hash is `d0df2bc5...`; the historical reports used the earlier
+engine and other hashes.
+
 ## Reproduce
 
 ```sh
+# integrated engine, one shared run, four requested threads (as measured)
+make -C plane plane
+CATORY_THREADS=4 BLOOD_THREADS=4 nice -n 10 python3 -I plane/validation/bending.py --ny 256 512 --repeat 1 --json linux-4.json
+# historical benchmarks
 make -C plane plane && make -C solid solid
 python3 -m unittest discover -s perf/pcg
 git worktree add /tmp/catory-witness a7a374a1475f570667dd0ff5ee97be912d968e2d

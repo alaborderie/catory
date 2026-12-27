@@ -180,3 +180,39 @@ plastiques. La comparaison change à la fois la loi et la cinématique.
 L'[exemple](examples/finite_strain.py) exporte le dernier état hyperélastique
 avec `PYTHONPATH=python python3 python/examples/finite_strain.py barre.vtu`.
 Les [limites de la loi](FINITE_STRAIN.md) précisent les mesures de contrainte.
+
+## Comparer trois réponses sur une même barre
+
+Une barre de 1 m et de section 100 mm² reçoit un déplacement de bout.
+Le premier calcul donne l’historique à rejouer. Le deuxième garde la
+géométrie et le module initial et utilise une loi hyperélastique. Le
+troisième introduit au centre une interface cohésive de mode I. Chaque
+calcul commence sur une barre intacte. Construire les trois exécutables
+avec `make -C plastic plastic && make -C finite_strain finite_strain && make -C damage damage`.
+
+```python
+import catory
+
+material = catory.PlasticMaterial(1e11, 250e6, 1e9)
+chain = catory.PlasticChain([(0.5, 1e-4, material)] * 2)
+base = chain.history([0, 110e-6, 555e-6, 0, 555e-6, 1150e-6, 0, 55e-6])
+elastic = catory.FiniteStrainBar.from_plastic_chain(chain)
+large = elastic.history(base.displacements)
+joint = catory.CohesiveInterface(position_m=0.5, area_m2=1e-4,
+    stiffness_pa_per_m=1e12, strength_pa=1e7, fracture_energy_j_m2=5000)
+cracked = catory.CohesiveBar.from_finite_strain_bar(elastic, joint)
+past = cracked.history(base.displacements[:4])
+result = past.resume(base.displacements[4:])
+for p, h, c in zip(base, large, result):
+    print(p.displacement_m, p.force_n, h.force_n, c.force_n, c.damage)
+print(result.final_step.cumulative_dissipation_j)
+```
+
+À la première décharge complète, la force est nulle mais l’interface
+conserve un dommage de 100/101. La reprise rejoue le passé et retrouve
+500 N à 555 µm. Après rupture, à 55 µm, les deux barres continues portent
+environ 550 N. L’interface ouverte ne transmet plus de traction et a dissipé
+0,5 J. La limite plastique du premier calcul n’est jamais franchie.
+Pour visualiser le saut, utiliser l’[exemple VTU](examples/cohesive_bar.py)
+et conserver les deux nœuds de même coordonnée initiale à l’interface.
+La [notice de rupture](DAMAGE.md) détaille les unités et les limites.

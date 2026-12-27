@@ -1,0 +1,1694 @@
+{
+  "binary_sha256": "782fdad44c937f0a244fd865714c70ee48e621ac746a5999ddb07e3f5a355962",
+  "sources": {
+    "benchmarks/cohesive/check.py": "2794c0bab43ddd45c68f4c1eb8642eb2639765422f65ec866d9141c202f9f7fb",
+    "benchmarks/cohesive/measure.py": "ea66102a82ab99f765f7ea9133bf41733328e993d2cc6ce12294f1f34d0cf7f0",
+    "benchmarks/cohesive/reference.py": "60277bf08e593eb82ad2783385459d040fd7751e66f889b0910fb3fc176cbe1b",
+    "damage/examples/python_client.py": "05ea3e79ae5345e85e3fd99788b019857750d951076b194f1c0f6cd6069b839b",
+    "damage/src/main.blood": "de7d9e141a286971f761c89c73930da3d036e80d806e3ff08b1ccdb535e7d018",
+    "damage/src/package.blood": "e2a2dbd41b1512080f874d842aba8513bfc5dbba82645e74ff388d2f11bbecea",
+    "damage/workspace.blood": "46c87ba79e03609afb46f4eeaa03e7b80702dbfc3bb6f783834358a09fbab106"
+  },
+  "levels": [
+    {
+      "sections": 2,
+      "paths": {
+        "jump_to_failure": {
+          "steps": 4,
+          "maxima": {
+            "force_n": 0.0,
+            "reaction_n": 0.0,
+            "opening_m": 6.776263578034403e-21,
+            "damage": 0.0,
+            "stored_j": 0.0,
+            "dissipated_j": 0.0,
+            "work_j": 0.0,
+            "balance_j": 0.0,
+            "displacement_m": 6.776263578034403e-21
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5,
+          "history": [
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 0.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.0,
+              "work_J": 0.0
+            },
+            {
+              "displacement_m": 0.00115,
+              "opening_m": 0.00115,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 5.5e-05,
+              "opening_m": 5.5e-05,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            }
+          ]
+        },
+        "partial_reloads": {
+          "steps": 11,
+          "maxima": {
+            "force_n": 1.9326762412674725e-12,
+            "reaction_n": 1.9326762412674725e-12,
+            "opening_m": 2.168404344971009e-19,
+            "damage": 0.0,
+            "stored_j": 5.551115123125783e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.1102230246251565e-16,
+            "balance_j": 0.0,
+            "displacement_m": 1.0842021724855044e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5,
+          "history": [
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 0.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.0,
+              "work_J": 0.0
+            },
+            {
+              "displacement_m": 0.0003325,
+              "opening_m": 0.0002575,
+              "force_N": 749.9999999999998,
+              "damage": 0.970873786407767,
+              "stored_J": 0.1246875,
+              "dissipated_J": 0.125,
+              "work_J": 0.2496875
+            },
+            {
+              "displacement_m": 0.000133,
+              "opening_m": 0.000103,
+              "force_N": 300.0000000000001,
+              "damage": 0.970873786407767,
+              "stored_J": 0.019950000000000002,
+              "dissipated_J": 0.125,
+              "work_J": 0.14495
+            },
+            {
+              "displacement_m": 0.000266,
+              "opening_m": 0.000206,
+              "force_N": 600.0000000000002,
+              "damage": 0.970873786407767,
+              "stored_J": 0.07980000000000001,
+              "dissipated_J": 0.125,
+              "work_J": 0.2048
+            },
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 0.970873786407767,
+              "stored_J": 0.0,
+              "dissipated_J": 0.125,
+              "work_J": 0.125
+            },
+            {
+              "displacement_m": 0.000555,
+              "opening_m": 0.0005050000000000002,
+              "force_N": 499.99999999999807,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.13874999999999993,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.38875000000000004
+            },
+            {
+              "displacement_m": 5.55e-05,
+              "opening_m": 5.050000000000001e-05,
+              "force_N": 49.99999999999993,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.001387499999999999,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.2513875000000001
+            },
+            {
+              "displacement_m": 0.0007775,
+              "opening_m": 0.0007525000000000001,
+              "force_N": 249.9999999999985,
+              "damage": 0.9966777408637874,
+              "stored_J": 0.09718749999999994,
+              "dissipated_J": 0.37500000000000006,
+              "work_J": 0.4721875
+            },
+            {
+              "displacement_m": 0.000311,
+              "opening_m": 0.00030100000000000005,
+              "force_N": 99.99999999999972,
+              "damage": 0.9966777408637874,
+              "stored_J": 0.015549999999999996,
+              "dissipated_J": 0.37500000000000006,
+              "work_J": 0.39055000000000006
+            },
+            {
+              "displacement_m": 0.00115,
+              "opening_m": 0.00115,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 5.5e-05,
+              "opening_m": 5.5e-05,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            }
+          ]
+        },
+        "midpoint": {
+          "steps": 11,
+          "maxima": {
+            "force_n": 1.9326762412674725e-12,
+            "reaction_n": 1.9326762412674725e-12,
+            "opening_m": 2.168404344971009e-19,
+            "damage": 0.0,
+            "stored_j": 5.551115123125783e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.1102230246251565e-16,
+            "balance_j": 0.0,
+            "displacement_m": 1.0842021724855044e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5,
+          "history": [
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 0.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.0,
+              "work_J": 0.0
+            },
+            {
+              "displacement_m": 5.5e-05,
+              "opening_m": 5e-06,
+              "force_N": 500.0,
+              "damage": 0.0,
+              "stored_J": 0.013749999999999998,
+              "dissipated_J": 0.0,
+              "work_J": 0.013749999999999998
+            },
+            {
+              "displacement_m": 0.00011,
+              "opening_m": 1e-05,
+              "force_N": 1000.0,
+              "damage": 0.0,
+              "stored_J": 0.05499999999999999,
+              "dissipated_J": 0.0,
+              "work_J": 0.05499999999999999
+            },
+            {
+              "displacement_m": 0.000555,
+              "opening_m": 0.0005050000000000002,
+              "force_N": 499.99999999999807,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.13874999999999993,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.38875000000000004
+            },
+            {
+              "displacement_m": 0.0002775,
+              "opening_m": 0.00025250000000000007,
+              "force_N": 249.99999999999957,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.03468749999999998,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.2846875000000001
+            },
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.0,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.2500000000000001
+            },
+            {
+              "displacement_m": 0.000555,
+              "opening_m": 0.0005050000000000001,
+              "force_N": 499.99999999999915,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.13874999999999993,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.38875000000000004
+            },
+            {
+              "displacement_m": 0.001,
+              "opening_m": 0.001,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 0.00115,
+              "opening_m": 0.00115,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 5.5e-05,
+              "opening_m": 5.5e-05,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            }
+          ]
+        },
+        "subdivide_1": {
+          "steps": 17,
+          "maxima": {
+            "force_n": 1.9326762412674725e-12,
+            "reaction_n": 1.9326762412674725e-12,
+            "opening_m": 2.168404344971009e-19,
+            "damage": 0.0,
+            "stored_j": 5.551115123125783e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.1102230246251565e-16,
+            "balance_j": 5.551115123125783e-17,
+            "displacement_m": 1.0842021724855044e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5,
+          "history": [
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 0.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.0,
+              "work_J": 0.0
+            },
+            {
+              "displacement_m": 0.00011,
+              "opening_m": 1e-05,
+              "force_N": 1000.0,
+              "damage": 0.0,
+              "stored_J": 0.05499999999999999,
+              "dissipated_J": 0.0,
+              "work_J": 0.05499999999999999
+            },
+            {
+              "displacement_m": 0.0003325,
+              "opening_m": 0.0002575,
+              "force_N": 749.9999999999998,
+              "damage": 0.970873786407767,
+              "stored_J": 0.1246875,
+              "dissipated_J": 0.125,
+              "work_J": 0.2496875
+            },
+            {
+              "displacement_m": 0.000133,
+              "opening_m": 0.000103,
+              "force_N": 300.0000000000001,
+              "damage": 0.970873786407767,
+              "stored_J": 0.019950000000000002,
+              "dissipated_J": 0.125,
+              "work_J": 0.14495
+            },
+            {
+              "displacement_m": 0.000266,
+              "opening_m": 0.000206,
+              "force_N": 600.0000000000002,
+              "damage": 0.970873786407767,
+              "stored_J": 0.07980000000000001,
+              "dissipated_J": 0.125,
+              "work_J": 0.2048
+            },
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 0.970873786407767,
+              "stored_J": 0.0,
+              "dissipated_J": 0.125,
+              "work_J": 0.125
+            },
+            {
+              "displacement_m": 0.0003325,
+              "opening_m": 0.0002575,
+              "force_N": 749.9999999999998,
+              "damage": 0.970873786407767,
+              "stored_J": 0.1246875,
+              "dissipated_J": 0.125,
+              "work_J": 0.2496875
+            },
+            {
+              "displacement_m": 0.000555,
+              "opening_m": 0.0005050000000000002,
+              "force_N": 499.99999999999807,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.13874999999999993,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.38875000000000004
+            },
+            {
+              "displacement_m": 5.55e-05,
+              "opening_m": 5.050000000000001e-05,
+              "force_N": 49.99999999999993,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.001387499999999999,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.2513875000000001
+            },
+            {
+              "displacement_m": 0.000555,
+              "opening_m": 0.0005050000000000001,
+              "force_N": 499.99999999999915,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.13874999999999993,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.38875000000000004
+            },
+            {
+              "displacement_m": 0.0007775,
+              "opening_m": 0.0007525000000000001,
+              "force_N": 249.9999999999985,
+              "damage": 0.9966777408637874,
+              "stored_J": 0.09718749999999994,
+              "dissipated_J": 0.37500000000000006,
+              "work_J": 0.4721875
+            },
+            {
+              "displacement_m": 0.000311,
+              "opening_m": 0.00030100000000000005,
+              "force_N": 99.99999999999972,
+              "damage": 0.9966777408637874,
+              "stored_J": 0.015549999999999996,
+              "dissipated_J": 0.37500000000000006,
+              "work_J": 0.39055000000000006
+            },
+            {
+              "displacement_m": 0.0007775,
+              "opening_m": 0.0007525,
+              "force_N": 249.99999999999957,
+              "damage": 0.9966777408637874,
+              "stored_J": 0.09718749999999995,
+              "dissipated_J": 0.37500000000000006,
+              "work_J": 0.4721875
+            },
+            {
+              "displacement_m": 0.001,
+              "opening_m": 0.001,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 0.00115,
+              "opening_m": 0.00115,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 5.5e-05,
+              "opening_m": 5.5e-05,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            }
+          ]
+        },
+        "subdivide_2": {
+          "steps": 33,
+          "maxima": {
+            "force_n": 1.9326762412674725e-12,
+            "reaction_n": 1.9326762412674725e-12,
+            "opening_m": 2.168404344971009e-19,
+            "damage": 0.0,
+            "stored_j": 8.326672684688674e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.1102230246251565e-16,
+            "balance_j": 5.551115123125783e-17,
+            "displacement_m": 1.0842021724855044e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5
+        },
+        "subdivide_4": {
+          "steps": 65,
+          "maxima": {
+            "force_n": 1.9326762412674725e-12,
+            "reaction_n": 1.9326762412674725e-12,
+            "opening_m": 2.168404344971009e-19,
+            "damage": 0.0,
+            "stored_j": 8.326672684688674e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.1102230246251565e-16,
+            "balance_j": 5.551115123125783e-17,
+            "displacement_m": 1.0842021724855044e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5
+        },
+        "subdivide_8": {
+          "steps": 129,
+          "maxima": {
+            "force_n": 1.9326762412674725e-12,
+            "reaction_n": 1.9326762412674725e-12,
+            "opening_m": 2.168404344971009e-19,
+            "damage": 0.0,
+            "stored_j": 8.326672684688674e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.1102230246251565e-16,
+            "balance_j": 5.551115123125783e-17,
+            "displacement_m": 2.168404344971009e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5
+        },
+        "subdivide_16": {
+          "steps": 257,
+          "maxima": {
+            "force_n": 1.9326762412674725e-12,
+            "reaction_n": 1.9326762412674725e-12,
+            "opening_m": 2.168404344971009e-19,
+            "damage": 1.1102230246251565e-16,
+            "stored_j": 8.326672684688674e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.1102230246251565e-16,
+            "balance_j": 5.551115123125783e-17,
+            "displacement_m": 2.168404344971009e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5
+        },
+        "subdivide_32": {
+          "steps": 513,
+          "maxima": {
+            "force_n": 2.2453150450019166e-12,
+            "reaction_n": 2.2453150450019166e-12,
+            "opening_m": 3.2526065174565133e-19,
+            "damage": 2.220446049250313e-16,
+            "stored_j": 9.71445146547012e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.6653345369377348e-16,
+            "balance_j": 5.551115123125783e-17,
+            "displacement_m": 2.168404344971009e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5
+        },
+        "subdivide_64": {
+          "steps": 1025,
+          "maxima": {
+            "force_n": 2.3021584638627246e-12,
+            "reaction_n": 2.3021584638627246e-12,
+            "opening_m": 3.2526065174565133e-19,
+            "damage": 3.885780586188048e-16,
+            "stored_j": 9.71445146547012e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.6653345369377348e-16,
+            "balance_j": 5.551115123125783e-17,
+            "displacement_m": 2.168404344971009e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5
+        }
+      }
+    },
+    {
+      "sections": 8,
+      "paths": {
+        "jump_to_failure": {
+          "steps": 4,
+          "maxima": {
+            "force_n": 0.0,
+            "reaction_n": 0.0,
+            "opening_m": 6.776263578034403e-21,
+            "damage": 0.0,
+            "stored_j": 0.0,
+            "dissipated_j": 0.0,
+            "work_j": 0.0,
+            "balance_j": 0.0,
+            "displacement_m": 6.776263578034403e-21
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5,
+          "history": [
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 0.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.0,
+              "work_J": 0.0
+            },
+            {
+              "displacement_m": 0.00115,
+              "opening_m": 0.00115,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 5.5e-05,
+              "opening_m": 5.5e-05,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            }
+          ]
+        },
+        "partial_reloads": {
+          "steps": 11,
+          "maxima": {
+            "force_n": 1.9326762412674725e-12,
+            "reaction_n": 1.9326762412674725e-12,
+            "opening_m": 2.168404344971009e-19,
+            "damage": 0.0,
+            "stored_j": 5.551115123125783e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.1102230246251565e-16,
+            "balance_j": 0.0,
+            "displacement_m": 1.0842021724855044e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5,
+          "history": [
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 0.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.0,
+              "work_J": 0.0
+            },
+            {
+              "displacement_m": 0.0003325,
+              "opening_m": 0.0002575,
+              "force_N": 749.9999999999998,
+              "damage": 0.970873786407767,
+              "stored_J": 0.1246875,
+              "dissipated_J": 0.125,
+              "work_J": 0.2496875
+            },
+            {
+              "displacement_m": 0.000133,
+              "opening_m": 0.000103,
+              "force_N": 300.0000000000001,
+              "damage": 0.970873786407767,
+              "stored_J": 0.019950000000000002,
+              "dissipated_J": 0.125,
+              "work_J": 0.14495
+            },
+            {
+              "displacement_m": 0.000266,
+              "opening_m": 0.000206,
+              "force_N": 600.0000000000002,
+              "damage": 0.970873786407767,
+              "stored_J": 0.07980000000000001,
+              "dissipated_J": 0.125,
+              "work_J": 0.2048
+            },
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 0.970873786407767,
+              "stored_J": 0.0,
+              "dissipated_J": 0.125,
+              "work_J": 0.125
+            },
+            {
+              "displacement_m": 0.000555,
+              "opening_m": 0.0005050000000000002,
+              "force_N": 499.99999999999807,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.13874999999999993,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.38875000000000004
+            },
+            {
+              "displacement_m": 5.55e-05,
+              "opening_m": 5.050000000000001e-05,
+              "force_N": 49.99999999999993,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.001387499999999999,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.2513875000000001
+            },
+            {
+              "displacement_m": 0.0007775,
+              "opening_m": 0.0007525000000000001,
+              "force_N": 249.9999999999985,
+              "damage": 0.9966777408637874,
+              "stored_J": 0.09718749999999994,
+              "dissipated_J": 0.37500000000000006,
+              "work_J": 0.4721875
+            },
+            {
+              "displacement_m": 0.000311,
+              "opening_m": 0.00030100000000000005,
+              "force_N": 99.99999999999972,
+              "damage": 0.9966777408637874,
+              "stored_J": 0.015549999999999996,
+              "dissipated_J": 0.37500000000000006,
+              "work_J": 0.39055000000000006
+            },
+            {
+              "displacement_m": 0.00115,
+              "opening_m": 0.00115,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 5.5e-05,
+              "opening_m": 5.5e-05,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            }
+          ]
+        },
+        "midpoint": {
+          "steps": 11,
+          "maxima": {
+            "force_n": 1.9326762412674725e-12,
+            "reaction_n": 1.9326762412674725e-12,
+            "opening_m": 2.168404344971009e-19,
+            "damage": 0.0,
+            "stored_j": 5.551115123125783e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.1102230246251565e-16,
+            "balance_j": 0.0,
+            "displacement_m": 1.0842021724855044e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5,
+          "history": [
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 0.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.0,
+              "work_J": 0.0
+            },
+            {
+              "displacement_m": 5.5e-05,
+              "opening_m": 5e-06,
+              "force_N": 500.0,
+              "damage": 0.0,
+              "stored_J": 0.013749999999999998,
+              "dissipated_J": 0.0,
+              "work_J": 0.013749999999999998
+            },
+            {
+              "displacement_m": 0.00011,
+              "opening_m": 1e-05,
+              "force_N": 1000.0,
+              "damage": 0.0,
+              "stored_J": 0.05499999999999999,
+              "dissipated_J": 0.0,
+              "work_J": 0.05499999999999999
+            },
+            {
+              "displacement_m": 0.000555,
+              "opening_m": 0.0005050000000000002,
+              "force_N": 499.99999999999807,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.13874999999999993,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.38875000000000004
+            },
+            {
+              "displacement_m": 0.0002775,
+              "opening_m": 0.00025250000000000007,
+              "force_N": 249.99999999999957,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.03468749999999998,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.2846875000000001
+            },
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.0,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.2500000000000001
+            },
+            {
+              "displacement_m": 0.000555,
+              "opening_m": 0.0005050000000000001,
+              "force_N": 499.99999999999915,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.13874999999999993,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.38875000000000004
+            },
+            {
+              "displacement_m": 0.001,
+              "opening_m": 0.001,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 0.00115,
+              "opening_m": 0.00115,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 5.5e-05,
+              "opening_m": 5.5e-05,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            }
+          ]
+        },
+        "subdivide_1": {
+          "steps": 17,
+          "maxima": {
+            "force_n": 1.9326762412674725e-12,
+            "reaction_n": 1.9326762412674725e-12,
+            "opening_m": 2.168404344971009e-19,
+            "damage": 0.0,
+            "stored_j": 5.551115123125783e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.1102230246251565e-16,
+            "balance_j": 5.551115123125783e-17,
+            "displacement_m": 1.0842021724855044e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5,
+          "history": [
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 0.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.0,
+              "work_J": 0.0
+            },
+            {
+              "displacement_m": 0.00011,
+              "opening_m": 1e-05,
+              "force_N": 1000.0,
+              "damage": 0.0,
+              "stored_J": 0.05499999999999999,
+              "dissipated_J": 0.0,
+              "work_J": 0.05499999999999999
+            },
+            {
+              "displacement_m": 0.0003325,
+              "opening_m": 0.0002575,
+              "force_N": 749.9999999999998,
+              "damage": 0.970873786407767,
+              "stored_J": 0.1246875,
+              "dissipated_J": 0.125,
+              "work_J": 0.2496875
+            },
+            {
+              "displacement_m": 0.000133,
+              "opening_m": 0.000103,
+              "force_N": 300.0000000000001,
+              "damage": 0.970873786407767,
+              "stored_J": 0.019950000000000002,
+              "dissipated_J": 0.125,
+              "work_J": 0.14495
+            },
+            {
+              "displacement_m": 0.000266,
+              "opening_m": 0.000206,
+              "force_N": 600.0000000000002,
+              "damage": 0.970873786407767,
+              "stored_J": 0.07980000000000001,
+              "dissipated_J": 0.125,
+              "work_J": 0.2048
+            },
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 0.970873786407767,
+              "stored_J": 0.0,
+              "dissipated_J": 0.125,
+              "work_J": 0.125
+            },
+            {
+              "displacement_m": 0.0003325,
+              "opening_m": 0.0002575,
+              "force_N": 749.9999999999998,
+              "damage": 0.970873786407767,
+              "stored_J": 0.1246875,
+              "dissipated_J": 0.125,
+              "work_J": 0.2496875
+            },
+            {
+              "displacement_m": 0.000555,
+              "opening_m": 0.0005050000000000002,
+              "force_N": 499.99999999999807,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.13874999999999993,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.38875000000000004
+            },
+            {
+              "displacement_m": 5.55e-05,
+              "opening_m": 5.050000000000001e-05,
+              "force_N": 49.99999999999993,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.001387499999999999,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.2513875000000001
+            },
+            {
+              "displacement_m": 0.000555,
+              "opening_m": 0.0005050000000000001,
+              "force_N": 499.99999999999915,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.13874999999999993,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.38875000000000004
+            },
+            {
+              "displacement_m": 0.0007775,
+              "opening_m": 0.0007525000000000001,
+              "force_N": 249.9999999999985,
+              "damage": 0.9966777408637874,
+              "stored_J": 0.09718749999999994,
+              "dissipated_J": 0.37500000000000006,
+              "work_J": 0.4721875
+            },
+            {
+              "displacement_m": 0.000311,
+              "opening_m": 0.00030100000000000005,
+              "force_N": 99.99999999999972,
+              "damage": 0.9966777408637874,
+              "stored_J": 0.015549999999999996,
+              "dissipated_J": 0.37500000000000006,
+              "work_J": 0.39055000000000006
+            },
+            {
+              "displacement_m": 0.0007775,
+              "opening_m": 0.0007525,
+              "force_N": 249.99999999999957,
+              "damage": 0.9966777408637874,
+              "stored_J": 0.09718749999999995,
+              "dissipated_J": 0.37500000000000006,
+              "work_J": 0.4721875
+            },
+            {
+              "displacement_m": 0.001,
+              "opening_m": 0.001,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 0.00115,
+              "opening_m": 0.00115,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 5.5e-05,
+              "opening_m": 5.5e-05,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            }
+          ]
+        },
+        "subdivide_2": {
+          "steps": 33,
+          "maxima": {
+            "force_n": 1.9326762412674725e-12,
+            "reaction_n": 1.9326762412674725e-12,
+            "opening_m": 2.168404344971009e-19,
+            "damage": 0.0,
+            "stored_j": 8.326672684688674e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.1102230246251565e-16,
+            "balance_j": 5.551115123125783e-17,
+            "displacement_m": 2.168404344971009e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5
+        },
+        "subdivide_4": {
+          "steps": 65,
+          "maxima": {
+            "force_n": 1.9326762412674725e-12,
+            "reaction_n": 1.9326762412674725e-12,
+            "opening_m": 2.168404344971009e-19,
+            "damage": 0.0,
+            "stored_j": 8.326672684688674e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.1102230246251565e-16,
+            "balance_j": 5.551115123125783e-17,
+            "displacement_m": 2.168404344971009e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5
+        },
+        "subdivide_8": {
+          "steps": 129,
+          "maxima": {
+            "force_n": 1.9326762412674725e-12,
+            "reaction_n": 1.9326762412674725e-12,
+            "opening_m": 2.168404344971009e-19,
+            "damage": 0.0,
+            "stored_j": 8.326672684688674e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.1102230246251565e-16,
+            "balance_j": 5.551115123125783e-17,
+            "displacement_m": 2.168404344971009e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5
+        },
+        "subdivide_16": {
+          "steps": 257,
+          "maxima": {
+            "force_n": 1.9326762412674725e-12,
+            "reaction_n": 1.9326762412674725e-12,
+            "opening_m": 2.168404344971009e-19,
+            "damage": 1.1102230246251565e-16,
+            "stored_j": 8.326672684688674e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.1102230246251565e-16,
+            "balance_j": 5.551115123125783e-17,
+            "displacement_m": 2.168404344971009e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5
+        },
+        "subdivide_32": {
+          "steps": 513,
+          "maxima": {
+            "force_n": 2.2453150450019166e-12,
+            "reaction_n": 2.2453150450019166e-12,
+            "opening_m": 3.2526065174565133e-19,
+            "damage": 2.220446049250313e-16,
+            "stored_j": 9.71445146547012e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.6653345369377348e-16,
+            "balance_j": 5.551115123125783e-17,
+            "displacement_m": 2.168404344971009e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5
+        },
+        "subdivide_64": {
+          "steps": 1025,
+          "maxima": {
+            "force_n": 2.3021584638627246e-12,
+            "reaction_n": 2.3021584638627246e-12,
+            "opening_m": 3.2526065174565133e-19,
+            "damage": 3.885780586188048e-16,
+            "stored_j": 9.71445146547012e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.6653345369377348e-16,
+            "balance_j": 5.551115123125783e-17,
+            "displacement_m": 4.336808689942018e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5
+        }
+      }
+    },
+    {
+      "sections": 32,
+      "paths": {
+        "jump_to_failure": {
+          "steps": 4,
+          "maxima": {
+            "force_n": 0.0,
+            "reaction_n": 0.0,
+            "opening_m": 6.776263578034403e-21,
+            "damage": 0.0,
+            "stored_j": 0.0,
+            "dissipated_j": 0.0,
+            "work_j": 0.0,
+            "balance_j": 0.0,
+            "displacement_m": 6.776263578034403e-21
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5,
+          "history": [
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 0.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.0,
+              "work_J": 0.0
+            },
+            {
+              "displacement_m": 0.00115,
+              "opening_m": 0.00115,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 5.5e-05,
+              "opening_m": 5.5e-05,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            }
+          ]
+        },
+        "partial_reloads": {
+          "steps": 11,
+          "maxima": {
+            "force_n": 1.9326762412674725e-12,
+            "reaction_n": 1.9326762412674725e-12,
+            "opening_m": 2.168404344971009e-19,
+            "damage": 0.0,
+            "stored_j": 5.551115123125783e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.1102230246251565e-16,
+            "balance_j": 0.0,
+            "displacement_m": 7.589415207398531e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5,
+          "history": [
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 0.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.0,
+              "work_J": 0.0
+            },
+            {
+              "displacement_m": 0.0003325,
+              "opening_m": 0.0002575,
+              "force_N": 749.9999999999998,
+              "damage": 0.970873786407767,
+              "stored_J": 0.12468749999999998,
+              "dissipated_J": 0.125,
+              "work_J": 0.24968749999999998
+            },
+            {
+              "displacement_m": 0.000133,
+              "opening_m": 0.000103,
+              "force_N": 300.0000000000001,
+              "damage": 0.970873786407767,
+              "stored_J": 0.019950000000000002,
+              "dissipated_J": 0.125,
+              "work_J": 0.14495
+            },
+            {
+              "displacement_m": 0.000266,
+              "opening_m": 0.000206,
+              "force_N": 600.0000000000002,
+              "damage": 0.970873786407767,
+              "stored_J": 0.07980000000000001,
+              "dissipated_J": 0.125,
+              "work_J": 0.2048
+            },
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 0.970873786407767,
+              "stored_J": 0.0,
+              "dissipated_J": 0.125,
+              "work_J": 0.125
+            },
+            {
+              "displacement_m": 0.000555,
+              "opening_m": 0.0005050000000000002,
+              "force_N": 499.99999999999807,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.13874999999999993,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.38875000000000004
+            },
+            {
+              "displacement_m": 5.55e-05,
+              "opening_m": 5.050000000000001e-05,
+              "force_N": 49.99999999999993,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.001387499999999999,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.2513875000000001
+            },
+            {
+              "displacement_m": 0.0007775,
+              "opening_m": 0.0007525000000000001,
+              "force_N": 249.9999999999985,
+              "damage": 0.9966777408637874,
+              "stored_J": 0.09718749999999994,
+              "dissipated_J": 0.37500000000000006,
+              "work_J": 0.4721875
+            },
+            {
+              "displacement_m": 0.000311,
+              "opening_m": 0.00030100000000000005,
+              "force_N": 99.99999999999972,
+              "damage": 0.9966777408637874,
+              "stored_J": 0.015549999999999996,
+              "dissipated_J": 0.37500000000000006,
+              "work_J": 0.39055000000000006
+            },
+            {
+              "displacement_m": 0.00115,
+              "opening_m": 0.00115,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 5.5e-05,
+              "opening_m": 5.5e-05,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            }
+          ]
+        },
+        "midpoint": {
+          "steps": 11,
+          "maxima": {
+            "force_n": 1.9326762412674725e-12,
+            "reaction_n": 1.9326762412674725e-12,
+            "opening_m": 2.168404344971009e-19,
+            "damage": 0.0,
+            "stored_j": 5.551115123125783e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.1102230246251565e-16,
+            "balance_j": 0.0,
+            "displacement_m": 7.589415207398531e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5,
+          "history": [
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 0.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.0,
+              "work_J": 0.0
+            },
+            {
+              "displacement_m": 5.5e-05,
+              "opening_m": 5e-06,
+              "force_N": 500.0,
+              "damage": 0.0,
+              "stored_J": 0.013750000000000005,
+              "dissipated_J": 0.0,
+              "work_J": 0.013750000000000005
+            },
+            {
+              "displacement_m": 0.00011,
+              "opening_m": 1e-05,
+              "force_N": 1000.0,
+              "damage": 0.0,
+              "stored_J": 0.05500000000000002,
+              "dissipated_J": 0.0,
+              "work_J": 0.05500000000000002
+            },
+            {
+              "displacement_m": 0.000555,
+              "opening_m": 0.0005050000000000002,
+              "force_N": 499.99999999999807,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.13874999999999993,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.38875000000000004
+            },
+            {
+              "displacement_m": 0.0002775,
+              "opening_m": 0.00025250000000000007,
+              "force_N": 249.99999999999957,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.03468749999999998,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.2846875000000001
+            },
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.0,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.2500000000000001
+            },
+            {
+              "displacement_m": 0.000555,
+              "opening_m": 0.0005050000000000001,
+              "force_N": 499.99999999999915,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.13874999999999993,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.38875000000000004
+            },
+            {
+              "displacement_m": 0.001,
+              "opening_m": 0.001,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 0.00115,
+              "opening_m": 0.00115,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 5.5e-05,
+              "opening_m": 5.5e-05,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            }
+          ]
+        },
+        "subdivide_1": {
+          "steps": 17,
+          "maxima": {
+            "force_n": 1.9326762412674725e-12,
+            "reaction_n": 1.9326762412674725e-12,
+            "opening_m": 2.168404344971009e-19,
+            "damage": 0.0,
+            "stored_j": 5.551115123125783e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.1102230246251565e-16,
+            "balance_j": 5.551115123125783e-17,
+            "displacement_m": 7.589415207398531e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5,
+          "history": [
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 0.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.0,
+              "work_J": 0.0
+            },
+            {
+              "displacement_m": 0.00011,
+              "opening_m": 1e-05,
+              "force_N": 1000.0,
+              "damage": 0.0,
+              "stored_J": 0.05500000000000002,
+              "dissipated_J": 0.0,
+              "work_J": 0.05500000000000002
+            },
+            {
+              "displacement_m": 0.0003325,
+              "opening_m": 0.0002575,
+              "force_N": 749.9999999999998,
+              "damage": 0.970873786407767,
+              "stored_J": 0.12468749999999998,
+              "dissipated_J": 0.125,
+              "work_J": 0.24968749999999998
+            },
+            {
+              "displacement_m": 0.000133,
+              "opening_m": 0.000103,
+              "force_N": 300.0000000000001,
+              "damage": 0.970873786407767,
+              "stored_J": 0.019950000000000002,
+              "dissipated_J": 0.125,
+              "work_J": 0.14495
+            },
+            {
+              "displacement_m": 0.000266,
+              "opening_m": 0.000206,
+              "force_N": 600.0000000000002,
+              "damage": 0.970873786407767,
+              "stored_J": 0.07980000000000001,
+              "dissipated_J": 0.125,
+              "work_J": 0.2048
+            },
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 0.970873786407767,
+              "stored_J": 0.0,
+              "dissipated_J": 0.125,
+              "work_J": 0.125
+            },
+            {
+              "displacement_m": 0.0003325,
+              "opening_m": 0.0002575,
+              "force_N": 749.9999999999998,
+              "damage": 0.970873786407767,
+              "stored_J": 0.12468749999999998,
+              "dissipated_J": 0.125,
+              "work_J": 0.24968749999999998
+            },
+            {
+              "displacement_m": 0.000555,
+              "opening_m": 0.0005050000000000002,
+              "force_N": 499.99999999999807,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.13874999999999993,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.38875000000000004
+            },
+            {
+              "displacement_m": 5.55e-05,
+              "opening_m": 5.050000000000001e-05,
+              "force_N": 49.99999999999993,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.001387499999999999,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.2513875000000001
+            },
+            {
+              "displacement_m": 0.000555,
+              "opening_m": 0.0005050000000000001,
+              "force_N": 499.99999999999915,
+              "damage": 0.9900990099009901,
+              "stored_J": 0.13874999999999993,
+              "dissipated_J": 0.2500000000000001,
+              "work_J": 0.38875000000000004
+            },
+            {
+              "displacement_m": 0.0007775,
+              "opening_m": 0.0007525000000000001,
+              "force_N": 249.9999999999985,
+              "damage": 0.9966777408637874,
+              "stored_J": 0.09718749999999994,
+              "dissipated_J": 0.37500000000000006,
+              "work_J": 0.4721875
+            },
+            {
+              "displacement_m": 0.000311,
+              "opening_m": 0.00030100000000000005,
+              "force_N": 99.99999999999972,
+              "damage": 0.9966777408637874,
+              "stored_J": 0.015549999999999996,
+              "dissipated_J": 0.37500000000000006,
+              "work_J": 0.39055000000000006
+            },
+            {
+              "displacement_m": 0.0007775,
+              "opening_m": 0.0007525,
+              "force_N": 249.99999999999957,
+              "damage": 0.9966777408637874,
+              "stored_J": 0.09718749999999995,
+              "dissipated_J": 0.37500000000000006,
+              "work_J": 0.4721875
+            },
+            {
+              "displacement_m": 0.001,
+              "opening_m": 0.001,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 0.00115,
+              "opening_m": 0.00115,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 0.0,
+              "opening_m": 0.0,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            },
+            {
+              "displacement_m": 5.5e-05,
+              "opening_m": 5.5e-05,
+              "force_N": 0.0,
+              "damage": 1.0,
+              "stored_J": 0.0,
+              "dissipated_J": 0.5,
+              "work_J": 0.5
+            }
+          ]
+        },
+        "subdivide_2": {
+          "steps": 33,
+          "maxima": {
+            "force_n": 1.9326762412674725e-12,
+            "reaction_n": 1.9326762412674725e-12,
+            "opening_m": 2.168404344971009e-19,
+            "damage": 0.0,
+            "stored_j": 8.326672684688674e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.1102230246251565e-16,
+            "balance_j": 5.551115123125783e-17,
+            "displacement_m": 7.589415207398531e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5
+        },
+        "subdivide_4": {
+          "steps": 65,
+          "maxima": {
+            "force_n": 1.9326762412674725e-12,
+            "reaction_n": 1.9326762412674725e-12,
+            "opening_m": 2.168404344971009e-19,
+            "damage": 0.0,
+            "stored_j": 8.326672684688674e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.1102230246251565e-16,
+            "balance_j": 5.551115123125783e-17,
+            "displacement_m": 7.589415207398531e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5
+        },
+        "subdivide_8": {
+          "steps": 129,
+          "maxima": {
+            "force_n": 1.9326762412674725e-12,
+            "reaction_n": 1.9326762412674725e-12,
+            "opening_m": 2.168404344971009e-19,
+            "damage": 0.0,
+            "stored_j": 8.326672684688674e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.1102230246251565e-16,
+            "balance_j": 5.551115123125783e-17,
+            "displacement_m": 7.589415207398531e-19
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5
+        },
+        "subdivide_16": {
+          "steps": 257,
+          "maxima": {
+            "force_n": 1.9326762412674725e-12,
+            "reaction_n": 1.9326762412674725e-12,
+            "opening_m": 2.168404344971009e-19,
+            "damage": 1.1102230246251565e-16,
+            "stored_j": 8.326672684688674e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.1102230246251565e-16,
+            "balance_j": 5.551115123125783e-17,
+            "displacement_m": 1.734723475976807e-18
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5
+        },
+        "subdivide_32": {
+          "steps": 513,
+          "maxima": {
+            "force_n": 2.2453150450019166e-12,
+            "reaction_n": 2.2453150450019166e-12,
+            "opening_m": 3.2526065174565133e-19,
+            "damage": 2.220446049250313e-16,
+            "stored_j": 9.71445146547012e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.6653345369377348e-16,
+            "balance_j": 5.551115123125783e-17,
+            "displacement_m": 1.734723475976807e-18
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5
+        },
+        "subdivide_64": {
+          "steps": 1025,
+          "maxima": {
+            "force_n": 2.3021584638627246e-12,
+            "reaction_n": 2.3021584638627246e-12,
+            "opening_m": 3.2526065174565133e-19,
+            "damage": 3.885780586188048e-16,
+            "stored_j": 9.71445146547012e-17,
+            "dissipated_j": 1.1102230246251565e-16,
+            "work_j": 1.6653345369377348e-16,
+            "balance_j": 5.551115123125783e-17,
+            "displacement_m": 1.734723475976807e-18
+          },
+          "final_dissipation_J": 0.5,
+          "final_work_J": 0.5
+        }
+      }
+    }
+  ]
+}

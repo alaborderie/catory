@@ -10,6 +10,9 @@ from .chain import (ChainElement, ChainElementState, ChainHistory, ChainNodeStat
 from .contact import (ContactBar, ContactElement, ContactElementState,
                       ContactHistory, ContactNodeState, ContactStep,
                       ContactStop, ContactStopState)
+from .damage import (CohesiveBar, CohesiveElement, CohesiveHistory,
+                     CohesiveInterface, CohesiveInterfaceState,
+                     CohesiveNodeState, CohesiveSectionState, CohesiveStep)
 from .dynamics import (DynamicBar, DynamicElement, DynamicElementState,
                        DynamicHistory, DynamicNodeState, DynamicStep)
 from .errors import (BinaryNotFoundError, CatoryError, InputRejected, ModelError,
@@ -28,6 +31,9 @@ __all__ = [
     "ChainElementState", "ChainHistory", "ChainNodeState", "ChainStep",
     "ContactBar", "ContactElement", "ContactElementState", "ContactHistory",
     "ContactNodeState", "ContactStep", "ContactStop", "ContactStopState",
+    "CohesiveBar", "CohesiveElement", "CohesiveHistory", "CohesiveInterface",
+    "CohesiveInterfaceState", "CohesiveNodeState", "CohesiveSectionState",
+    "CohesiveStep",
     "DynamicBar", "DynamicElement", "DynamicElementState", "DynamicHistory",
     "DynamicNodeState", "DynamicStep", "FiniteStrainBar", "FiniteStrainElement",
     "FiniteStrainElementState", "FiniteStrainHistory", "FiniteStrainNodeState",

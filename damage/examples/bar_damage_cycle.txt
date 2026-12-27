@@ -1,0 +1,16 @@
+# Two elastic sections in series (total compliance 7.5e-8 m/N) with one
+# mode-I cohesive interface at x = 1 m between them.
+# Elastic loading, softening, unloading, compression closure, reloading,
+# further softening and return toward the previous peak.
+material steel 200e9
+element 1.0 1e-4 steel
+element 1.0 2e-4 steel
+interface 1.0 1e-4 1e13 30e6 10000
+displacement 0.0
+displacement 1e-4
+displacement 3e-4
+displacement 2e-4
+displacement -5e-5
+displacement 2e-4
+displacement 4e-4
+displacement 1e-4

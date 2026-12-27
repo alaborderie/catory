@@ -4,7 +4,9 @@
 
 Catory is a finite element solver written in Blood for linear elasticity, steady
 heat conduction, uniaxial elastoplasticity, longitudinal vibrations and
-frictionless contact in bars. It also supports finite-strain hyperelastic bars. The [scientific article in French](article/catory.html) presents the
+frictionless contact in bars. It also supports finite-strain hyperelastic bars
+and irreversible damage at a prescribed cohesive interface.
+The [scientific article in French](article/catory.html) presents the
 equations, validation results and limitations. Download the HTML and open it locally
 to view its figures and tables offline.
 
@@ -22,6 +24,7 @@ This repository publishes tested snapshots. There is no tagged release.
 | [dynamics](dynamics/README.md) | Linear elastic bar with consistent mass and average-acceleration Newmark integration |
 | [plastic chain](plastic/CHAIN.md) | Displacement-controlled elastoplastic bar with heterogeneous sections |
 | [finite strain](finite_strain/README.md) | Hyperelastic bar under prescribed end displacement |
+| [damage](damage/README.md) | Mode-I opening, unloading, rupture and closure at one fixed interface |
 | [contact](contact/README.md) | Elastic bar with rigid unilateral stops under nodal loads |
 
 The [Python package](python/README.md) runs Blood models and exports results
@@ -41,6 +44,20 @@ estimate failed the original second-order convergence criterion. The archived an
 repeated studies both retain this negative verdict.
 
 ## Build and run
+
+### Reproduce a fracture cycle
+
+```sh
+make -C damage check test
+damage/build/damage damage/examples/bar_rupture.txt
+python3 -I benchmarks/cohesive/measure.py --json /tmp/cohesive.json
+```
+
+The [cyclic study](benchmarks/cohesive/README.md) checks the opening,
+force and energy balance at each displacement. All ten loading paths reach
+complete separation and dissipate 0.5 J for the chosen area and fracture
+energy. The interface location is prescribed. Crack propagation and unstable
+snap-back are outside the model.
 
 ### Run a coupled calculation
 

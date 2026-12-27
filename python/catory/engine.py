@@ -11,7 +11,7 @@ from .errors import BinaryNotFoundError, InputRejected, SolveFailed, SolverError
 
 
 def find_binary(name, binary=None):
-    """Path of the `plane`, `solid`, `thermal`, `plastic`, `dynamics`, `contact` or `finite_strain` executable.
+    """Path of the `plane`, `solid`, `thermal`, `plastic`, `dynamics`, `contact`, `finite_strain` or `damage` executable.
 
     First match of: `binary`, $CATORY_<NAME>, $CATORY_HOME/<name>/build/<name>,
     <repository>/<name>/build/<name> when the package is used from the sources.

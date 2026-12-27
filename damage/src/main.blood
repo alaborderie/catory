@@ -1,0 +1,1045 @@
+namespace damage;
+
+// 1D heterogeneous elastic bar in series with one mode-I cohesive interface.
+//
+// Sections: elastic elements e = 0..m-1 with length L_e [m], area A_e [m^2]
+// and Young's modulus E_e [Pa]. Their series compliance is
+//   C_el = sum_e L_e / (A_e E_e) [m/N], k_el = 1 / C_el [N/m].
+// One cohesive interface at prescribed position X [m] carries traction t(w)
+// [Pa] as a function of opening w [m] (positive in tension). The bilinear
+// traction-separation law has initial stiffness K [Pa/m], strength t_u [Pa]
+// and fracture energy Gc [J/m^2]:
+//   w0 = t_u / K,  wc = 2 Gc / t_u,  require wc > w0.
+//   w < 0:                  t = K w                  (closed in compression)
+//   0 <= w <= w_max:        t = K_sec(w_max) w       (irreversible secant)
+//   w > w_max, w <= w0:     t = K w
+//   w0 < w < wc:            t = t_u (wc - w) / (wc - w0)
+//   w >= wc:                t = 0                    (complete rupture)
+// w_max is the maximum historical opening. Damage is irreversible:
+//   d = 0 for w_max <= w0, 1 - K_sec/K for w0 < w_max < wc, 1 for w >= wc.
+// Displacement control at the right end D [m] gives D = C_el N + w, with N
+// the common axial force and interface force. Softening has constant slope
+// -k_s = -A t_u / (wc - w0); displacement control is stable iff
+//   C_el k_s < 1   (equivalently k_el > k_s).
+// Parameters with C_el k_s >= 1 produce snap-back and are rejected.
+
+const MAX_ELEMENTS: u64 = 100000
+const USAGE: str = "usage: damage MODEL_FILE"
+const SNAP_EPS: f64 = 64.0
+const EQUILIBRIUM_TOL: f64 = 1e-9
+const EXACT_TOL: f64 = 1e-11
+
+struct NamedMaterial {
+    name: str,
+    young: f64,
+}
+
+struct PendingElement {
+    line: u64,
+    length: f64,
+    area: f64,
+    material: str,
+}
+
+@derive(Copy)
+struct PendingInterface {
+    line: u64,
+    position: f64,
+    area: f64,
+    stiffness: f64,
+    strength: f64,
+    gc: f64,
+}
+
+@derive(Copy)
+struct SectionGeom {
+    line: u64,
+    length: f64,
+    area: f64,
+    young: f64,
+}
+
+@derive(Copy)
+struct Element {
+    length: f64,
+    area: f64,
+    young: f64,
+    compliance: f64,
+    stiffness: f64,
+}
+
+@derive(Copy)
+struct Interface {
+    area: f64,
+    w0: f64,
+    wc: f64,
+    k0: f64,
+    k_s: f64,
+    n_u: f64,
+    gc_energy: f64,
+}
+
+struct Input {
+    elements: Vec<Element>,
+    positions: Vec<f64>,
+    interface: Interface,
+    interface_node: u64,
+    displacements: Vec<f64>,
+    bar_compliance: f64,
+    bar_stiffness: f64,
+    total_length: f64,
+}
+
+enum InputError {
+    Line { line: u64, reason: str },
+    Model { reason: str },
+}
+
+fn describe_input(error: InputError) -> str {
+    match error {
+        .Line { line, reason } => "line $line: $reason",
+        .Model { reason } => "$reason",
+    }
+}
+
+enum SolveError {
+    Range { step: u64, what: str },
+    Stability { step: u64, reason: str },
+    Equilibrium { step: u64, residual: f64, scale: f64 },
+}
+
+fn describe_solve(error: SolveError) -> str {
+    match error {
+        .Range { step, what } => "step $step: value out of the finite f64 range: $what",
+        .Stability { step, reason } => "step $step: stability check failed: $reason",
+        .Equilibrium { step, residual, scale } =>
+            "step $step: equilibrium check failed (residual $residual N, scale $scale N)",
+    }
+}
+
+@derive(Copy)
+struct OpeningSolution {
+    w: f64,
+    w_max: f64,
+    iterations: u64,
+}
+
+@derive(Copy)
+struct InterfaceEval {
+    traction: f64,
+    force: f64,
+    secant_stiffness: f64,
+    tangent_stiffness: f64,
+    damage: f64,
+    stored_energy: f64,
+    cumulative_dissipation: f64,
+    regime: u64,
+}
+
+@derive(Copy)
+struct SectionState {
+    x_left: f64,
+    x_right: f64,
+    strain: f64,
+    stress: f64,
+    force: f64,
+    stiffness: f64,
+    stored_energy: f64,
+}
+
+struct InterfaceState {
+    x: f64,
+    opening: f64,
+    traction: f64,
+    force: f64,
+    damage: f64,
+    secant_stiffness: f64,
+    tangent_stiffness: f64,
+    stored_energy: f64,
+    step_dissipation: f64,
+    cumulative_dissipation: f64,
+    regime: u64,
+}
+
+struct StepResult {
+    displacement: f64,
+    iterations: u64,
+    residual: f64,
+    force: f64,
+    reaction_left: f64,
+    tangent_stiffness: f64,
+    opening: f64,
+    damage: f64,
+    stored_energy: f64,
+    step_dissipation: f64,
+    cumulative_dissipation: f64,
+    work: f64,
+    regime: u64,
+    nodes: Vec<f64>,
+    node_residuals: Vec<f64>,
+    sections: Vec<SectionState>,
+    interface: InterfaceState,
+}
+
+fn fields(line: str) -> Vec<str> {
+    let clean = line.replace("\t", " ").replace("\r", " ")
+    let out: Vec<str> = Vec.new()
+    for prefix in clean.split("#") {
+        for part in prefix.split(" ") {
+            if !part.is_empty() { out.push(part.clone()) }
+        }
+        break
+    }
+    out
+}
+
+fn has_nonzero_mantissa(text: str) -> bool {
+    for c in text.chars() {
+        if c == 'e' || c == 'E' { break }
+        if c >= '1' && c <= '9' { return true }
+    }
+    false
+}
+
+fn number(line: u64, text: str) -> f64 fails { InputError } {
+    let value = try { std.num.parse_f64(text)? } catch {
+        std.Malformed { .. } => fail InputError.Line { line, reason: "'$text' is not a number" },
+    }
+    let underflow = std.f64.abs(value) < std.f64.MIN_POSITIVE && has_nonzero_mantissa(text)
+    if !std.f64.is_finite(value) || underflow {
+        fail InputError.Line { line, reason: "'$text' is not finite or is outside the normal f64 range" }
+    }
+    value
+}
+
+fn expect(line: u64, f: [str], count: u64, usage: str) -> () fails { InputError } {
+    if f.len() != count { fail InputError.Line { line, reason: "expected: $usage" } }
+}
+
+fn find_material(materials: [NamedMaterial], name: str) -> Option<f64> {
+    let found: Option<f64> = .None
+    for m in materials {
+        if m.name == name { found = .Some(m.young) }
+    }
+    found
+}
+
+fn make_element(line: u64, length: f64, area: f64, young: f64) -> Element fails { InputError } {
+    let denom = area * young
+    if !std.f64.is_finite(denom) || !(denom > 0.0) {
+        fail InputError.Line { line, reason: "element A*E is outside the positive finite f64 range" }
+    }
+    let stiffness = denom / length
+    if !std.f64.is_finite(stiffness) || !(stiffness > 0.0) {
+        fail InputError.Line { line, reason: "element stiffness A*E/L is outside the positive finite f64 range" }
+    }
+    let compliance = 1.0 / stiffness
+    if !std.f64.is_finite(compliance) || !(compliance > 0.0) {
+        fail InputError.Line { line, reason: "element compliance L/(A*E) is outside the positive finite f64 range" }
+    }
+    Element { length, area, young, compliance, stiffness }
+}
+
+fn parse(text: str) -> Input fails { InputError } {
+    let materials: Vec<NamedMaterial> = Vec.new()
+    let pending_elements: Vec<PendingElement> = Vec.new()
+    let pending_interfaces: Vec<PendingInterface> = Vec.new()
+    let pending_displacements: Vec<f64> = Vec.new()
+    let line: u64 = 0
+    for raw in text.split("\n") {
+        line = line + 1
+        let parts = fields(raw)
+        if parts.is_empty() { continue }
+        let f = parts.view_of()
+        if f[0] == "material" {
+            expect(line, f, 3, "material NAME E_Pa")?
+            if find_material(materials.view_of(), f[1]).is_some() {
+                fail InputError.Line { line, reason: "material '${f[1]}' is given twice" }
+            }
+            let young = number(line, f[2])?
+            if !(young > 0.0) {
+                fail InputError.Line { line, reason: "material '${f[1]}': E must be greater than zero" }
+            }
+            materials.push(NamedMaterial { name: f[1].clone(), young })
+        } else if f[0] == "element" {
+            expect(line, f, 4, "element L_m A_m2 material_name")?
+            if pending_elements.len() >= MAX_ELEMENTS {
+                fail InputError.Line { line, reason: "more than $MAX_ELEMENTS elements" }
+            }
+            let length = number(line, f[1])?
+            let area = number(line, f[2])?
+            if !(length > 0.0) {
+                fail InputError.Line { line, reason: "element length must be greater than zero" }
+            }
+            if !(area > 0.0) {
+                fail InputError.Line { line, reason: "element area must be greater than zero" }
+            }
+            pending_elements.push(PendingElement { line, length, area, material: f[3].clone() })
+        } else if f[0] == "interface" {
+            expect(line, f, 6, "interface X_m A_m2 K_Pa_per_m strength_Pa Gc_J_m2")?
+            if !pending_interfaces.is_empty() {
+                fail InputError.Line { line, reason: "interface is given twice (one interface is supported)" }
+            }
+            let position = number(line, f[1])?
+            let area = number(line, f[2])?
+            let stiffness = number(line, f[3])?
+            let strength = number(line, f[4])?
+            let gc = number(line, f[5])?
+            if !(area > 0.0) {
+                fail InputError.Line { line, reason: "interface area must be greater than zero" }
+            }
+            if !(stiffness > 0.0) {
+                fail InputError.Line { line, reason: "interface initial stiffness K must be greater than zero" }
+            }
+            if !(strength > 0.0) {
+                fail InputError.Line { line, reason: "interface strength must be greater than zero" }
+            }
+            if !(gc > 0.0) {
+                fail InputError.Line { line, reason: "interface fracture energy Gc must be greater than zero" }
+            }
+            pending_interfaces.push(PendingInterface {
+                line, position, area, stiffness, strength, gc,
+            })
+        } else if f[0] == "displacement" {
+            expect(line, f, 2, "displacement D_m")?
+            let value = number(line, f[1])?
+            pending_displacements.push(value)
+        } else {
+            let word = f[0].clone()
+            fail InputError.Line { line, reason: "unknown keyword '$word'" }
+        }
+    }
+    if materials.is_empty() { fail InputError.Model { reason: "missing 'material' line" } }
+    if pending_elements.is_empty() { fail InputError.Model { reason: "missing 'element' line" } }
+    if pending_interfaces.is_empty() { fail InputError.Model { reason: "missing 'interface' line" } }
+    if pending_displacements.is_empty() { fail InputError.Model { reason: "missing 'displacement' line" } }
+
+    let raw_sections: Vec<SectionGeom> = Vec.with_capacity(pending_elements.len())
+    for p in pending_elements {
+        let Some(young) = find_material(materials.view_of(), p.material) else {
+            fail InputError.Line { line: p.line, reason: "unknown material '${p.material}'" }
+        }
+        raw_sections.push(SectionGeom { line: p.line, length: p.length, area: p.area, young })
+    }
+
+    let boundaries: Vec<f64> = Vec.with_capacity(raw_sections.len() + 1)
+    boundaries.push(0.0)
+    let total_length = 0.0
+    for i in 0..raw_sections.len() {
+        let next = total_length + raw_sections[i].length
+        if !std.f64.is_finite(next) || !(next > total_length) {
+            fail InputError.Model { reason: "cumulative reference length leaves the finite f64 range" }
+        }
+        total_length = next
+        boundaries.push(total_length)
+    }
+
+    let ip = pending_interfaces[0]
+    if !(ip.position > 0.0) || !(ip.position < total_length) {
+        fail InputError.Line {
+            line: ip.line,
+            reason: "interface position must satisfy 0 < X < total bar length",
+        }
+    }
+
+    let snap = SNAP_EPS * std.f64.EPSILON * total_length
+    let boundary_index = raw_sections.len()
+    for i in 1..raw_sections.len() {
+        if std.f64.abs(boundaries[i] - ip.position) <= snap {
+            boundary_index = i
+            break
+        }
+    }
+
+    let final_elements: Vec<Element> = Vec.with_capacity(raw_sections.len() + 1)
+    let positions: Vec<f64> = Vec.with_capacity(raw_sections.len() + 2)
+    let interface_node = 0u64
+    if boundary_index < raw_sections.len() {
+        positions.push(0.0)
+        for i in 0..raw_sections.len() {
+            let sec = raw_sections[i]
+            let right = boundaries[i + 1]
+            let length = sec.length
+            if !std.f64.is_finite(length) || !(length > 0.0) {
+                fail InputError.Line { line: sec.line, reason: "element length is outside the finite f64 range" }
+            }
+            final_elements.push(make_element(sec.line, length, sec.area, sec.young)?)
+            positions.push(right)
+        }
+        interface_node = boundary_index
+    } else {
+        let found = false
+        positions.push(0.0)
+        for i in 0..raw_sections.len() {
+            let sec = raw_sections[i]
+            let left = boundaries[i]
+            let right = boundaries[i + 1]
+            if !found && ip.position > left && ip.position < right {
+                let left_length = ip.position - left
+                let right_length = sec.length - left_length
+                if !std.f64.is_finite(left_length) || !(left_length > 0.0) {
+                    fail InputError.Line { line: sec.line, reason: "interface split leaves a non-positive left element length" }
+                }
+                if !std.f64.is_finite(right_length) || !(right_length > 0.0) {
+                    fail InputError.Line { line: sec.line, reason: "interface split leaves a non-positive right element length" }
+                }
+                final_elements.push(make_element(sec.line, left_length, sec.area, sec.young)?)
+                positions.push(ip.position)
+                interface_node = final_elements.len()
+                final_elements.push(make_element(sec.line, right_length, sec.area, sec.young)?)
+                positions.push(right)
+                found = true
+            } else {
+                let length = sec.length
+                if !std.f64.is_finite(length) || !(length > 0.0) {
+                    fail InputError.Line { line: sec.line, reason: "element length is outside the finite f64 range" }
+                }
+                final_elements.push(make_element(sec.line, length, sec.area, sec.young)?)
+                positions.push(right)
+            }
+        }
+        if !found {
+            fail InputError.Line { line: ip.line, reason: "could not place interface at the prescribed position" }
+        }
+    }
+    if interface_node == 0 || interface_node >= final_elements.len() {
+        fail InputError.Line {
+            line: ip.line,
+            reason: "interface must split the bar into non-empty elastic parts",
+        }
+    }
+
+    let bar_compliance = 0.0
+    let correction = 0.0
+    for e in 0..final_elements.len() {
+        let c = final_elements[e].compliance
+        // Compensate rounding before comparing compliance to the stability limit.
+        let increment = c - correction
+        let updated = bar_compliance + increment
+        correction = (updated - bar_compliance) - increment
+        bar_compliance = updated
+        if !std.f64.is_finite(bar_compliance) || !(bar_compliance > 0.0) {
+            fail InputError.Model { reason: "series bar compliance leaves the finite f64 range" }
+        }
+    }
+    let bar_stiffness = 1.0 / bar_compliance
+    if !std.f64.is_finite(bar_stiffness) || !(bar_stiffness > 0.0) {
+        fail InputError.Model { reason: "series bar stiffness leaves the finite f64 range" }
+    }
+
+    let w0 = ip.strength / ip.stiffness
+    if !std.f64.is_finite(w0) || !(w0 > 0.0) {
+        fail InputError.Line { line: ip.line, reason: "interface peak opening strength/K is outside the positive finite f64 range" }
+    }
+    let two_gc = 2.0 * ip.gc
+    if !std.f64.is_finite(two_gc) {
+        fail InputError.Line { line: ip.line, reason: "2*Gc is outside the finite f64 range" }
+    }
+    let wc = two_gc / ip.strength
+    if !std.f64.is_finite(wc) || !(wc > 0.0) {
+        fail InputError.Line { line: ip.line, reason: "interface complete-rupture opening 2*Gc/strength is outside the positive finite f64 range" }
+    }
+    if !(wc > w0) {
+        fail InputError.Line {
+            line: ip.line,
+            reason: "bilinear softening requires wc = 2*Gc/t_u > w0 = t_u/K",
+        }
+    }
+    let softening_length = wc - w0
+    if !std.f64.is_finite(softening_length) || !(softening_length > 0.0) {
+        fail InputError.Line { line: ip.line, reason: "softening opening range wc-w0 is outside the positive finite f64 range" }
+    }
+    let slope = ip.strength / softening_length
+    if !std.f64.is_finite(slope) || !(slope > 0.0) {
+        fail InputError.Line { line: ip.line, reason: "interface softening slope is outside the positive finite f64 range" }
+    }
+    let k0 = ip.area * ip.stiffness
+    if !std.f64.is_finite(k0) || !(k0 > 0.0) {
+        fail InputError.Line { line: ip.line, reason: "interface force stiffness A*K is outside the positive finite f64 range" }
+    }
+    let n_u = ip.area * ip.strength
+    if !std.f64.is_finite(n_u) || !(n_u > 0.0) {
+        fail InputError.Line { line: ip.line, reason: "interface force strength A*t_u is outside the positive finite f64 range" }
+    }
+    let k_s = ip.area * slope
+    if !std.f64.is_finite(k_s) || !(k_s > 0.0) {
+        fail InputError.Line { line: ip.line, reason: "interface softening stiffness A*slope is outside the positive finite f64 range" }
+    }
+    let gc_energy = ip.area * ip.gc
+    if !std.f64.is_finite(gc_energy) || !(gc_energy > 0.0) {
+        fail InputError.Line { line: ip.line, reason: "interface fracture energy A*Gc is outside the positive finite f64 range" }
+    }
+    let stability_ratio = bar_compliance * k_s
+    if !std.f64.is_finite(stability_ratio) {
+        fail InputError.Line { line: ip.line, reason: "stability product C_el*k_s is outside the finite f64 range" }
+    }
+    let stability_limit = 1.0 - 64.0 * std.f64.EPSILON
+    if !(stability_ratio < stability_limit) || !(bar_stiffness > k_s) {
+        fail InputError.Line {
+            line: ip.line,
+            reason: "snap-back rejected: C_el*A*t_u/(wc-w0) = $stability_ratio must be strictly less than 1",
+        }
+    }
+
+    let iface = Interface {
+        area: ip.area,
+        w0,
+        wc,
+        k0,
+        k_s,
+        n_u,
+        gc_energy,
+    }
+    Input {
+        elements: final_elements,
+        positions,
+        interface: iface,
+        interface_node,
+        displacements: pending_displacements,
+        bar_compliance,
+        bar_stiffness,
+        total_length,
+    }
+}
+
+// Force stiffness [N/m] of the irreversible secant branch for a history peak
+// w_max. It equals A*K for w_max <= w0, decreases linearly to zero at wc and
+// stays zero after complete rupture.
+fn tensile_secant_force(iface: Interface, w_max: f64) -> f64 {
+    if w_max <= iface.w0 {
+        iface.k0
+    } else if w_max >= iface.wc {
+        0.0
+    } else {
+        iface.k_s * (iface.wc - w_max) / w_max
+    }
+}
+
+// Interface tensile force [N] during a trial opening w, given committed peak
+// w_max. w <= 0 is compression; w <= w_max unloads or reloads on the secant
+// branch; w > w_max follows the monotone envelope.
+fn trial_force(iface: Interface, w: f64, w_max: f64) -> f64 {
+    if w < 0.0 {
+        iface.k0 * w
+    } else if w <= w_max {
+        tensile_secant_force(iface, w_max) * w
+    } else if w_max >= iface.wc || w >= iface.wc {
+        0.0
+    } else if w <= iface.w0 {
+        iface.k0 * w
+    } else {
+        iface.n_u * (iface.wc - w) / (iface.wc - iface.w0)
+    }
+}
+
+fn solve_opening(iface: Interface, k_el: f64, compliance: f64, D: f64, wm: f64, step: u64)
+    -> OpeningSolution fails { SolveError }
+{
+    let w: f64 = 0.0
+    let wmax_new: f64 = wm
+    let exact: bool = false
+    let iterations: u64 = 0u64
+    if D == 0.0 {
+        w = 0.0
+        wmax_new = wm
+        exact = true
+    } else if D < 0.0 {
+        let denom = iface.k0 + k_el
+        if !std.f64.is_finite(denom) || !(denom > 0.0) {
+            fail SolveError.Range { step, what: "compression stiffness sum" }
+        }
+        w = (k_el * D) / denom
+        if !std.f64.is_finite(w) {
+            fail SolveError.Range { step, what: "compression opening" }
+        }
+        wmax_new = wm
+        exact = true
+    } else if wm >= iface.wc {
+        // With no tensile stiffness the entire extension is the crack opening.
+        w = D
+        wmax_new = std.num.max(wm, D)
+        exact = true
+    } else {
+        let k_un = tensile_secant_force(iface, wm)
+        if !std.f64.is_finite(k_un) || k_un < 0.0 {
+            fail SolveError.Range { step, what: "interface secant stiffness" }
+        }
+        let w_un = (k_el * D) / (k_un + k_el)
+        if !std.f64.is_finite(w_un) {
+            fail SolveError.Range { step, what: "unloading opening" }
+        }
+        if w_un <= wm {
+            w = w_un
+            wmax_new = wm
+            exact = true
+        } else {
+            let handled: bool = false
+            if wm < iface.w0 {
+                let w_a = (k_el * D) / (iface.k0 + k_el)
+                if !std.f64.is_finite(w_a) {
+                    fail SolveError.Range { step, what: "elastic loading opening" }
+                }
+                if w_a <= iface.w0 {
+                    w = w_a
+                    wmax_new = w_a
+                    exact = true
+                    handled = true
+                }
+            }
+            if !handled {
+                let lower = if wm > iface.w0 { wm } else { iface.w0 }
+                let denom = k_el - iface.k_s
+                if !std.f64.is_finite(denom) || !(denom > 0.0) {
+                    fail SolveError.Stability {
+                        step,
+                        reason: "softening denominator k_el - k_s must be positive",
+                    }
+                }
+                let offset = iface.n_u + iface.k_s * iface.w0
+                if !std.f64.is_finite(offset) {
+                    fail SolveError.Range { step, what: "softening traction offset" }
+                }
+                let numerator = k_el * D - offset
+                if !std.f64.is_finite(numerator) {
+                    fail SolveError.Range { step, what: "softening opening numerator" }
+                }
+                let w_s = numerator / denom
+                if !std.f64.is_finite(w_s) {
+                    fail SolveError.Range { step, what: "softening opening" }
+                }
+                if w_s >= lower && w_s <= iface.wc {
+                    w = w_s
+                    wmax_new = w_s
+                    exact = true
+                } else if w_s > iface.wc && D >= iface.wc {
+                    w = D
+                    wmax_new = D
+                    exact = true
+                }
+            }
+        }
+    }
+
+    let exact_ok = exact
+    if exact_ok {
+        let n_int = trial_force(iface, w, wm)
+        let n_el = k_el * (D - w)
+        if !std.f64.is_finite(n_int) || !std.f64.is_finite(n_el) {
+            fail SolveError.Range { step, what: "candidate equilibrium force" }
+        }
+        let residual = n_int - n_el
+        let scale = std.num.max(std.f64.abs(n_int), std.f64.abs(n_el))
+        let tolerance = if scale == 0.0 { 0.0 } else { EXACT_TOL * scale }
+        if !std.f64.is_finite(residual) || std.f64.abs(residual) > tolerance {
+            exact_ok = false
+        }
+    }
+
+    if !exact_ok {
+        let lo: f64 = if D >= 0.0 { 0.0 } else { D }
+        let hi: f64 = if D >= 0.0 { D } else { 0.0 }
+        let count: u64 = 0u64
+        let done: bool = false
+        for _ in 0..200 {
+            if done { break }
+            let mid = 0.5 * lo + 0.5 * hi
+            if mid == lo || mid == hi {
+                done = true
+                break
+            }
+            let n_int = trial_force(iface, mid, wm)
+            let n_el = k_el * (D - mid)
+            let r = n_int - n_el
+            if !std.f64.is_finite(r) {
+                fail SolveError.Range { step, what: "bisection equilibrium residual" }
+            }
+            if r > 0.0 {
+                hi = mid
+            } else {
+                lo = mid
+            }
+            count = count + 1
+        }
+        w = 0.5 * lo + 0.5 * hi
+        if !std.f64.is_finite(w) {
+            fail SolveError.Range { step, what: "bisection opening" }
+        }
+        wmax_new = if w > wm { w } else { wm }
+        iterations = count
+    }
+    if !std.f64.is_finite(wmax_new) || wmax_new < 0.0 || wmax_new < wm {
+        fail SolveError.Range { step, what: "history maximum opening" }
+    }
+    OpeningSolution { w, w_max: wmax_new, iterations }
+}
+
+fn evaluate_interface(iface: Interface, w: f64, wmax: f64, step: u64)
+    -> InterfaceEval fails { SolveError }
+{
+    let k_un = tensile_secant_force(iface, wmax)
+    if !std.f64.is_finite(k_un) || k_un < 0.0 {
+        fail SolveError.Range { step, what: "interface secant stiffness" }
+    }
+    let traction: f64 = 0.0
+    let k_int: f64 = 0.0
+    let regime: u64 = 0u64
+    if w < 0.0 {
+        traction = (iface.k0 / iface.area) * w
+        k_int = iface.k0
+        regime = 0
+    } else if wmax >= iface.wc {
+        traction = 0.0
+        k_int = 0.0
+        regime = 4
+    } else if wmax <= iface.w0 {
+        traction = (iface.k0 / iface.area) * w
+        k_int = iface.k0
+        regime = 1
+    } else if w < wmax {
+        traction = (k_un / iface.area) * w
+        k_int = k_un
+        regime = 2
+    } else {
+        traction = (iface.n_u / iface.area) * (iface.wc - w) / (iface.wc - iface.w0)
+        k_int = 0.0 - iface.k_s
+        regime = 3
+    }
+    if !std.f64.is_finite(traction) {
+        fail SolveError.Range { step, what: "interface traction" }
+    }
+    let force = iface.area * traction
+    if !std.f64.is_finite(force) {
+        fail SolveError.Range { step, what: "interface force" }
+    }
+    let damage: f64 = if wmax <= iface.w0 {
+        0.0
+    } else if wmax >= iface.wc {
+        1.0
+    } else {
+        let raw = 1.0 - k_un / iface.k0
+        let clamped = if raw < 0.0 { 0.0 } else if raw > 1.0 { 1.0 } else { raw }
+        clamped
+    }
+    if !std.f64.is_finite(damage) {
+        fail SolveError.Range { step, what: "interface damage" }
+    }
+    let stored: f64 = if w < 0.0 {
+        0.5 * iface.k0 * w * w
+    } else if wmax <= iface.w0 {
+        0.5 * iface.k0 * w * w
+    } else if wmax >= iface.wc {
+        0.0
+    } else {
+        0.5 * k_un * w * w
+    }
+    if !std.f64.is_finite(stored) || stored < 0.0 {
+        fail SolveError.Range { step, what: "interface stored energy" }
+    }
+    let cumulative: f64 = if wmax <= iface.w0 {
+        0.0
+    } else if wmax >= iface.wc {
+        iface.gc_energy
+    } else {
+        iface.gc_energy * ((wmax - iface.w0) / (iface.wc - iface.w0))
+    }
+    if !std.f64.is_finite(cumulative) || cumulative < 0.0 {
+        fail SolveError.Range { step, what: "cumulative interface dissipation" }
+    }
+    InterfaceEval {
+        traction,
+        force,
+        secant_stiffness: k_un,
+        tangent_stiffness: k_int,
+        damage,
+        stored_energy: stored,
+        cumulative_dissipation: cumulative,
+        regime,
+    }
+}
+
+fn solve(input: Input) -> Vec<StepResult> fails { SolveError } {
+    let n = input.elements.len()
+    let iface = input.interface
+    let k = input.interface_node
+    let results: Vec<StepResult> = Vec.with_capacity(input.displacements.len())
+    let w_max: f64 = 0.0
+    let previous_cumulative: f64 = 0.0
+    for s in 0..input.displacements.len() {
+        let step = s + 1
+        let target = input.displacements[s]
+        let solution = solve_opening(iface, input.bar_stiffness, input.bar_compliance, target, w_max, step)?
+        let w = solution.w
+        let wmax_new = solution.w_max
+        let eval = evaluate_interface(iface, w, wmax_new, step)?
+        let n_el = input.bar_stiffness * (target - w)
+        if !std.f64.is_finite(n_el) {
+            fail SolveError.Range { step, what: "elastic bar force" }
+        }
+        let residual_signed = eval.force - n_el
+        if !std.f64.is_finite(residual_signed) {
+            fail SolveError.Range { step, what: "interface equilibrium residual" }
+        }
+        let residual = std.f64.abs(residual_signed)
+        let force_scale = std.num.max(std.f64.abs(eval.force), std.f64.abs(n_el))
+        // Near rupture the subtraction D - w loses relative precision.
+        // Bound its effect in N and never allow more than 1e-9 of peak load.
+        let rounding = (2.0 * std.f64.EPSILON * std.f64.abs(w)) * input.bar_stiffness
+        let allowance = if w > 0.0 && wmax_new > iface.w0 && wmax_new < iface.wc && std.f64.is_finite(rounding) {
+            std.num.min(rounding, EQUILIBRIUM_TOL * iface.n_u)
+        } else {
+            0.0
+        }
+        let equilibrium_ok = residual <= std.num.max(EQUILIBRIUM_TOL * force_scale, allowance)
+        if !equilibrium_ok {
+            fail SolveError.Equilibrium { step, residual, scale: force_scale }
+        }
+
+        let cumulative = eval.cumulative_dissipation
+        let step_dissipation = if wmax_new > w_max {
+            let difference = cumulative - previous_cumulative
+            if difference < 0.0 {
+                fail SolveError.Range { step, what: "negative dissipation increment" }
+            }
+            difference
+        } else {
+            0.0
+        }
+        if !std.f64.is_finite(step_dissipation) || step_dissipation < 0.0 {
+            fail SolveError.Range { step, what: "step dissipation" }
+        }
+
+        let tangent: f64 = if eval.tangent_stiffness > 0.0 {
+            if eval.tangent_stiffness > input.bar_stiffness {
+                let denom = input.bar_compliance + 1.0 / eval.tangent_stiffness
+                if !std.f64.is_finite(denom) || !(denom > 0.0) {
+                    fail SolveError.Range { step, what: "global tangent denominator" }
+                }
+                let value = 1.0 / denom
+                if !std.f64.is_finite(value) {
+                    fail SolveError.Range { step, what: "global tangent stiffness" }
+                }
+                value
+            } else {
+                let product = input.bar_compliance * eval.tangent_stiffness
+                let value = eval.tangent_stiffness / (1.0 + product)
+                if !std.f64.is_finite(value) {
+                    fail SolveError.Range { step, what: "global tangent stiffness" }
+                }
+                value
+            }
+        } else if eval.tangent_stiffness < 0.0 {
+            let denom = 1.0 + input.bar_compliance * eval.tangent_stiffness
+            if !std.f64.is_finite(denom) || !(denom > 0.0) {
+                fail SolveError.Stability {
+                    step,
+                    reason: "softening branch lost displacement-control stability",
+                }
+            }
+            let value = eval.tangent_stiffness / denom
+            if !std.f64.is_finite(value) {
+                fail SolveError.Range { step, what: "global tangent stiffness" }
+            }
+            value
+        } else {
+            0.0
+        }
+
+        let total_nodes = n + 2
+        let nodes: Vec<f64> = Vec.with_capacity(total_nodes)
+        for _ in 0..total_nodes { nodes.push(0.0) }
+        nodes[0] = 0.0
+        for i in 1..=k {
+            let value = nodes[i - 1] + n_el * input.elements[i - 1].compliance
+            if !std.f64.is_finite(value) {
+                fail SolveError.Range { step, what: "nodal displacement" }
+            }
+            nodes[i] = value
+        }
+        let right_face = nodes[k] + w
+        if !std.f64.is_finite(right_face) {
+            fail SolveError.Range { step, what: "interface right-face displacement" }
+        }
+        nodes[k + 1] = right_face
+        for e in k..n {
+            let value = nodes[e + 1] + n_el * input.elements[e].compliance
+            if !std.f64.is_finite(value) {
+                fail SolveError.Range { step, what: "nodal displacement" }
+            }
+            nodes[e + 2] = value
+        }
+        nodes[n + 1] = target
+
+        let node_residuals: Vec<f64> = Vec.with_capacity(total_nodes)
+        for _ in 0..total_nodes { node_residuals.push(0.0) }
+        node_residuals[0] = 0.0 - n_el
+        node_residuals[n + 1] = n_el
+        node_residuals[k] = n_el - eval.force
+        node_residuals[k + 1] = eval.force - n_el
+
+        let sections: Vec<SectionState> = Vec.with_capacity(n)
+        let bar_stored: f64 = 0.0
+        for e in 0..n {
+            let elem = input.elements[e]
+            let strain = n_el / (elem.area * elem.young)
+            if !std.f64.is_finite(strain) {
+                fail SolveError.Range { step, what: "section strain" }
+            }
+            let stress = elem.young * strain
+            if !std.f64.is_finite(stress) {
+                fail SolveError.Range { step, what: "section stress" }
+            }
+            let energy = 0.5 * n_el * (n_el * elem.compliance)
+            if !std.f64.is_finite(energy) || energy < 0.0 {
+                fail SolveError.Range { step, what: "section stored energy" }
+            }
+            bar_stored = bar_stored + energy
+            if !std.f64.is_finite(bar_stored) || bar_stored < 0.0 {
+                fail SolveError.Range { step, what: "total section stored energy" }
+            }
+            sections.push(SectionState {
+                x_left: input.positions[e],
+                x_right: input.positions[e + 1],
+                strain,
+                stress,
+                force: n_el,
+                stiffness: elem.stiffness,
+                stored_energy: energy,
+            })
+        }
+        let stored_energy = bar_stored + eval.stored_energy
+        if !std.f64.is_finite(stored_energy) || stored_energy < 0.0 {
+            fail SolveError.Range { step, what: "total stored energy" }
+        }
+        let work = stored_energy + cumulative
+        if !std.f64.is_finite(work) || work < 0.0 {
+            fail SolveError.Range { step, what: "exact external work" }
+        }
+        let interface_state = InterfaceState {
+            x: input.positions[k],
+            opening: w,
+            traction: eval.traction,
+            force: eval.force,
+            damage: eval.damage,
+            secant_stiffness: eval.secant_stiffness,
+            tangent_stiffness: eval.tangent_stiffness,
+            stored_energy: eval.stored_energy,
+            step_dissipation,
+            cumulative_dissipation: cumulative,
+            regime: eval.regime,
+        }
+        let iterations = solution.iterations
+        let damage = eval.damage
+        let regime = eval.regime
+        let reaction_left = 0.0 - n_el
+        if !std.f64.is_finite(reaction_left) {
+            fail SolveError.Range { step, what: "left reaction" }
+        }
+        results.push(StepResult {
+            displacement: target,
+            iterations,
+            residual,
+            force: n_el,
+            reaction_left,
+            tangent_stiffness: tangent,
+            opening: w,
+            damage,
+            stored_energy,
+            step_dissipation,
+            cumulative_dissipation: cumulative,
+            work,
+            regime,
+            nodes,
+            node_residuals,
+            sections,
+            interface: interface_state,
+        })
+        w_max = wmax_new
+        previous_cumulative = cumulative
+    }
+    results
+}
+
+fn regime_name(code: u64) -> str {
+    if code == 0 {
+        "compression"
+    } else if code == 1 {
+        "elastic"
+    } else if code == 2 {
+        "unloading"
+    } else if code == 3 {
+        "softening"
+    } else {
+        "rupture"
+    }
+}
+
+fn write(input: Input, results: Vec<StepResult>) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("# damage: 1D heterogeneous elastic bar in series with one mode-I cohesive interface\n")
+    out.push_str("# law: bilinear traction-opening t(w); K [Pa/m], strength [Pa], Gc [J/m^2]; w0=strength/K, wc=2*Gc/strength; require wc>w0 and C_el*A*strength/(wc-w0)<1\n")
+    out.push_str("# stability: C_el=sum(L/(A*E)); snap-back rejected when C_el*k_s>=1; monotone displacement control\n")
+    out.push_str("# step: step displacement_m iterations residual_N force_N reaction_left_N opening_m damage tangent_N_m stored_energy_J step_dissipation_J cumulative_dissipation_J exact_work_J regime\n")
+    out.push_str("# node: node step node x_m u_m residual_N\n")
+    out.push_str("# section: section step element x_left_m x_right_m strain stress_Pa force_N stiffness_N_m stored_energy_J\n")
+    out.push_str("# interface: interface step x_m opening_m traction_Pa force_N damage secant_stiffness_N_m tangent_N_m stored_energy_J step_dissipation_J cumulative_dissipation_J regime\n")
+    let step_index: u64 = 0u64
+    for result in results {
+        step_index = step_index + 1
+        out.push_str("step $step_index ${result.displacement} ${result.iterations} ${result.residual} ${result.force} ${result.reaction_left} ${result.opening} ${result.damage} ${result.tangent_stiffness} ${result.stored_energy} ${result.step_dissipation} ${result.cumulative_dissipation} ${result.work} ${regime_name(result.regime)}\n")
+        for i in 0..result.nodes.len() {
+            let x = if i <= input.interface_node {
+                input.positions[i]
+            } else if i == input.interface_node + 1 {
+                input.positions[input.interface_node]
+            } else {
+                input.positions[i - 1]
+            }
+            out.push_str("node $step_index $i $x ${result.nodes[i]} ${result.node_residuals[i]}\n")
+        }
+        for e in 0..result.sections.len() {
+            let item = result.sections[e]
+            out.push_str("section $step_index $e ${item.x_left} ${item.x_right} ${item.strain} ${item.stress} ${item.force} ${item.stiffness} ${item.stored_energy}\n")
+        }
+        out.push_str("interface $step_index ${result.interface.x} ${result.interface.opening} ${result.interface.traction} ${result.interface.force} ${result.interface.damage} ${result.interface.secant_stiffness} ${result.interface.tangent_stiffness} ${result.interface.stored_energy} ${result.interface.step_dissipation} ${result.interface.cumulative_dissipation} ${regime_name(result.interface.regime)}\n")
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+}
+
+/// Exit status: 0 solved, 2 input rejected, 1 computation or output failed.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("damage: $USAGE")
+        return 2
+    }
+    let path = args[0].clone()
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("damage: cannot read '$path'")
+            return 2
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("damage: '$path' is not UTF-8 text")
+            return 2
+        },
+    }
+    let input = try { parse(text)? } catch {
+        e => {
+            std.sys.Stdio.eprintln("damage: ${describe_input(e)}")
+            return 2
+        },
+    }
+    let results = try { solve(input)? } catch {
+        e => {
+            std.sys.Stdio.eprintln("damage: ${describe_solve(e)}")
+            return 1
+        },
+    }
+    try { write(input, results)? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("damage: cannot write results")
+            return 1
+        },
+    }
+    0
+}

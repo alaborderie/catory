@@ -14,7 +14,11 @@ de `ladder-797eff4.json`, comparé à la campagne historique `ladder.json`.
 
 Après une nouvelle mesure, relancer les trois commandes. Une phrase qui n'est plus soutenue
 par les chiffres arrête la construction (`claim`). Les cas et les niveaux attendus sont listés
-dans `CMP_LEVELS` et `C3M_LEVELS`.
+dans `CMP_LEVELS` et `C3M_LEVELS`. La mesure de flexion 2D sur le moteur intégré (`m2di`)
+vérifie aussi l'empreinte des sources publiées `workspace.blood`, `fem/*.blood` et
+`plane/src/*.blood`. La section cohésive vérifie les états, les bilans, les points de référence
+et les empreintes du rapport `benchmarks/cohesive/results.json`, ainsi que la concordance des
+sources présentes, depuis `benchmarks/cohesive/README.md` et `damage/README.md`.
 
 ## Cas publics de référence
 
