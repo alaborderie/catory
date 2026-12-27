@@ -4,10 +4,10 @@ BLOOD ?= $(HOME)/.local/bin/blood
 
 solid:
 	@mkdir -p build
-	cd src && $(BLOOD) build solid.main --opt 2 -o ../build/solid
+	cd src && "$(BLOOD)" build solid.main --opt 2 -o ../build/solid
 
 check:
-	cd src && $(BLOOD) check && $(BLOOD) lint
+	cd src && "$(BLOOD)" check && "$(BLOOD)" lint
 
 test: solid
 	python3 -m unittest discover -s tests -v

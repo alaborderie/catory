@@ -4,10 +4,10 @@ BLOOD ?= $(HOME)/.local/bin/blood
 
 plane:
 	@mkdir -p build
-	cd src && $(BLOOD) build plane.main --opt 2 -o ../build/plane
+	cd src && "$(BLOOD)" build plane.main --opt 2 -o ../build/plane
 
 check:
-	cd src && $(BLOOD) check && $(BLOOD) lint
+	cd src && "$(BLOOD)" check && "$(BLOOD)" lint
 
 test: plane
 	python3 -m unittest discover -s tests -v

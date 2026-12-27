@@ -4,10 +4,10 @@ BLOOD ?= $(HOME)/.local/bin/blood
 
 thermal:
 	@mkdir -p build
-	cd src && $(BLOOD) build thermal.main --opt 2 -o ../build/thermal
+	cd src && "$(BLOOD)" build thermal.main --opt 2 -o ../build/thermal
 
 check:
-	cd src && $(BLOOD) check && $(BLOOD) lint
+	cd src && "$(BLOOD)" check && "$(BLOOD)" lint
 
 test: thermal
 	python3 -m unittest discover -s tests -v

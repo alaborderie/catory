@@ -3,10 +3,10 @@ BLOOD ?= $(HOME)/.local/bin/blood
 .PHONY: check unit binaries test bench
 
 check:
-	$(BLOOD) check && $(BLOOD) lint
+	"$(BLOOD)" check && "$(BLOOD)" lint
 
 unit:
-	$(BLOOD) test direct.blood
+	"$(BLOOD)" test direct.blood
 
 binaries:
 	$(MAKE) -C ../plane plane

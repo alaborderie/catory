@@ -33,7 +33,7 @@ SOURCES = {
             "/usr/bin/python3 -B comparisons/cast3m.py verify"),
     "s3d": ("solid/validation/scale3d/results/ladder-797eff4.json",
             "make -C solid solid && python3 -I solid/validation/scale3d/bench.py --cells 8 16 24 32 48 69 "
-            "--threads 8 --compare 48 69 --engine-commit 797eff4 --out OUT.json"),
+            "--threads 8 --compare 48 69 --out OUT.json"),
     "s3dh": ("solid/validation/scale3d/results/ladder.json",
              "make -C solid solid && python3 -I solid/validation/scale3d/bench.py --cells 8 16 24 32 48 69 "
              "--threads 8 --compare 48 69 --out OUT.json"),
@@ -869,7 +869,10 @@ python3 -m unittest discover -s article -v</pre>"""
                     f"<code>{esc(SOURCES[k][1])}</code></li>" for i, k in enumerate(d.used, 1))
     return head + f"""<section id="sources"><h2>Sources des chiffres</h2>
 <p>Chemins relatifs à la racine du dépôt Catory. <code>$W</code> désigne le binaire témoin, construit
-comme décrit dans <code>perf/pcg/README.md</code>.</p><ul class="sources">{items}</ul></section>"""
+comme décrit dans <code>perf/pcg/README.md</code>. Pour reproduire la seconde campagne du cube,
+utiliser la révision publique <code>3faf77e</code> indiquée dans
+<code>solid/validation/scale3d/README.md</code>. Sur une version plus récente, la même commande
+mesure le moteur installé.</p><ul class="sources">{items}</ul></section>"""
 
 
 STYLE = """

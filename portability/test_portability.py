@@ -6,7 +6,9 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -208,6 +210,66 @@ class Command(unittest.TestCase):
             report = json.loads(out.read_text())
             self.assertEqual(report["status"], "failed")
             self.assertNotIn("wall_s", report["cases"]["plane"])
+
+
+class MakefileSpaces(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("make"), "make not found")
+    def test_compiler_and_home_paths_with_spaces(self):
+        """The compiler path is quoted in every recipe, with BLOOD or HOME defaults."""
+        with tempfile.TemporaryDirectory(prefix="catory make ") as folder:
+            root = Path(folder) / "repo with spaces"
+            for name in ("", "plane", "solid", "thermal", "fem"):
+                directory = root / name
+                directory.mkdir(parents=True)
+                shutil.copy2(run.ROOT / name / "Makefile", directory / "Makefile")
+                if name != "fem":
+                    (directory / "src").mkdir()
+            script = ("#!/bin/sh\nset -eu\n"
+                      'printf "%s|%s\\n" "$0" "$*" >> "$FAKE_BLOOD_LOG"\n'
+                      'if [ "$1" = build ]; then\n'
+                      "  while [ $# -gt 0 ]; do\n"
+                      '    if [ "$1" = -o ]; then\n'
+                      '      mkdir -p "$(dirname "$2")"\n'
+                      '      : > "$2"\n'
+                      "      exit 0\n"
+                      "    fi\n"
+                      "    shift\n"
+                      "  done\n"
+                      "fi\n")
+            compiler = Path(folder) / "compiler with spaces" / "blood"
+            compiler.parent.mkdir()
+            compiler.write_text(script)
+            compiler.chmod(0o755)
+            home = Path(folder) / "home with spaces"
+            default = home / ".local" / "bin" / "blood"
+            default.parent.mkdir(parents=True)
+            default.write_text(script)
+            default.chmod(0o755)
+            targets = {"": ["bar", "check"], "plane": ["plane", "check"],
+                       "solid": ["solid", "check"], "thermal": ["thermal", "check"],
+                       "fem": ["check", "unit", "binaries"]}
+            for mode in ("environment", "argument", "home"):
+                log = Path(folder) / f"log-{mode}.txt"
+                env = {**os.environ, "FAKE_BLOOD_LOG": str(log)}
+                env.pop("BLOOD", None)
+                if mode == "environment":
+                    env["BLOOD"] = str(compiler)
+                elif mode == "home":
+                    env["HOME"] = str(home)
+                for name, wanted in targets.items():
+                    command = ["make", "-C", str(root / name), *wanted]
+                    if mode == "argument":
+                        command.append(f"BLOOD={compiler}")
+                    with self.subTest(mode=mode, makefile=name or "root"):
+                        done = subprocess.run(command, capture_output=True, text=True,
+                                              env=env, timeout=60)
+                        self.assertEqual(done.returncode, 0,
+                                         (done.stdout + done.stderr)[-1000:])
+                expected = str(default) if mode == "home" else str(compiler)
+                self.assertIn(f"{expected}|build bar.main", log.read_text())
+                for binary in ("build/bar", "plane/build/plane",
+                               "solid/build/solid", "thermal/build/thermal"):
+                    self.assertTrue((root / binary).is_file(), binary)
 
 
 @unittest.skipIf(run.find_tools(run.platform.system(), os.environ)[1],

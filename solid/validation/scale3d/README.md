@@ -21,7 +21,7 @@ support reaction of -100 MN on x=0.
 ```sh
 make -C solid solid
 python3 -m unittest discover -s solid/validation/scale3d     # 22 tests, seconds
-python3 -I solid/validation/scale3d/bench.py --out new.json --engine-commit 797eff4  # about 10 min
+python3 -I solid/validation/scale3d/bench.py --out new.json  # current sources, including a ZIP without Git
 ```
 
 One mesh by hand:
@@ -40,6 +40,12 @@ a hard memory cap without swap.
 
 The first mesh of a run has no prediction and a 1 GiB cap, so `--cells 69` alone does not fit.
 Run it after smaller meshes. `bench.py` refuses to overwrite an existing `--out` file.
+
+The command above measures the current build. To reproduce the engine and checker
+used for `ladder-797eff4.json`, use the [3faf77e snapshot](https://github.com/alaborderie/catory/tree/3faf77efce4afc03f634ad7bb40cd5ea1dff1643).
+In a full Git checkout at that snapshot, append `--engine-commit 797eff4` to check the
+historical engine. This check is expected to fail on later versions that changed the
+summation of nodal loads.
 
 With `--engine-commit`, the run is refused unless Git shows that the engine files
 (`fem`, `solid/src`, `solid/Makefile`, `workspace.blood`) are exactly those of that revision.
