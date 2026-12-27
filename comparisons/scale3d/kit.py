@@ -304,6 +304,9 @@ def measurements(comparison, repeats, report, save):
 def preflight(args, system):
     """(tools, launcher, host, hardware, problems): every missing condition at once."""
     tools, problems = portable.find_tools(system, os.environ)
+    if tools.get("blood"):
+        # Blood runs from solid/src, while BLOOD is relative to the caller.
+        tools["blood"] = os.path.abspath(tools["blood"])
     problems = [p for p in problems if "make" not in p]  # this kit calls blood directly
     if system not in ("Linux", "Darwin"):
         return tools, None, {}, {}, problems

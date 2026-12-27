@@ -232,6 +232,16 @@ class Command(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (self.copy / "out 1").iterdir()), ["rapport.json", "rapport.md"])
 
     @unittest.skipUnless(BINARY.is_file(), "Blood build needed")
+    def test_relative_blood_and_work_directory(self):
+        compiler = self.copy / "local tools" / "blood"
+        compiler.parent.mkdir()
+        compiler.symlink_to(Path(kit.portable.find_tools(platform.system(), os.environ)[0]["blood"]).absolute())
+        done = self.run_kit("--validate", "--work", "local tools", "--out", "relative results",
+                            BLOOD="local tools/blood")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(self.report("relative results")["versions"]["blood"])
+
+    @unittest.skipUnless(BINARY.is_file(), "Blood build needed")
     def test_validation_keeps_no_time(self):
         done = self.run_kit("--validate", "--work", ".", "--out", "out2")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
