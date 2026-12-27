@@ -111,7 +111,7 @@ class Article(unittest.TestCase):
                 if op == "ratio":
                     value /= resolve(key, second)
                 value = {"mib": value / 2 ** 20, "pct": value * 100, "ns": value / 1e9,
-                         "mega": value / 1e6, "mm": value * 1e3,
+                         "mega": value / 1e6, "kilo": value / 1e3, "mm": value * 1e3,
                          "giga": value / 1e9}.get(op, value)
                 self.assertEqual(float(item["value"]), value)
                 number, half = shown(item["text"])
@@ -145,7 +145,7 @@ class Article(unittest.TestCase):
 
     def test_nothing_private(self):
         for pattern in (r"/(?:home|Users|root)/", r"\.t3\b", r"\.claude", r"\.agents",
-                        r"[\w.+-]+@[\w-]+\.\w+", r"cast3m_data"):
+                        r"[\w.+-]+@[\w-]+\.\w+", r"cast3m_data", r"\bGOAL(?:\.md)?\b"):
             self.assertIsNone(re.search(pattern, self.text), pattern)
 
     def test_bilayer_section_is_rendered_with_its_source(self):
@@ -163,6 +163,29 @@ class Article(unittest.TestCase):
         self.assertIn("plastic/validation/README.md", self.text)
         self.assertIn("python/SCENARIOS.md", self.text)
         self.assertIn("solveur EF plastique global", self.text)
+
+    def test_chain_section_is_rendered_with_its_source(self):
+        self.assertIn('id="barre-plastique"', self.text)
+        self.assertIn('id="fig-barre"', self.text)
+        self.assertIn("plastic/chain_validation/results.json", self.text)
+        self.assertIn("python3 -I plastic/chain_validation/measure.py", self.text)
+        self.assertIn("plastic/chain_validation/README.md", self.text)
+        self.assertIn("plastic/CHAIN.md", self.text)
+        self.assertIn("python/examples/plastic_bar.py", self.text)
+        self.assertIn("PlasticChain", self.text)
+        self.assertIn("ChainElement", self.text)
+        self.assertIn("ChainHistory", self.text)
+        self.assertIn("InputRejected", self.text)
+        self.assertIn(">28</data>", self.text)
+        self.assertIn(">96</data>", self.text)
+        self.assertIn(">260,5</data>", self.text)
+        self.assertIn(">45,5</data>", self.text)
+        self.assertIn(">215</data>", self.text)
+        self.assertIn(">256</data>", self.text)
+        self.assertIn("affine par section", self.text)
+        self.assertIn("ne mesure pas un ordre de convergence spatial", self.text)
+        self.assertIn("convention numérique", self.text)
+        self.assertIn('id="dynamique"', self.text)
 
 
 class Update(unittest.TestCase):
@@ -196,6 +219,16 @@ class Update(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, message):
             build.render(self.root)
         path.write_bytes(original)
+
+    def test_dynamic_dispersion(self):
+        self.assertIn('id="dynamique"', build.render(self.root))
+        self.refused("dynamic", lambda d: d.update(period_s=.01))
+        self.refused("dynamic", lambda d: d["time"].pop())
+        for series in ("space", "time"):
+            for field in ("order", "initial_omega_rad_s", "phase_rate_rad_s", "time_error",
+                          "space_error", "max_energy_error", "max_residual_N", "dt_s", "elements"):
+                with self.subTest(series=series, field=field):
+                    self.refused("dynamic", lambda d: d[series][-1].update({field: -1}))
 
     def test_the_untouched_copy_builds(self):
         self.assertEqual(build.render(self.root), build.OUT.read_text(encoding="utf-8"))
@@ -478,6 +511,97 @@ class Update(unittest.TestCase):
 
     def test_a_missing_plastic_result_stops_the_build(self):
         (self.root / build.SOURCES["plastic"][0]).unlink()
+        with self.assertRaisesRegex(SystemExit, "résultat absent"):
+            build.render(self.root)
+
+    def test_chain_verdict_schema_thresholds_and_provenance_faults(self):
+        self.refused("chain", lambda d: d["refinements"][0]["steps"][0].update(
+            interface_displacement_m=9e-9))
+        self.refused("chain", lambda d: d["refinements"][0]["steps"][0]["errors_scaled"].update(
+            force_error_scaled=-1))
+        self.refused("chain", lambda d: d["provenance"].update(sources_sha256="0" * 64))
+        self.refused("chain", lambda d: d.update(passed=False))
+        self.refused("chain", lambda d: d.update(verdict="FAIL"))
+        self.refused("chain", lambda d: d.update(failures=["controle"]))
+        self.refused("chain", lambda d: d.update(issues=["controle"]))
+        self.refused("chain", lambda d: d.update(study="autre"))
+        self.refused("chain", lambda d: d["units"].update(stress="MPa"))
+        self.refused("chain", lambda d: d["thresholds"].update(force_error_scaled=0.5))
+        self.refused("chain", lambda d: d["cases"].pop())
+        self.refused("chain", lambda d: d["cases"][0].update(name="autre"))
+        self.refused("chain", lambda d: d["cases"][0].update(reference_method="autre"))
+        self.refused("chain", lambda d: d["cases"][0].update(reference_identities_exact=False))
+        self.refused("chain", lambda d: d["provenance"].update(binary="autre"))
+        self.refused("chain", lambda d: d["provenance"].update(binary_sha256="0"))
+        self.refused("chain", lambda d: d["provenance"].update(sources_sha256="0"))
+        self.refused("chain", lambda d: d["provenance"]["commands"].pop())
+        self.refused("chain", lambda d: d["provenance"]["sources"].pop())
+        self.refused("chain", lambda d: d["provenance"].update(blood_version=""))
+
+    def test_chain_cycle_equilibrium_and_work_faults(self):
+        self.refused("chain", lambda d: d["cases"][0]["steps"][2]["engine"].update(
+            force_N=25000.0))
+        self.refused("chain", lambda d: d["cases"][0]["steps"][2]["reference"].update(
+            displacement_m=0.004))
+        self.refused("chain", lambda d: d["cases"][0]["steps"][2]["engine"].update(
+            reaction_left_N=-25000.0))
+        self.refused("chain", lambda d: d["cases"][0]["steps"][2]["engine"]["nodes"][1].update(
+            u_m=0.003))
+        self.refused("chain", lambda d: d["cases"][0]["steps"][2]["engine"]["elements"][0].update(
+            stress_Pa=1.0))
+        self.refused("chain", lambda d: d["cases"][0]["steps"][2]["engine"]["elements"][0].update(
+            regime="elastic"))
+        self.refused("chain", lambda d: d["cases"][0]["steps"][2].update(
+            regime_mismatch_count=1))
+        self.refused("chain", lambda d: d["cases"][0]["steps"][2]["errors_scaled"].update(
+            force_error_scaled=1e-3))
+        self.refused("chain", lambda d: d["cases"][0]["steps"][2]["equilibrium"].update(
+            reaction_balance_scaled=1e-6))
+        self.refused("chain", lambda d: d["cases"][1]["steps"][3]["engine"].update(
+            trapezoid_work_J=29.0))
+        self.refused("chain", lambda d: d["cases"][1]["steps"][3]["reference"].update(
+            exact_segmented_work_J=97.0))
+        self.refused("chain", lambda d: d["cases"][1]["steps"][1]["reference"]
+                     ["work_segments"][0].update(work_J=53.0))
+        self.refused("chain", lambda d: d["cases"][1].update(
+            max_abs_trapezoid_increment_gap_J=47.0))
+        self.refused("chain", lambda d: d["cases"][2]["steps"][7]["reference"].update(
+            exact_segmented_work_J=260.0))
+        self.refused("chain", lambda d: d["summary"]["cycle_deux_sections_final"]
+                     ["reference"].update(exact_segmented_work_J=260.0))
+        self.refused("chain", lambda d: d["case_summary"][2]["final"].update(
+            exact_segmented_work_J=260.0))
+        self.refused("chain", lambda d: d["cases"][6]["subdivision_invariance"].update(
+            trapezoid_work_gap_J=0.0))
+
+    def test_chain_refinement_and_yield_convention_faults(self):
+        self.refused("chain", lambda d: d["refinements"].pop())
+        self.refused("chain", lambda d: d["refinements"][0].update(element_count=5))
+        self.refused("chain", lambda d: d["refinements"][0]["steps"][0]["errors_scaled"].update(
+            force_error_scaled=1e-3))
+        self.refused("chain", lambda d: d["refinements"][0]["metrics"].update(
+            force_error_scaled=1.0))
+        self.refused("chain", lambda d: d["refinements"][0]["steps"][1].update(
+            plastic_indices=[0]))
+        self.refused("chain", lambda d: d["refinements"][0]["steps"][0].update(
+            series_tangent_N_m=1.0))
+        self.refused("chain", lambda d: d["refinements"][0]["steps"][1].update(
+            yield_boundary_eligible_element_count=0))
+        self.refused("chain", lambda d: d["summary"].update(refinement_max_elements=128))
+        self.refused("chain", lambda d: d["summary"].update(
+            max_refinement_force_error_scaled=1.0))
+        self.refused("chain", lambda d: d["summary"].update(
+            yield_boundary_extra_plastic_count_max=1))
+        self.refused("chain", lambda d: d["summary"].update(
+            yield_boundary_element_tangent_error_scaled_max=1e-6))
+
+        def gap(data):
+            data["summary"]["work_quadrature"]["max_trapezoid_increment_gap_by_case"][
+                "cycle_reference_grossier"] = 47.0
+        self.refused("chain", gap)
+
+    def test_a_missing_chain_result_stops_the_build(self):
+        (self.root / build.SOURCES["chain"][0]).unlink()
         with self.assertRaisesRegex(SystemExit, "résultat absent"):
             build.render(self.root)
 

@@ -3,7 +3,7 @@
 # Catory
 
 Catory is a finite element solver written in Blood for linear elasticity, steady
-heat conduction and uniaxial elastoplasticity. The [scientific article in French](article/catory.html) presents the
+heat conduction, uniaxial elastoplasticity and longitudinal vibrations. The [scientific article in French](article/catory.html) presents the
 equations, validation results and limitations. Download the HTML and open it locally
 to view its figures and tables offline.
 
@@ -18,6 +18,7 @@ This repository publishes tested snapshots. There is no tagged release.
 | [solid](solid/README.md) | 3D elasticity with linear tetrahedra |
 | [thermal](thermal/README.md) | Steady conduction with triangles or tetrahedra |
 | [plastic](plastic/README.md) | Uniaxial small-strain elastoplastic point with linear isotropic hardening |
+| [dynamics](dynamics/README.md) | Linear elastic bar with consistent mass and average-acceleration Newmark integration |
 | [plastic chain](plastic/CHAIN.md) | Displacement-controlled elastoplastic bar with heterogeneous sections |
 
 The [Python package](python/README.md) runs Blood models and exports results
@@ -99,7 +100,29 @@ computed by the trapezoidal rule is exact for this history because it
 includes each change of slope. For other histories, refine the increments
 before using this quadrature to check the energy balance.
 
-### Check the four linear programs
+The [chain study](plastic/chain_validation/README.md) compares both loading
+cycles with exact work integrals and checks the same sections subdivided into
+up to 256 elements. The [Python example](python/examples/plastic_bar.py)
+also exchanges the two materials while keeping the geometry fixed.
+
+### Run a dynamic bar and restart it
+
+The [dynamic example](python/examples/dynamic_bar.py) reuses the geometry
+and Young’s moduli of a plastic chain. Supply the densities separately.
+The elastic vibration model cannot carry over plastic strain or residual
+stress. The [Python guide](python/DYNAMICS.md) shows how to restart a
+dynamic history from a saved displacement and velocity field.
+
+```sh
+make -C dynamics check test
+PYTHONPATH=python python3 python/examples/dynamic_bar.py vibration.vtu
+python3 -I -m unittest discover -s dynamics/validation -v
+```
+
+The [modal study](dynamics/validation/README.md) checks mesh and time
+dispersion independently for the fundamental mode of a fixed-free bar.
+
+### Check the four linear programs in the portability suite
 
 Run `python3 -I portability/run.py --out my-report.json` with a new output file.
 The [portability bench](portability/README.md) builds the programs, checks their
@@ -173,6 +196,9 @@ Python 3.9+, standard library only. The package runs the solvers built above and
 
 ```sh
 make -C plane plane && make -C solid solid && make -C thermal thermal && make -C plastic plastic
+make -C dynamics dynamics
+PYTHONPATH=python python3 python/examples/plastic_bar.py chain.vtu
+PYTHONPATH=python python3 python/examples/dynamic_bar.py vibration.vtu
 PYTHONPATH=python python3 python/examples/plane_cantilever.py beam.vtu
 PYTHONPATH=python python3 python/examples/solid_tension.py block.vtu
 PYTHONPATH=python python3 python/examples/thermal_plate.py plate.vtu
@@ -257,7 +283,11 @@ make -C plane check test                          # 2D
 make -C solid check test                          # 3D
 (cd plane && python3 -m unittest discover -s validation -v)  # bending checker, after the 2D build
 make -C thermal check test                        # heat conduction
-(cd python && python3 -m unittest discover -s tests -v)  # after the three builds above
+make -C plastic check test
+make -C dynamics check test
+python3 -I -m unittest discover -s dynamics/validation -v
+python3 -I -m unittest discover -s plastic/chain_validation -v
+(cd python && python3 -m unittest discover -s tests -v)
 make -C fem check test                            # direct solver
 python3 -m unittest discover -s perf/pcg -v       # parallel PCG, after the plane and solid builds
 (cd comparisons && python3 -m unittest -v)        # needs NumPy and GNU time, not Cast3M

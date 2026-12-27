@@ -75,3 +75,59 @@ reproduire depuis la racine du dépôt :
 make -C plastic plastic
 PYTHONPATH=python python3 python/examples/plastic_cycle.py cycle.vtu
 ```
+
+## Préchargement statique élastique puis dynamique
+
+`DynamicBar.history_from_preload(preload, forces, dt_s)` transfère le
+déplacement final d'un historique `ChainHistory` calculé par le binaire
+`plastic chain` vers le binaire `dynamics`, avec une vitesse initiale nulle.
+L'historique statique doit rester purement élastique à tous les pas : un état
+plastique est refusé même si le dernier pas est élastique après décharge. La
+`DynamicBar` doit avoir exactement les mêmes éléments dans le même ordre, avec
+les mêmes longueurs, sections et modules `E` que la `PlasticChain` ; les masses
+volumiques sont fournies séparément à `from_plastic_chain`. Les grandeurs
+géométriques et élastiques sont comparées exactement.
+
+```python
+import catory
+
+chain = catory.PlasticChain([
+    catory.ChainElement(0.8, 1.2e-4,
+                        catory.PlasticMaterial(210e9, 250e6, 2e9)),
+    catory.ChainElement(1.1, 2.5e-4,
+                        catory.PlasticMaterial(70e9, 120e6, 0.0)),
+])
+preload = chain.history([2.0e-4, 4.7e-4])      # déplacement final imposé
+bar = catory.DynamicBar.from_plastic_chain(chain, [7800.0, 2700.0])
+
+statique = preload.final_step
+maintien = bar.history_from_preload(
+    preload, [statique.force_n] * 3, dt_s=1.0e-4)
+liberation = bar.history_from_preload(
+    preload, [0.0] * 101, dt_s=2.0e-5)
+
+energie = liberation.initial_step.elastic_energy_j
+derive = max(abs(step.kinetic_energy_j + step.elastic_energy_j - energie)
+             for step in liberation)
+print(statique.force_n, maintien.final_step.nodes[-1].acceleration_m_s2,
+      max(abs(step.external_work_j) for step in liberation), derive)
+```
+
+L'historique dynamique repart à `t = 0` : `forces[0]` est la force nodale
+appliquée dès cet instant, ce n'est pas une rampe issue du chargement statique.
+Appliquer la force statique finale maintient donc le préchargement au repos
+(accélération résiduelle de l'ordre du bruit d'arrondi) et appliquer une force
+nulle le libère sans travail extérieur ; l'énergie cinétique plus élastique
+reste égale à l'énergie élastique initiale. Le travail extérieur redémarre à
+zéro et le bilan énergétique dynamique inclut cette énergie initiale. La reprise
+`liberation.resume(k)` réutilise les champs nodaux du pas `k` sans conserver
+d'autre état.
+
+Limites : modèle linéaire élastique 1D en petites déformations, sans
+amortissement ni plasticité ; le préchargement doit être un vrai `ChainHistory`
+élastique de même géométrie ordonnée, section et module `E`, sans transfert
+d'écrouissage, de contrainte résiduelle plastique ni de déformation plastique.
+Les conditions aux limites restent le nœud 0 fixe et une force nodale à
+l'extrémité droite, avec un pas de temps constant et une vitesse initiale
+toujours nulle. Les incompatibilités et entrées invalides lèvent `ModelError`
+avant tout lancement de binaire.

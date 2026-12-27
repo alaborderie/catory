@@ -55,8 +55,14 @@ solved by a Thomas tridiagonal solve; a zero or non-finite pivot is rejected.
 The line search backtracks along the Newton direction until the maximum free
 residual decreases, and is capped. Newton stops at 60 iterations, the line
 search at 40 halvings. Convergence requires the maximum free residual below
-`1e-10` times the larger of the current force scale and the previous accepted
+`1e-13` times the larger of the current force scale and the previous accepted
 force magnitude; equilibrium is rechecked at `1e-9` after validation.
+
+When a Newton correction changes the constitutive branch of an element,
+the next convergence check uses the nodal roundoff bound alone. A residual
+small relative to the force at yield can still be large relative to the
+new plastic increment. This check gives Newton a chance to use the new
+tangent before accepting the step.
 
 A repeated target also accepts the residual of the previous converged step.
 This preserves equilibrium when the force scale collapses after unloading.
@@ -65,6 +71,17 @@ adjacent element roundoff estimates, each equal to
 `8 ε E A max(|u_left|, |u_right|) / L` with binary64 machine epsilon ε.
 This accounts for cancellation in the displacement difference during a
 small reload. The same local allowance applies to the final check.
+
+At a yield boundary, a plastic trial whose total strain differs from the
+previous current-yield boundary by at most
+`16 ε min(max_i |u_i| / L_e, n Y_current / E_e)` is re-evaluated at
+that boundary. The first estimate allows for loss of precision in nodal
+differences. The second caps the allowance at the scale of roundoff
+accumulated over n elements at the elastic yield strain. This cap prevents
+a long neighbouring section from masking plastic flow in a short section.
+This is a numerical convention. Overshoots inside this band cannot be
+distinguished reliably from rounding in the tested histories.
+
 Newton starts from the last accepted state. For perfectly plastic sections
 the predictor places the displacement increment on the section with lowest
 force capacity (area times initial yield stress). If several such sections
@@ -169,6 +186,11 @@ the fine reference cycle.
   quadrature across slope changes;
 - mesh refinement with each 1 m material segment split into 2 and 3 elements,
   checking all nodes, interface displacement, element states and totals;
+- refined meshes up to 32 parts per segment, including the two-section cycle,
+  checking elastic reverse-yield boundaries and element/global tangents;
+- small physical overshoots on both sides of initial and reverse yield
+  boundaries, including a refined mesh, staying elastic below and plastic
+  above the threshold;
 - time subdivision of the extrema history into four substeps per segment;
 - rejected inputs and computed failures with non-zero code, clear diagnostic
   and empty stdout, plus preservation of point mode.

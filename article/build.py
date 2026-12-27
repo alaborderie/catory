@@ -38,9 +38,16 @@ SOURCES = {
     "bilayer_note": ("plane/validation/bilayer/README.md",
                      "make -C plane plane && make -C thermal thermal && "
                      "python3 -m unittest discover -s plane/validation/bilayer -v"),
+    "dynamic": ("dynamics/validation/results.json",
+                "make -C dynamics dynamics && python3 -I dynamics/validation/measure.py "
+                "--json dynamics/validation/results.json"),
     "plastic": ("plastic/validation/results.json",
                 "make -C plastic plastic && "
                 "python3 -I plastic/validation/measure.py --json plastic/validation/results.json"),
+    "chain": ("plastic/chain_validation/results.json",
+              "make -C plastic plastic && python3 -I plastic/chain_validation/measure.py "
+              "--json plastic/chain_validation/results.json && "
+              "python3 -m unittest discover -s plastic/chain_validation -v"),
     "cmp": ("comparisons/results.json", "/usr/bin/python3 -B comparisons/run.py --repeat 5"),
     "c3m": ("comparisons/cast3m_results.json",
             "CAST3M=/path/to/launcher /usr/bin/python3 -B comparisons/cast3m.py run && "
@@ -155,6 +162,8 @@ class Doc:
             value = value / 1e9
         elif op == "mega":
             value = value / 1e6
+        elif op == "kilo":
+            value = value / 1e3
         elif op == "mm":
             value = value * 1e3
         elif op == "giga":
@@ -290,8 +299,8 @@ def intro(d):
          "unidirectionnel, T3 en contraintes planes seulement"],
         ["Mesures sur Mac (Apple Silicon)", "aucune", "rien n'est mesuré nativement"],
         ["GPU", "aucune", "aucun code, aucune mesure"],
-        ["Non-linéaire", "point matériel plastique uniaxial seul, sans maillage ni équilibre",
-         "étude limitée au point matériel, hors assemblage et plasticité plane ou 3D"],
+        ["Non-linéaire", "point matériel plastique uniaxial et barre élastoplastique 1D en série avec API Python",
+         "hors plasticité plane ou 3D et assemblages généraux"],
     ])
     return f"""
 <section id="resume"><h2>Résumé</h2>
@@ -311,6 +320,8 @@ raffinement : au maillage le plus fin, les ordres observés valent
 {d.n("bilayer", "summary/finest_displacement_order", "f2")} en déplacement et
 {d.n("bilayer", "summary/finest_stress_order", "f2")} en contrainte, et l'écart relatif sur le saut
 analytique vaut {d.n("bilayer", "levels/3/cg/interface_jump_error_scaled", "f2", "pct")}&nbsp;%.
+La barre élastoplastique unidimensionnelle en série est par ailleurs validée contre une
+référence rationnelle exacte, avec une API Python immuable.
 Les mesures viennent d'une seule machine Linux, le plus souvent chargée, et de plusieurs
 constructions successives des sources. Elles ne classent aucun logiciel.</p>
 </section>
@@ -1371,6 +1382,84 @@ PLASTIC_PLATEAUS = {
     "palier_00121": (1, 2),
     "palier_parfait": (2, 3),
 }
+
+
+CHAIN_CASE_NAMES = (
+    "cycle_reference", "cycle_reference_grossier", "cycle_deux_sections",
+    "cycle_deux_sections_permute", "cycle_reference_subdivise",
+    "cycle_deux_sections_subdivise", "extrema_subdivise",
+)
+CHAIN_REFINEMENT_PARTS = (2, 3, 4, 8, 16, 32, 64, 128)
+CHAIN_REFINEMENT_BASES = ("cycle_reference", "cycle_deux_sections")
+CHAIN_ERROR_KEYS = (
+    "cumulative_dissipation_error_scaled", "displacement_error_scaled",
+    "element_alpha_error_scaled", "element_cumulative_dissipation_error_scaled",
+    "element_eps_p_error_scaled", "element_force_error_scaled",
+    "element_step_dissipation_error_scaled", "element_stored_energy_error_scaled",
+    "element_strain_error_scaled", "element_stress_error_scaled",
+    "element_sum_consistency_error_scaled", "element_tangent_error_scaled",
+    "element_yield_error_scaled", "equilibrium_element_error_scaled",
+    "equilibrium_reaction_error_scaled", "exact_work_error_scaled",
+    "force_error_scaled", "interface_displacement_error_scaled",
+    "newton_residual_error_scaled", "node_displacement_error_scaled",
+    "node_x_error_scaled", "reaction_error_scaled", "step_dissipation_error_scaled",
+    "stored_energy_error_scaled", "tangent_stiffness_error_scaled",
+    "trapezoid_work_error_scaled",
+)
+CHAIN_THRESHOLDS = {
+    "cumulative_dissipation_error_scaled": 1e-12,
+    "displacement_error_scaled": 1e-12,
+    "element_alpha_error_scaled": 1e-12,
+    "element_cumulative_dissipation_error_scaled": 1e-12,
+    "element_eps_p_error_scaled": 1e-12,
+    "element_force_error_scaled": 1e-12,
+    "element_step_dissipation_error_scaled": 1e-12,
+    "element_stored_energy_error_scaled": 1e-12,
+    "element_strain_error_scaled": 1e-12,
+    "element_stress_error_scaled": 1e-12,
+    "element_sum_consistency_error_scaled": 1e-12,
+    "element_tangent_error_scaled": 1e-12,
+    "element_yield_error_scaled": 1e-12,
+    "equilibrium_element_error_scaled": 1e-12,
+    "equilibrium_reaction_error_scaled": 1e-12,
+    "exact_work_error_scaled": 1e-12,
+    "force_error_scaled": 1e-12,
+    "interface_displacement_error_scaled": 1e-12,
+    "iterations_max": 60,
+    "newton_residual_error_scaled": 1e-9,
+    "node_displacement_error_scaled": 1e-12,
+    "node_x_error_scaled": 1e-12,
+    "reaction_error_scaled": 1e-12,
+    "refinement_min_elements": 128,
+    "regime_mismatch_count_max": 0,
+    "step_dissipation_error_scaled": 1e-12,
+    "stored_energy_error_scaled": 1e-12,
+    "subdivision_displacement_gap_scaled": 1e-12,
+    "subdivision_energy_gap_scaled": 1e-12,
+    "subdivision_force_gap_scaled": 1e-12,
+    "subdivision_node_position_gap_scaled": 1e-12,
+    "subdivision_regime_mismatch_count_max": 0,
+    "subdivision_state_gap_scaled": 1e-12,
+    "subdivision_stress_gap_scaled": 1e-12,
+    "subdivision_tangent_gap_scaled": 1e-12,
+    "tangent_stiffness_error_scaled": 1e-12,
+    "trapezoid_mismatch_min_J": 1e-6,
+    "trapezoid_work_error_scaled": 1e-12,
+}
+CHAIN_COMMANDS = [
+    "make -C plastic plastic",
+    "python3 -I plastic/chain_validation/measure.py --json plastic/chain_validation/results.json",
+    "python3 -m unittest discover -s plastic/chain_validation -v",
+]
+CHAIN_SOURCES = [
+    "plastic/workspace.blood", "plastic/src/chain_main.blood",
+    "plastic/src/constitutive.blood", "plastic/src/input.blood",
+    "plastic/src/main.blood", "plastic/src/package.blood",
+]
+CHAIN_REFERENCE_METHOD = (
+    "retour élastoplastique rationnel exact, équilibre de série par "
+    "combinaisons de régimes, travail intégré par segments aux seuils"
+)
 
 
 def plastic_chart(ident, steps):
@@ -2652,12 +2741,13 @@ Silicon est une cible, pas un résultat.</p>
 </section>
 
 <section id="gpu"><h2>GPU et non-linéaire</h2>
-<p>Aucun code GPU ni non linéaire n'est mesuré. Les données disponibles indiquent seulement où irait
+<p>Aucun code GPU n'est mesuré. Les données disponibles indiquent seulement où irait
 l'effort : au plus grand cube, la résolution prend {d.n("s3d", r + "solve_s", "f0")}&nbsp;s sur
 {d.n("s3d", r + "total_s", "f0")}&nbsp;s, contre {d.n("s3d", r + "assembly_s", "f0")}&nbsp;s d'assemblage.
 Un gain de noyau GPU resterait à démontrer contre les transferts, la précision en double et le
-préconditionneur ; ces données ne permettent pas de l'estimer. Le non-linéaire demanderait d'abord
-des cas de référence : rien ici ne permet de le juger.</p>
+préconditionneur ; ces données ne permettent pas de l'estimer. En non linéaire, seule la barre
+élastoplastique unidimensionnelle en série dispose de cas de référence ; la plasticité plane ou
+tridimensionnelle et les assemblages généraux restent hors des mesures présentées.</p>
 </section>
 
 <section id="cas-publics"><h2>Cas publics de référence</h2>"""]
@@ -2699,6 +2789,8 @@ def reproduce(d):
         ("port", "versions/sources_sha256"), ("bar", "meta/binary_sha256"),
         ("plastic", "provenance/point_sources_sha256"),
         ("plastic", "provenance/binary_sha256"),
+        ("chain", "provenance/sources_sha256"),
+        ("chain", "provenance/binary_sha256"),
     ]
     labels = {"environment/solver_sources_sha256": "sources", "sources_sha256": "sources",
               "catory_sources_sha256": "sources", "source/engine_matches_commit": "commit public du moteur",
@@ -2710,7 +2802,10 @@ def reproduce(d):
               "environment/thermal_binary_sha256": "binaire thermal",
               "provenance/point_sources_sha256": "sources plastic",
               "provenance/binary_sha256": "binaire plastic"}
-    rows = [[f"<code>{esc(SOURCES[k][0])}</code>", labels[p],
+    labels_by_key = {("chain", "provenance/sources_sha256"): "sources barre",
+                     ("chain", "provenance/binary_sha256"): "binaire barre"}
+    rows = [[f"<code>{esc(SOURCES[k][0])}</code>",
+             labels_by_key.get((k, p), labels.get(p, p)),
              f'<code><data value="{esc(d.get(k, p))}" data-s="{k}" data-p="{p}" data-op="str">'
              f"{esc(d.get(k, p))[:16]}</data></code>"] for k, p in builds]
     for k, _ in builds:
@@ -2761,13 +2856,1359 @@ body{max-width:none;font-size:10pt;padding:0}figure,tr,.eq{break-inside:avoid}h2
 """
 
 
+def chain_chart(ident, cycles):
+    """Force-déplacement des deux cycles, avec flèches et inversions."""
+    series = []
+    for name, steps in cycles:
+        xs = [step["engine"]["displacement_m"] * 1e3 for step in steps]
+        ys = [step["engine"]["force_N"] / 1e3 for step in steps]
+        series.append((name, xs, ys))
+    height, left, right, top, bottom = 340, 74, 620, 26, 270
+    all_x = [x for _, xs, _ in series for x in xs]
+    all_y = [y for _, _, ys in series for y in ys]
+    xlo, xhi = min(all_x), max(all_x)
+    ylo, yhi = min(all_y), max(all_y)
+    xpad = 0.12 * (xhi - xlo) or 1.0
+    ypad = 0.14 * (yhi - ylo) or 1.0
+    xlo, xhi, ylo, yhi = xlo - xpad, xhi + xpad, ylo - ypad, yhi + ypad
+
+    def px(x):
+        return left + (x - xlo) / (xhi - xlo) * (right - left)
+
+    def py(y):
+        return bottom - (y - ylo) / (yhi - ylo) * (bottom - top)
+
+    def ticks(lo, hi, target=5):
+        span = hi - lo
+        raw = span / target
+        mag = 10.0 ** math.floor(math.log10(raw))
+        step = next(m * mag for m in (1.0, 2.0, 2.5, 5.0, 10.0) if m * mag >= raw)
+        value = math.ceil(lo / step) * step
+        result = []
+        while value <= hi + step * 1e-9:
+            result.append(0.0 if abs(value) < step * 1e-9 else value)
+            value += step
+        return result
+
+    body = []
+    for value in ticks(ylo, yhi):
+        y = py(value)
+        body.append(f'<line class="grid" x1="{left}" y1="{y:.1f}" x2="{right}" y2="{y:.1f}"/>'
+                    f'<text x="{left - 8}" y="{y + 4:.1f}" text-anchor="end">{short(value)}</text>')
+    for value in ticks(xlo, xhi):
+        x = px(value)
+        body.append(f'<line class="grid" x1="{x:.1f}" y1="{top}" x2="{x:.1f}" y2="{bottom}"/>'
+                    f'<text x="{x:.1f}" y="{bottom + 18}" text-anchor="middle">{short(value)}</text>')
+    body.append(f'<text x="{(left + right) / 2:.0f}" y="{height - 8}" text-anchor="middle">'
+                f'déplacement imposé D (mm)</text>'
+                f'<text transform="translate(14 {(top + bottom) / 2:.0f}) rotate(-90)" '
+                f'text-anchor="middle">effort N (kN)</text>')
+    for index, (name, xs, ys) in enumerate(series, 1):
+        line = " ".join(f"{px(x):.1f},{py(y):.1f}" for x, y in zip(xs, ys))
+        body.append(f'<polyline class="line s{index}" points="{line}"/>')
+        for (x0, y0), (x1, y1) in zip(zip(xs, ys), zip(xs[1:], ys[1:])):
+            xa, ya, xb, yb = px(x0), py(y0), px(x1), py(y1)
+            dx, dy = xb - xa, yb - ya
+            length = math.hypot(dx, dy)
+            if length < 1e-6:
+                continue
+            ux, uy = dx / length, dy / length
+            mx, my = xa + 0.58 * dx, ya + 0.58 * dy
+            px_perp, py_perp = -uy, ux
+            body.append(
+                f'<polygon class="arrow" points="{mx + 5 * ux:.1f},{my + 5 * uy:.1f} '
+                f'{mx - 4 * ux + 3 * px_perp:.1f},{my - 4 * uy + 3 * py_perp:.1f} '
+                f'{mx - 4 * ux - 3 * px_perp:.1f},{my - 4 * uy - 3 * py_perp:.1f}"/>')
+        for step_index, (x, y) in enumerate(zip(xs, ys), 1):
+            cx, cy = px(x), py(y)
+            if index == 1:
+                mark = f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="4.5" class="mark s1"'
+                tag = "circle"
+            else:
+                mark = f'<rect x="{cx - 4:.1f}" y="{cy - 4:.1f}" width="8" height="8" class="mark s2"'
+                tag = "rect"
+            body.append(f'{mark} data-y="{y!r}"><title>{esc(name)}, pas {step_index} : '
+                        f'{short(y)} kN à {short(x)} mm</title></{tag}>')
+    return figure(
+        ident,
+        "Effort calculé en fonction du déplacement imposé",
+        "Effort calculé au nœud droit pour le cycle de référence "
+        "à sept pas et le trajet hétérogène à huit pas. Les flèches suivent l’ordre "
+        "des pas. Seul le premier trajet revient à son point de départ.",
+        "".join(body), height, ["cycle_reference", "cycle_deux_sections"], True)
+
+
+def chain(d):
+    try:
+        return _chain(d)
+    except (KeyError, TypeError, IndexError, ValueError) as exc:
+        raise SystemExit("les résultats de la barre ne soutiennent plus cette phrase : "
+                         + repr(exc))
+
+
+def _chain(d):
+    key = "chain"
+    raw = d.data(key)
+
+    def num(value, where):
+        claim(isinstance(value, (int, float)) and not isinstance(value, bool)
+              and math.isfinite(value), where + " : nombre fini attendu")
+        return float(value)
+
+    def close(a, b, where, rel=1e-9, abs_tol=1e-8):
+        a, b = num(a, where), num(b, where)
+        claim(abs(a - b) <= abs_tol + rel * max(abs(a), abs(b)),
+              f"{where} : {a!r} et {b!r} doivent coïncider")
+
+    def close_error(a, b, where):
+        a, b = num(a, where), num(b, where)
+        claim(abs(a - b) <= 1e-14 + 1e-6 * max(abs(a), abs(b)),
+              f"{where} : écart normalisé {a!r} contre {b!r}")
+
+    def finite(node, where):
+        if isinstance(node, dict):
+            for name, value in node.items():
+                finite(value, where + "/" + str(name))
+        elif isinstance(node, list):
+            for index, value in enumerate(node):
+                finite(value, f"{where}/{index}")
+        elif isinstance(node, (bool, str)) or node is None:
+            return
+        elif isinstance(node, (int, float)):
+            claim(math.isfinite(node), where + " : nombre fini attendu")
+        else:
+            claim(False, where + " : type JSON inattendu")
+
+    claim(isinstance(raw, dict), "le rapport de la barre est un objet JSON")
+    for field in ("study", "verdict", "passed", "failures", "issues", "units",
+                  "thresholds", "cases", "case_summary", "summary",
+                  "refinements", "refinement_summary", "provenance"):
+        claim(field in raw, f"le rapport de la barre contient le champ {field}")
+    finite(raw, key)
+    claim(raw["study"] == "barre_ef_elastoplastique_en_serie",
+          "l'étude porte sur la barre EF élastoplastique en série")
+    claim(raw["verdict"] == "PASS" and raw["passed"] is True
+          and raw["failures"] == [] and raw["issues"] == [],
+          "la validation de la barre réussit sans échec ni alerte")
+    claim(raw["units"] == {"area": "m^2", "energy": "J", "force": "N",
+                           "length": "m", "stiffness": "N/m", "strain": "1",
+                           "stress": "Pa"},
+          "les unités de la barre sont SI")
+    claim(raw["thresholds"] == CHAIN_THRESHOLDS,
+          "les seuils du rapport de la barre correspondent au banc")
+    prov = raw["provenance"]
+    claim(isinstance(prov, dict) and set(prov) == {
+        "binary", "binary_sha256", "blood_version", "commands",
+        "python_version", "sources", "sources_sha256"},
+        "la provenance de la barre est complète")
+    claim(prov["binary"] == "plastic/build/plastic",
+          "la provenance de la barre désigne le binaire plastic")
+    for field in ("binary_sha256", "sources_sha256"):
+        claim(isinstance(prov[field], str)
+              and re.fullmatch("[0-9a-f]{64}", prov[field]) is not None,
+              f"empreinte {field} de la barre")
+    point = d.data("plastic")["provenance"]
+    claim(prov["sources_sha256"] == point["point_sources_sha256"]
+          and prov["binary_sha256"] == point["binary_sha256"]
+          and "0" * 64 not in (prov["sources_sha256"], prov["binary_sha256"]),
+          "la barre et le point partagent le même moteur")
+    claim(prov["commands"] == CHAIN_COMMANDS,
+          "les commandes de provenance de la barre concordent")
+    claim(prov["sources"] == CHAIN_SOURCES,
+          "les sources Blood de la barre concordent")
+    for field in ("blood_version", "python_version"):
+        claim(isinstance(prov[field], str) and prov[field],
+              field + " de la barre renseignée")
+
+    cases = raw["cases"]
+    claim(isinstance(cases, list) and len(cases) == len(CHAIN_CASE_NAMES)
+          and [case.get("name") for case in cases] == list(CHAIN_CASE_NAMES),
+          "les sept cas de la barre sont présents dans l'ordre attendu")
+    by_name = {case["name"]: case for case in cases}
+    scale_keys = {"force_N", "displacement_m", "position_m", "strain",
+                  "stress_Pa", "element_tangent_Pa", "tangent_N_m", "energy_J"}
+    element_keys = {"element", "strain", "stress_Pa", "eps_p", "alpha",
+                    "yield_Pa", "tangent_Pa", "stored_energy_J",
+                    "step_dissipation_J", "cumulative_dissipation_J",
+                    "force_N", "regime"}
+    balance_keys = {"direct_trapezoid_increment_J", "engine_balance_gap_J",
+                    "engine_stored_plus_dissipated_J", "engine_trapezoid_work_J",
+                    "engine_vs_exact_work_J", "exact_segmented_increment_J",
+                    "exact_segmented_work_J", "trapezoid_exact",
+                    "trapezoid_increment_gap_J"}
+    max_by_case = {}
+    for case in cases:
+        name = case["name"]
+        for field in ("name", "description", "displacements_m", "elements",
+                      "materials", "expect_trapezoid_exact",
+                      "require_trapezoid_mismatch", "reference_method",
+                      "scales", "steps", "metrics", "newton",
+                      "reference_identities_exact", "step_count",
+                      "max_abs_trapezoid_increment_gap_J"):
+            claim(field in case, f"{name} : champ {field} présent")
+        claim(isinstance(case["description"], str) and case["description"],
+              f"{name} : description renseignée")
+        claim(case["reference_method"] == CHAIN_REFERENCE_METHOD,
+              f"{name} : méthode de référence exacte")
+        claim(case["reference_identities_exact"] is True,
+              f"{name} : identités rationnelles exactes")
+        claim(case["scales"] == by_name["cycle_reference"]["scales"]
+              if name in ("cycle_reference_grossier", "cycle_reference_subdivise",
+                          "extrema_subdivise")
+              else isinstance(case["scales"], dict), f"{name} : échelles")
+        scales = case["scales"]
+        claim(isinstance(scales, dict) and set(scales) == scale_keys,
+              f"{name} : clés d'échelles complètes")
+        for field in scale_keys:
+            claim(num(scales[field], name + "/" + field) > 0,
+                  f"{name} : échelle {field} positive")
+        materials = case["materials"]
+        claim(isinstance(materials, list) and len(materials) == 2
+              and all(isinstance(m, dict) and {"name", "young_Pa",
+              "initial_yield_Pa", "hardening_Pa"} <= set(m) for m in materials),
+              f"{name} : deux matériaux complets")
+        material_map = {}
+        for m in materials:
+            claim(isinstance(m["name"], str) and m["name"] not in material_map,
+                  f"{name} : matériau nommé une fois")
+            for field in ("young_Pa", "initial_yield_Pa", "hardening_Pa"):
+                claim(num(m[field], name + "/" + field) > 0,
+                      f"{name} : matériau strictement positif")
+            material_map[m["name"]] = m
+        elements_meta = case["elements"]
+        claim(isinstance(elements_meta, list) and len(elements_meta) == 2,
+              f"{name} : deux éléments")
+        for index, element in enumerate(elements_meta):
+            claim(isinstance(element, dict)
+                  and {"length_m", "area_m2", "material"} <= set(element),
+                  f"{name} : élément {index} complet")
+            claim(num(element["length_m"], name) > 0
+                  and num(element["area_m2"], name) > 0
+                  and element["material"] in material_map,
+                  f"{name} : élément {index} valide")
+        x_positions = [0.0]
+        for element in elements_meta:
+            x_positions.append(x_positions[-1] + element["length_m"])
+        displacements = case["displacements_m"]
+        steps = case["steps"]
+        claim(isinstance(displacements, list) and isinstance(steps, list)
+              and len(displacements) == len(steps) == case["step_count"]
+              and len(steps) > 0, f"{name} : pas et cibles cohérents")
+        for target in displacements:
+            num(target, name + " cible")
+        previous = {"force": 0.0, "displacement": 0.0, "stored": 0.0,
+                    "exact_work": 0.0, "engine_trapezoid": 0.0,
+                    "direct_work": 0.0}
+        previous_alpha = [0.0, 0.0]
+        errors_max = {metric: 0.0 for metric in CHAIN_ERROR_KEYS}
+        mismatch_total = 0
+        iterations_per_step = []
+        residual_max = 0.0
+        trapezoid_gaps = []
+        vertex_mismatch = 0
+        for index, step in enumerate(steps):
+            where = f"{name}/pas {index + 1}"
+            for field in ("step", "reference", "engine", "errors_scaled",
+                          "equilibrium", "work_balance", "regime_matches",
+                          "regime_mismatch_count"):
+                claim(field in step, where + " : champ " + field + " présent")
+            claim(step["step"] == index + 1, where + " : numérotation")
+            engine, ref = step["engine"], step["reference"]
+            for field in ("step", "displacement_m", "iterations", "residual_N",
+                          "force_N", "reaction_left_N", "tangent_N_m",
+                          "stored_energy_J", "step_dissipation_J",
+                          "cumulative_dissipation_J", "trapezoid_work_J",
+                          "nodes", "elements"):
+                claim(field in engine, where + " : moteur complet")
+            for field in ("step", "displacement_m", "force_N", "reaction_left_N",
+                          "tangent_N_m", "stored_energy_J",
+                          "step_dissipation_J", "cumulative_dissipation_J",
+                          "trapezoid_work_J", "exact_segmented_work_J",
+                          "direct_trapezoid_increment_J",
+                          "exact_work_increment_J",
+                          "trapezoid_increment_gap_J", "trapezoid_exact_at_step",
+                          "work_segments", "nodes", "elements",
+                          "reference_work_identity_exact", "yield_boundary"):
+                claim(field in ref, where + " : référence complète")
+            claim(engine["step"] == index + 1 and ref["step"] == index + 1,
+                  where + " : numéros de pas")
+            target = displacements[index]
+            close(ref["displacement_m"], target, where + " cible référence")
+            close(engine["displacement_m"], target, where + " cible moteur")
+            claim(ref["reference_work_identity_exact"] is True,
+                  where + " : identité rationnelle exacte")
+            force = num(ref["force_N"], where)
+            close(ref["reaction_left_N"], -force, where + " réaction référence")
+            close(engine["reaction_left_N"], -engine["force_N"],
+                  where + " réaction moteur", abs_tol=1e-6)
+            close(engine["force_N"], force, where + " effort",
+                  rel=1e-6, abs_tol=1e-6)
+            # Nœuds et équilibre de série.
+            claim(isinstance(engine["nodes"], list) and len(engine["nodes"]) == 3
+                  and isinstance(ref["nodes"], list) and len(ref["nodes"]) == 3,
+                  where + " : trois nœuds")
+            for side, nodes in (("moteur", engine["nodes"]),
+                                ("référence", ref["nodes"])):
+                for node_index, node in enumerate(nodes):
+                    claim(isinstance(node, dict)
+                          and node.get("node") == node_index,
+                          where + " : nœud ordonné")
+                    close(node["x_m"], x_positions[node_index],
+                          where + f" position {side}")
+                close(nodes[0]["u_m"], 0.0, where + f" u0 {side}")
+                close(nodes[-1]["u_m"], target, where + f" u bout {side}")
+            claim(isinstance(engine["elements"], list)
+                  and len(engine["elements"]) == 2
+                  and isinstance(ref["elements"], list)
+                  and len(ref["elements"]) == 2,
+                  where + " : deux éléments")
+            for side, records, node_source in (
+                    ("moteur", engine["elements"], engine["nodes"]),
+                    ("référence", ref["elements"], ref["nodes"])):
+                for element_index, record in enumerate(records):
+                    tag = where + f" élément {element_index} {side}"
+                    claim(isinstance(record, dict)
+                          and set(record) == element_keys
+                          and record["element"] == element_index,
+                          tag + " : enregistrement complet")
+                    meta = elements_meta[element_index]
+                    mat = material_map[meta["material"]]
+                    length = num(meta["length_m"], tag)
+                    area = num(meta["area_m2"], tag)
+                    young = num(mat["young_Pa"], tag)
+                    yield0 = num(mat["initial_yield_Pa"], tag)
+                    hardening = num(mat["hardening_Pa"], tag)
+                    stress = num(record["stress_Pa"], tag)
+                    eps_p = num(record["eps_p"], tag)
+                    alpha = num(record["alpha"], tag)
+                    regime = record["regime"]
+                    claim(regime in ("elastic", "plastic"), tag + " : régime")
+                    volume = length * area
+                    close(record["force_N"], area * stress, tag + " effort")
+                    close(record["strain"], eps_p + stress / young,
+                          tag + " déformation")
+                    close(record["yield_Pa"], yield0 + hardening * alpha,
+                          tag + " limite courante")
+                    expected_tangent = (young if regime == "elastic"
+                                        else young * hardening / (young + hardening))
+                    close(record["tangent_Pa"], expected_tangent, tag + " tangente")
+                    close(record["stored_energy_J"],
+                          volume * (stress * stress / (2.0 * young)
+                                    + 0.5 * hardening * alpha * alpha),
+                          tag + " énergie stockée")
+                    close(record["step_dissipation_J"],
+                          volume * yield0 * (alpha - previous_alpha[element_index]),
+                          tag + " dissipation incrémentale")
+                    close(record["cumulative_dissipation_J"],
+                          volume * yield0 * alpha, tag + " dissipation cumulée")
+                    tolerance = 1e-8 * max(abs(record["yield_Pa"]), 1.0) + 1e-6
+                    if regime == "plastic":
+                        close(abs(abs(stress) - record["yield_Pa"]), 0.0,
+                              tag + " contrainte au seuil", abs_tol=tolerance)
+                    else:
+                        claim(abs(stress) <= record["yield_Pa"] + tolerance,
+                              tag + " contrainte élastique sous le seuil")
+                    delta = node_source[element_index + 1]["u_m"] \
+                        - node_source[element_index]["u_m"]
+                    close(delta / length, record["strain"], tag + " déformation nodale")
+            for element_index in range(2):
+                close(engine["elements"][element_index]["force_N"],
+                      force, where + " effort interne moteur", abs_tol=1e-6)
+                close(ref["elements"][element_index]["force_N"],
+                      force, where + " effort interne référence", abs_tol=1e-6)
+                claim(engine["elements"][element_index]["regime"]
+                      == ref["elements"][element_index]["regime"],
+                      where + " : régime identique")
+                close(engine["elements"][element_index]["force_N"],
+                      ref["elements"][element_index]["force_N"],
+                      where + " effort élément", abs_tol=1e-6)
+            matches = step["regime_matches"]
+            claim(isinstance(matches, list) and matches == [True, True]
+                  and step["regime_mismatch_count"] == 0,
+                  where + " : régimes concordants")
+            mismatch_total += step["regime_mismatch_count"]
+            # Écarts normalisés recalculés comme dans measure.py.
+            errors = {}
+            errors["displacement_error_scaled"] = abs(
+                engine["displacement_m"] - ref["displacement_m"]
+            ) / scales["displacement_m"]
+            errors["force_error_scaled"] = abs(
+                engine["force_N"] - ref["force_N"]) / scales["force_N"]
+            errors["reaction_error_scaled"] = abs(
+                engine["reaction_left_N"] - ref["reaction_left_N"]
+            ) / scales["force_N"]
+            errors["tangent_stiffness_error_scaled"] = abs(
+                engine["tangent_N_m"] - ref["tangent_N_m"]
+            ) / scales["tangent_N_m"]
+            errors["stored_energy_error_scaled"] = abs(
+                engine["stored_energy_J"] - ref["stored_energy_J"]
+            ) / scales["energy_J"]
+            errors["step_dissipation_error_scaled"] = abs(
+                engine["step_dissipation_J"] - ref["step_dissipation_J"]
+            ) / scales["energy_J"]
+            errors["cumulative_dissipation_error_scaled"] = abs(
+                engine["cumulative_dissipation_J"]
+                - ref["cumulative_dissipation_J"]) / scales["energy_J"]
+            errors["trapezoid_work_error_scaled"] = abs(
+                engine["trapezoid_work_J"] - ref["trapezoid_work_J"]
+            ) / scales["energy_J"]
+            engine_state = (engine["stored_energy_J"]
+                            + engine["cumulative_dissipation_J"])
+            errors["exact_work_error_scaled"] = abs(
+                engine_state - ref["exact_segmented_work_J"]
+            ) / scales["energy_J"]
+            node_x_error = max(abs(a["x_m"] - b["x_m"])
+                               for a, b in zip(engine["nodes"], ref["nodes"]))
+            node_u_error = max(abs(a["u_m"] - b["u_m"])
+                               for a, b in zip(engine["nodes"], ref["nodes"]))
+            errors["node_x_error_scaled"] = node_x_error / scales["position_m"]
+            errors["node_displacement_error_scaled"] = (
+                node_u_error / scales["displacement_m"])
+            errors["interface_displacement_error_scaled"] = abs(
+                engine["nodes"][1]["u_m"] - ref["nodes"][1]["u_m"]
+            ) / scales["displacement_m"]
+            element_errors = {}
+            for label, field, scale in (
+                    ("strain", "strain", "strain"),
+                    ("stress", "stress_Pa", "stress_Pa"),
+                    ("eps_p", "eps_p", "strain"),
+                    ("alpha", "alpha", "strain"),
+                    ("yield", "yield_Pa", "stress_Pa"),
+                    ("tangent", "tangent_Pa", "element_tangent_Pa"),
+                    ("stored_energy", "stored_energy_J", "energy_J"),
+                    ("step_dissipation", "step_dissipation_J", "energy_J"),
+                    ("cumulative_dissipation", "cumulative_dissipation_J", "energy_J"),
+                    ("force", "force_N", "force_N")):
+                element_errors[label] = max(
+                    abs(a[field] - b[field])
+                    for a, b in zip(engine["elements"], ref["elements"])
+                ) / scales[scale]
+            for label, value in element_errors.items():
+                errors["element_" + label + "_error_scaled"] = value
+            reaction_balance = abs(
+                engine["reaction_left_N"] + engine["force_N"]) / scales["force_N"]
+            element_balances = [
+                abs(engine["elements"][0]["force_N"]
+                    + engine["reaction_left_N"]) / scales["force_N"],
+                abs(engine["elements"][-1]["force_N"]
+                    - engine["force_N"]) / scales["force_N"],
+                abs(engine["elements"][0]["force_N"]
+                    - engine["elements"][1]["force_N"]) / scales["force_N"],
+            ]
+            element_balance = max(element_balances)
+            residual_scale = max(abs(ref["force_N"]), abs(previous["force"]), 1.0)
+            newton_residual = engine["residual_N"] / residual_scale
+            errors["equilibrium_reaction_error_scaled"] = reaction_balance
+            errors["equilibrium_element_error_scaled"] = element_balance
+            errors["newton_residual_error_scaled"] = newton_residual
+            sum_stored = sum(e["stored_energy_J"] for e in engine["elements"])
+            sum_step = sum(e["step_dissipation_J"] for e in engine["elements"])
+            sum_cum = sum(e["cumulative_dissipation_J"] for e in engine["elements"])
+            errors["element_sum_consistency_error_scaled"] = max(
+                abs(sum_stored - engine["stored_energy_J"]),
+                abs(sum_step - engine["step_dissipation_J"]),
+                abs(sum_cum - engine["cumulative_dissipation_J"]),
+            ) / scales["energy_J"]
+            claim(set(errors) == set(CHAIN_ERROR_KEYS)
+                  and set(step["errors_scaled"]) == set(CHAIN_ERROR_KEYS),
+                  where + " : clés d'écarts complètes")
+            for metric in CHAIN_ERROR_KEYS:
+                close_error(step["errors_scaled"][metric], errors[metric],
+                            where + " " + metric)
+                claim(errors[metric] <= CHAIN_THRESHOLDS[metric],
+                      where + " : " + metric + " sous le seuil")
+                errors_max[metric] = max(errors_max[metric], errors[metric])
+            equilibrium = step["equilibrium"]
+            claim(isinstance(equilibrium, dict)
+                  and set(equilibrium) == {"reaction_balance_scaled",
+                  "element_balance_scaled", "newton_residual_scaled",
+                  "residual_scale_N"}, where + " : équilibre complet")
+            close(equilibrium["reaction_balance_scaled"], reaction_balance,
+                  where + " bilan réaction")
+            close(equilibrium["element_balance_scaled"], element_balance,
+                  where + " bilan éléments")
+            close(equilibrium["newton_residual_scaled"], newton_residual,
+                  where + " résidu Newton")
+            close(equilibrium["residual_scale_N"], residual_scale,
+                  where + " échelle résidu")
+            # Travail segmenté et trapèze.
+            direct_increment = ((previous["force"] + force)
+                                * (target - previous["displacement"]) / 2.0)
+            close(ref["direct_trapezoid_increment_J"], direct_increment,
+                  where + " incrément trapèze direct")
+            segments = ref["work_segments"]
+            claim(isinstance(segments, list), where + " : segments")
+            exact_increment = 0.0
+            cursor_d, cursor_f = previous["displacement"], previous["force"]
+            direction = target - previous["displacement"]
+            for seg_index, segment in enumerate(segments):
+                tag = where + f" segment {seg_index}"
+                claim(isinstance(segment, dict)
+                      and set(segment) == {"displacement_start_m",
+                      "displacement_end_m", "force_start_N", "force_end_N", "work_J"},
+                      tag + " : champs complets")
+                d_start = num(segment["displacement_start_m"], tag)
+                d_end = num(segment["displacement_end_m"], tag)
+                f_start = num(segment["force_start_N"], tag)
+                f_end = num(segment["force_end_N"], tag)
+                close(d_start, cursor_d, tag + " début")
+                close(f_start, cursor_f, tag + " effort début")
+                if direction != 0:
+                    claim((d_end - d_start) * direction >= -1e-18,
+                          tag + " : sens du chargement")
+                expected_work = (f_start + f_end) * (d_end - d_start) / 2.0
+                close(segment["work_J"], expected_work, tag + " travail")
+                exact_increment += segment["work_J"]
+                cursor_d, cursor_f = d_end, f_end
+            close(cursor_d, target, where + " fin des segments")
+            close(cursor_f, force, where + " effort final des segments")
+            close(ref["exact_work_increment_J"], exact_increment,
+                  where + " travail segmenté incrémental")
+            gap = ref["direct_trapezoid_increment_J"] - ref["exact_work_increment_J"]
+            close(ref["trapezoid_increment_gap_J"], gap,
+                  where + " écart incrémental")
+            claim(isinstance(ref["trapezoid_exact_at_step"], bool)
+                  and ref["trapezoid_exact_at_step"] == (abs(gap) <= 1e-12),
+                  where + " : marque trapèze exact")
+            close(ref["exact_segmented_work_J"],
+                  previous["exact_work"] + ref["exact_work_increment_J"],
+                  where + " travail segmenté cumulé")
+            close(ref["trapezoid_work_J"],
+                  previous["direct_work"] + direct_increment,
+                  where + " cumul trapèze direct")
+            close(engine["trapezoid_work_J"],
+                  previous["engine_trapezoid"]
+                  + (engine["force_N"] + previous.get("engine_force", 0.0))
+                  * (engine["displacement_m"] - previous.get("engine_displacement", 0.0))
+                  / 2.0, where + " cumul trapèze moteur", abs_tol=1e-6)
+            close(ref["exact_segmented_work_J"],
+                  ref["stored_energy_J"] + ref["cumulative_dissipation_J"],
+                  where + " travail exact = stockée + dissipée", abs_tol=1e-7)
+            close(ref["exact_work_increment_J"],
+                  ref["stored_energy_J"] - previous["stored"]
+                  + ref["step_dissipation_J"],
+                  where + " incrément exact = Δstockée + dissipée", abs_tol=1e-7)
+            balance = step["work_balance"]
+            claim(isinstance(balance, dict) and set(balance) == balance_keys,
+                  where + " : bilan de travail complet")
+            expected_balance = {
+                "direct_trapezoid_increment_J": direct_increment,
+                "exact_segmented_increment_J": ref["exact_work_increment_J"],
+                "trapezoid_increment_gap_J": gap,
+                "trapezoid_exact": ref["trapezoid_exact_at_step"],
+                "engine_trapezoid_work_J": engine["trapezoid_work_J"],
+                "engine_stored_plus_dissipated_J": engine_state,
+                "engine_balance_gap_J": engine["trapezoid_work_J"] - engine_state,
+                "exact_segmented_work_J": ref["exact_segmented_work_J"],
+                "engine_vs_exact_work_J": engine_state - ref["exact_segmented_work_J"],
+            }
+            for field, expected in expected_balance.items():
+                if isinstance(expected, bool):
+                    claim(balance[field] is expected, where + " bilan " + field)
+                else:
+                    close(balance[field], expected, where + " bilan " + field,
+                          abs_tol=1e-7)
+            claim(isinstance(ref["yield_boundary"], bool),
+                  where + " : marque de seuil booléenne")
+            expected_boundary = any(
+                record["regime"] == "elastic"
+                and abs(abs(record["stress_Pa"]) - record["yield_Pa"])
+                <= 1e-9 * max(abs(record["yield_Pa"]), 1.0)
+                for record in ref["elements"])
+            claim(ref["yield_boundary"] == expected_boundary,
+                  where + " : seuil de plasticité cohérent")
+            iterations_per_step.append(engine["iterations"])
+            residual_max = max(residual_max, newton_residual)
+            trapezoid_gaps.append(abs(gap))
+            previous = {
+                "force": force, "displacement": target,
+                "stored": ref["stored_energy_J"],
+                "exact_work": ref["exact_segmented_work_J"],
+                "engine_trapezoid": engine["trapezoid_work_J"],
+                "direct_work": ref["trapezoid_work_J"],
+                "engine_force": engine["force_N"],
+                "engine_displacement": engine["displacement_m"],
+            }
+            previous_alpha = [record["alpha"] for record in ref["elements"]]
+        metrics = case["metrics"]
+        expected_metrics = dict(errors_max)
+        expected_metrics["iterations_max"] = max(iterations_per_step)
+        expected_metrics["max_newton_residual_scaled"] = residual_max
+        expected_metrics["regime_mismatch_count"] = mismatch_total
+        claim(set(metrics) == set(expected_metrics),
+              f"{name} : clés de métriques complètes")
+        for field, expected in expected_metrics.items():
+            close(metrics[field], expected, f"{name} : métrique {field}")
+        newton = case["newton"]
+        claim(isinstance(newton, dict)
+              and set(newton) == {"iterations_per_step", "max_iterations",
+              "max_residual_scaled", "all_converged"},
+              f"{name} : newton complet")
+        claim(newton["iterations_per_step"] == iterations_per_step,
+              f"{name} : itérations par pas")
+        claim(newton["max_iterations"] == max(iterations_per_step)
+              and newton["max_iterations"] <= CHAIN_THRESHOLDS["iterations_max"],
+              f"{name} : itérations maximales")
+        close(newton["max_residual_scaled"], residual_max,
+              f"{name} : résidu Newton maximal")
+        claim(newton["all_converged"] is True
+              and residual_max <= CHAIN_THRESHOLDS["newton_residual_error_scaled"],
+              f"{name} : convergence Newton")
+        max_gap = max(trapezoid_gaps)
+        close(case["max_abs_trapezoid_increment_gap_J"], max_gap,
+              f"{name} : écart trapèze maximal")
+        if case["require_trapezoid_mismatch"] is True:
+            claim(max_gap >= CHAIN_THRESHOLDS["trapezoid_mismatch_min_J"],
+                  f"{name} : écart trapèze attendu")
+        max_by_case[name] = max_gap
+        if "subdivision_of" in case:
+            source = by_name.get(case["subdivision_of"])
+            claim(source is not None, f"{name} : cas source présent")
+            vertices = case.get("vertex_steps")
+            source_vertices = case.get("source_vertex_steps")
+            claim(isinstance(vertices, list) and isinstance(source_vertices, list)
+                  and len(vertices) == len(source_vertices) and vertices
+                  and all(isinstance(v, int) and 1 <= v <= len(steps) for v in vertices)
+                  and all(isinstance(v, int) and 1 <= v <= len(source["steps"])
+                          for v in source_vertices),
+                  f"{name} : sommets de subdivision")
+            invariant = case.get("subdivision_invariance")
+            claim(isinstance(invariant, dict)
+                  and invariant.get("source_case") == case["subdivision_of"]
+                  and invariant.get("vertex_steps") == vertices
+                  and invariant.get("source_vertex_steps") == source_vertices,
+                  f"{name} : en-tête d'invariance")
+            gaps = {field: 0.0 for field in (
+                "force_gap_scaled", "displacement_gap_scaled",
+                "node_position_gap_scaled", "stress_gap_scaled", "state_gap_scaled",
+                "tangent_gap_scaled", "energy_gap_scaled")}
+            subdivision_mismatch = 0
+            trapezoid_gap = 0.0
+            source_scales = source["scales"]
+            for vertex, source_vertex in zip(vertices, source_vertices):
+                fine_engine = steps[vertex - 1]["engine"]
+                coarse_engine = source["steps"][source_vertex - 1]["engine"]
+                gaps["force_gap_scaled"] = max(
+                    gaps["force_gap_scaled"],
+                    abs(fine_engine["force_N"] - coarse_engine["force_N"])
+                    / source_scales["force_N"],
+                    abs(fine_engine["reaction_left_N"]
+                        - coarse_engine["reaction_left_N"])
+                    / source_scales["force_N"])
+                gaps["displacement_gap_scaled"] = max(
+                    gaps["displacement_gap_scaled"],
+                    abs(fine_engine["displacement_m"]
+                        - coarse_engine["displacement_m"])
+                    / source_scales["displacement_m"])
+                for fine_node, coarse_node in zip(fine_engine["nodes"],
+                                                  coarse_engine["nodes"]):
+                    gaps["displacement_gap_scaled"] = max(
+                        gaps["displacement_gap_scaled"],
+                        abs(fine_node["u_m"] - coarse_node["u_m"])
+                        / source_scales["displacement_m"])
+                    gaps["node_position_gap_scaled"] = max(
+                        gaps["node_position_gap_scaled"],
+                        abs(fine_node["x_m"] - coarse_node["x_m"])
+                        / source_scales["position_m"])
+                gaps["tangent_gap_scaled"] = max(
+                    gaps["tangent_gap_scaled"],
+                    abs(fine_engine["tangent_N_m"] - coarse_engine["tangent_N_m"])
+                    / source_scales["tangent_N_m"])
+                gaps["energy_gap_scaled"] = max(
+                    gaps["energy_gap_scaled"],
+                    abs(fine_engine["stored_energy_J"]
+                        - coarse_engine["stored_energy_J"]) / source_scales["energy_J"],
+                    abs(fine_engine["cumulative_dissipation_J"]
+                        - coarse_engine["cumulative_dissipation_J"])
+                    / source_scales["energy_J"])
+                trapezoid_gap = max(trapezoid_gap, abs(
+                    fine_engine["trapezoid_work_J"]
+                    - coarse_engine["trapezoid_work_J"]))
+                for fine_element, coarse_element in zip(
+                        fine_engine["elements"], coarse_engine["elements"]):
+                    gaps["state_gap_scaled"] = max(
+                        gaps["state_gap_scaled"],
+                        abs(fine_element["strain"] - coarse_element["strain"])
+                        / source_scales["strain"],
+                        abs(fine_element["eps_p"] - coarse_element["eps_p"])
+                        / source_scales["strain"],
+                        abs(fine_element["alpha"] - coarse_element["alpha"])
+                        / source_scales["strain"])
+                    gaps["stress_gap_scaled"] = max(
+                        gaps["stress_gap_scaled"],
+                        abs(fine_element["stress_Pa"]
+                            - coarse_element["stress_Pa"]) / source_scales["stress_Pa"],
+                        abs(fine_element["yield_Pa"]
+                            - coarse_element["yield_Pa"]) / source_scales["stress_Pa"])
+                    gaps["tangent_gap_scaled"] = max(
+                        gaps["tangent_gap_scaled"],
+                        abs(fine_element["tangent_Pa"]
+                            - coarse_element["tangent_Pa"])
+                        / source_scales["element_tangent_Pa"])
+                    gaps["energy_gap_scaled"] = max(
+                        gaps["energy_gap_scaled"],
+                        abs(fine_element["stored_energy_J"]
+                            - coarse_element["stored_energy_J"])
+                        / source_scales["energy_J"],
+                        abs(fine_element["cumulative_dissipation_J"]
+                            - coarse_element["cumulative_dissipation_J"])
+                        / source_scales["energy_J"])
+                    if fine_element["regime"] != coarse_element["regime"]:
+                        subdivision_mismatch += 1
+            for field, expected in gaps.items():
+                close(invariant[field], expected, f"{name} : invariance {field}")
+                claim(expected <= CHAIN_THRESHOLDS["subdivision_" + field],
+                      f"{name} : invariance {field} sous le seuil")
+            close(invariant["trapezoid_work_gap_J"], trapezoid_gap,
+                  f"{name} : écart trapèze subdivisé")
+            claim(invariant["regime_mismatch_count"] == 0
+                  and subdivision_mismatch == 0,
+                  f"{name} : régimes aux sommets subdivisés")
+        elif "subdivision_invariance" in case or "vertex_steps" in case:
+            claim(False, f"{name} : invariance sans subdivision")
+
+    # Raffinements et leurs résumés.
+    refinements = raw["refinements"]
+    summaries = raw["refinement_summary"]
+    specs = [(base, parts) for base in CHAIN_REFINEMENT_BASES
+             for parts in CHAIN_REFINEMENT_PARTS]
+    expected_names = [f"raffinement_{base}_{parts}" for base, parts in specs]
+    claim(isinstance(refinements, list) and len(refinements) == len(specs)
+          and [item.get("name") for item in refinements] == expected_names,
+          "les seize raffinements de la barre sont présents dans l'ordre")
+    claim(isinstance(summaries, list) and len(summaries) == len(specs)
+          and [item.get("name") for item in summaries] == expected_names,
+          "les seize résumés de raffinement sont présents")
+    refinement_metrics = {metric: 0.0 for metric in CHAIN_ERROR_KEYS}
+    refinement_residual = 0.0
+    refinement_iterations = 0
+    refinement_mismatch = 0
+    yield_element_tangent_max = 0.0
+    yield_extra_count_max = 0
+    yield_stiffness_max = 0.0
+    gauge_keys = set(CHAIN_ERROR_KEYS) | {
+        "iterations_max", "max_newton_residual_scaled", "regime_mismatch_count"}
+    for refinement, summary_entry, (base, parts) in zip(
+            refinements, summaries, specs):
+        base_case = by_name[base]
+        name = refinement["name"]
+        where = "raffinement " + name
+        for field in ("name", "description", "base_case",
+                      "parts_per_segment", "element_count", "node_count",
+                      "scales", "expect_trapezoid_exact", "steps", "metrics",
+                      "gate_metrics", "newton", "step_count"):
+            claim(field in refinement, where + " : champ " + field)
+        claim(refinement["description"] and refinement["base_case"] == base
+              and refinement["parts_per_segment"] == parts
+              and refinement["element_count"] == 2 * parts
+              and refinement["node_count"] == 2 * parts + 1,
+              where + " : géométrie raffinée")
+        claim(refinement["expect_trapezoid_exact"] is True
+              and refinement["scales"] == base_case["scales"],
+              where + " : attentes et échelles")
+        ref_steps = refinement["steps"]
+        claim(isinstance(ref_steps, list)
+              and len(ref_steps) == refinement["step_count"]
+              == len(base_case["steps"]),
+              where + " : nombre de pas")
+        max_errors = {metric: 0.0 for metric in CHAIN_ERROR_KEYS}
+        gate_errors = {metric: 0.0 for metric in CHAIN_ERROR_KEYS}
+        step_iterations = []
+        step_residual = 0.0
+        step_mismatch = 0
+        gate_mismatch = 0
+        for step_index, (step, base_step) in enumerate(
+                zip(ref_steps, base_case["steps"])):
+            tag = where + f"/pas {step_index + 1}"
+            for field in ("step", "iterations", "residual_error_scaled",
+                          "errors_scaled", "yield_boundary_step",
+                          "plastic_indices", "tangents_Pa",
+                          "series_tangent_N_m",
+                          "yield_boundary_eligible_element_count",
+                          "extra_plastic_element_count",
+                          "missing_plastic_element_count",
+                          "extra_plastic_alpha_error_scaled",
+                          "regime_mismatch_count",
+                          "expected_plastic_element_count",
+                          "plastic_element_count",
+                          "interface_displacement_m",
+                          "expected_interface_displacement_m"):
+                claim(field in step, tag + " : champ " + field)
+            claim(step["step"] == step_index + 1, tag + " : numéro")
+            claim(isinstance(step["errors_scaled"], dict)
+                  and set(step["errors_scaled"]) == set(CHAIN_ERROR_KEYS),
+                  tag + " : écarts complets")
+            for metric in CHAIN_ERROR_KEYS:
+                value = num(step["errors_scaled"][metric], tag + " " + metric)
+                claim(0 <= value <= CHAIN_THRESHOLDS[metric],
+                      tag + " : " + metric + " sous le seuil")
+                max_errors[metric] = max(max_errors[metric], value)
+            close(step["residual_error_scaled"],
+                  step["errors_scaled"]["newton_residual_error_scaled"],
+                  tag + " : résidu")
+            claim(step["yield_boundary_step"] is base_step["reference"]["yield_boundary"],
+                  tag + " : marque de seuil")
+            base_ref = base_step["reference"]
+            expected_tangents = [record["tangent_Pa"]
+                                 for record in base_ref["elements"]
+                                 for _ in range(parts)]
+            claim(isinstance(step["tangents_Pa"], list)
+                  and len(step["tangents_Pa"]) == 2 * parts,
+                  tag + " : tangentes par sous-élément")
+            for got, expected in zip(step["tangents_Pa"], expected_tangents):
+                close(got, expected, tag + " tangente", rel=1e-7, abs_tol=1e-5)
+            compliance = 0.0
+            for sub_index, tangent in enumerate(step["tangents_Pa"]):
+                parent = 0 if sub_index < parts else 1
+                meta = base_case["elements"][parent]
+                compliance += (meta["length_m"] / parts) / (
+                    meta["area_m2"] * tangent)
+            expected_series = 0.0 if any(
+                tangent == 0 for tangent in step["tangents_Pa"]) else 1.0 / compliance
+            close(step["series_tangent_N_m"], expected_series,
+                  tag + " raideur série", rel=1e-7, abs_tol=1e-5)
+            expected_plastic = [index for index, record in enumerate(
+                [item for item in base_ref["elements"]
+                 for _ in range(parts)]) if record["regime"] == "plastic"]
+            claim(isinstance(step["plastic_indices"], list)
+                  and step["plastic_indices"] == expected_plastic
+                  and step["plastic_element_count"] == len(expected_plastic)
+                  and step["expected_plastic_element_count"] == len(expected_plastic)
+                  and step["extra_plastic_element_count"] == 0
+                  and step["missing_plastic_element_count"] == 0
+                  and step["extra_plastic_alpha_error_scaled"] <= CHAIN_THRESHOLDS[
+                      "element_alpha_error_scaled"],
+                  tag + " : éléments plastiques")
+            claim(step["regime_mismatch_count"] == 0, tag + " : régimes")
+            step_iterations.append(step["iterations"])
+            step_residual = max(step_residual,
+                                step["errors_scaled"]["newton_residual_error_scaled"])
+            step_mismatch += step["regime_mismatch_count"]
+            gated = dict(step["errors_scaled"])
+            if step["yield_boundary_step"] and step["regime_mismatch_count"]:
+                for field in ("tangent_stiffness_error_scaled",
+                              "element_tangent_error_scaled"):
+                    gated[field] = 0.0
+            for metric in CHAIN_ERROR_KEYS:
+                gate_errors[metric] = max(gate_errors[metric], gated[metric])
+            gate_count = 0 if step["yield_boundary_step"] else step["regime_mismatch_count"]
+            gate_mismatch += gate_count
+            eligible = 0
+            if step["yield_boundary_step"]:
+                eligible = parts * sum(
+                    1 for record in base_ref["elements"]
+                    if record["regime"] == "elastic"
+                    and abs(abs(record["stress_Pa"]) - record["yield_Pa"])
+                    <= 1e-9 * max(abs(record["yield_Pa"]), 1.0))
+            claim(step["yield_boundary_eligible_element_count"] == eligible,
+                  tag + " : éléments éligibles au seuil")
+            interface = base_ref["nodes"][1]["u_m"]
+            claim(step["expected_interface_displacement_m"] == interface,
+                  tag + " déplacement attendu")
+            gap = abs(step["interface_displacement_m"] - interface) / base_case["scales"]["displacement_m"]
+            claim(gap <= CHAIN_THRESHOLDS["interface_displacement_error_scaled"],
+                  tag + " déplacement interface")
+            if step["yield_boundary_step"]:
+                errors = step["errors_scaled"]
+                yield_element_tangent_max = max(
+                    yield_element_tangent_max,
+                    errors["element_tangent_error_scaled"])
+                yield_stiffness_max = max(
+                    yield_stiffness_max,
+                    errors["tangent_stiffness_error_scaled"])
+                yield_extra_count_max = max(
+                    yield_extra_count_max, step["extra_plastic_element_count"])
+        expected_metrics = dict(max_errors)
+        expected_metrics["iterations_max"] = max(step_iterations)
+        expected_metrics["max_newton_residual_scaled"] = step_residual
+        expected_metrics["regime_mismatch_count"] = step_mismatch
+        expected_gate = dict(gate_errors)
+        expected_gate["iterations_max"] = max(step_iterations)
+        expected_gate["max_newton_residual_scaled"] = step_residual
+        expected_gate["regime_mismatch_count"] = gate_mismatch
+        claim(set(refinement["metrics"]) == gauge_keys
+              and set(refinement["gate_metrics"]) == gauge_keys,
+              where + " : clés de métriques")
+        for field, expected in expected_metrics.items():
+            close(refinement["metrics"][field], expected, where + " métrique " + field)
+        for field, expected in expected_gate.items():
+            close(refinement["gate_metrics"][field], expected,
+                  where + " métrique filtrée " + field)
+        newton = refinement["newton"]
+        claim(isinstance(newton, dict)
+              and set(newton) == {"iterations_per_step", "max_iterations",
+              "max_residual_scaled", "all_converged"}
+              and newton["iterations_per_step"] == step_iterations
+              and newton["max_iterations"] == max(step_iterations)
+              and newton["all_converged"] is True,
+              where + " : Newton")
+        close(newton["max_residual_scaled"], step_residual, where + " résidu max")
+        claim(isinstance(summary_entry, dict)
+              and summary_entry.get("base_case") == base
+              and summary_entry.get("parts_per_segment") == parts
+              and summary_entry.get("element_count") == 2 * parts
+              and summary_entry.get("node_count") == 2 * parts + 1
+              and summary_entry.get("step_count") == len(ref_steps)
+              and summary_entry.get("iterations_max") == max(step_iterations)
+              and summary_entry.get("regime_mismatch_count") == step_mismatch
+              and summary_entry.get("gate_regime_mismatch_count") == gate_mismatch,
+              where + " : résumé cohérent")
+        close(summary_entry["max_newton_residual_scaled"], step_residual,
+              where + " résumé résidu")
+        for field in ("max_errors_scaled", "max_gated_errors_scaled"):
+            claim(isinstance(summary_entry[field], dict)
+                  and set(summary_entry[field]) == set(CHAIN_ERROR_KEYS),
+                  where + " : " + field)
+        for metric in CHAIN_ERROR_KEYS:
+            close(summary_entry["max_errors_scaled"][metric], max_errors[metric],
+                  where + " résumé " + metric)
+            close(summary_entry["max_gated_errors_scaled"][metric],
+                  gate_errors[metric], where + " résumé filtré " + metric)
+            refinement_metrics[metric] = max(
+                refinement_metrics[metric], max_errors[metric])
+        refinement_residual = max(refinement_residual, step_residual)
+        refinement_iterations = max(refinement_iterations, max(step_iterations))
+        refinement_mismatch += step_mismatch
+
+    # Résumé global recalculé.
+    summary = raw["summary"]
+    expected_summary_keys = {
+        "case_count", "step_count", "refinement_case_count",
+        "refinement_element_counts", "refinement_max_elements",
+        "refinement_max_parts", "refinement_step_count",
+        "subdivision_case_count", "issues_count", "issue_cases",
+        "regime_mismatch_count", "newton_all_converged", "iterations_max",
+        "work_quadrature", "cycle_reference_final",
+        "cycle_deux_sections_final",
+        "yield_boundary_element_tangent_error_scaled_max",
+        "yield_boundary_extra_plastic_count_max",
+        "yield_boundary_tangent_stiffness_error_scaled_max",
+    }
+    expected_summary_keys |= {"max_" + metric for metric in CHAIN_ERROR_KEYS}
+    expected_summary_keys |= {"max_newton_residual_scaled"}
+    expected_summary_keys |= {"max_refinement_" + metric
+                              for metric in CHAIN_ERROR_KEYS}
+    claim(isinstance(summary, dict)
+          and set(summary) == expected_summary_keys,
+          "le résumé global de la barre est complet")
+    claim(summary["case_count"] == len(cases)
+          and summary["step_count"] == sum(len(case["steps"]) for case in cases)
+          and summary["refinement_case_count"] == len(refinements)
+          and summary["refinement_step_count"] == sum(
+              len(item["steps"]) for item in refinements)
+          and summary["subdivision_case_count"] == sum(
+              1 for case in cases if "subdivision_of" in case),
+          "les compteurs du résumé globale concordent")
+    claim(summary["refinement_element_counts"] == sorted(
+        {item["element_count"] for item in refinements})
+          and summary["refinement_max_elements"] == max(
+              item["element_count"] for item in refinements)
+          and summary["refinement_max_parts"] == max(
+              item["parts_per_segment"] for item in refinements),
+          "les niveaux de raffinement du résumé concordent")
+    claim(summary["issues_count"] == 0 and summary["issue_cases"] == []
+          and summary["regime_mismatch_count"] == 0
+          and summary["newton_all_converged"] is True,
+          "aucune alerte ni désaccord de régime")
+    claim(summary["iterations_max"] == max(
+        [max(case["newton"]["max_iterations"] for case in cases)]
+        + [max(item["newton"]["max_iterations"] for item in refinements)]),
+        "itérations maximales du résumé")
+    for metric in CHAIN_ERROR_KEYS:
+        expected = max(case["metrics"][metric] for case in cases)
+        close(summary["max_" + metric], expected, "résumé max_" + metric)
+        expected_ref = max(item["metrics"][metric] for item in refinements)
+        close(summary["max_refinement_" + metric], expected_ref,
+              "résumé max_refinement_" + metric)
+    close(summary["max_newton_residual_scaled"],
+          max(case["metrics"]["max_newton_residual_scaled"] for case in cases),
+          "résumé résidu Newton")
+    close(summary["yield_boundary_element_tangent_error_scaled_max"],
+          yield_element_tangent_max, "résumé seuil tangente élément")
+    claim(summary["yield_boundary_extra_plastic_count_max"]
+          == yield_extra_count_max, "résumé seuil plastique supplémentaire")
+    close(summary["yield_boundary_tangent_stiffness_error_scaled_max"],
+          yield_stiffness_max, "résumé seuil raideur")
+    aligned = [case["name"] for case in cases if case["expect_trapezoid_exact"]]
+    crossing = [case["name"] for case in cases
+                if case["require_trapezoid_mismatch"]]
+    quadrature = summary["work_quadrature"]
+    claim(isinstance(quadrature, dict)
+          and set(quadrature) == {"aligned_cases", "max_trapezoid_increment_gap_by_case",
+                                  "threshold_crossing_cases"}
+          and quadrature["aligned_cases"] == aligned
+          and quadrature["threshold_crossing_cases"] == crossing,
+          "quadrature du travail dans le résumé")
+    claim(quadrature["max_trapezoid_increment_gap_by_case"] == max_by_case,
+          "écarts maximaux du trapèze par cas")
+    for case_name in ("cycle_reference", "cycle_deux_sections"):
+        case = by_name[case_name]
+        final_engine = case["steps"][-1]["engine"]
+        final_ref = case["steps"][-1]["reference"]
+        summary_final = summary[case_name + "_final"]
+        claim(isinstance(summary_final, dict)
+              and set(summary_final) == {"engine", "reference"},
+              "résumé final " + case_name)
+        expected_engine = {
+            "cumulative_dissipation_J": final_engine["cumulative_dissipation_J"],
+            "displacement_m": final_engine["displacement_m"],
+            "force_N": final_engine["force_N"],
+            "stored_energy_J": final_engine["stored_energy_J"],
+            "trapezoid_work_J": final_engine["trapezoid_work_J"],
+        }
+        expected_ref = {
+            "cumulative_dissipation_J": final_ref["cumulative_dissipation_J"],
+            "exact_segmented_work_J": final_ref["exact_segmented_work_J"],
+            "force_N": final_ref["force_N"],
+            "stored_energy_J": final_ref["stored_energy_J"],
+        }
+        claim(set(summary_final["engine"]) == set(expected_engine)
+              and set(summary_final["reference"]) == set(expected_ref),
+              "résumé final complet " + case_name)
+        for field, expected in expected_engine.items():
+            close(summary_final["engine"][field], expected,
+                  f"résumé final moteur {case_name} {field}")
+        for field, expected in expected_ref.items():
+            close(summary_final["reference"][field], expected,
+                  f"résumé final référence {case_name} {field}")
+
+    # Résumés par cas.
+    case_summaries = raw["case_summary"]
+    claim(isinstance(case_summaries, list)
+          and len(case_summaries) == len(cases)
+          and [item.get("name") for item in case_summaries]
+          == [case["name"] for case in cases],
+          "les résumés des sept cas sont présents")
+    for case, item in zip(cases, case_summaries):
+        name = case["name"]
+        final = case["steps"][-1]
+        expected = {
+            "step_count": len(case["steps"]),
+            "element_count": len(case["elements"]),
+            "node_count": len(case["elements"]) + 1,
+            "iterations_max": case["newton"]["max_iterations"],
+            "max_newton_residual_scaled": case["newton"]["max_residual_scaled"],
+            "regime_mismatch_count": case["metrics"]["regime_mismatch_count"],
+            "expect_trapezoid_exact": case["expect_trapezoid_exact"],
+            "trapezoid_exact_all_steps": all(
+                step["reference"]["trapezoid_exact_at_step"]
+                for step in case["steps"]),
+            "max_abs_trapezoid_increment_gap_J":
+                case["max_abs_trapezoid_increment_gap_J"],
+            "description": case["description"],
+        }
+        for field, value in expected.items():
+            if isinstance(value, (bool, str)):
+                claim(item[field] == value, f"{name} : résumé {field}")
+            else:
+                close(item[field], value, f"{name} : résumé {field}")
+        expected_final = {
+            "displacement_m": final["engine"]["displacement_m"],
+            "force_N": final["engine"]["force_N"],
+            "reaction_left_N": final["engine"]["reaction_left_N"],
+            "stored_energy_J": final["engine"]["stored_energy_J"],
+            "cumulative_dissipation_J":
+                final["engine"]["cumulative_dissipation_J"],
+            "exact_segmented_work_J":
+                final["reference"]["exact_segmented_work_J"],
+            "trapezoid_work_J": final["engine"]["trapezoid_work_J"],
+            "interface_displacement_m": final["engine"]["nodes"][1]["u_m"],
+        }
+        claim(set(item["final"]) == set(expected_final), f"{name} : final complet")
+        for field, value in expected_final.items():
+            close(item["final"][field], value, f"{name} : final {field}")
+        claim(isinstance(item["max_errors_scaled"], dict)
+              and set(item["max_errors_scaled"]) == set(CHAIN_ERROR_KEYS),
+              f"{name} : max_errors_scaled complet")
+        for metric in CHAIN_ERROR_KEYS:
+            close(item["max_errors_scaled"][metric], case["metrics"][metric],
+                  f"{name} : max_errors_scaled {metric}")
+
+    # Textes et tableaux de la section.
+    key = "chain"
+    cycle = by_name["cycle_reference"]
+    hetero = by_name["cycle_deux_sections"]
+    coarse = by_name["cycle_reference_grossier"]
+    claim(abs(cases[1]["steps"][2]["reference"]["trapezoid_increment_gap_J"])
+          == cases[1]["max_abs_trapezoid_increment_gap_J"], "écart maximal à l’inversion")
+    chart = chain_chart("fig-barre", (("cycle_reference", cycle["steps"]),
+                                      ("cycle_deux_sections", hetero["steps"])))
+
+    def case_rows(case, index):
+        rows = []
+        for step_index, step in enumerate(case["steps"]):
+            path = f"cases/{index}/steps/{step_index}"
+            rows.append([
+                d.n(key, path + "/step", "int"),
+                d.n(key, path + "/engine/displacement_m", "f2", "mm"),
+                d.n(key, path + "/engine/nodes/1/u_m", "f2", "mm"),
+                d.n(key, path + "/engine/force_N", "f2", "kilo"),
+                d.n(key, path + "/engine/stored_energy_J", "f1"),
+                d.n(key, path + "/engine/cumulative_dissipation_J", "f1"),
+                d.n(key, path + "/engine/trapezoid_work_J", "f1"),
+            ])
+        return rows
+
+    coarse_rows = []
+    for step_index in range(len(coarse["steps"])):
+        path = f"cases/1/steps/{step_index}"
+        coarse_rows.append([
+            d.n(key, path + "/step", "int"),
+            d.n(key, path + "/engine/displacement_m", "f2", "mm"),
+            d.n(key, path + "/engine/force_N", "f1", "kilo"),
+            d.n(key, path + "/engine/trapezoid_work_J", "f1"),
+            d.n(key, path + "/reference/exact_segmented_work_J", "f1"),
+            d.n(key, path + "/work_balance/engine_stored_plus_dissipated_J", "f1"),
+            d.n(key, path + "/work_balance/trapezoid_increment_gap_J", "f1"),
+        ])
+    refinement_rows = []
+    for index, entry in enumerate(summaries):
+        path = f"refinement_summary/{index}"
+        base_label = ("cycle de référence" if entry["base_case"] == "cycle_reference"
+                      else "deux sections")
+        refinement_rows.append([
+            base_label,
+            d.n(key, path + "/element_count", "int"),
+            d.n(key, path + "/max_errors_scaled/displacement_error_scaled", "s2"),
+            d.n(key, path + "/max_errors_scaled/force_error_scaled", "s2"),
+            d.n(key, path + "/max_errors_scaled/stored_energy_error_scaled", "s2"),
+            d.n(key, path + "/max_errors_scaled/cumulative_dissipation_error_scaled",
+                "s2"),
+            d.n(key, path + "/max_newton_residual_scaled", "s2"),
+            d.n(key, path + "/regime_mismatch_count", "int"),
+        ])
+    rows = [
+        case_rows(cycle, 0),
+        case_rows(hetero, 2),
+    ]
+    return f"""
+<section id="barre-plastique"><h2>Barre élastoplastique globale et API PlasticChain</h2>
+<p>Le point matériel précédent est ici assemblé en une barre unidimensionnelle
+de plusieurs éléments en série, encastrée à gauche et pilotée par le déplacement de
+son extrémité droite. Les nœuds intérieurs sont libres et résolus par Newton
+global avec matrice tridiagonale ; la loi élastoplastique reste celle du binaire
+<code>plastic</code>. Le client Python <code>catory.PlasticChain</code> décrit les
+éléments par <code>ChainElement</code> ou des triplets longueur, section et
+matériau <code>PlasticMaterial</code>. Sa méthode <code>to_text</code> écrit le
+modèle texte documenté et <code>history(displacements)</code> exécute
+<code>plastic chain</code> ; aucun moteur de repli ne calcule en Python. Les
+historiques <code>ChainHistory</code>, pas <code>ChainStep</code>, nœuds
+<code>ChainNodeState</code> et états d'élément <code>ChainElementState</code>
+sont gelés et immuables. Les erreurs <code>InputRejected</code>,
+<code>SolveFailed</code> et <code>OutputError</code> distinguent un modèle refusé,
+un échec de résolution et une sortie incohérente. Le détail du format et des
+limites figure dans <code>plastic/CHAIN.md</code>, <code>python/README.md</code>
+et <code>plastic/chain_validation/README.md</code>.</p>
+<pre>import catory
+
+bar = catory.PlasticChain([
+    (1.0, 1e-4, catory.PlasticMaterial(200e9, 200e6, 20e9)),
+    (1.0, 1e-4, catory.PlasticMaterial(200e9, 400e6, 20e9)),
+])
+history = bar.history([0.0, 0.002, 0.0044, 0.002, -0.0004, -0.0028, 0.0])
+print(history[-1].force_n, history[-1].nodes[1].displacement_m)
+PYTHONPATH=python python3 python/examples/plastic_bar.py</pre>
+<p>L'étude validée contient {d.n(key, "summary/case_count")} cas,
+{d.n(key, "summary/step_count")} pas et {d.n(key, "summary/refinement_case_count")} raffinements.
+Les références fermées sont calculées en arithmétique rationnelle exacte :
+retour élastoplastique uniaxial, équilibre de série par combinaisons de régimes et
+travail intégré par segments linéaires aux seuils. Le cycle de référence à
+sept pas alterne traction, décharge et compression jusqu'au retour à déplacement nul ;
+le cas hétérogène à huit pas combine deux longueurs, sections et matériaux
+distincts. Les deux trajets passent en compression. Le trajet hétérogène
+se termine à un déplacement imposé de {d.n(key, "cases/2/steps/7/engine/displacement_m", "f1", "mm")} mm.</p>
+{chart}
+{table("Cycle de référence à sept pas : déplacement, effort et énergies",
+       ["pas", "D (mm)", "u intérieur (mm)", "N (kN)", "stockée (J)",
+        "dissipation cumulée (J)", "travail trapèze (J)"],
+       rows[0], d.ref(key))}
+<p>Au retour final du cycle de référence, l'effort s'annule, l'énergie stockée
+vaut {d.n(key, "summary/cycle_reference_final/engine/stored_energy_J", "f0")}&nbsp;J,
+la dissipation cumulée {d.n(key, "summary/cycle_reference_final/engine/cumulative_dissipation_J", "f0")}&nbsp;J
+et le travail {d.n(key, "summary/cycle_reference_final/reference/exact_segmented_work_J", "f0")}&nbsp;J.
+La gauche plastifie au troisième pas, la droite reste élastique ; la compression
+recharge la gauche jusqu'au seuil inverse.</p>
+{table("Cycle hétérogène à huit pas : déplacement, effort et énergies",
+       ["pas", "D (mm)", "u intérieur (mm)", "N (kN)", "stockée (J)",
+        "dissipation cumulée (J)", "travail trapèze (J)"],
+       rows[1], d.ref(key))}
+<p>Sur le cycle hétérogène, les deux éléments plastifient successivement puis en
+compression ; au sommet final, l'effort vaut
+{d.n(key, "summary/cycle_deux_sections_final/engine/force_N", "f0")}&nbsp;N,
+l'énergie stockée {d.n(key, "summary/cycle_deux_sections_final/engine/stored_energy_J", "f1")}&nbsp;J,
+la dissipation cumulée {d.n(key, "summary/cycle_deux_sections_final/engine/cumulative_dissipation_J", "f0")}&nbsp;J
+et le travail segmenté exact {d.n(key, "summary/cycle_deux_sections_final/reference/exact_segmented_work_J", "f1")}&nbsp;J,
+égal au trapèze direct à l'arrondi près. La permutation des deux éléments
+conserve effort et travail et échange le déplacement intérieur.</p>
+<h3>Travail trapézoïdal direct contre segments aux seuils</h3>
+<p>Le trapèze direct entre les deux extrémités d'un pas n'est exact que si le
+pas reste sur une branche affine effort-déplacement. Le trajet réduit aux
+extrema du cycle saute deux seuils de pente : son travail trapézoïdal final vaut
+{d.n(key, "cases/1/steps/3/engine/trapezoid_work_J", "f0")}&nbsp;J contre
+{d.n(key, "cases/1/steps/3/reference/exact_segmented_work_J", "f0")}&nbsp;J
+pour le travail segmenté et pour énergie stockée plus dissipation. L'écart
+incrémental maximal atteint {d.n(key, "cases/1/max_abs_trapezoid_increment_gap_J", "f0")}&nbsp;J
+au pas {d.n(key, "cases/1/steps/2/step")}, pendant l’inversion.</p>
+{table("Trajet grossier : travail trapézoïdal direct et travail segmenté",
+       ["pas", "D (mm)", "N (kN)", "trapèze cumulé (J)", "segmenté cumulé (J)",
+        "stockée + dissipation (J)", "écart incrémental (J)"],
+       coarse_rows, d.ref(key))}
+<p>La subdivision du trajet conserve les états aux sommets mais le trapèze
+direct reste sensible au découpage : son écart maximal entre sommets subdivisés
+et cycle suivant vaut {d.n(key, "cases/6/subdivision_invariance/trapezoid_work_gap_J", "f1")}&nbsp;J.
+Les deux cycles complets, dont les seuils sont des sommets, gardent un trapèze
+direct exact à chaque pas.</p>
+<h3>Équilibre global et raffinement spatial</h3>
+<p>À chaque pas, la réaction gauche équilibre l’effort calculé à droite, les deux éléments
+portent le même effort et le résidu libre converge sous le seuil Newton. Les
+écarts normalisés maximaux valent
+{d.n(key, "summary/max_equilibrium_reaction_error_scaled", "s2")} pour la réaction,
+{d.n(key, "summary/max_equilibrium_element_error_scaled", "s2")} pour l'équilibre
+des éléments et {d.n(key, "summary/max_newton_residual_scaled", "s2")} pour le
+résidu Newton, pour un seuil de
+{d.n(key, "thresholds/newton_residual_error_scaled", "s1")} ; les
+{d.n(key, "summary/step_count")} pas convergent en au plus
+{d.n(key, "summary/iterations_max")} itérations.</p>
+<p>Le raffinement divise chaque segment des deux cycles jusqu'à
+{d.n(key, "summary/refinement_max_parts")} parties, soit de
+{d.n(key, "summary/refinement_element_counts/0")} à
+{d.n(key, "summary/refinement_element_counts/7")} éléments et
+{d.n(key, "summary/refinement_step_count")} pas raffinés. Les écarts normalisés
+maximaux restent sous les seuils de
+{d.n(key, "thresholds/force_error_scaled", "s1")} : ils atteignent
+{d.n(key, "summary/max_refinement_node_displacement_error_scaled", "s2")} en
+déplacement nodal, {d.n(key, "summary/max_refinement_force_error_scaled", "s2")} en
+effort, {d.n(key, "summary/max_refinement_stored_energy_error_scaled", "s2")} en
+énergie stockée et
+{d.n(key, "summary/max_refinement_cumulative_dissipation_error_scaled", "s2")} en
+dissipation cumulée, avec un résidu Newton maximal de
+{d.n(key, "summary/max_refinement_newton_residual_error_scaled", "s2")}.</p>
+{table("Raffinement spatial : erreurs normalisées maximales sur les pas",
+       ["cas de base", "éléments", "déplacement", "effort", "énergie stockée",
+        "dissipation cumulée", "résidu Newton", "désaccords de régime"],
+       refinement_rows, d.ref(key))}
+<p>Cette invariance reproduit la solution exacte affine par section sur chaque
+sous-élément ; elle ne mesure pas un ordre de convergence spatial et aucune
+extrapolation n'est faite au-delà de
+{d.n(key, "summary/refinement_max_elements")} éléments. Tous les régimes
+concordent, sans désaccord de régime.</p>
+<h3>Convention numérique au seuil de plasticité</h3>
+<p>Lorsqu'un essai plastique dépasse le seuil courant dans la bande d'arrondi
+<code>16 ε min(max_i |u_i| / L_e, n Y_courant / E_e)</code>, où ε est la machine
+<code>binary64</code>, le moteur réévalue l'état sur la branche élastique à la limite. Le
+premier terme borne la perte de précision des différences de déplacement
+nodales ; le second plafonne l'arrondi accumulé sur n éléments à la déformation
+élastique limite. C'est une convention numérique : un dépassement dans cette
+bande reste indiscernable de l'arrondi et n'est pas revendiqué comme une
+prédiction physique. Après cette convention, sur tous les pas raffinés au seuil,
+les écarts normalisés maximaux de tangente d'élément valent
+{d.n(key, "summary/yield_boundary_element_tangent_error_scaled_max", "s2")}, de
+raideur série {d.n(key, "summary/yield_boundary_tangent_stiffness_error_scaled_max", "s2")},
+et aucun élément plastique supplémentaire n'est compté
+({d.n(key, "summary/yield_boundary_extra_plastic_count_max")}).</p>
+<p><strong>Limites.</strong> Barre unidimensionnelle en petites déformations,
+écrouissage isotrope linéaire avec H strictement positif pour la référence
+fermée, chargement par déplacement imposé au seul nœud droit, sans effort
+intérieur, charge répartie ni autre condition aux limites. Aucun adoucissement,
+écrouissage cinématique, viscosité, endommagement ni dilatation thermique.
+La référence Python et l'API sont couvertes par les tests du dépôt, sans second
+moteur ; Cast3M, machine virtuelle et lancement différé ne sont pas utilisés.
+Blood : {d.s(key, "provenance/blood_version")} ; Python :
+{d.s(key, "provenance/python_version")}. Reproduction depuis la racine du dépôt :</p>
+<pre>make -C plastic plastic
+python3 -I plastic/chain_validation/measure.py --json plastic/chain_validation/results.json
+python3 -m unittest discover -s plastic/chain_validation -v</pre>
+</section>"""
+
+
+def dynamics(d):
+    key = "dynamic"
+    report = d.data(key)
+    model_data = report.get("model")
+    claim(model_data == dict(length_m=2., area_m2=1e-4, young_Pa=200e9,
+                             density_kg_m3=8000., amplitude_m=1e-4), "barre modale de référence")
+    period = 4 * model_data["length_m"] * math.sqrt(model_data["density_kg_m3"] / model_data["young_Pa"])
+    omega = 2 * math.pi / period
+
+    def close(value, expected, label):
+        claim(type(value) in (float, int) and math.isclose(value, expected, rel_tol=1e-10),
+              "mode longitudinal, " + label)
+
+    close(report.get("period_s"), period, "période continue")
+    close(report.get("omega_rad_s"), omega, "pulsation continue")
+    claim(re.fullmatch("[0-9a-f]{64}", report.get("binary_sha256", "")), "empreinte dynamique")
+    tables = []
+    for series, title in (("space", "Dispersion spatiale à pas de temps constant"),
+                          ("time", "Retard de phase à maillage constant")):
+        data = report.get(series)
+        claim(isinstance(data, list) and len(data) == 5, title)
+        rows = []
+        previous = None
+        for i, row in enumerate(data):
+            n, samples = (4 * 2**i, 64) if series == "space" else (16, 16 * 2**i)
+            claim(row.get("elements") == n and row.get("steps_per_period") == samples, title)
+            dt = period / samples
+            theta = math.pi / (2 * n)
+            exact_h = omega * 2 * math.sin(theta / 2) / theta * math.sqrt(3 / (2 + math.cos(theta)))
+            close(row.get("dt_s"), dt, "pas de temps")
+            close(row.get("initial_omega_rad_s"), exact_h, "pulsation semi-discrète")
+            close(row.get("phase_rate_rad_s"), 2 * math.atan(exact_h * dt / 2) / dt, "phase")
+            close(row.get("space_error"), row["initial_omega_rad_s"] / omega - 1, "écart spatial")
+            close(row.get("time_error"), 1 - row["phase_rate_rad_s"] / row["initial_omega_rad_s"],
+                  "écart temporel")
+            for name in ("max_residual_N", "max_energy_error", "max_tip_error"):
+                limit = 1e-6 if name == "max_residual_N" else 1e-10
+                claim(type(row.get(name)) in (float, int) and 0 <= row[name] <= limit, name)
+            error = row[series + "_error"]
+            claim(error > 0, "signe de la dispersion")
+            if previous is not None:
+                close(row.get("order"), math.log2(previous / error), "ordre de convergence")
+                claim(abs(row["order"] - 2) <= .05, "convergence du second ordre")
+            previous = error
+            path = f"{series}/{i}/"
+            rows.append([d.n(key, path + "elements"), d.n(key, path + "steps_per_period"),
+                         d.n(key, path + series + "_error", "s4"),
+                         d.n(key, path + "order", "f5") if i else "—",
+                         d.n(key, path + "max_residual_N", "s3"),
+                         d.n(key, path + "max_energy_error", "s3")])
+        tables.append(table(title, ["éléments", "pas par période", "écart relatif", "ordre",
+                                    "résidu max. (N)", "écart relatif d’énergie max."], rows, d.ref(key)))
+    return f"""
+<section id="dynamique"><h2>Vibration longitudinale d’une barre encastrée à gauche et libre à droite</h2>
+<p>Le maillage augmente la pulsation du premier mode, tandis que le schéma temporel
+la réduit. Une mesure unique de la période pourrait masquer ces deux erreurs.
+Les essais les isolent sur une barre homogène de {d.n(key, "model/length_m")} m,
+de section {d.n(key, "model/area_m2", "g")} m², de module
+{d.n(key, "model/young_Pa", "g", "giga")} GPa et de masse volumique
+{d.n(key, "model/density_kg_m3")} kg/m³. La barre part du repos avec un déplacement
+sinusoïdal d’amplitude {d.n(key, "model/amplitude_m", "g", "mm")} mm.
+Sans force extérieure ni amortissement, la période continue vaut
+{d.n(key, "period_s", "g")} s.</p>
+<div class="eq">u(x,0) = U sin(πx/(2L)) &nbsp;·&nbsp; T = 4L√(ρ/E) &nbsp;·&nbsp; ω = 2π/T</div>
+<p>La masse cohérente des éléments linéaires donne une pulsation ωₕ que l’on mesure
+avant le premier pas par <span class="eq">√(−a(L,0)/u(L,0))</span>. Le premier tableau donne <span class="eq">ωₕ/ω − 1</span>. Chaque ligne divise par deux la longueur des éléments.</p>
+{tables[0]}
+<p>À maillage fixé, on relève au quart de la période la phase du mouvement en bout de barre.
+La phase divisée par t donne ωₙ, à comparer à la prédiction de Newmark à
+accélération moyenne. Le second tableau donne le retard relatif <span class="eq">1 − ωₙ/ωₕ</span>.</p>
+<div class="eq">φ = atan2(−v(L,t)/ωₕ, u(L,t)) &nbsp;·&nbsp; ωₙ = φ/t &nbsp;·&nbsp;
+ω<sub>Newmark</sub> = 2 atan(ωₕ Δt/2)/Δt</div>
+{tables[1]}
+<p>Les deux séries convergent au second ordre. L’ordre est le logarithme en base
+deux du rapport de deux écarts successifs. Le résidu porte sur les nœuds libres.
+L’énergie cinétique et l’énergie de déformation sont additionnées et comparées à
+l’énergie initiale théorique du mode discret. Cette vérification du premier mode
+libre ne permet pas de conclure sur les modes supérieurs ou la réponse forcée.</p>
+</section>"""
+
+
 def render(root=ROOT):
     d = Doc(root)
     for key in [k for k in SOURCES if k.startswith("public")]:
         del SOURCES[key]
     # L'ordre des sections fixe la numérotation des sources.
-    sections = [intro(d), model(d), convergence(d), thermoelastic(d), bilayer(d), plastic(d),
-                scale(d), costs(d), solvers(d), cast3m(d), outlook(d)]
+    sections = [intro(d), model(d), convergence(d), thermoelastic(d), bilayer(d), plastic(d), chain(d),
+                dynamics(d), scale(d), costs(d), solvers(d), cast3m(d), outlook(d)]
     sections.append(reproduce(d))
     toc = "".join(f'<li><a href="#{i}">{t}</a></li>' for i, t in
                   re.findall(r'<section id="([^"]+)"><h2>(.*?)</h2>', "".join(sections), re.S)

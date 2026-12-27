@@ -217,6 +217,27 @@ class TestPrescribedHistory(Base):
                         self.assertAlmostEqual(result["eps_p"], plastic[i], delta=1e-13)
                         self.assertAlmostEqual(result["alpha"], alpha[i], delta=1e-13)
 
+    def test_short_section_retains_resolvable_plastic_flow(self):
+        elements = [(1e-8, AREA, "left"), (1., AREA, "right")]
+        for sign in (-1, 1):
+            step = run_chain(build_input(MATERIALS, elements, [sign * .00100000011]))[0]
+            self.assertAlmostEqual(step["force"], sign * 20000.002, delta=1e-8)
+            self.assertAlmostEqual(step["elements"][0]["eps_p"], sign * 1e-9, delta=1e-15)
+
+    def test_incremental_flow_on_short_section_at_first_yield(self):
+        elements = [(1e-8, AREA, "left"), (1., AREA, "right")]
+        # Above first yield, du = dF * (L1/EA + L1/HA + L2/EA).
+        compliance = (1 + 1e-8) / (E * AREA) + 1e-8 / (HARD * AREA)
+        for sign in (-1, 1):
+            for excess in (1e-13, 1e-16, 1e-17):
+                target = sign * (.00100000001 + excess)
+                step = run_chain(build_input(MATERIALS, elements, [target]))[0]
+                expected = sign * excess / (compliance * HARD * AREA)
+                # The input displacement itself is rounded to binary64.
+                uncertainty = 3 * math.ulp(target) / (compliance * HARD * AREA)
+                self.assertAlmostEqual(step["elements"][0]["eps_p"], expected,
+                                       delta=uncertainty)
+
     def test_nanometre_reload_after_zero_force_unload(self):
         for elements in (ELEMENTS, ELEMENTS[::-1]):
             for hold in ([], [.002]):
@@ -694,6 +715,180 @@ class TestSubdivision(Base):
                     left_fine["alpha"], left_coarse["alpha"],
                     rel=1e-8, absolute=1e-12, label=f"{label} alpha",
                 )
+
+
+class TestThresholdRegimes(Base):
+    def _expected_element_tangent(self, material, plastic):
+        young, _, hardening = material[1], material[2], material[3]
+        if not plastic:
+            return young
+        return young * hardening / (young + hardening)
+
+    def test_refined_meshes_keep_exact_boundaries_elastic_and_inverted(self):
+        # Exact elastic boundaries must stay elastic with elastic tangents on
+        # refined meshes, including the reverse-yield boundary.
+        for parts in (8, 16, 32):
+            elements_ref = [
+                (1.0 / parts, AREA, "left") for _ in range(parts)
+            ] + [
+                (1.0 / parts, AREA, "right") for _ in range(parts)
+            ]
+            steps_ref = run_chain(
+                build_input(
+                    MATERIALS, elements_ref, [d * 1e-3 for d in D_MM]
+                )
+            )
+            for i, step in enumerate(steps_ref):
+                label = f"reference parts={parts} step={i + 1}"
+                self.assertClose(
+                    step["tangent_stiffness"], TANGENT_N_M[i],
+                    rel=1e-8, label=f"{label} tangent stiffness",
+                )
+                left = step["elements"][:parts]
+                right = step["elements"][parts:]
+                left_plastic = REGIME_LEFT[i] == "plastic"
+                expected_left_tangent = self._expected_element_tangent(
+                    MATERIALS[0], left_plastic
+                )
+                for element in left:
+                    self.assertEqual(
+                        element["regime"], REGIME_LEFT[i],
+                        f"{label} left element {element['element']}",
+                    )
+                    self.assertClose(
+                        element["tangent"], expected_left_tangent,
+                        rel=1e-8,
+                        label=f"{label} left element tangent",
+                    )
+                for element in right:
+                    self.assertEqual(
+                        element["regime"], "elastic",
+                        f"{label} right element {element['element']}",
+                    )
+                    self.assertClose(
+                        element["tangent"], E, rel=1e-8,
+                        label=f"{label} right element tangent",
+                    )
+            # The exact boundary steps 2 and 5 must have no plastic elements.
+            for i in (1, 4):
+                self.assertTrue(
+                    all(element["regime"] == "elastic"
+                        for element in steps_ref[i]["elements"]),
+                    f"parts={parts} step={i + 1} has a spurious plastic element",
+                )
+
+        materials_b = [
+            ("a", 200e9, 200e6, 20e9),
+            ("b", 100e9, 150e6, 10e9),
+        ]
+        targets_b = [0, 2000, 5500, 7700, 4500, 1300, -3100, 500]
+        for parts in (8, 16, 32):
+            elements_b = [
+                (0.5 / parts, 1e-4, "a") for _ in range(parts)
+            ] + [
+                (1.5 / parts, 2e-4, "b") for _ in range(parts)
+            ]
+            steps_b = run_chain(
+                build_input(
+                    materials_b, elements_b,
+                    [x / 1e6 for x in targets_b],
+                )
+            )
+            for step_index in (1, 5):
+                step = steps_b[step_index]
+                label = f"two sections parts={parts} step={step_index + 1}"
+                self.assertClose(
+                    step["tangent_stiffness"], 1e7, rel=1e-8,
+                    label=f"{label} all-elastic tangent",
+                )
+                for element in step["elements"]:
+                    self.assertEqual(
+                        element["regime"], "elastic",
+                        f"{label} element {element['element']}",
+                    )
+                    material = (
+                        materials_b[0]
+                        if element["element"] < parts else materials_b[1]
+                    )
+                    self.assertClose(
+                        element["tangent"], material[1], rel=1e-8,
+                        label=f"{label} elastic tangent",
+                    )
+            # Step 3 has only the left section plastic.
+            step_left_plastic = steps_b[2]
+            for element in step_left_plastic["elements"][:parts]:
+                self.assertEqual(element["regime"], "plastic")
+                self.assertClose(
+                    element["tangent"],
+                    self._expected_element_tangent(materials_b[0], True),
+                    rel=1e-8, label="left plastic tangent",
+                )
+            for element in step_left_plastic["elements"][parts:]:
+                self.assertEqual(element["regime"], "elastic")
+
+    def test_small_physical_overshoots_remain_plastic_in_both_signs(self):
+        delta_d = 2e-9
+        # Positive yield boundary at D = 2 mm: just below, exact, just above.
+        below = run_chain(
+            build_input(MATERIALS, ELEMENTS, [0.002 - delta_d])
+        )[0]
+        exact = run_chain(build_input(MATERIALS, ELEMENTS, [0.002]))[0]
+        above = run_chain(
+            build_input(MATERIALS, ELEMENTS, [0.002 + delta_d])
+        )[0]
+        self.assertEqual(below["elements"][0]["regime"], "elastic")
+        self.assertEqual(exact["elements"][0]["regime"], "elastic")
+        self.assertEqual(above["elements"][0]["regime"], "plastic")
+        self.assertGreater(above["elements"][0]["alpha"], 0.0)
+        self.assertEqual(above["elements"][1]["regime"], "elastic")
+        self.assertLess(above["tangent_stiffness"], exact["tangent_stiffness"])
+        self.assertEqual(exact["elements"][0]["alpha"], 0.0)
+
+        # Reverse yield boundary after loading and unloading: just inside,
+        # exact, and just beyond the negative current yield surface.
+        prefix = [0.002, 0.0044, 0.002]
+        inside_reverse = run_chain(
+            build_input(MATERIALS, ELEMENTS, prefix + [-0.0004 + delta_d])
+        )[-1]
+        exact_reverse = run_chain(
+            build_input(MATERIALS, ELEMENTS, prefix + [-0.0004])
+        )[-1]
+        beyond_reverse = run_chain(
+            build_input(MATERIALS, ELEMENTS, prefix + [-0.0004 - delta_d])
+        )[-1]
+        self.assertEqual(inside_reverse["elements"][0]["regime"], "elastic")
+        self.assertEqual(exact_reverse["elements"][0]["regime"], "elastic")
+        self.assertEqual(beyond_reverse["elements"][0]["regime"], "plastic")
+        self.assertGreater(
+            beyond_reverse["elements"][0]["alpha"],
+            exact_reverse["elements"][0]["alpha"],
+        )
+        self.assertLess(
+            beyond_reverse["tangent_stiffness"],
+            exact_reverse["tangent_stiffness"],
+        )
+
+        # The same positive overshoot remains plastic on a refined mesh.
+        parts = 16
+        refined = [
+            (1.0 / parts, AREA, "left") for _ in range(parts)
+        ] + [
+            (1.0 / parts, AREA, "right") for _ in range(parts)
+        ]
+        refined_steps = run_chain(
+            build_input(
+                MATERIALS, refined, [0.002, 0.002 + delta_d]
+            )
+        )
+        self.assertTrue(
+            all(element["regime"] == "elastic"
+                for element in refined_steps[0]["elements"])
+        )
+        for element in refined_steps[1]["elements"][:parts]:
+            self.assertEqual(element["regime"], "plastic")
+            self.assertGreater(element["alpha"], 0.0)
+        for element in refined_steps[1]["elements"][parts:]:
+            self.assertEqual(element["regime"], "elastic")
 
 
 class TestInvalidInput(Base):

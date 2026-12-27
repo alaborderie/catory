@@ -11,7 +11,7 @@ from .errors import BinaryNotFoundError, InputRejected, SolveFailed, SolverError
 
 
 def find_binary(name, binary=None):
-    """Path of the `plane`, `solid` or `thermal` executable.
+    """Path of the `plane`, `solid`, `thermal`, `plastic` or `dynamics` executable.
 
     First match of: `binary`, $CATORY_<NAME>, $CATORY_HOME/<name>/build/<name>,
     <repository>/<name>/build/<name> when the package is used from the sources.
@@ -37,39 +37,51 @@ def find_binary(name, binary=None):
     return path
 
 
-def run(name, text, binary=None, workdir=None, timeout=None, options=()):
-    """Writes `text` to a model file, runs the solver on it and returns its stdout."""
+def run(name, text, binary=None, workdir=None, timeout=None, options=(),
+        subcommand=None):
+    """Writes `text` to a model file, runs the solver on it and returns its stdout.
+
+    `subcommand` is inserted before `options` and the model path, as in
+    `plastic chain MODEL_FILE`.
+    """
     executable = find_binary(name, binary)
     if workdir is None:
         with tempfile.TemporaryDirectory(prefix="catory-") as folder:
-            return _run_in(Path(folder), name, executable, text, timeout, options)
+            return _run_in(Path(folder), name, executable, text, timeout, options, subcommand)
     folder = Path(workdir).absolute()
     folder.mkdir(parents=True, exist_ok=True)
-    return _run_in(folder, name, executable, text, timeout, options)
+    return _run_in(folder, name, executable, text, timeout, options, subcommand)
 
 
-def _run_in(folder, name, executable, text, timeout, options):
+def _run_in(folder, name, executable, text, timeout, options, subcommand):
     model, results = folder / "model.txt", folder / "results.txt"
     model.write_text(text, encoding="utf-8")
+    args = [str(executable)]
+    if subcommand is not None:
+        args.append(subcommand)
+    args.extend(options)
+    args.append(str(model))
     try:
         with results.open("wb") as out:
-            done = subprocess.run([str(executable), *options, str(model)], stdout=out,
+            done = subprocess.run(args, stdout=out,
                                   stderr=subprocess.PIPE, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise SolverError(f"{name} solver exceeded the timeout of {timeout} s") from None
     except OSError as error:
         raise BinaryNotFoundError(f"cannot execute {executable}: {error}") from None
     if done.returncode != 0:
-        raise _failure(name, done.returncode, done.stderr.decode(errors="replace").strip(), text)
+        raise _failure(name, done.returncode, done.stderr.decode(errors="replace").strip(),
+                       text, subcommand)
     return results.read_text(encoding="utf-8", errors="replace")
 
 
-def _failure(name, code, stderr, text):
+def _failure(name, code, stderr, text, subcommand=None):
     kind = {2: InputRejected, 1: SolveFailed}.get(code, SolverError)
     what = {2: "rejected the model", 1: "failed to solve"}.get(code, f"ended with status {code}")
-    message = f"{name} solver {what}: {stderr or 'no diagnostic'}"
+    label = f"{name}-{subcommand}" if subcommand else name
+    message = f"{label} solver {what}: {stderr or 'no diagnostic'}"
     input_line = None
-    found = re.match(rf"{name}: line (\d+):", stderr)
+    found = re.match(rf"{re.escape(label)}: line (\d+):", stderr)
     if found:
         lines = text.split("\n")
         number = int(found.group(1))

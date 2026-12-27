@@ -1,0 +1,53 @@
+namespace dynamics;
+
+const USAGE: str = "usage: dynamics MODEL_FILE"
+
+fn write_output(input: Input, results: Vec<StepResult>) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("# dynamics: 1D longitudinal linear elastic bar in series\n")
+    out.push_str("# method: consistent mass, Newmark average acceleration beta=0.25 gamma=0.5, constant dt\n")
+    out.push_str("# model: dt_s ${input.dt} elements ${input.elements.len()} steps ${results.len()}\n")
+    out.push_str("# columns step time_s force_right_N reaction_left_N residual_max_N kinetic_energy_J elastic_energy_J external_work_J\n")
+    out.push_str("# columns node step node x_m u_m v_m_s a_m_s2\n")
+    out.push_str("# columns element step element strain stress_Pa\n")
+    let step_index = 0u64
+    for result in results {
+        out.push_str("step $step_index ${result.time} ${result.force} ${result.reaction_left} ${result.residual} ${result.kinetic_energy} ${result.elastic_energy} ${result.external_work}\n")
+        let node_index = 0u64
+        for node in result.nodes {
+            out.push_str("node $step_index $node_index ${node.x} ${node.u} ${node.v} ${node.a}\n")
+            node_index = node_index + 1
+        }
+        let element_index = 0u64
+        for element in result.elements {
+            out.push_str("element $step_index $element_index ${element.strain} ${element.stress}\n")
+            element_index = element_index + 1
+        }
+        step_index = step_index + 1
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+}
+
+/// Exit status: 0 solved, 2 input rejected, 1 computation or output failed.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("dynamics: $USAGE")
+        return 2
+    }
+    let path = args[0].clone()
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("dynamics: cannot read '$path'"); return 2 },
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("dynamics: '$path' is not UTF-8 text"); return 2 },
+    }
+    let input = try { parse(text)? } catch {
+        e => { std.sys.Stdio.eprintln("dynamics: ${describe_input(e)}"); return 2 },
+    }
+    let results = try { solve(input)? } catch {
+        e => { std.sys.Stdio.eprintln("dynamics: ${describe_solve(e)}"); return 1 },
+    }
+    try { write_output(input, results)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("dynamics: cannot write results"); return 1 },
+    }
+    0
+}

@@ -1,10 +1,11 @@
 # catory (Python)
 
 Builds plane stress, 3D elasticity and steady conduction models, exposes the
-uniaxial elastoplastic material point, runs the Catory Blood binaries on them and
-exports finite element results for ParaView. No dependency beyond Python 3.9+.
-The package does no finite element or constitutive computation itself: it writes
-the binaries' text model files and reads their text output.
+uniaxial elastoplastic material point, bar chain and elastic dynamics, runs the Catory Blood
+binaries on them and exports finite element results for ParaView. No dependency
+beyond Python 3.9+. The package does no finite element or constitutive
+computation itself: it writes the binaries' text model files and reads their
+text output.
 
 ## Install
 
@@ -13,7 +14,8 @@ From the repository root:
 
 ```sh
 make -C plane plane && make -C solid solid && make -C thermal thermal
-make -C plastic plastic          # uniaxial material point binary
+make -C plastic plastic          # uniaxial material point and bar chain binary
+make -C dynamics dynamics
 python3 -m venv .venv
 .venv/bin/pip install ./python
 export CATORY_HOME="$PWD"
@@ -21,10 +23,10 @@ export CATORY_HOME="$PWD"
 ```
 
 The wheel contains no binary. Each binary is looked up as: the `binary=` argument
-of `solve` or `PlasticMaterial.history`, then `$CATORY_PLANE` / `$CATORY_SOLID` /
-`$CATORY_THERMAL` / `$CATORY_PLASTIC`, then `$CATORY_HOME/<name>/build/<name>`,
-then the source tree (editable install, or `PYTHONPATH=python`). `PATH` and the
-current directory are not searched.
+of `solve`, `PlasticMaterial.history`, `PlasticChain.history` or `DynamicBar.history`, then
+`$CATORY_PLANE` / `$CATORY_SOLID` / `$CATORY_THERMAL` / `$CATORY_PLASTIC` / `$CATORY_DYNAMICS`, then
+`$CATORY_HOME/<name>/build/<name>`, then the source tree (editable install, or
+`PYTHONPATH=python`). `PATH` and the current directory are not searched.
 
 ## Use
 
@@ -259,6 +261,89 @@ the final state:
 PYTHONPATH=python python3 python/examples/plastic_cycle.py cycle.vtu
 ```
 
+### Nonlinear bar chain
+
+`PlasticChain` wraps `plastic chain MODEL_FILE`, the 1D finite element solver
+for elastoplastic bar elements in series. It reuses `PlasticMaterial` for each
+element, prescribes the right-end displacement history and returns the global
+equilibrium response. The left end is fixed, internal nodes are free and solved
+by tridiagonal Newton iterations in the Blood binary; Python only checks inputs,
+writes the model file and reads and validates the output. There is no Python
+fallback engine.
+
+```python
+import catory
+
+steel = catory.PlasticMaterial(200e9, 200e6, 20e9)
+strong = catory.PlasticMaterial(200e9, 400e6, 20e9)
+
+bar = catory.PlasticChain([
+    catory.ChainElement(length_m=1.0, area_m2=1e-4, material=steel),
+    catory.ChainElement(length_m=1.0, area_m2=1e-4, material=strong),
+])
+history = bar.history([0.0, 0.002, 0.0044, 0.002, -0.0004, -0.0028, 0.0])
+last = history[-1]
+print(last.force_n, last.nodes[1].displacement_m, last.stored_energy_j)
+print(last.elements[0].stress_pa, last.elements[0].state)
+
+# Same geometry with materials substituted: build another immutable chain.
+swapped = catory.PlasticChain(
+    catory.ChainElement(e.length_m, e.area_m2,
+                        strong if e.material == steel else steel)
+    for e in bar.elements)
+other = swapped.history(history.displacements)
+```
+
+Units are SI: `length_m` (m), `area_m2` (m^2), displacements (m), forces and
+residual (N), stresses and moduli (Pa), tangent stiffness (N/m), energies and
+work (J). `ChainElement` requires positive normal-range length and area, a
+finite normal-range volume, and a `PlasticMaterial`. Elements may also be given
+as `(length_m, area_m2, material)` triples. `PlasticChain` accepts 1 to 100000
+elements, orders them from the fixed end to the right end, deduplicates equal
+materials when writing the model file and exposes `elements` and
+`node_positions_m`.
+
+`bar.to_text(displacements)` returns the documented model text. At least one
+right-end displacement is required; the initial state is zero strain and stress,
+and each step applies the total displacement as an absolute target. Negative
+displacements, unloading and repeated values are accepted.
+`bar.history(displacements, binary=None, workdir=None, timeout=None)` runs
+`plastic chain MODEL_FILE`; with `workdir`, `model.txt` and `results.txt` stay
+there. `history` is an immutable `ChainHistory` supporting `len`, iteration,
+indexing and slicing, with `displacements`, `initial_states` and `final_step`.
+All values are frozen dataclasses; every call returns a new history and never
+changes a previous one.
+
+| Type | Fields |
+| --- | --- |
+| `ChainElement` | `length_m`, `area_m2`, `material`; property `volume_m3` |
+| `ChainNodeState` | `index` (0-based), `x_m`, `displacement_m` |
+| `ChainElementState` | `index` (0-based), `strain`, `stress_pa`, `state` (`PlasticState`), `current_yield_pa`, `consistent_tangent_pa`, `stored_energy_j`, `step_dissipation_j`, `cumulative_dissipation_j`, `force_n`, `is_plastic` |
+| `ChainStep` | `number` (1-based), `displacement_m`, `iterations`, `residual_n`, `force_n`, `reaction_left_n`, `tangent_stiffness_n_m`, `stored_energy_j`, `step_dissipation_j`, `cumulative_dissipation_j`, `trapezoid_work_j`, `nodes`, `elements` |
+| `ChainHistory` | `chain`, `steps`; properties `displacements`, `initial_states`, `final_step` |
+
+`ChainElementState` also exposes `total_strain`, `plastic_strain`,
+`accumulated_plastic_strain`, `cumulative_dissipation_j_m3` (per unit volume)
+and `regime`. `reaction_left_n` is the fixed-end reaction, opposite to
+`force_n`; free-node equilibrium requires equal element forces. Element stored
+energy, step dissipation and cumulative dissipation are integrated over the
+element volume in J; `ChainStep.trapezoid_work_j` is the cumulative trapezoidal
+integral of force against prescribed displacement. It equals stored plus
+cumulative dissipated energy when each step stays on an affine
+force-displacement branch.
+
+The binary exit status is `0` on success, `2` on rejected input and `1` on a
+computation or output failure. Python raises `InputRejected` or `SolveFailed`
+with the `plastic-chain` diagnostic; malformed or inconsistent output with exit
+status `0` raises `OutputError`.
+
+The [two-section bar example](examples/plastic_bar.py) runs a reference bar,
+then exchanges the materials while keeping the geometry and load history fixed:
+
+```sh
+PYTHONPATH=python python3 python/examples/plastic_bar.py
+```
+
 ## Errors
 
 All derive from `catory.CatoryError`.
@@ -270,11 +355,12 @@ All derive from `catory.CatoryError`.
 | `InputRejected` | solver exit 2: material, degenerate element, mechanism, no temperature reference, ... |
 | `SolveFailed` | solver exit 1: no convergence, values outside the f64 range, ... |
 | `SolverError` | base of the two above; also timeout (`returncode` None) or signal |
-| `OutputError` | exit 0 but incomplete or inconsistent output: wrong step count or order, non-finite or unexpected values, mismatched strain echo, invalid regime |
+| `OutputError` | exit 0 but incomplete or inconsistent output: wrong step count or order, non-finite or unexpected values, mismatched echo, invalid regime, equilibrium or energy identities |
 
 Solver errors keep `returncode`, `stderr` and, when the message names a line of
-the model file, `input_line`. `PlasticMaterial` raises the same errors; malformed
-`plastic` output with exit status 0 raises `OutputError`.
+the model file, `input_line`. `PlasticMaterial` and `PlasticChain` raise the same
+errors; malformed `plastic` or `plastic chain` output with exit status 0 raises
+`OutputError`.
 
 ## Limits
 
@@ -283,18 +369,27 @@ The limits of each solver apply ([plane](../plane/README.md),
 is uniaxial small strain with linear isotropic hardening only: no triaxial or
 plane stress/strain state, kinematic hardening, softening, rate dependence,
 damage, thermal strain or stress-controlled steps. Its history is prescribed
-total strain only and it does not feed a nonlinear structural solver. In
-particular, first-order elements are stiff in bending and there is no error
-estimate: refine and compare. Meshes and results are held in Python lists and passed as
-text, which suits small and medium models.
+total strain only and it does not feed a nonlinear structural solver. The bar
+chain is 1D small strain with linear isotropic hardening only, displacement
+control at the right end, no distributed loads or interior nodal forces and at
+most 100000 elements. In particular, first-order elements are stiff in bending
+and there is no error estimate: refine and compare. Meshes and results are held
+in Python lists and passed as text, which suits small and medium models.
+
+## Longitudinal dynamics
+
+See the [dynamic bar guide](DYNAMICS.md) for nodal fields, force histories
+and restarts. The [example](examples/dynamic_bar.py) reuses section geometry
+and elastic moduli from a `PlasticChain` and supplies densities in kg/m³.
 
 ## Tests
 
-The tests run the real binaries against analytical solutions:
+The tests run the real binaries against analytical solutions, including the two
+reference bars and their section permutations:
 
 ```sh
 cd python && python3 -m unittest discover -s tests -v
 ```
 
-Set `CATORY_PLASTIC` (or `CATORY_HOME`) so the plastic tests find the built
-`plastic` binary; they never skip when a binary is missing.
+Set `CATORY_PLASTIC` (or `CATORY_HOME`) so the plastic and chain tests find the
+built `plastic` binary; they never skip when a binary is missing.

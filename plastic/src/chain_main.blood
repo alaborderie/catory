@@ -7,8 +7,14 @@ namespace plastic;
 
 const CHAIN_MAX_ELEMENTS: u64 = 100000
 const CHAIN_MAX_NEWTON: u64 = 60
-const CHAIN_NEWTON_TOL: f64 = 1e-10
+const CHAIN_NEWTON_TOL: f64 = 1e-13
 const CHAIN_EQ_TOL: f64 = 1e-9
+// A local strain evaluation from two binary64 nodal displacements can lose
+// the low bits of their difference.  The bound below scales with the largest
+// nodal displacement in the step and with the element length, so it stays
+// local to each element instead of being an absolute global tolerance.
+const CHAIN_MACHINE_EPS: f64 = 2.220446049250313e-16
+const CHAIN_STRAIN_ROUNDOFF: f64 = 16.0 * CHAIN_MACHINE_EPS
 const CHAIN_USAGE: str = "usage: plastic chain MODEL_FILE"
 
 @derive(Copy)
@@ -206,6 +212,10 @@ fn chain_evaluate(input: ChainInput, states: [State], u: [f64], step_index: u64)
     let trials: Vec<Trial> = Vec.with_capacity(n)
     let forces: Vec<f64> = Vec.with_capacity(n)
     let tangents: Vec<f64> = Vec.with_capacity(n)
+    let max_displacement = 0.0
+    for value in u {
+        max_displacement = std.num.max(max_displacement, std.f64.abs(value))
+    }
     for e in 0..n {
         let elem = input.elements[e]
         let strain = (u[e + 1] - u[e]) / elem.length
@@ -218,6 +228,29 @@ fn chain_evaluate(input: ChainInput, states: [State], u: [f64], step_index: u64)
                 element: e + 1,
                 reason: describe(err),
             },
+        }
+        if candidate.plastic {
+            let previous_eps_p = State.plastic_strain(states[e])
+            let previous_alpha = State.accumulated_plastic_strain(states[e])
+            let yield_old = elem.material.sy + elem.material.H * previous_alpha
+            let sign = if candidate.stress >= 0.0 { 1.0 } else { 0.0 - 1.0 }
+            let boundary = previous_eps_p + sign * yield_old / elem.material.E
+            let distance = std.f64.abs(strain - boundary)
+            // Cap the displacement estimate by a first-order accumulation
+            // allowance over n sections. A remote displacement must not
+            // flatten the response of a much shorter section.
+            let resolution = CHAIN_STRAIN_ROUNDOFF * max_displacement / elem.length
+            let cap = CHAIN_STRAIN_ROUNDOFF * n.to_f64() * (yield_old / elem.material.E)
+            let tolerance = std.num.min(resolution, cap)
+            if std.f64.is_finite(tolerance) && distance <= tolerance {
+                candidate = try { trial_total(elem.material, states[e], boundary)? } catch {
+                    err => fail ChainSolveError.Constitutive {
+                        step: step_index,
+                        element: e + 1,
+                        reason: describe(err),
+                    },
+                }
+            }
         }
         let force = elem.area * candidate.stress
         let stiffness = elem.area * candidate.tangent_value / elem.length
@@ -319,6 +352,7 @@ fn chain_solve(input: ChainInput) -> Vec<ChainStepResult> fails { ChainSolveErro
 
         let iteration = 0u64
         let converged = false
+        let changed_branch = false
         let residual = 0.0
         let scale = 0.0
         let final_steps: Vec<Step> = Vec.new()
@@ -330,7 +364,12 @@ fn chain_solve(input: ChainInput) -> Vec<ChainStepResult> fails { ChainSolveErro
             }
             residual = evaluated.residual
             scale = std.num.max(evaluated.scale, std.f64.abs(previous_force))
-            let tolerance = std.num.max(hold_floor, CHAIN_NEWTON_TOL * scale)
+            // The previous correction used the old tangent. After a branch
+            // change a small residual can still dominate the plastic increment.
+            // Resolve it with the new tangent down to nodal roundoff.
+            let tolerance = if changed_branch { 0.0 } else {
+                std.num.max(hold_floor, CHAIN_NEWTON_TOL * scale)
+            }
             converged = residual <= tolerance
             if !converged && iteration > 1 {
                 converged = true
@@ -425,6 +464,13 @@ fn chain_solve(input: ChainInput) -> Vec<ChainStepResult> fails { ChainSolveErro
                                 candidate.residual <= CHAIN_NEWTON_TOL * scale
                             }
                             if target_ok || candidate.residual <= residual * (1.0 - 1e-4 * alpha) {
+                                changed_branch = false
+                                for e in 0..n {
+                                    if candidate.tangents[e] != evaluated.tangents[e] {
+                                        changed_branch = true
+                                        break
+                                    }
+                                }
                                 for i in 0..=n { u[i] = trial_u[i] }
                                 accepted = true
                             } else {

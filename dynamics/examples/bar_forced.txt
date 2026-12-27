@@ -1,0 +1,14 @@
+# Two elements in series with a right-end force history and initial velocity.
+dt 0.0001
+element 1.0 1.0e-4 210e9 7800.0
+element 1.2 2.0e-4 70e9 2700.0
+force 0.0
+force 500.0
+force 1000.0
+force 500.0
+force 0.0
+force -250.0
+initial_displacement 1 1.0e-6
+initial_displacement 2 2.0e-6
+initial_velocity 1 0.0
+initial_velocity 2 0.01

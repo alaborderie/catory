@@ -1,0 +1,391 @@
+namespace dynamics;
+
+// 1D longitudinal linear elastic bar in series: fixed left node, right-end
+// nodal force history, consistent mass, Newmark average acceleration
+// (beta = 1/4, gamma = 1/2), constant step, tridiagonal O(n) solves.
+
+const BETA: f64 = 0.25
+const GAMMA: f64 = 0.5
+const RESIDUAL_TOL: f64 = 1e-7
+
+@derive(Copy)
+pub struct NodeResult {
+    x: f64,
+    u: f64,
+    v: f64,
+    a: f64,
+}
+
+@derive(Copy)
+pub struct ElementResult {
+    strain: f64,
+    stress: f64,
+}
+
+pub struct StepResult {
+    time: f64,
+    force: f64,
+    reaction_left: f64,
+    residual: f64,
+    kinetic_energy: f64,
+    elastic_energy: f64,
+    external_work: f64,
+    nodes: Vec<NodeResult>,
+    elements: Vec<ElementResult>,
+}
+
+pub enum SolveError {
+    Setup { what: str },
+    Range { step: u64, what: str },
+    Factor { step: u64, what: str },
+    Residual { step: u64, residual: f64, tolerance: f64 },
+}
+
+pub fn describe_solve(error: SolveError) -> str {
+    match error {
+        .Setup { what } => "model: $what",
+        .Range { step, what } => "step $step: value out of the finite f64 range: $what",
+        .Factor { step, what } => "step $step: tridiagonal solve failed: $what",
+        .Residual { step, residual, tolerance } => "step $step: equilibrium residual $residual N exceeds tolerance $tolerance N",
+    }
+}
+
+struct Factor {
+    sub: Vec<f64>,
+    denom: Vec<f64>,
+    cprime: Vec<f64>,
+}
+
+fn finite(x: f64) -> bool { std.f64.is_finite(x) }
+
+/// Factors a symmetric tridiagonal matrix with diagonal `diag` and lower row
+/// entries `lower` (lower[0] unused, row i column i-1 = lower[i]). For an SPD
+/// matrix every pivot is positive; a non-positive or non-finite pivot fails.
+fn factor(diag: [f64], lower: [f64], step: u64, name: str) -> Factor fails { SolveError } {
+    let n = diag.len()
+    let sub: Vec<f64> = Vec.with_capacity(n)
+    let denom: Vec<f64> = Vec.with_capacity(n)
+    let cprime: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let s = lower[i]
+        if !finite(s) {
+            fail SolveError.Factor { step, what: "$name: non-finite off-diagonal at row $i" }
+        }
+        sub.push(s)
+        let pivot = if i == 0 { diag[0] } else { diag[i] - s * cprime[i - 1] }
+        if !finite(pivot) || !(pivot > 0.0) {
+            fail SolveError.Factor { step, what: "$name: non-positive or non-finite pivot at row $i" }
+        }
+        denom.push(pivot)
+        let cp = if i + 1 < n { lower[i + 1] / pivot } else { 0.0 }
+        if !finite(cp) {
+            fail SolveError.Factor { step, what: "$name: non-finite elimination factor at row $i" }
+        }
+        cprime.push(cp)
+    }
+    Factor { sub, denom, cprime }
+}
+
+fn solve_factor(f: Factor, rhs: [f64], step: u64, name: str) -> Vec<f64> fails { SolveError } {
+    let n = rhs.len()
+    let y: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let r = if i == 0 { rhs[0] } else { rhs[i] - f.sub[i] * y[i - 1] }
+        let value = r / f.denom[i]
+        if !finite(value) {
+            fail SolveError.Range { step, what: "$name forward substitution" }
+        }
+        y.push(value)
+    }
+    let x: Vec<f64> = Vec.with_capacity(n)
+    for _ in 0..n { x.push(0.0) }
+    for t in 0..n {
+        let i = n - 1 - t
+        let value = if i + 1 < n { y[i] - f.cprime[i] * x[i + 1] } else { y[i] }
+        if !finite(value) {
+            fail SolveError.Range { step, what: "$name back substitution" }
+        }
+        x[i] = value
+    }
+    x
+}
+
+fn matvec(diag: [f64], lower: [f64], x: [f64]) -> Vec<f64> {
+    let n = x.len()
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let sum = diag[i] * x[i]
+        if i > 0 { sum = sum + lower[i] * x[i - 1] }
+        if i + 1 < n { sum = sum + lower[i + 1] * x[i + 1] }
+        out.push(sum)
+    }
+    out
+}
+
+// Difference displacements before scaling by stiffness. Multiplying an
+// assembled diagonal by u can erase the force from a softer neighbour.
+fn internal_forces(stiffness: [f64], u: [f64]) -> Vec<f64> {
+    let n = u.len()
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for j in 0..n {
+        let left = if j > 0 { u[j - 1] } else { 0.0 }
+        let force = stiffness[j] * (u[j] - left)
+        if j + 1 < n { force = force - stiffness[j + 1] * (u[j + 1] - u[j]) }
+        out.push(force)
+    }
+    out
+}
+
+pub fn solve(input: Input) -> Vec<StepResult> fails { SolveError } {
+    let n = input.elements.len()
+    let dt = input.dt
+    let dt2 = dt * dt
+    if !finite(dt2) || dt2 == 0.0 {
+        fail SolveError.Setup { what: "dt is outside the finite f64 range for dt^2" }
+    }
+    let c = 1.0 / (BETA * dt2)
+    if !finite(c) || !(c > 0.0) {
+        fail SolveError.Setup { what: "dt is outside the finite f64 range for the Newmark factor" }
+    }
+
+    let positions: Vec<f64> = Vec.with_capacity(n + 1)
+    positions.push(0.0)
+    let x = 0.0
+    for e in 0..n {
+        let next = x + input.elements[e].length
+        if !finite(next) || !(next > x) {
+            fail SolveError.Setup { what: "nodal positions leave the finite f64 range" }
+        }
+        x = next
+        positions.push(x)
+    }
+
+    let stiffness: Vec<f64> = Vec.with_capacity(n)
+    let mass: Vec<f64> = Vec.with_capacity(n)
+    for e in 0..n {
+        let elem = input.elements[e]
+        let ke = elem.young * elem.area / elem.length
+        if !finite(ke) || !(ke > 0.0) {
+            fail SolveError.Setup { what: "element ${e + 1} axial stiffness leaves the finite range" }
+        }
+        let me = elem.density * elem.area * elem.length
+        if !finite(me) || !(me > 0.0) {
+            fail SolveError.Setup { what: "element ${e + 1} mass leaves the finite range" }
+        }
+        stiffness.push(ke)
+        mass.push(me)
+    }
+
+    let kdiag: Vec<f64> = Vec.with_capacity(n)
+    let klower: Vec<f64> = Vec.with_capacity(n)
+    let mdiag: Vec<f64> = Vec.with_capacity(n)
+    let mlower: Vec<f64> = Vec.with_capacity(n)
+    for _ in 0..n {
+        kdiag.push(0.0)
+        klower.push(0.0)
+        mdiag.push(0.0)
+        mlower.push(0.0)
+    }
+    for j in 0..n {
+        let kd = stiffness[j]
+        if j + 1 < n { kd = kd + stiffness[j + 1] }
+        if !finite(kd) || !(kd > 0.0) {
+            fail SolveError.Setup { what: "free stiffness diagonal leaves the finite range" }
+        }
+        kdiag[j] = kd
+        let md = mass[j]
+        if j + 1 < n { md = md + mass[j + 1] }
+        md = md / 3.0
+        if !finite(md) || !(md > 0.0) {
+            fail SolveError.Setup { what: "free mass diagonal leaves the finite range" }
+        }
+        mdiag[j] = md
+        if j > 0 {
+            klower[j] = 0.0 - stiffness[j]
+            mlower[j] = mass[j] / 6.0
+        }
+    }
+
+    let adiag: Vec<f64> = Vec.with_capacity(n)
+    let alower: Vec<f64> = Vec.with_capacity(n)
+    for j in 0..n {
+        let ad = kdiag[j] + c * mdiag[j]
+        let al = klower[j] + c * mlower[j]
+        if !finite(ad) || !finite(al) {
+            fail SolveError.Setup { what: "effective Newmark matrix leaves the finite range" }
+        }
+        adiag.push(ad)
+        alower.push(al)
+    }
+    let mass_factor = factor(mdiag.view_of(), mlower.view_of(), 0, "consistent mass")?
+    let newmark_factor = factor(adiag.view_of(), alower.view_of(), 0, "effective Newmark")?
+
+    let u: Vec<f64> = Vec.with_capacity(n)
+    let v: Vec<f64> = Vec.with_capacity(n)
+    let a: Vec<f64> = Vec.with_capacity(n)
+    for j in 0..n {
+        u.push(input.initial_u[j])
+        v.push(input.initial_v[j])
+        a.push(0.0)
+    }
+
+    // Initial acceleration in equilibrium: M a0 = f0 - K u0 on free nodes.
+    let ku0 = internal_forces(stiffness.view_of(), u.view_of())
+    let rhs0: Vec<f64> = Vec.with_capacity(n)
+    for j in 0..n {
+        let fj = if j + 1 == n { input.forces[0] } else { 0.0 }
+        let value = fj - ku0[j]
+        if !finite(value) {
+            fail SolveError.Range { step: 0, what: "initial equilibrium right-hand side" }
+        }
+        rhs0.push(value)
+    }
+    let a0 = solve_factor(mass_factor, rhs0.view_of(), 0, "initial acceleration")?
+    for j in 0..n { a[j] = a0[j] }
+
+    let results: Vec<StepResult> = Vec.with_capacity(input.forces.len())
+    let work = 0.0
+    let previous_force = 0.0
+    let previous_uright = 0.0
+    for s in 0..input.forces.len() {
+        let step_index = s
+        let force = input.forces[s]
+        if s > 0 {
+            let upred: Vec<f64> = Vec.with_capacity(n)
+            for j in 0..n {
+                let value = u[j] + dt * v[j] + (0.5 - BETA) * dt2 * a[j]
+                if !finite(value) {
+                    fail SolveError.Range { step: step_index, what: "displacement predictor" }
+                }
+                upred.push(value)
+            }
+            let kpred = internal_forces(stiffness.view_of(), upred.view_of())
+            let rhs: Vec<f64> = Vec.with_capacity(n)
+            for j in 0..n {
+                let fj = if j + 1 == n { force } else { 0.0 }
+                let value = fj - kpred[j]
+                if !finite(value) {
+                    fail SolveError.Range { step: step_index, what: "Newmark right-hand side" }
+                }
+                rhs.push(value)
+            }
+            // Solve for the small correction directly to preserve acceleration.
+            let correction = solve_factor(newmark_factor, rhs.view_of(), step_index, "Newmark correction")?
+            for j in 0..n {
+                let aj = c * correction[j]
+                if !finite(aj) {
+                    fail SolveError.Range { step: step_index, what: "nodal acceleration" }
+                }
+                let vj = v[j] + dt * ((1.0 - GAMMA) * a[j] + GAMMA * aj)
+                if !finite(vj) {
+                    fail SolveError.Range { step: step_index, what: "nodal velocity" }
+                }
+                u[j] = upred[j] + correction[j]
+                v[j] = vj
+                a[j] = aj
+            }
+        }
+
+        let time = step_index.to_f64() * dt
+        if !finite(time) {
+            fail SolveError.Range { step: step_index, what: "time" }
+        }
+
+        let ma = matvec(mdiag.view_of(), mlower.view_of(), a.view_of())
+        let ku = internal_forces(stiffness.view_of(), u.view_of())
+        let max_res = 0.0
+        let scale = 0.0
+        for j in 0..n {
+            let fj = if j + 1 == n { force } else { 0.0 }
+            let r = ma[j] + ku[j] - fj
+            if !finite(r) {
+                fail SolveError.Range { step: step_index, what: "nodal residual" }
+            }
+            let magnitude = std.f64.abs(r)
+            if magnitude > max_res { max_res = magnitude }
+            let local = std.f64.abs(ma[j]) + std.f64.abs(ku[j]) + std.f64.abs(fj)
+            if !finite(local) {
+                fail SolveError.Range { step: step_index, what: "residual scale" }
+            }
+            if local > scale { scale = local }
+        }
+        let tolerance = RESIDUAL_TOL * scale
+        if !finite(tolerance) {
+            fail SolveError.Range { step: step_index, what: "residual tolerance" }
+        }
+        if max_res > tolerance {
+            fail SolveError.Residual { step: step_index, residual: max_res, tolerance }
+        }
+
+        let node_results: Vec<NodeResult> = Vec.with_capacity(n + 1)
+        node_results.push(NodeResult { x: 0.0, u: 0.0, v: 0.0, a: 0.0 })
+        for j in 0..n {
+            node_results.push(NodeResult { x: positions[j + 1], u: u[j], v: v[j], a: a[j] })
+        }
+
+        let element_results: Vec<ElementResult> = Vec.with_capacity(n)
+        let kinetic = 0.0
+        let elastic = 0.0
+        for e in 0..n {
+            let ul = if e == 0 { 0.0 } else { u[e - 1] }
+            let ur = u[e]
+            let vl = if e == 0 { 0.0 } else { v[e - 1] }
+            let vr = v[e]
+            let strain = (ur - ul) / input.elements[e].length
+            if !finite(strain) {
+                fail SolveError.Range { step: step_index, what: "element strain" }
+            }
+            let stress = input.elements[e].young * strain
+            if !finite(stress) {
+                fail SolveError.Range { step: step_index, what: "element stress" }
+            }
+            let du = ur - ul
+            let elastic_e = 0.5 * stiffness[e] * du * du
+            let kinetic_e = (mass[e] / 6.0) * (vl * vl + vl * vr + vr * vr)
+            if !finite(elastic_e) || !finite(kinetic_e) {
+                fail SolveError.Range { step: step_index, what: "element energy" }
+            }
+            elastic = elastic + elastic_e
+            kinetic = kinetic + kinetic_e
+            if !finite(elastic) || !finite(kinetic) {
+                fail SolveError.Range { step: step_index, what: "total energy" }
+            }
+            element_results.push(ElementResult { strain, stress })
+        }
+
+        // Left support reaction on the bar, including the consistent-mass
+        // inertial term of node 0: (M a)_0 + (K u)_0 = m0/6 a1 - k0 u1.
+        let reaction = (mass[0] / 6.0) * a[0] - stiffness[0] * u[0]
+        if !finite(reaction) {
+            fail SolveError.Range { step: step_index, what: "left reaction" }
+        }
+
+        if s > 0 {
+            let du_right = u[n - 1] - previous_uright
+            let increment = 0.5 * (previous_force + force) * du_right
+            if !finite(increment) {
+                fail SolveError.Range { step: step_index, what: "trapezoidal external work increment" }
+            }
+            let next_work = work + increment
+            if !finite(next_work) {
+                fail SolveError.Range { step: step_index, what: "cumulative external work" }
+            }
+            work = next_work
+        }
+
+        results.push(StepResult {
+            time,
+            force,
+            reaction_left: reaction,
+            residual: max_res,
+            kinetic_energy: kinetic,
+            elastic_energy: elastic,
+            external_work: work,
+            nodes: node_results,
+            elements: element_results,
+        })
+        previous_force = force
+        previous_uright = u[n - 1]
+    }
+    results
+}

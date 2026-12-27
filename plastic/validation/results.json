@@ -3283,7 +3283,7 @@
   "passed": true,
   "provenance": {
     "binary": "plastic/build/plastic",
-    "binary_sha256": "fb511f95a403950266295579758cdcd3f9f639d007741e27052c2e9c41abfdca",
+    "binary_sha256": "1b9c6126187144df49bf693ca04ab5f88b5a7321e60c04e27df28cf2e4dfefa0",
     "blood_version": "blood 0.0.22 (#22a8a91f, store vintage #97d9c993)",
     "commands": [
       "make -C plastic plastic",
@@ -3298,7 +3298,7 @@
       "plastic/src/main.blood",
       "plastic/src/package.blood"
     ],
-    "point_sources_sha256": "963b2aeb001716f94b9710946b1277fb4dba79a874480a12fa6a895a143a7573",
+    "point_sources_sha256": "ed5d622961bb9faff77c9078120236f6f8aaf1c05561d7856b82be4e855c26d3",
     "python_version": "3.15.3"
   },
   "study": "point_materiel_plastique_uniaxial",

@@ -1,0 +1,10 @@
+# One steel element, free longitudinal vibration after an initial displacement.
+dt 0.0001
+element 2.0 1.5e-3 210e9 7800.0
+force 0.0
+force 0.0
+force 0.0
+force 0.0
+force 0.0
+initial_displacement 1 1e-4
+initial_velocity 1 0.0
