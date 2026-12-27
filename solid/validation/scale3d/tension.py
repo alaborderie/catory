@@ -14,7 +14,8 @@ values per node, none per element except what union-find needs on the nodes.
 It shares no code with the solver.
 
 Every line of both files must be one it understands, every number must be finite,
-and every figure the solver prints is compared with the checker's own.
+and the checker recomputes physical fields, equilibrium and the free residual.
+The iteration count comes from the solver. The final fields alone cannot verify it.
 """
 
 import json

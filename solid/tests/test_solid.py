@@ -10,6 +10,7 @@ import itertools
 import math
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -409,6 +410,64 @@ def traction_forces_scaled(nodes, elements, stress, length):
     """Forces computed on the unit box, then scaled by length^2."""
     unit = [tuple(v / length for v in p) for p in nodes]
     return {k: v * length * length for k, v in traction_forces(unit, elements, stress).items()}
+
+
+class RepeatedForces(Base):
+    """Several `force` lines on one dof add up to their exact sum, rounded once.
+    Unit cube of T4 in uniaxial stress of 1 Pa: nodal loads are fractions of 1 N."""
+
+    def setUp(self):
+        self.nodes, self.elements = box(1, 1, 1, (1.0, 1.0, 1.0))
+        loads = traction_forces(self.nodes, self.elements, (1.0, 0, 0, 0, 0, 0))
+        self.loads = [(n, v) for (n, a), v in loads.items() if a == 0 and self.nodes[n][0] == 1.0]
+        origin = self.nodes.index((0.0, 0.0, 0.0))
+        along_y = self.nodes.index((0.0, 1.0, 0.0))
+        self.fixes = {(n, 0): 0.0 for n, p in enumerate(self.nodes) if p[0] == 0.0}
+        self.fixes.update({(origin, 1): 0.0, (origin, 2): 0.0, (along_y, 2): 0.0})
+
+    def run_lines(self, forces, *options):
+        """`forces` [(node, value)] along x, written in this order after the mesh."""
+        text = model_text(self.nodes, self.elements, self.fixes, {}, self.E, self.NU)
+        text += "".join(f"force {n + 1} x {v!r}\n" for n, v in forces)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "model.txt"
+            path.write_text(text)
+            result = subprocess.run([str(BINARY), *options, str(path)],
+                                    capture_output=True, text=True, timeout=120)
+        return result, len(text.splitlines())
+
+    def test_cancelling_terms_keep_the_load_in_every_order(self):
+        for options in ((), ("--direct",)):
+            result, _ = self.run_lines(self.loads, *options)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            expected = result.stdout
+            nodes, _, info = parse(expected)
+            strain = 1.0 / self.E
+            for (x, y, z), row in zip(self.nodes, nodes):
+                for got, want in zip(row[3:6], (strain * x, -self.NU * strain * y, -self.NU * strain * z)):
+                    self.close(got, want, strain)
+            self.close(sum(nodes[n][6] for n, a in self.fixes if a == 0), -1.0, 1.0)
+            for value in info["equilibrium"]:
+                self.close(value, 0.0, 1.0)
+            for order in itertools.permutations((1e16, None, -1e16)):
+                with self.subTest(options=options, order=order):
+                    forces = [(n, f if v is None else v) for v in order for n, f in self.loads]
+                    result, _ = self.run_lines(forces, *options)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, expected)
+
+    def test_only_an_overflowing_total_is_refused(self):
+        top = sys.float_info.max
+        node = self.loads[0][0]
+        for terms in ((top, top), (-top, -top), (top, top, top), (top, -1.0, top, 1.0)):
+            with self.subTest(terms=terms):
+                result, lines = self.run_lines([(node, v) for v in terms])
+                self.assertEqual((result.returncode, result.stdout), (2, ""))
+                self.assertIn(f"line {lines}: summed force overflows", result.stderr)
+        # Intermediate sums beyond the range are not an error.
+        result, _ = self.run_lines(self.loads + [(node, v) for v in (top, top, -top, -top)])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, self.run_lines(self.loads)[0].stdout)
 
 
 class Rejections(Base):

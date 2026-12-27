@@ -1,0 +1,101 @@
+[
+  {
+    "title": "NAFEMS LE1, membrane elliptique en contraintes planes",
+    "reference": "Fiche LE1, https://www.caesarsystems.co.uk/NAFEMS_benchmarks/le1.html ; géométrie : guide ESRD, https://www.esrd.com/wp-content/uploads/dlm_uploads/Benchmarks-Guide-Standard-NAFEMS-Benchmarks-Linear-Elastic-Tests.pdf, page 5. La valeur de référence est arrondie.",
+    "parameters": [
+      {
+        "name": "demi-axe intérieur selon x",
+        "unit": "m",
+        "value": 2.0
+      },
+      {
+        "name": "demi-axe intérieur selon y",
+        "unit": "m",
+        "value": 1.0
+      },
+      {
+        "name": "demi-axe extérieur selon x",
+        "unit": "m",
+        "value": 3.25
+      },
+      {
+        "name": "demi-axe extérieur selon y",
+        "unit": "m",
+        "value": 2.75
+      },
+      {
+        "name": "épaisseur",
+        "unit": "m",
+        "value": 0.1
+      },
+      {
+        "name": "module de Young E",
+        "unit": "GPa",
+        "value": 210
+      },
+      {
+        "name": "coefficient de Poisson ν",
+        "unit": "–",
+        "value": 0.3
+      },
+      {
+        "name": "pression sur le bord extérieur, dirigée vers l'extérieur",
+        "unit": "MPa",
+        "value": 10
+      }
+    ],
+    "quantities": [
+      {
+        "name": "contrainte σyy au point D (x = 2, y = 0)",
+        "unit": "MPa",
+        "value": 92.7
+      }
+    ],
+    "protocol": "En D, on extrapole les moyennes des contraintes des deux premières cellules le long de l’axe horizontal. L’estimation est non monotone. Son écart ponctuel à la référence arrondie reste inférieur à un pour cent sur le maillage final, mais le critère initial de convergence d’ordre deux a échoué. L’ordre proche de un observé sur la cellule de coin seule est une analyse exploratoire, choisie après les mesures. Le résidu libre a été recalculé à partir des déplacements. La nouvelle campagne contrôle aussi chaque composante libre imprimée. La commande de reproduction renvoie le code de sortie un lorsque le critère d’ordre échoue.",
+    "result": {
+      "file": "plane/validation/le1/replay.json",
+      "command": "make -C plane plane && python3 plane/validation/le1/le1.py --n 4 8 16 32 64 128 256 512 --repeat 1 --json replay.json",
+      "require": {
+        "case/reference_sigma_yy_D_Pa": 92700000.0,
+        "passed": false,
+        "limits/estimate_order": [
+          1.5,
+          2.5
+        ]
+      },
+      "levels": "levels",
+      "columns": [
+        {
+          "label": "DDL libres",
+          "path": "free_dofs",
+          "format": "int",
+          "op": ""
+        },
+        {
+          "label": "σyy extrapolée (MPa)",
+          "path": "sigma_yy_D_Pa",
+          "format": "f3",
+          "op": "mega"
+        },
+        {
+          "label": "Écart (%)",
+          "path": "error_vs_reference",
+          "format": "f3",
+          "op": "pct"
+        },
+        {
+          "label": "Cellule de coin (MPa)",
+          "path": "sigma_yy_D_corner_cell_Pa",
+          "format": "f3",
+          "op": "mega"
+        },
+        {
+          "label": "Résidu libre",
+          "path": "true_relative_residual",
+          "format": "s2",
+          "op": ""
+        }
+      ]
+    }
+  }
+]

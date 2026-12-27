@@ -30,7 +30,7 @@ Statements may come in any order. SI units: m, N, Pa.
 | `node id x y z` | ids are 1, 2, 3, ... in file order |
 | `element id n1 n2 n3 n4` | ids are 1, 2, 3, ... in file order; either orientation |
 | `fix node x\|y\|z u` | prescribed displacement, once per node and axis |
-| `force node x\|y\|z f` | total nodal force in N; repeated lines add up |
+| `force node x\|y\|z f` | total nodal force in N; repeated lines add up (exact sum, rounded once) |
 
 Distributed loads must be converted to nodal forces by the user. For a uniform
 traction on a triangular face, each of its nodes gets `traction * area / 3`.

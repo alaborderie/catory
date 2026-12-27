@@ -6,9 +6,11 @@ Tolerances: the solver accepts a relative residual of 1e-8 and targets 1e-10;
 the meshes here are small and well conditioned, so 1e-7 relative holds.
 """
 
+import itertools
 import math
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -532,6 +534,73 @@ class IndependentSystems(Base):
         for n, row in enumerate(out):
             for axis in (0, 1):
                 self.close(row[4 + axis], internal[2 * n + axis], self.E * self.T * 1e-3)
+
+
+class RepeatedForces(Base):
+    """Several `force` lines on one dof add up to their exact sum, rounded once.
+    Unit square of two T3 pulled by 1 N on each right node, in uniaxial stress."""
+
+    E, NU, T = 210e9, 0.3, 0.01
+    NODES = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    ELEMENTS = [(0, 1, 2), (0, 2, 3)]
+    FIXES = {(0, 0): 0.0, (0, 1): 0.0, (3, 0): 0.0}
+
+    def run_lines(self, forces, *options):
+        """`forces` [(node, axis, value)], written in this order after the mesh."""
+        text = model_text(self.NODES, self.ELEMENTS, self.FIXES, {}, self.E, self.NU, self.T)
+        text += "".join(f"force {n + 1} {'xy'[a]} {v!r}\n" for n, a, v in forces)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "model.txt"
+            path.write_text(text)
+            result = subprocess.run([str(BINARY), *options, str(path)],
+                                    capture_output=True, text=True, timeout=120)
+        return result, len(text.splitlines())
+
+    def output(self, forces, *options):
+        result, _ = self.run_lines(forces, *options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_cancelling_terms_keep_the_load_in_every_order(self):
+        single = [(1, 0, 1.0), (2, 0, 1.0)]
+        for options in ((), ("--direct",)):
+            expected = self.output(single, *options)
+            nodes, _, info = parse(expected)
+            sigma = 2.0 / self.T
+            for (x, y), row in zip(self.NODES, nodes):
+                self.close(row[2], sigma / self.E * x, sigma / self.E)
+                self.close(row[3], -self.NU * sigma / self.E * y, sigma / self.E)
+            self.close(nodes[0][4] + nodes[3][4], -2.0, 2.0)
+            for value in info["equilibrium"]:
+                self.close(value, 0.0, 2.0)
+            for order in itertools.permutations((1e16, 1.0, -1e16)):
+                with self.subTest(options=options, order=order):
+                    # Interleaved, so that the terms of a dof are not adjacent.
+                    forces = [(n, 0, v) for v in order for n in (1, 2)]
+                    self.assertEqual(self.output(forces, *options), expected)
+
+    def test_sum_is_rounded_once(self):
+        top = sys.float_info.max
+        half = 2.0 ** -53
+        for terms, total in (((1.0, half, half), 1.0 + 2 * half),
+                             ((top, top, -top, -top, 1.0), 1.0),
+                             ((1e300, -1e-300, -1e300, 1.0, 1e-300), 1.0),
+                             ((1e16, -1e16, 0.0), 0.0)):
+            for order in (terms, terms[::-1]):
+                with self.subTest(order=order):
+                    self.assertEqual(self.output([(1, 0, v) for v in order] + [(2, 0, 1.0)]),
+                                     self.output([(1, 0, total), (2, 0, 1.0)]))
+
+    def test_only_an_overflowing_total_is_refused(self):
+        top = sys.float_info.max
+        for terms in ((top, top), (-top, -top), (top, top, top), (top, -1.0, top, 1.0)):
+            with self.subTest(terms=terms):
+                result, lines = self.run_lines([(1, 0, v) for v in terms])
+                self.assertEqual((result.returncode, result.stdout), (2, ""))
+                self.assertIn(f"line {lines}: summed force overflows", result.stderr)
+        # Intermediate sums beyond the range are not an error.
+        self.assertEqual(self.output([(1, 0, v) for v in (top, top, -top, -top, 1.0)] + [(2, 0, 1.0)]),
+                         self.output([(1, 0, 1.0), (2, 0, 1.0)]))
 
 
 if __name__ == "__main__":

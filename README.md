@@ -2,13 +2,36 @@
 
 # Catory
 
-Catory is a finite element solver under development in Blood. Its first problem is a uniform elastic bar under axial load, clamped at the left end with a force at the right end. The analytical tip displacement is FL/(EA), where F is the applied force, L the length, E Young’s modulus and A the cross-sectional area.
+Catory is a finite element solver written in Blood for linear elasticity and steady
+heat conduction. The [scientific article in French](article/catory.html) presents the
+equations, validation results and limitations. Download the HTML and open it locally
+to view its figures and tables offline.
 
 ## Development status
 
-This repository publishes milestones as snapshots, with their tests and benchmarks. There is no tagged release. It has four programs: the uniform 1D bar, 2D plane-stress elasticity with linear triangles ([plane](plane/README.md)), 3D isotropic elasticity with linear tetrahedra ([solid](solid/README.md)) and steady heat conduction with triangles or tetrahedra ([thermal](thermal/README.md)). The last three share the engine in `fem/`. A [Python package](python/README.md) builds models for those three, runs them and exports VTU files. `plane`, `solid` and `thermal` solve with a conjugate gradient, or with a sparse direct factorization on request. Assembly is sequential. Two things can use several CPU threads, and they are unrelated: the conjugate gradient of `plane` and `solid` (off by default, see [Solvers](#solvers)), and the formatting of the bar's output rows (see [Output formatting threads](#output-formatting-threads)).
+This repository publishes tested snapshots. There is no tagged release.
 
-Milestones so far: the sequential 1D bar, parallel formatting of its output, then 2D and 3D mechanics, then heat conduction and the Python package, then the direct solver and the parallel conjugate gradient. The sections on the bar below, including its measurements, are unchanged records of the first two.
+| Program | Model |
+| --- | --- |
+| [bar](#1d-bar) | Uniform elastic bar clamped at one end |
+| [plane](plane/README.md) | Plane stress with linear triangles |
+| [solid](solid/README.md) | 3D elasticity with linear tetrahedra |
+| [thermal](thermal/README.md) | Steady conduction with triangles or tetrahedra |
+
+The [Python package](python/README.md) builds models for the last three programs,
+runs them and exports VTU files. They share the sparse engine in `fem/` and support
+conjugate gradients and direct factorization. Assembly is sequential. The mechanical
+PCG kernels can use several threads on request. The bar has separate parallel output
+formatting.
+
+The current mechanical solvers preserve small forces during cancellation. Earlier
+versions could lose the 1 N remainder when adding 10¹⁶ N, 1 N and −10¹⁶ N at the
+same degree of freedom. Recheck older models with strongly cancelling nodal loads.
+
+On the [NAFEMS LE1 elliptic membrane](plane/validation/le1/README.md), the finest
+mesh gave 92.758 MPa against the rounded reference of 92.7 MPa. The extrapolated
+estimate failed the original second-order convergence criterion. The archived and
+repeated studies both retain this negative verdict.
 
 ## Build and run
 
@@ -167,6 +190,11 @@ make -C thermal check test                        # heat conduction
 make -C fem check test                            # direct solver
 python3 -m unittest discover -s perf/pcg -v       # parallel PCG, after the plane and solid builds
 (cd comparisons && python3 -m unittest -v)        # needs NumPy and GNU time, not Cast3M
+python3 -m unittest discover -s plane/validation/le1 -v
+python3 -m unittest discover -s solid/validation/scale3d -v
+python3 -m unittest discover -s portability -v
+python3 -m unittest discover -s article -v
+python3 -I article/build.py --check
 make tsan                                         # parallel formatting under ThreadSanitizer
 make clean bar && python3 -I perf/validate_load.py  # loads of +/-1e308 N up to 1e6 elements
 ```

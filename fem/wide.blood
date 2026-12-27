@@ -56,3 +56,83 @@ pub fn scaled(x: f64, factor: Wide, significant: bool) -> Option<f64> {
     if !std.f64.is_finite(y) || (significant && std.f64.abs(y) < std.f64.MIN_POSITIVE) { return .None }
     .Some(y)
 }
+
+const LIMBS: u64 = 70
+const LOW: u64 = 0xffff_ffff
+const RADIX: i64 = 4294967296
+
+/// Exact sum of finite f64 values: a fixed-point integer in units of 2^-1074,
+/// 32 bits per limb. No term is lost to cancellation or to intermediate
+/// overflow, so the result does not depend on the order of the terms. A limb
+/// holds 2^30 additions. Same technique as `thermal/src/sum.blood`.
+struct Exact { limb: [i64; 70] }
+
+fn exact() -> Exact { Exact { limb: [0i64; 70] } }
+
+fn Exact.add(mut s: Exact, x: f64) {
+    let bits = x.to_bits()
+    let biased = (bits >> 52) & 0x7ff
+    let fraction = bits & 0x000f_ffff_ffff_ffff
+    let mantissa = if biased == 0 { fraction } else { fraction | 0x0010_0000_0000_0000 }
+    let position = if biased == 0 { 0 } else { biased - 1 }
+    let at = position / 32
+    let low = (mantissa & LOW) << (position % 32)
+    let high = (mantissa >> 32) << (position % 32)
+    let sign = if (bits >> 63) == 0 { 1i64 } else { -1i64 }
+    s.limb[at] = s.limb[at] + sign * (low & LOW).to_i64()
+    s.limb[at + 1] = s.limb[at + 1] + sign * ((low >> 32) + (high & LOW)).to_i64()
+    s.limb[at + 2] = s.limb[at + 2] + sign * (high >> 32).to_i64()
+}
+
+/// Brings every limb but the last into [0, 2^32).
+fn carry(mut limb: [i64; 70]) {
+    for i in 0..LIMBS - 1 {
+        let rest = ((limb[i] % RADIX) + RADIX) % RADIX
+        limb[i + 1] = limb[i + 1] + (limb[i] - rest) / RADIX
+        limb[i] = rest
+    }
+}
+
+fn bit(limb: [i64; 70], at: u64) -> u64 { (limb[at / 32].to_u64() >> (at % 32)) & 1 }
+
+/// The exact sum rounded to the nearest f64 (ties to even); infinite when it
+/// leaves the f64 range.
+fn Exact.value(s: Exact) -> f64 {
+    let limb = s.limb
+    carry(mut limb)
+    let negative = limb[LIMBS - 1] < 0
+    if negative {
+        for i in 0..LIMBS { limb[i] = 0 - limb[i] }
+        carry(mut limb)
+    }
+    let used = 0u64
+    for i in 0..LIMBS {
+        if limb[i] != 0 { used = i + 1 }
+    }
+    if used == 0 { return 0.0 }
+    let high = (used - 1) * 32
+    for i in 1..32 {
+        if (limb[used - 1].to_u64() >> i) != 0 { high = (used - 1) * 32 + i }
+    }
+    let shift = if high > 52 { high - 52 } else { 0 }
+    let mantissa = 0u64
+    for i in 0..high - shift + 1 { mantissa = mantissa * 2 + bit(limb, high - i) }
+    if shift > 0 && bit(limb, shift - 1) == 1 {
+        let below = shift - 1
+        let sticky = (limb[below / 32].to_u64() & ((1u64 << (below % 32)) - 1)) != 0
+        for i in 0..below / 32 {
+            if limb[i] != 0 { sticky = true }
+        }
+        if sticky || (mantissa & 1) == 1 { mantissa = mantissa + 1 }
+    }
+    let size = shifted(mantissa.to_f64(), shift.to_i64() - 1074)
+    if negative { 0.0 - size } else { size }
+}
+
+/// The f64 nearest to the exact sum of finite `values`, whatever their order;
+/// infinite when that sum leaves the f64 range.
+pub fn exact_sum(values: [f64]) -> f64 {
+    let sum = exact()
+    for x in values { sum.add(x) }
+    sum.value()
+}

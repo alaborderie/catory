@@ -30,7 +30,7 @@ Statements may come in any order. SI units: m, N, Pa.
 | `node id x y` | ids are 1, 2, 3, ... in file order |
 | `element id n1 n2 n3` | ids are 1, 2, 3, ... in file order; either orientation |
 | `fix node x\|y u` | prescribed displacement, once per node and axis |
-| `force node x\|y f` | total nodal force in N; repeated lines add up |
+| `force node x\|y f` | total nodal force in N; repeated lines add up (exact sum, rounded once) |
 
 Distributed loads must be converted to nodal forces by the user. For a uniform
 traction on a straight T3 edge, each end node gets `traction * length * t / 2`.
@@ -195,7 +195,7 @@ convergence order.
 
 Measured with `blood build` of the sources listed in `results.json`: `workspace.blood`,
 `fem/` and `plane/src/`, with the direct solver and the parallel PCG merged (SHA-256 of
-paths, lengths and contents `2451be8374097409...`). A test fails when the sources no
+paths, lengths and contents `8b6b6c4e1e027e2d...`). A test fails when the sources no
 longer match the recorded hash. These runs use the default PCG on one thread. Full data,
 hardware and versions are in [`validation/results.json`](validation/results.json). All
 criteria pass.
@@ -224,12 +224,12 @@ from 0.9502 to 0.99995 of the exact value.
 
 | dofs | CG iterations | solver residual | global residual (Python) | wall s, median (min to max) | CPU s | peak MiB |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 306 | 173 | 3.8e-11 | 3.8e-11 | below 0.01 | below 0.01 | 2.4 |
-| 1,122 | 369 | 4.6e-11 | 4.6e-11 | 0.07 (0.02 to 0.09) | 0.02 | 2.9 |
-| 4,290 | 763 | 5.0e-11 | 5.0e-11 | 0.28 (0.24 to 0.29) | 0.14 | 4.8 |
-| 16,770 | 1,545 | 4.9e-11 | 4.9e-11 | 2.29 (2.09 to 3.17) | 1.09 | 12.3 |
-| 66,306 | 3,107 | 5.8e-11 | 5.8e-11 | 16.20 (15.63 to 17.14) | 9.19 | 38.4 |
-| 263,682 | 6,239 | 1.3e-10 | 1.3e-10 | 117.24 (100.18 to 120.60) | 71.45 | 139.2 |
+| 306 | 173 | 3.8e-11 | 3.8e-11 | below 0.01 | below 0.01 | 2.5 |
+| 1,122 | 369 | 4.6e-11 | 4.6e-11 | 0.02 (0.02 to 0.02) | 0.01 | 3.0 |
+| 4,290 | 763 | 5.0e-11 | 5.0e-11 | 0.14 (0.12 to 0.14) | 0.12 | 4.8 |
+| 16,770 | 1,545 | 4.9e-11 | 4.9e-11 | 0.87 (0.86 to 0.98) | 0.86 | 12.3 |
+| 66,306 | 3,107 | 5.8e-11 | 5.8e-11 | 8.53 (7.67 to 8.58) | 8.23 | 38.6 |
+| 263,682 | 6,239 | 1.3e-10 | 1.3e-10 | 61.45 (60.03 to 62.80) | 61.03 | 139.4 |
 
 On the largest mesh the residual is above the `1e-10` target and below the accepted
 `1e-8`. GNU time reports hundredths of a second: "below 0.01" means under its resolution,
@@ -245,19 +245,23 @@ solving and writing results.
 
 - One smooth problem on one structured, uniformly diagonal mesh family, one material.
   It says nothing about distorted meshes, singularities, `nu` near 0.5 or slender parts.
-- Timings come from a shared machine with a 1-minute load average of 23.4 before and
-  22.4 after, on 16 logical CPUs. They are not a performance benchmark.
+- Timings come from a shared machine with a 1-minute load average of 13.9 before and
+  10.6 after, on 16 logical CPUs. They are not a performance benchmark.
 - 1,051,650 dofs (`ny = 512`) is not part of these six meshes. It was solved separately,
   on the sources before the merge with the direct solver: see
   [../perf/pcg/README.md](../perf/pcg/README.md).
 
 ### Earlier figures
 
-The previous record, on the sequential engine before the direct and parallel solvers
+The [previous integrated run](validation/history/results-2451be83.json) predates the
+correction for cancellation of multiple forces at one degree of freedom. All six
+meshes gave identical physical results after that correction.
+
+The earlier record, on the sequential engine before the direct and parallel solvers
 (source SHA-256 `774b48d60f6e28a1...`), is kept in
 [`validation/history/results-774b48d6.json`](validation/history/results-774b48d6.json).
 Errors and orders agree to the digits shown. It took 764 iterations at 4,290 dofs, and
-its wall medians were 7.38 s and 56.66 s at 66,306 and 263,682 dofs under a lighter load
+its wall medians were 7.38 s and 56.66 s at 66,306 and 263,682 dofs under a load
 (11.9 to 14.2). The two series do not measure a speed difference.
 
 ## Extension

@@ -52,7 +52,9 @@ Without a Git checkout, `commit` and `solver_sources_modified` are `null`, which
 `tension.py verify` reads only the model and the output, line by line, and shares no code with
 the solver. It refuses any line it does not expect in either file, any number that is not
 finite, and element ids out of order. It compares the von Mises stress, the declared residual,
-counts and resultants with its own values. It keeps values per node and none per element, so its memory is bounded by the node
+degree-of-freedom counts and resultants with its own values. Iteration counts are reported
+by the solver and cannot be reconstructed from the final fields.
+It keeps values per node and none per element, so its memory is bounded by the node
 count (69 MiB at one million dofs). It rebuilds the internal forces `K u` element by element from
 the printed displacements, and rejects the run if any of these fails:
 
@@ -89,7 +91,8 @@ Two files, same format:
   is from before publication and it was checked by the earlier, weaker checker.
 - [results/ladder-797eff4.json](results/ladder-797eff4.json), run again with this checker on the
   engine of public commit `797eff4`. It adds `declared_residual` to the figures, and
-  `engine_matches_commit` and `engine_sources_sha256` to the source.
+  `engine_matches_commit` and `engine_sources_sha256` to the source. Its checker hash refers
+  to `tension.py` in public commit `3faf77e`. Only the module documentation has since changed.
 
 ### Run on the engine of 797eff4
 
