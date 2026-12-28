@@ -249,3 +249,271 @@ test "validation rejects an impossible candidate and p never decreases" {
     }
     assert false
 }
+
+fn hyper_trial_at(material: HyperMaterial, h: [f64; 9]) -> HyperTrial fails { HyperError } {
+    hyperelastic_trial(material, h)?
+}
+
+fn hyper_rotation() -> [f64; 9] {
+    // Product of two exact 3-4-5 plane rotations: an orthogonal rational matrix.
+    [0.6, -0.48, 0.64,
+     0.8, 0.36, -0.48,
+     0.0, 0.8, 0.6]
+}
+
+test "hyperelastic reference state is stress free and matches 3D elasticity tangent" {
+    let E = 1000.0
+    let nu = 0.3
+    let material = hyperelastic_material(E, nu)?
+    let trial = hyper_trial_at(material, [0.0f64; 9])?
+    assert trial.state.det == 1.0
+    assert trial.state.energy.value() == 0.0
+    for value in trial.nominal { assert value == 0.0 }
+    for value in trial.cauchy { assert value == 0.0 }
+    assert trial.von_mises == 0.0
+    let step = hyperelastic_validate(material, trial)?
+    let a = step.tangent.m
+    let mu = material.mu
+    let lambda = material.lambda
+    for i in 0..3u64 {
+        for j in 0..3u64 {
+            for k in 0..3u64 {
+                for l in 0..3u64 {
+                    let row = 3 * i + j
+                    let col = 3 * k + l
+                    let diag_ik = if i == k { 1.0 } else { 0.0 }
+                    let diag_jl = if j == l { 1.0 } else { 0.0 }
+                    let diag_il = if i == l { 1.0 } else { 0.0 }
+                    let diag_kj = if k == j { 1.0 } else { 0.0 }
+                    let diag_ij = if i == j { 1.0 } else { 0.0 }
+                    let diag_kl = if k == l { 1.0 } else { 0.0 }
+                    let want = mu * (diag_ik * diag_jl + diag_il * diag_kj)
+                        + lambda * diag_ij * diag_kl
+                    assert close_abs(a[9 * row + col], want, mu + std.f64.abs(lambda), 1e-13)
+                }
+            }
+        }
+    }
+}
+
+test "hyperelastic nominal stress is energy derivative and tangent matches finite differences" {
+    let material = hyperelastic_material(1000.0, 0.3)?
+    let h = 1e-6
+    let cases = [
+        [0.3f64, 0.2, -0.1, 0.15, -0.2, 0.08, -0.07, 0.12, -0.18],
+        [-0.2, 0.35, 0.22, 0.1, 0.4, -0.15, 0.18, -0.1, 0.25],
+        [0.05, -0.12, 0.3, 0.2, 0.1, 0.25, -0.25, 0.15, 0.08],
+    ]
+    for gradient in cases {
+        let base = hyper_trial_at(material, gradient)?
+        let a = base.tangent.m
+        let scale = 0.0
+        for i in 0..81u64 { scale = std.num.max(scale, std.f64.abs(a[i])) }
+        assert scale > 0.0
+        for col in 0..9u64 {
+            let plus = gradient
+            let minus = gradient
+            plus[col] = plus[col] + h
+            minus[col] = minus[col] - h
+            let p = hyper_trial_at(material, plus)?
+            let m = hyper_trial_at(material, minus)?
+            let energy_fd = (p.state.energy.value() - m.state.energy.value()) / (2.0 * h)
+            assert std.f64.abs(energy_fd - base.nominal[col])
+                <= 1e-5 * std.num.max(1000.0, std.f64.abs(base.nominal[col]))
+            for row in 0..9u64 {
+                let fd = (p.nominal[row] - m.nominal[row]) / (2.0 * h)
+                let want = a[9 * row + col]
+                assert std.f64.abs(fd - want) <= 1e-5 * scale
+            }
+        }
+    }
+}
+
+test "hyperelastic response is objective under a finite 3D rotation" {
+    let material = hyperelastic_material(1000.0, 0.3)?
+    let r = hyper_rotation()
+    let base = hyper_trial_at(material, [
+        0.25f64, 0.12, -0.08,
+        -0.15, 0.3, 0.2,
+        0.1, -0.18, -0.22,
+    ])?
+    // F = I + H; F' = R F.
+    let f = [
+        1.25f64, 0.12, -0.08,
+        -0.15, 1.3, 0.2,
+        0.1, -0.18, 0.78,
+    ]
+    let rotated_f = [0.0f64; 9]
+    for i in 0..3u64 {
+        for j in 0..3u64 {
+            let sum = 0.0
+            for k in 0..3u64 { sum = sum + r[3 * i + k] * f[3 * k + j] }
+            rotated_f[3 * i + j] = sum
+        }
+    }
+    let rotated_h = rotated_f
+    for i in 0..3u64 { rotated_h[3 * i + i] = rotated_h[3 * i + i] - 1.0 }
+    let rotated = hyper_trial_at(material, rotated_h)?
+    assert close_rel(rotated.state.det, base.state.det, 1e-11)
+    assert close_rel(rotated.state.energy.value(), base.state.energy.value(), 1e-11)
+    // P' = R P, on the spatial index (left multiplication).
+    let p_scale = 0.0
+    for value in base.nominal { p_scale = std.num.max(p_scale, std.f64.abs(value)) }
+    for i in 0..3u64 {
+        for j in 0..3u64 {
+            let want = r[3 * i] * base.nominal[j]
+                + r[3 * i + 1] * base.nominal[3 + j]
+                + r[3 * i + 2] * base.nominal[6 + j]
+            assert close_abs(rotated.nominal[3 * i + j], want, p_scale, 1e-10)
+        }
+    }
+    // sigma' = R sigma R^T.
+    let s = base.cauchy
+    let sigma = [
+        [s[0], s[3], s[5]],
+        [s[3], s[1], s[4]],
+        [s[5], s[4], s[2]],
+    ]
+    let turned = [[0.0f64; 3]; 3]
+    for i in 0..3u64 {
+        for j in 0..3u64 {
+            let sum = 0.0
+            for k in 0..3u64 {
+                for l in 0..3u64 {
+                    sum = sum + r[3 * i + k] * sigma[k][l] * r[3 * j + l]
+                }
+            }
+            turned[i][j] = sum
+        }
+    }
+    let s_scale = 0.0
+    for value in s { s_scale = std.num.max(s_scale, std.f64.abs(value)) }
+    assert close_abs(rotated.cauchy[0], turned[0][0], s_scale, 1e-10)
+    assert close_abs(rotated.cauchy[1], turned[1][1], s_scale, 1e-10)
+    assert close_abs(rotated.cauchy[2], turned[2][2], s_scale, 1e-10)
+    assert close_abs(rotated.cauchy[3], turned[0][1], s_scale, 1e-10)
+    assert close_abs(rotated.cauchy[4], turned[1][2], s_scale, 1e-10)
+    assert close_abs(rotated.cauchy[5], turned[2][0], s_scale, 1e-10)
+    // A pure rigid rotation has zero stress and zero energy.
+    let rigid_h = r
+    for i in 0..3u64 { rigid_h[3 * i + i] = rigid_h[3 * i + i] - 1.0 }
+    let rigid = hyper_trial_at(material, rigid_h)?
+    assert close_abs(rigid.state.det, 1.0, 1.0, 1e-12)
+    assert std.f64.abs(rigid.state.energy.value()) <= 1e-22
+    for value in rigid.nominal {
+        assert std.f64.abs(value) <= 1e-11
+    }
+    for value in rigid.cauchy {
+        assert std.f64.abs(value) <= 1e-11
+    }
+}
+
+test "hyperelastic uniaxial stretch, isochoric stretch and simple shear match closed forms" {
+    // E = 1000, nu = 0: mu = 500, lambda = 0.
+    let auxetic_free = hyperelastic_material(1000.0, 0.0)?
+    let stretch = hyper_trial_at(auxetic_free, [
+        0.25f64, 0.0, 0.0,
+        0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0,
+    ])?
+    assert close_abs(stretch.state.det, 1.25, 1.25, 1e-13)
+    assert close_abs(stretch.nominal[0], 225.0, 225.0, 1e-12)
+    assert close_abs(stretch.cauchy[0], 225.0, 225.0, 1e-12)
+    assert close_abs(stretch.von_mises, 225.0, 225.0, 1e-12)
+    let stretch_energy = 0.5 * 500.0 * (1.25 * 1.25 + 1.0 + 1.0 - 3.0)
+        - 500.0 * std.f64.ln(1.25)
+    assert close_abs(stretch.state.energy.value(), stretch_energy, stretch_energy, 1e-12)
+    for index in 1..9u64 { assert close_abs(stretch.nominal[index], 0.0, 225.0, 1e-13) }
+    for index in 1..6u64 { assert close_abs(stretch.cauchy[index], 0.0, 225.0, 1e-13) }
+    // E = 1000, nu = 0.25: mu = 400, lambda = 400.
+    let material = hyperelastic_material(1000.0, 0.25)?
+    let isochoric = hyper_trial_at(material, [
+        0.25f64, 0.0, 0.0,
+        0.0, -0.2, 0.0,
+        0.0, 0.0, 0.0,
+    ])?
+    assert close_abs(isochoric.state.det, 1.0, 1.0, 1e-13)
+    assert close_abs(isochoric.nominal[0], 180.0, 180.0, 1e-12)
+    assert close_abs(isochoric.nominal[4], -180.0, 180.0, 1e-12)
+    assert close_abs(isochoric.nominal[8], 0.0, 180.0, 1e-13)
+    assert close_abs(isochoric.cauchy[0], 225.0, 225.0, 1e-12)
+    assert close_abs(isochoric.cauchy[1], -144.0, 225.0, 1e-12)
+    assert close_abs(isochoric.cauchy[2], 0.0, 225.0, 1e-13)
+    assert close_abs(isochoric.state.energy.value(), 40.5, 40.5, 1e-12)
+    let shear = hyper_trial_at(auxetic_free, [
+        0.0f64, 0.5, 0.0,
+        0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0,
+    ])?
+    assert close_abs(shear.state.det, 1.0, 1.0, 1e-13)
+    assert close_abs(shear.state.energy.value(), 62.5, 62.5, 1e-12)
+    assert close_abs(shear.nominal[1], 250.0, 250.0, 1e-12)
+    assert close_abs(shear.nominal[3], 250.0, 250.0, 1e-12)
+    assert close_abs(shear.cauchy[0], 125.0, 125.0, 1e-12)
+    assert close_abs(shear.cauchy[3], 250.0, 250.0, 1e-12)
+    for index in [0u64, 2, 4, 5, 6, 7, 8] {
+        assert close_abs(shear.nominal[index], 0.0, 250.0, 1e-13)
+    }
+    for index in [1u64, 2, 4, 5] {
+        assert close_abs(shear.cauchy[index], 0.0, 250.0, 1e-13)
+    }
+    let shear_vm = std.f64.sqrt(125.0 * 125.0 + 3.0 * 250.0 * 250.0)
+    assert close_abs(shear.von_mises, shear_vm, shear_vm, 1e-12)
+}
+
+test "hyperelastic rejects non-positive determinant, invalid material and invalid state" {
+    let material = hyperelastic_material(1000.0, 0.3)?
+    let zero = try {
+        let _ = hyper_trial_at(material, [
+            -1.0f64, 0.0, 0.0,
+            0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0,
+        ])?
+        false
+    } catch {
+        HyperError.Deformation { .. } => true,
+        err => fail err,
+    }
+    assert zero
+    let negative = try {
+        let _ = hyper_trial_at(material, [
+            -2.0f64, 0.0, 0.0,
+            0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0,
+        ])?
+        false
+    } catch {
+        HyperError.Deformation { .. } => true,
+        err => fail err,
+    }
+    assert negative
+    let bad_material = try {
+        let _ = hyperelastic_material(1000.0, 0.5)?
+        false
+    } catch {
+        HyperError.Material { .. } => true,
+        err => fail err,
+    }
+    assert bad_material
+    let good = hyper_trial_at(material, [
+        0.2f64, 0.1, -0.05,
+        0.0, -0.1, 0.03,
+        0.02, 0.0, 0.15,
+    ])?
+    let invalid = HyperTrial {
+        state: HyperState { det: 0.0, energy: good.state.energy, energy_scale: good.state.energy_scale },
+        nominal: good.nominal,
+        force_stress: good.force_stress,
+        cauchy: good.cauchy,
+        tangent: good.tangent,
+        von_mises: good.von_mises,
+    }
+    let rejected = try {
+        let _ = hyperelastic_validate(material, invalid)?
+        false
+    } catch {
+        HyperError.Validation { .. } => true,
+        err => fail err,
+    }
+    assert rejected
+}

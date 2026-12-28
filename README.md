@@ -5,9 +5,8 @@
 Catory is a finite element solver written in Blood for linear elasticity, steady
 heat conduction, small-strain elastoplasticity, longitudinal vibrations and
 frictionless contact in bars. It also handles nodal Coulomb contact in 2D,
-finite-strain hyperelasticity in bars and plane-stress triangles, and
-irreversible damage at a prescribed
-cohesive interface.
+finite-strain hyperelasticity in bars, plane-stress triangles and tetrahedra,
+and irreversible damage at a prescribed cohesive interface.
 The [scientific article in French](article/catory.html) presents the
 equations, validation results and limitations. Download the HTML and open it locally
 to view its figures and tables offline.
@@ -20,7 +19,7 @@ This repository publishes tested snapshots. There is no tagged release.
 | --- | --- |
 | [bar](#1d-bar) | Uniform elastic bar clamped at one end |
 | [plane](plane/README.md) | Plane stress with linear triangles, von Mises plasticity, neo-Hookean hyperelasticity or dry friction |
-| [solid](solid/README.md) | 3D elasticity with linear tetrahedra, optional von Mises elastoplasticity |
+| [solid](solid/README.md) | 3D tetrahedra with linear elasticity, von Mises plasticity or neo-Hookean hyperelasticity |
 | [thermal](thermal/README.md) | Steady conduction with triangles or tetrahedra |
 | [plastic](plastic/README.md) | Uniaxial small-strain elastoplastic point with linear isotropic hardening |
 | [dynamics](dynamics/README.md) | Linear elastic bar with consistent mass and average-acceleration Newmark integration |
@@ -49,6 +48,11 @@ plane. The JSON history separates contact forces from support reactions.
 The VTU file shows the final unloaded state. This path uses small-strain
 elastic triangles and requires supports that stabilize the structure
 even when every contact is open.
+
+The [hyperelastic block](python/examples/hyperelastic_block.py) stretches
+a tetrahedral mesh, releases it and reloads it. The JSON history reports
+the reaction on the driven face, stored energy and volume ratios. The
+VTU file contains the final displacements and Cauchy stresses.
 
 The [hyperelastic strip](python/examples/hyperelastic_strip.py) stretches a
 plane specimen by 30%, unloads it to the reference state and reloads it.
@@ -276,6 +280,7 @@ PYTHONPATH=python python3 python/examples/plastic_cycle.py cycle.vtu
 PYTHONPATH=python python3 python/examples/plastic_curve.py curve.json strip.vtu
 PYTHONPATH=python python3 python/examples/friction_cycle.py friction.json friction.vtu
 PYTHONPATH=python python3 python/examples/hyperelastic_strip.py stretch.json stretch.vtu
+PYTHONPATH=python python3 python/examples/hyperelastic_block.py block.json stretch3d.vtu
 PYTHONPATH=python python3 python/examples/gmsh_plate.py imported.vtu
 ```
 

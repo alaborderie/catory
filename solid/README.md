@@ -1,7 +1,8 @@
 # Catory solid
 
-3D linear isotropic elasticity and small-strain von Mises plasticity with linear
-isotropic hardening, 4-node tetrahedra (T4), written in Blood.
+3D linear isotropic elasticity, small-strain von Mises plasticity with linear
+isotropic hardening, and finite-strain compressible neo-Hookean hyperelasticity,
+4-node tetrahedra (T4), written in Blood.
 Sparse matrix, solver and number handling come from `../fem`, shared with `../plane`.
 
 ## Build, test, run
@@ -29,6 +30,7 @@ Statements may come in any order. SI units: m, N, Pa.
 | Statement | Meaning |
 | --- | --- |
 | `material E nu` | once, `E > 0`, `-1 < nu < 0.5` |
+| `hyperelastic` | optional, once, no arguments; enables the finite-strain 3D compressible neo-Hookean path; cannot be combined with `plastic` |
 | `plastic sy H` | optional, once; enables small-strain 3D von Mises plasticity for every element by default, `sy > 0` Pa, `H >= 0` Pa |
 | `plastic_element id sy H` | optional, once per element; overrides `sy` and `H` for the T4 element `id`; requires a `plastic` line |
 | `fractions v1 v2 ...` | optional, once; solve the load history at the load/displacement fractions `v_k`, each finite and `>= 0` |
@@ -40,11 +42,14 @@ Statements may come in any order. SI units: m, N, Pa.
 Element override ids are 1-based and follow the `element` lines; the
 `plastic_element` statements may appear in any order, including before the mesh.
 A duplicate override or an unknown element id is refused. `plastic_element`
-requires a `plastic` line. Without `plastic` the model stays linear elastic and
-`fractions` still drives the linear solver at each fraction. With `plastic`, each
-element has one accepted history (six plastic-strain Voigt components and the
-accumulated plastic strain `p`), kept across fractions. At fraction `v` every
-nodal force and prescribed displacement is multiplied by `v`. Without `fractions`
+requires a `plastic` line. Without `hyperelastic` and `plastic` the model stays
+linear elastic and `fractions` still drives the linear solver at each fraction.
+With `plastic`, each element has one accepted history (six plastic-strain Voigt
+components and the accumulated plastic strain `p`), kept across fractions. With
+`hyperelastic`, each T4 element uses the finite-strain total-Lagrangian
+compressible neo-Hookean law below with the global `E` and `nu`; it is refused
+together with `plastic` and has no plastic history. At fraction `v` every nodal
+force and prescribed displacement is multiplied by `v`. Without `fractions`
 there is one solve at fraction 1. Elastic properties are global; `plastic_element`
 overrides only the yield stress and hardening modulus.
 
@@ -65,9 +70,15 @@ element id sxx_Pa syy_Pa szz_Pa sxy_Pa syz_Pa szx_Pa von_mises_Pa
 ```
 
 `rx`, `ry`, `rz` are `K u - f`: the support reaction on a fixed dof, the force
-residual (near zero) on a free one. Stresses are constant per element; they are
-Voigt components `(sxx, syy, szz, sxy, syz, szx)` with engineering shear
-strains, and `von_mises` is `sqrt(3/2 s:s)` of the deviator.
+residual (near zero) on a free one. In the linear and plastic paths stresses are
+constant per element and are Voigt components `(sxx, syy, szz, sxy, syz, szx)`
+with engineering shear strains; `von_mises` is `sqrt(3/2 s:s)` of the deviator.
+In the `hyperelastic` path the same `element` record prints the **Cauchy stress**
+`(sxx, syy, szz, sxy, syz, szx)` and its von Mises equivalent; reactions are
+computed from the nominal stress `P` in the reference configuration, so they
+remain the total-Lagrangian nodal forces conjugate to the displacement. For the
+hyperelastic path the equilibrium moment is taken about the origin at the
+current nodal positions `X + u`, consistent with symmetric Cauchy stress.
 
 With `plastic` or with `fractions`, per-fraction diagnostics go to stderr only, as
 `#` comment lines; stdout keeps the same records and byte format for the final
@@ -78,6 +89,20 @@ accepted state:
 # fraction V: newton iterations N accepted_residual_norm R
 # fraction V: newton iterations 0 accepted_residual_norm R   (linear fractions)
 ```
+
+The `hyperelastic` path emits the iteration lines and appends the reaction
+resultants on its Newton summary line, plus one state line per accepted fraction:
+
+```
+# fraction V: newton iterations N accepted_residual_norm R sum_rx_N FX sum_ry_N FY sum_rz_N FZ
+# fraction V: hyperelastic energy_J U min_J Jmin max_J Jmax
+```
+
+`U` is the total stored energy in J (reference volume times the per-element
+density) and `Jmin`, `Jmax` are the minimum and maximum three-dimensional
+determinants `J = det F` over the elements. The three reaction sums are over the
+driven prescribed dofs (fixed dofs whose prescribed value is non-zero before
+fraction scaling); zero-valued supports and free dofs are excluded.
 
 For a nonlinear final state the `# solver` line reports the Newton iterations of
 the final fraction and its accepted relative residual; `factor_bytes` comes from
@@ -187,7 +212,117 @@ A closed pipe ends the program with SIGPIPE.
   plasticity under force and displacement control, linear fractions, golden
   linear byte identity and every rejected statement.
 
+### Nonlinear 3D hyperelasticity (finite strain)
+
+- **Energy and law** (`src/hyperelastic.blood`). Compressible neo-Hookean
+  hyperelasticity in a total-Lagrangian formulation, per unit reference volume,
+  with Lamé parameters `mu = E / (2 (1 + nu))` and
+  `lambda = E nu / ((1 + nu)(1 - 2 nu))`:
+
+  ```
+  W(F) = mu/2 (F:F - 3) - mu ln J + lambda/2 (ln J)^2,   J = det F > 0
+  P(F) = dW/dF = mu F + (lambda ln J - mu) F^{-T}
+  sigma = P F^T / J
+  ```
+
+  Each T4 element has a constant deformation gradient `F = I + H` from its
+  displacement differences and reference shape gradients. The determinant
+  increment and cofactor are formed from explicit polynomials in `H` (no
+  rotation frame is needed for `P`, `sigma` or the tangent), and the identity is
+  cancelled algebraically in
+  `P = [mu (F J - cofactor(F)) + lambda ln(J) cofactor(F)] / J`.
+  The Cauchy stress uses `B - I = H + H^T + H H^T`, and the
+  reported von Mises stress is its full 3D invariant. `J <= 0` or a non-finite
+  value is refused both during Newton trial evaluation (the trial is rejected
+  and the line search backtracks) and by `hyperelastic_validate`; an initially
+  prescribed inverted configuration fails cleanly at iteration 0 with no
+  stdout.
+- **Consistent tangent.** The 9 by 9 material tangent in deformation
+  components `(F11, F12, F13, F21, F22, F23, F31, F32, F33)` is
+
+  ```
+  A_{iJ kL} = mu delta_ik delta_JL
+              - q (F^{-T})_{iL} (F^{-T})_{kJ}
+              + lambda (F^{-T})_{iJ} (F^{-T})_{kL},  q = lambda ln J - mu.
+  ```
+
+  It reduces to the 3D isotropic elasticity tensor at `F = I`, is verified
+  against central finite differences of `P` (and `P` against finite differences
+  of `W`) in the Blood unit tests, and is assembled into the existing sparse CSR
+  matrix normalized by `E * length`. The internal nodal force is
+  `f_int = integral_Omega P : grad(N) dV_ref`; reactions, force resultants and
+  the spatial moment at the current positions `X + u` are recomputed from the
+  accepted nominal stresses independently of the assembled tangent.
+  When a nominal component or its numerator falls below the normal binary64
+  range, the force calculation retains a separate exponent before applying
+  the reference area. The reported Cauchy components still use binary64.
+- **Orientation.** The solver checks the determinant increment formula against
+  a direct expansion of the determinant of `F`. Both values must be positive
+  and agree within `1e-8` relative to the direct value. The latter must exceed
+  `32 eps` times the sum of the six absolute triple products. These checks can
+  reject a highly compressed or ill-conditioned positive deformation.
+- **Small strains.** The solver forms `X = FF^T - I = H + H^T + H H^T`
+  with separate exponents. It retains product and addition residuals in
+  an expansion of up to eight terms for each symmetric entry. The Frobenius
+  norm of `X` is invariant under superposed rotations. When this norm is at
+  most `0.006`, the solver uses the trace of `X - log(I + X)`, which starts
+  at quadratic order.
+  Its series through degree nine gives the shear energy term after
+  multiplication by `mu/2`. Subtracting that trace from `tr(X)` gives
+  `2 ln J`. With `||X||_2 <= 0.006`, the omitted terms are bounded
+  by `0.006^8 / (10 (1 - 0.006))` times `tr(X^2)`. The symmetric
+  Kirchhoff stress `tau = mu X + lambda ln(J) I` gives both `P = tau F^{-T}`
+  and `sigma = tau/J`. This retains small quadratic strains induced by
+  skew displacement gradients. For fully prescribed motion, elements
+  whose displacement gradient bound is at most `1e-3` use the actual force terms
+  to check the moment without an extra displacement rounding floor.
+- **Energy and objective evaluation.** For larger strains the stored
+  energy is evaluated in the polar stretch frame `U = R^T F` found by a bounded Newton polar iteration
+  (`R <- (R + R^{-T})/2`, at most 30 iterations, orthogonality check), so a
+  large superimposed rigid rotation does not cancel the energy terms. Only
+  a symmetric positive definite gradient bypasses the polar iteration.
+  The computed stretch is symmetrized to remove skew roundoff before
+  evaluating the energy. A nonzero displacement difference times a nonzero
+  shape gradient weight, or a nonzero gradient numerator divided by the
+  element size, must stay in the normal binary64 range. The solver rejects
+  smaller values to avoid losing finite reactions on large elements. Products
+  and sums keep a separate binary exponent through integral conversion, and
+  `energy_scale` sums the absolute signed contributions; after convergence the
+  solver refuses an unresolved cancellation `|U| <= (32 eps / 1e-8) S` (zero
+  scale at the stress-free state is accepted). The response is objective under
+  finite rotations (`W`, `J` invariant; `P` and `sigma` rotate as tensors),
+  which is tested analytically in both Blood and Python.
+- **Newton, fractions and validation.** Each fraction starts from the previous
+  accepted displacement and scaled forces/prescribed displacements, uses the
+  same per-dof residual acceptance, component norms, bounded 50-correction
+  Newton, 40-step backtracking line search and noise relief as the plastic path,
+  and only commits accepted states after every element passes
+  `hyperelastic_validate` (finite values, positive `J`, finite energy and
+  tangent). A zero-target fraction returns the stress-free reference `u = 0`,
+  `J = 1`, zero energy and zero stress exactly. The final state prints the
+  Newton iterations and accepted relative residual on the solver line, and the
+  energy/determinant diagnostics above.
+- **Tests.** Blood tests cover the stress-free reference, the exact 3D
+  elasticity tangent at identity, finite-difference energy/stress/tangent,
+  objective finite rotation, uniaxial stretch, isochoric stretch, simple shear
+  and invalid `J`/material/state rejection. The binary suite adds homogeneous
+  rotation and rotated-deformation objectivity, uniaxial stretch with free
+  lateral contraction and free-dof equilibrium, simple shear with Cauchy stress
+  versus nominal reactions, isochoric stretch, fraction history including a
+  zero cycle, asymptotic quadratic Newton convergence, direct/PCG agreement,
+  small-strain agreement with the linear path, an extreme-energy underflow
+  bound, input/statement conflicts, inversion/zero determinant and range
+  refusal. The unit-tetrahedron analytical references are closed forms or
+  independent Python formulas.
+
 ## Limits
+
+- For an auxetic hyperelastic material (`nu < 0`), the Lamé parameter
+  `lambda` is negative. Under uniform compression towards zero volume,
+  the negative squared logarithm term dominates and the energy is
+  unbounded below. Both the solver and Python return the signed energy.
+  A converged state in this regime does not establish material stability
+  or physical validity. Avoid this law for severe auxetic compression.
 
 - T4 elements are very stiff in bending (shear locking) and lock as `nu` nears 0.5.
   Refine and check convergence. There is no error estimate or convergence study.
@@ -206,3 +341,18 @@ A closed pipe ends the program with SIGPIPE.
   element. Load history is driven only by explicit `fractions`; there is no
   arc-length, automatic load stepping or contact. Elastic `E` and `nu` are global;
   yield stress and hardening may vary by `plastic_element`.
+- Hyperelasticity is 3D total-Lagrangian compressible neo-Hookean on T4 with
+  global `E` and `nu`, one constant state per element (determinant and stored
+  energy), and is refused together with plasticity. It is not coupled to thermal
+  expansion, damage, contact or dynamics; load history is driven only by explicit
+  `fractions` (no arc-length or automatic stepping). A very large step can invert
+  an element before the first Newton correction even when the final configuration
+  is admissible, and a step too distorted for the bounded polar energy routine or
+  backtracking fails cleanly with status 1. The polar routine is bounded and
+  refuses a non-converged or non-orthogonal rotation rather than continuing.
+  Cauchy stresses are evaluated in binary64; a normal-stress product below the
+  normal f64 range can underflow to zero even while the energy keeps its separate
+  exponent (documented limit of this increment). The mixed-material CSR check is
+  not applicable to hyperelasticity because `E` and `nu` are global. No general
+  buckling, near-incompressible or arbitrarily distorted-mesh accuracy bound is
+  claimed; T4 shear locking remains.

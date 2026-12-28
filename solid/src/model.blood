@@ -11,11 +11,13 @@ pub const CORNERS: u64 = 4
 /// whose value is in `prescribed`. `conn` holds `CORNERS` node indices per
 /// element. `has_plastic` selects the small-strain von Mises path; `element_sy`
 /// and `element_hardening` then hold each element's yield stress and hardening
-/// modulus. `fractions` holds the optional load/displacement fractions, empty
-/// when there is none. SI units.
+/// modulus. `has_hyperelastic` selects the finite-strain compressible
+/// neo-Hookean path, incompatible with `plastic`. `fractions` holds the
+/// optional load/displacement fractions, empty when there is none. SI units.
 pub struct Model {
     young: f64,
     poisson: f64,
+    has_hyperelastic: bool,
     has_plastic: bool,
     plastic_sy: f64,
     plastic_hardening: f64,

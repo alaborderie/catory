@@ -19,6 +19,7 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
     let model = Model {
         young: 0.0,
         poisson: 0.0,
+        has_hyperelastic: false,
         has_plastic: false,
         plastic_sy: 0.0,
         plastic_hardening: 0.0,
@@ -54,6 +55,10 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
                 fail fem.InputError.Line { line, reason: "invalid material: nu must satisfy -1 < nu < 0.5" }
             }
             has_material = true
+        } else if f[0] == "hyperelastic" {
+            fem.expect(line, f, 1, "hyperelastic")?
+            if model.has_hyperelastic { fail fem.InputError.Line { line, reason: "hyperelastic is given twice" } }
+            model.has_hyperelastic = true
         } else if f[0] == "plastic" {
             fem.expect(line, f, 3, "plastic sy_Pa H_Pa")?
             if model.has_plastic { fail fem.InputError.Line { line, reason: "plastic is given twice" } }
@@ -112,6 +117,9 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
     if model.elements() == 0 { fail fem.InputError.Model { reason: "the mesh has no element" } }
     if !model.has_plastic && !plastic_overrides.is_empty() {
         fail fem.InputError.Model { reason: "'plastic_element' requires a 'plastic' line" }
+    }
+    if model.has_hyperelastic && model.has_plastic {
+        fail fem.InputError.Model { reason: "'hyperelastic' cannot be combined with 'plastic'" }
     }
 
     let elements = model.elements()

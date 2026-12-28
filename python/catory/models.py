@@ -7,7 +7,7 @@ import math
 from collections.abc import Set
 
 from . import _check, engine, results
-from .errors import ModelError
+from .errors import ModelError, OutputError
 from .material import Material
 from .mesh import CellGroup, Mesh
 
@@ -682,17 +682,140 @@ class PlaneModel(_Mechanical):
 
 
 class SolidModel(_Mechanical):
-    """3D linear isotropic elasticity on T4. SI units: m, N, Pa."""
+    """3D elasticity on T4: linear isotropic or finite-strain compressible
+    neo-Hookean hyperelasticity. SI units: m, N, Pa. Elastic properties are
+    global; loads and supports compose through mesh boundary groups.
+    """
 
     _solver = "solid"
 
-    def __init__(self, mesh, young, poisson):
+    def __init__(self, mesh, young, poisson, fractions=None, hyperelastic=False):
+        flag = _boolean(hyperelastic, "hyperelastic")
         super().__init__(mesh, young, poisson, 3)
+        self._fractions = None
+        self._hyperelastic = flag
+        if fractions is not None:
+            self._fractions = _fraction_values(fractions)
+
+    @property
+    def hyperelastic(self):
+        """True when the finite-strain 3D neo-Hookean path is selected."""
+        return self._hyperelastic
+
+    @hyperelastic.setter
+    def hyperelastic(self, value):
+        self._hyperelastic = _boolean(value, "hyperelastic")
+
+    @property
+    def fractions(self):
+        """Tuple of load fractions, or None for a single full-load solve."""
+        return self._fractions
+
+    @fractions.setter
+    def fractions(self, values):
+        self._fractions = None if values is None else _fraction_values(values)
 
     def _lines(self):
         yield f"material {self.young!r} {self.poisson!r}"
+        if self._hyperelastic:
+            yield "hyperelastic"
+        if self._fractions is not None:
+            yield "fractions " + " ".join(repr(v) for v in self._fractions)
         yield from self._mesh_lines()
         yield from self._load_lines()
+
+    def _read(self, output, method, stderr=""):
+        if self._fractions is not None:
+            expected = self._fractions
+        elif self._hyperelastic:
+            expected = (1.0,)
+        else:
+            expected = ()
+        history = results.parse_solid_fraction_history(
+            stderr, expected, hyperelastic=self._hyperelastic,
+            auxetic=self._hyperelastic and self.poisson < 0)
+        result = results.read_mechanical(
+            self._solver, self.mesh, output, method, fraction_history=history)
+        if self._hyperelastic:
+            self._check_hyperelastic_balance(result, history[-1])
+        return result
+
+    def _check_hyperelastic_balance(self, result, final):
+        """Checks the final fraction summary against the solved state."""
+        if (result.iterations != final.newton_iterations
+                or result.residual != final.accepted_residual_norm):
+            raise OutputError(
+                "final solid hyperelastic fraction disagrees with the solver line: "
+                f"({final.newton_iterations!r}, {final.accepted_residual_norm!r}) "
+                f"instead of ({result.iterations!r}, {result.residual!r})")
+        nodes = len(self.mesh.points)
+        for axis, field in ((0, "sum_rx_N"), (1, "sum_ry_N"),
+                            (2, "sum_rz_N")):
+            got = 0.0
+            magnitude = 0.0
+            for node in range(nodes):
+                if self._fixed.get((node, axis), 0.0) != 0.0:
+                    value = result.reaction[node][axis]
+                    got += value
+                    magnitude += abs(value)
+            want = getattr(final, field)
+            scale = max(abs(got), abs(want), magnitude, 1e-300)
+            if abs(want - got) > 1e-8 * scale:
+                raise OutputError(
+                    f"final solid hyperelastic fraction {field} {want!r} disagrees "
+                    f"with solved reactions {got!r}")
+
+        raw = {}
+        for load in self._loads:
+            for node, axis, value in self._nodal_forces(load):
+                raw.setdefault((node, axis), []).append(value)
+        scaled = [[0.0, 0.0, 0.0] for _ in range(nodes)]
+        for (node, axis), values in raw.items():
+            scaled[node][axis] = math.fsum(values) * final.fraction
+        fixed = set(self._fixed)
+        forces = [[0.0, 0.0, 0.0] for _ in range(nodes)]
+        total_force = [0.0, 0.0, 0.0]
+        total_moment = [0.0, 0.0, 0.0]
+        force_terms = [0.0, 0.0, 0.0]
+        moment_terms = [0.0, 0.0, 0.0]
+        for node in range(nodes):
+            point = self.mesh.points[node]
+            displacement = result.displacement[node]
+            x = [point[axis] + displacement[axis] for axis in range(3)]
+            for axis in range(3):
+                external = scaled[node][axis]
+                if (node, axis) in fixed:
+                    value = result.reaction[node][axis] + external
+                else:
+                    value = external
+                forces[node][axis] = value
+                total_force[axis] += value
+                force_terms[axis] += abs(value)
+            terms = (
+                x[1] * forces[node][2], x[2] * forces[node][1],
+                x[2] * forces[node][0], x[0] * forces[node][2],
+                x[0] * forces[node][1], x[1] * forces[node][0],
+            )
+            total_moment[0] += terms[0] - terms[1]
+            total_moment[1] += terms[2] - terms[3]
+            total_moment[2] += terms[4] - terms[5]
+            for axis in range(3):
+                moment_terms[axis] += abs(terms[2 * axis]) + abs(terms[2 * axis + 1])
+        fields = (
+            ("sum_fx_N", 0, total_force[0], force_terms[0]),
+            ("sum_fy_N", 1, total_force[1], force_terms[1]),
+            ("sum_fz_N", 2, total_force[2], force_terms[2]),
+            ("sum_mx_Nm", 0, total_moment[0], moment_terms[0]),
+            ("sum_my_Nm", 1, total_moment[1], moment_terms[1]),
+            ("sum_mz_Nm", 2, total_moment[2], moment_terms[2]),
+        )
+        for name, _, computed, terms in fields:
+            reported = result.equilibrium[name]
+            scale = max(abs(computed), abs(reported), terms, 1e-300)
+            if abs(reported - computed) > 1e-7 * scale:
+                raise OutputError(
+                    f"solid equilibrium {name} {reported!r} disagrees with "
+                    f"solved loads and reactions {computed!r}")
 
 
 class ThermalModel(_Model):

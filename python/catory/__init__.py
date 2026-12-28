@@ -26,7 +26,9 @@ from .mesh import CellGroup, Mesh, box, rectangle
 from .models import PlaneModel, SolidModel, ThermalModel
 from .plastic import PlasticHistory, PlasticMaterial, PlasticState, PlasticStep
 from .results import (FractionRecord, FrictionFractionRecord, FrictionNodeRecord,
-                      HyperelasticFractionRecord, MechanicalResult, ThermalResult)
+                      HyperelasticFractionRecord, MechanicalResult,
+                      SolidFractionRecord, SolidHyperelasticFractionRecord,
+                      ThermalResult)
 
 __all__ = [
     "BinaryNotFoundError", "CatoryError", "CellGroup", "ChainElement",
@@ -43,6 +45,7 @@ __all__ = [
     "FrictionNodeRecord", "HyperelasticFractionRecord", "InputRejected",
     "Material", "MechanicalResult", "Mesh", "ModelError", "OutputError", "PlaneModel",
     "PlasticChain", "PlasticHistory", "PlasticMaterial", "PlasticState", "PlasticStep",
-    "SolidModel", "SolveFailed", "SolverError", "ThermalModel", "ThermalResult", "box",
+    "SolidFractionRecord", "SolidHyperelasticFractionRecord", "SolidModel",
+    "SolveFailed", "SolverError", "ThermalModel", "ThermalResult", "box",
     "read_gmsh", "rectangle",
 ]

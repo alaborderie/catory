@@ -3021,6 +3021,27 @@ complet. Le fichier VTU décrit le dernier état, après décharge. Ce cas véri
 la loi discrète avec des déplacements volontairement amplifiés. La dissipation
 dépend des incréments choisis et ne constitue pas une mesure expérimentale.</p></section>
 
+<section id="tetra-hyperelastique"><h2>Grande déformation sur tétraèdres</h2>
+<p>Un tétraèdre soumis à des étirements suivant ses arêtes peut ensuite tourner
+sans emmagasiner davantage d’énergie. Les contraintes et les forces tournent avec
+lui. Pour calculer les réactions sur les faces initiales, le solveur utilise les
+contraintes nominales. Pour décrire les efforts par unité de surface déformée,
+il fournit les contraintes de Cauchy.</p>
+<p>Dans <code>solid/tests/test_solid.py</code>, les étirements principaux donnent
+directement les forces à appliquer et l’énergie attendue. Le test impose d’abord
+les déplacements, puis remplace un déplacement par la force correspondante.
+Il vérifie que le solveur retrouve la même déformation après rotation. Un autre
+essai contrôle qu’un demi-tour rigide laisse l’énergie et les contraintes nulles.</p>
+<p>Lorsque le coefficient de Poisson est négatif, le terme quadratique
+en logarithme du volume relatif a un coefficient négatif. En compression
+homogène extrême, l’énergie de cette loi décroît alors sans borne inférieure.
+Le solveur et Python conservent sa valeur signée. La convergence numérique
+ne garantit donc pas la stabilité du matériau dans ce régime.</p>
+<p>Le solveur compare deux calculs du déterminant du gradient de déformation.
+Il refuse une orientation inversée et peut aussi refuser une compression extrême
+si les calculs divergent. Ces essais analytiques ne mesurent pas la précision
+en flexion ou sur un maillage très distordu.</p></section>
+
 <section id="bande-hyperelastique"><h2>Grande déformation en contraintes planes</h2>
 <p>Dans chaque triangle, le solveur détermine l’étirement positif de l’épaisseur qui annule
 la contrainte normale hors du plan. Il tient compte de la variation de cet étirement dans
@@ -3059,7 +3080,7 @@ déformations contre un plan horizontal rigide. Les appuis doivent stabiliser la
 structure même lorsque tous les contacts sont ouverts. Le contact entre surfaces
 déformables et le contact tridimensionnel restent hors du modèle.</li>
 <li>En grandes déformations, l’ordre de quadrature du travail concerne la barre seule.
-Le modèle néo-hookéen compressible sur triangles en contraintes planes est réversible.
+Le modèle néo-hookéen compressible sur triangles en contraintes planes et sur tétraèdres est réversible.
 Il exclut plasticité, endommagement, thermique, dynamique et contact.</li>
 <li>Endommagement cohésif : barre unidimensionnelle en petites déformations avec une seule interface fixe en mode I, loi bilinéaire adoucissante et décharges sécantes ; stabilité sous déplacement seulement avec rejet du snap-back, aucune propagation spatiale, aucun champ d'endommagement réparti, ni plasticité, viscosité, dynamique ou thermique.</li>
 <li>Dynamique : vibration longitudinale du premier mode libre d'une barre homogène sans amortissement ni force extérieure ; rien sur les modes supérieurs ni la réponse forcée.</li>

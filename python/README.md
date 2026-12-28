@@ -1,8 +1,9 @@
 # catory (Python)
 
-Builds plane stress, 3D elasticity and steady conduction models, exposes the
-uniaxial elastoplastic material point, bar chain, unilateral contact, plane
-nodal Coulomb friction, finite strain, cohesive fracture and elastic dynamics,
+Builds plane stress, 3D elasticity and finite-strain hyperelasticity and steady
+conduction models, exposes the uniaxial elastoplastic material point, bar chain,
+unilateral contact, plane nodal Coulomb friction, finite strain, cohesive
+fracture and elastic dynamics,
 runs the Catory Blood binaries on them and exports finite element results for
 ParaView. No dependency beyond Python 3.9+. The package does no finite element
 or constitutive computation itself: it writes the binaries' text model files
@@ -113,7 +114,7 @@ one dimension is refused instead of silently merging the groups.
 | Model | Methods |
 | --- | --- |
 | `PlaneModel(mesh, young, poisson, thickness, plastic=None, plastic_elements=None, fractions=None, hyperelastic=False, frictions=None)` (plane **stress**) | `fix(where, ux=, uy=)`, `clamp(where)`, `force(node, fx=, fy=)`, `traction(group, tx=, ty=)`, `assign_material(group, material)`, `thermal_expansion(result, alpha=None, reference, unit="K")`, `plastic_element(cell, (sy, H))`, `assign_plastic(group, (sy, H))`, `friction(where, gap_m=, mu=)` |
-| `SolidModel(mesh, young, poisson)` | `fix`, `clamp`, `force`, `traction` with `uz=`, `fz=`, `tz=` |
+| `SolidModel(mesh, young, poisson, fractions=None, hyperelastic=False)` | `fix`, `clamp`, `force`, `traction` with `uz=`, `fz=`, `tz=` |
 | `ThermalModel(mesh, conductivity, thickness=None, temperature_unit="K")` | `temperature(where, T)`, `flux(group, q)`, `source(q, cells=None)`, `assign_material(group, material)` |
 
 - `force` is in N on one node; `traction` is in Pa on boundary facets and is
@@ -141,6 +142,17 @@ one dimension is refused instead of silently merging the groups.
   groups, ordered `fractions` (repeated values included) and the same mesh and
   load methods. `to_text()` adds the `hyperelastic` statement; linear and
   plastic model texts are unchanged.
+- `SolidModel(..., hyperelastic=True)` selects the finite-strain 3D
+  compressible neo-Hookean T4 path of [solid](../solid/README.md) with global
+  `E` and `nu`; the elastic properties are not overridden per element. It
+  composes with mesh boundary groups (including Gmsh groups), the same `fix`,
+  `clamp`, `force` and `traction` methods, and ordered `fractions` (repeated
+  values included). `to_text()` emits `hyperelastic` and
+  `fractions v1 v2 ...`; linear `SolidModel` text and results are unchanged.
+  `hyperelastic` and `fractions` are validated properties; invalid assignments
+  raise `ModelError` and leave the model unchanged. Linear solid models also
+  accept ordered `fractions`, returning `SolidFractionRecord` entries.
+  See [Solid 3D finite-strain hyperelastic results](#solid-3d-finite-strain-hyperelastic-results).
 - `PlaneModel.friction(where, gap_m, mu)` declares nodal unilateral Coulomb
   contact against a horizontal rigid plane (`gap` is accepted as a keyword
   alias of `gap_m`). `where` is a boundary group name (including Gmsh groups),
@@ -257,9 +269,9 @@ fraction requires a Newton trace beginning at iteration zero, including
 fractions that need no corrections.
 
 Each accepted load fraction appears in the immutable tuple
-`result.fraction_history` (also `result.fractions`). Linear and plastic models
-retain the five-field `FractionRecord(fraction, newton_iterations,
-accepted_residual_norm, sum_rx_N, sum_fy_N)`. Hyperelastic models return
+`result.fraction_history` (also `result.fractions`). Plane linear and plastic
+models retain the five-field `FractionRecord(fraction, newton_iterations,
+accepted_residual_norm, sum_rx_N, sum_fy_N)`. Plane hyperelastic models return
 `HyperelasticFractionRecord` with the same first five fields followed by
 `energy_J`, `min_J`, `max_J`, `min_thickness` and `max_thickness`.
 The reaction sums cover prescribed degrees of freedom with a nonzero target
@@ -360,6 +372,87 @@ and the independently checked isochoric-square and strip-cycle references.
 
 `temperature_unit` is only a label: conduction depends on temperature
 differences, so nothing is converted.
+
+### Solid 3D finite-strain hyperelastic results
+
+With `hyperelastic=True`, `SolidModel` runs the 3D total-Lagrangian
+compressible neo-Hookean T4 path of [solid](../solid/README.md). The Python
+package writes the global `material`, the `hyperelastic` statement, ordered
+`fractions`, the mesh and the loads, then reads the binary output and strict
+per-fraction diagnostics. The option is an explicit boolean; `fractions` is an
+ordered iterable of finite non-negative numbers, repeated values included.
+Boundary groups from `box`, a custom `Mesh` or `read_gmsh`, and the `fix`,
+`clamp`, `force` and `traction` methods compose exactly as for the linear
+solid model. `young` and `poisson` are global; there is no per-element material
+override in this path.
+
+Each accepted fraction in `result.fraction_history` is an immutable
+`SolidHyperelasticFractionRecord`:
+
+| Field | Source in solver stderr | Meaning |
+| --- | --- | --- |
+| `fraction` | `# fraction V: ...` | fraction value as asked, including repeats |
+| `newton_iterations` | `newton iterations N` | Newton corrections for that fraction (`0` is valid) |
+| `accepted_residual_norm` | `accepted_residual_norm R` | accepted relative residual |
+| `sum_rx_N`, `sum_ry_N`, `sum_rz_N` | `sum_rx_N`, `sum_ry_N`, `sum_rz_N` | reaction resultants on driven prescribed dofs, N |
+| `energy_J` | `hyperelastic energy_J U` | total stored energy in J |
+| `min_J`, `max_J` | `min_J`, `max_J` | extrema of the 3D determinant J over elements |
+
+Every hyperelastic fraction requires a Newton trace from iteration zero,
+including fractions that need no correction, followed by the summary with its
+three reaction resultants and the matching `# fraction V: hyperelastic
+energy_J ... min_J ... max_J ...` state line. Missing, extra, reordered,
+duplicated or inconsistent lines, wrong fraction values, non-finite numbers,
+numeric separators and non-zero underflow to zero are refused with
+`OutputError`; zero tokens (`0e-999`) and the smallest subnormal are valid
+output values. Energy must be non-negative unless the material has a negative
+Poisson ratio. In that case the compressible neo-Hookean energy can become
+negative under severe compression. The API preserves this signed value.
+See the [material limits](../solid/README.md#limits) before interpreting it.
+States require positive determinants and
+`min_J <= max_J`; a zero fraction must be exactly stress-free (`energy_J = 0`,
+`min_J = max_J = 1`, zero resultants and zero Newton corrections). The final
+fraction summary is cross-checked against the solved stdout: its Newton
+iteration count and accepted residual must equal the `# solver` line, its
+reaction resultants must match the sums of solved reactions on the driven
+prescribed dofs, and the `# equilibrium` resultants and moments are checked
+against the solved loads, reactions and current nodal positions. Synthetic
+linear solid models with `fractions` return immutable
+`SolidFractionRecord(fraction, newton_iterations, accepted_residual_norm)`
+records and accept only a zero-iteration summary per fraction; a linear model
+without `fractions` keeps its empty history and unchanged output.
+
+The final stdout `result.stress` is the 3D **Cauchy** stress
+`(sxx, syy, szz, sxy, syz, szx)` and `result.von_mises` its full 3D invariant;
+reactions come from the nominal stress in the reference configuration.
+`result.plastic_strain` and `result.equivalent_plastic_strain` are empty and no
+plastic VTU arrays are written. `write_vtu` keeps the usual layout:
+`displacement_m` is the total displacement from the reference configuration,
+`reaction_N` the nodal reaction, `stress_Pa` the six-component Cauchy tensor
+`(XX, YY, ZZ, XY, YZ, XZ)`, and `von_mises_Pa` the scalar equivalent.
+Per-element J and energy are not stored by the solver (it reports only
+per-fraction extrema), so no such cell arrays are invented.
+
+The [block cycle example](examples/hyperelastic_block.py) builds a
+1 m x 0.5 m x 0.5 m T4 block (`E = 1000 Pa`, `nu = 0.3`), holds the left face
+in x, drives the right face to `ux = 0.2 m` through fractions
+`0.5 1.0 0.5 0.0 1.0` in one `solve()` call with free lateral contraction, and
+writes the per-fraction JSON curve plus the final loaded VTU:
+
+```sh
+PYTHONPATH=python python3 python/examples/hyperelastic_block.py curve.json block.vtu
+```
+
+With a single `.vtu` argument the default `hyperelastic_block.json` is written
+in the working directory; with a single `.json` argument the VTU is written
+beside it, matching the other examples and `tools/check_installed.py`.
+
+Limits: T4 total-Lagrangian hyperelasticity with global `E` and `nu`, one
+constant state per element, no thermal, plasticity, damage, contact or dynamics
+coupling and no automatic load stepping. Per-element J and energy are not
+exported, and coarse T4 meshes lock in bending and near incompressibility. The
+solid README documents the solver limits and the independently checked
+uniaxial and isochoric-rotation references.
 
 ### Plane nodal Coulomb friction results
 
