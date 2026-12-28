@@ -1,0 +1,14 @@
+# Uniaxial reinforced tie, SI units: Pa, m^2, dimensionless strain.
+concrete 30e9 1.0e-4 0.8 12000
+steel 210e9 500e6 2e9
+section 0.01 0.0005
+# elastic, concrete damage, steel elastic, steel plastic, unload, zero,
+# reload below maximum, further loading
+strain 5e-5
+strain 5e-4
+strain 1e-3
+strain 3e-3
+strain 1e-3
+strain 0.0
+strain 2e-3
+strain 4e-3

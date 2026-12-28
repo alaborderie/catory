@@ -1,0 +1,129 @@
+namespace reinforced;
+
+pub struct Input {
+    material: TieMaterial,
+    strains: Vec<f64>,
+}
+
+pub enum InputError {
+    Line { line: u64, reason: str },
+    Model { reason: str },
+}
+
+pub fn describe_input(error: InputError) -> str {
+    match error {
+        .Line { line, reason } => "line $line: $reason",
+        .Model { reason } => "$reason",
+    }
+}
+
+fn fields(line: str) -> Vec<str> {
+    let clean = line.replace("\t", " ").replace("\r", " ")
+    let out: Vec<str> = Vec.new()
+    for part in clean.split(" ") {
+        if part.starts_with("#") { break }
+        if !part.is_empty() { out.push(part.clone()) }
+    }
+    out
+}
+
+fn has_nonzero_mantissa(text: str) -> bool {
+    for c in text.chars() {
+        if c == 'e' || c == 'E' { break }
+        if c >= '1' && c <= '9' { return true }
+    }
+    false
+}
+
+fn number(line: u64, text: str) -> f64 fails { InputError } {
+    let value = try { std.num.parse_f64(text)? } catch {
+        std.Malformed { .. } => fail InputError.Line { line, reason: "'$text' is not a number" },
+    }
+    let underflow = std.f64.abs(value) < std.f64.MIN_POSITIVE && has_nonzero_mantissa(text)
+    if !std.f64.is_finite(value) || underflow {
+        fail InputError.Line { line, reason: "'$text' is not finite or is outside the normal f64 range" }
+    }
+    value
+}
+
+fn expect(line: u64, f: [str], count: u64, usage: str) -> () fails { InputError } {
+    if f.len() != count { fail InputError.Line { line, reason: "expected: $usage" } }
+}
+
+/// Reads:
+///   concrete Ec_Pa K0 AT BT
+///   steel Es_Pa fy_Pa H_Pa
+///   section Ac_m2 As_m2
+///   strain eps_total
+pub fn parse(text: str) -> Input fails { InputError } {
+    let has_concrete = false
+    let has_steel = false
+    let has_section = false
+    let ec = 0.0
+    let k0 = 0.0
+    let at = 0.0
+    let bt = 0.0
+    let es = 0.0
+    let fy = 0.0
+    let hs = 0.0
+    let ac = 0.0
+    let ass = 0.0
+    let strains: Vec<f64> = Vec.new()
+    let line: u64 = 0
+    for raw in text.split("\n") {
+        line = line + 1
+        let parts = fields(raw)
+        if parts.is_empty() { continue }
+        let f = parts.view_of()
+        if f[0] == "concrete" {
+            expect(line, f, 5, "concrete Ec_Pa K0 AT BT")?
+            if has_concrete { fail InputError.Line { line, reason: "concrete is given twice" } }
+            ec = number(line, f[1])?
+            k0 = number(line, f[2])?
+            at = number(line, f[3])?
+            bt = number(line, f[4])?
+            let _material = try { concrete_material(ec, k0, at, bt)? } catch {
+                e => fail InputError.Line { line, reason: describe_concrete(e) },
+            }
+            has_concrete = true
+        } else if f[0] == "steel" {
+            expect(line, f, 4, "steel Es_Pa fy_Pa H_Pa")?
+            if has_steel { fail InputError.Line { line, reason: "steel is given twice" } }
+            es = number(line, f[1])?
+            fy = number(line, f[2])?
+            hs = number(line, f[3])?
+            let _material = try { steel_material(es, fy, hs)? } catch {
+                e => fail InputError.Line { line, reason: describe_steel(e) },
+            }
+            has_steel = true
+        } else if f[0] == "section" {
+            expect(line, f, 3, "section Ac_m2 As_m2")?
+            if has_section { fail InputError.Line { line, reason: "section is given twice" } }
+            ac = number(line, f[1])?
+            ass = number(line, f[2])?
+            if !(ac > 0.0) { fail InputError.Line { line, reason: "invalid section: Ac must be greater than zero" } }
+            if !(ass > 0.0) { fail InputError.Line { line, reason: "invalid section: As must be greater than zero" } }
+            has_section = true
+        } else if f[0] == "strain" {
+            expect(line, f, 2, "strain eps_total")?
+            strains.push(number(line, f[1])?)
+        } else {
+            let word = f[0].clone()
+            fail InputError.Line { line, reason: "unknown keyword '$word'" }
+        }
+    }
+    if !has_concrete { fail InputError.Model { reason: "missing 'concrete' line" } }
+    if !has_steel { fail InputError.Model { reason: "missing 'steel' line" } }
+    if !has_section { fail InputError.Model { reason: "missing 'section' line" } }
+    if strains.is_empty() { fail InputError.Model { reason: "no 'strain' step" } }
+    let concrete = try { concrete_material(ec, k0, at, bt)? } catch {
+        e => fail InputError.Model { reason: describe_concrete(e) },
+    }
+    let steel = try { steel_material(es, fy, hs)? } catch {
+        e => fail InputError.Model { reason: describe_steel(e) },
+    }
+    let material = try { tie_material(concrete, steel, ac, ass)? } catch {
+        e => fail InputError.Model { reason: describe_tie(e) },
+    }
+    Input { material, strains }
+}

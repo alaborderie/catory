@@ -1,0 +1,192 @@
+namespace reinforced;
+
+// Uniaxial reinforced concrete tie: perfect bond, common imposed strain,
+// net concrete area Ac and steel area As, additive axial force and tangent.
+
+@derive(Show)
+pub enum TieError {
+    Material { reason: str },
+    Range { what: str },
+    Validation { reason: str },
+    Component { reason: str },
+}
+
+pub fn describe_tie(error: TieError) -> str {
+    match error {
+        .Material { reason } => "tie material: $reason",
+        .Range { what } => "value out of the finite f64 range: $what",
+        .Validation { reason } => "tie state validation failed: $reason",
+        .Component { reason } => "$reason",
+    }
+}
+
+pub struct TieMaterial {
+    concrete: ConcreteMaterial,
+    steel: SteelMaterial,
+    Ac: f64,
+    As: f64,
+}
+
+@derive(Copy)
+pub struct TieState {
+    concrete: ConcreteState,
+    steel: SteelState,
+}
+
+pub struct TieTrial {
+    previous: TieState,
+    strain: f64,
+    concrete: ConcreteTrial,
+    steel: SteelTrial,
+    concrete_force: f64,
+    steel_force: f64,
+    force: f64,
+    tangent: f64,
+}
+
+pub struct TieStep {
+    state: TieState,
+    strain: f64,
+    concrete: ConcreteStep,
+    steel: SteelStep,
+    concrete_force: f64,
+    steel_force: f64,
+    force: f64,
+    tangent: f64,
+}
+
+fn tie_finite(x: f64) -> bool { std.f64.is_finite(x) }
+
+fn tie_close(a: f64, b: f64, scale: f64) -> bool {
+    if !tie_finite(a) || !tie_finite(b) || !tie_finite(scale) { return false }
+    let diff = std.f64.abs(a - b)
+    let size = std.num.max(std.num.max(std.f64.abs(a), std.f64.abs(b)), std.f64.abs(scale))
+    diff <= 1e-9 * size
+}
+
+pub fn tie_material(
+    concrete: ConcreteMaterial, steel: SteelMaterial, Ac: f64, As: f64,
+) -> TieMaterial fails { TieError } {
+    if !tie_finite(concrete.E) || !tie_finite(concrete.K0)
+        || !tie_finite(concrete.AT) || !tie_finite(concrete.BT) {
+        fail TieError.Material { reason: "concrete parameters must be finite" }
+    }
+    if !tie_finite(steel.E) || !tie_finite(steel.fy) || !tie_finite(steel.H) {
+        fail TieError.Material { reason: "steel parameters must be finite" }
+    }
+    if !tie_finite(Ac) || !tie_finite(As) {
+        fail TieError.Material { reason: "section areas must be finite" }
+    }
+    if !(Ac > 0.0) { fail TieError.Material { reason: "concrete area Ac must be greater than zero" } }
+    if !(As > 0.0) { fail TieError.Material { reason: "steel area As must be greater than zero" } }
+    TieMaterial { concrete, steel, Ac, As }
+}
+
+pub fn TieMaterial.concrete_area(m: TieMaterial) -> f64 { m.Ac }
+pub fn TieMaterial.steel_area(m: TieMaterial) -> f64 { m.As }
+
+pub fn initial_tie_state() -> TieState {
+    TieState {
+        concrete: initial_concrete_state(),
+        steel: initial_steel_state(),
+    }
+}
+
+pub fn tie_trial(material: TieMaterial, previous: TieState, total_strain: f64) -> TieTrial fails { TieError } {
+    if !tie_finite(total_strain) {
+        fail TieError.Range { what: "tie total strain" }
+    }
+    let concrete = try { concrete_trial(material.concrete, previous.concrete, total_strain)? } catch {
+        e => fail TieError.Component { reason: describe_concrete(e) },
+    }
+    let steel = try { steel_trial_total(material.steel, previous.steel, total_strain)? } catch {
+        e => fail TieError.Component { reason: describe_steel(e) },
+    }
+    let concrete_force = material.Ac * concrete.stress
+    let steel_force = material.As * steel.stress
+    let force = concrete_force + steel_force
+    let tangent = material.Ac * concrete.tangent + material.As * steel.tangent_value
+    if !tie_finite(concrete_force) || !tie_finite(steel_force)
+        || !tie_finite(force) || !tie_finite(tangent) {
+        fail TieError.Range { what: "tie force or tangent" }
+    }
+    TieTrial {
+        previous,
+        strain: total_strain,
+        concrete,
+        steel,
+        concrete_force,
+        steel_force,
+        force,
+        tangent,
+    }
+}
+
+pub fn tie_validate(material: TieMaterial, candidate: TieTrial) -> TieStep fails { TieError } {
+    if !tie_finite(candidate.strain) || !tie_finite(candidate.concrete_force)
+        || !tie_finite(candidate.steel_force) || !tie_finite(candidate.force)
+        || !tie_finite(candidate.tangent) {
+        fail TieError.Validation { reason: "candidate contains a non-finite value" }
+    }
+    let concrete = try { concrete_validate(material.concrete, candidate.concrete)? } catch {
+        e => fail TieError.Component { reason: describe_concrete(e) },
+    }
+    let steel = try { steel_validate(material.steel, candidate.steel)? } catch {
+        e => fail TieError.Component { reason: describe_steel(e) },
+    }
+    let concrete_force = material.Ac * concrete.stress
+    let steel_force = material.As * steel.stress
+    let force = concrete_force + steel_force
+    let tangent = material.Ac * concrete.tangent + material.As * steel.tangent_value
+    if !tie_finite(concrete_force) || !tie_finite(steel_force)
+        || !tie_finite(force) || !tie_finite(tangent) {
+        fail TieError.Range { what: "tie force or tangent" }
+    }
+    if !tie_close(candidate.concrete_force, concrete_force, std.num.max(std.num.max(std.f64.abs(concrete_force), std.f64.abs(steel_force)), std.f64.abs(force)))
+        || !tie_close(candidate.steel_force, steel_force, std.num.max(std.num.max(std.f64.abs(concrete_force), std.f64.abs(steel_force)), std.f64.abs(force)))
+        || !tie_close(candidate.force, force, std.num.max(std.num.max(std.f64.abs(concrete_force), std.f64.abs(steel_force)), std.f64.abs(force)))
+        || !tie_close(candidate.tangent, tangent, std.num.max(std.f64.abs(tangent), std.num.max(std.f64.abs(material.Ac * concrete.tangent), std.f64.abs(material.As * steel.tangent_value)))) {
+        fail TieError.Validation { reason: "tie equilibrium or tangent does not equal the sum of concrete and steel contributions" }
+    }
+    if !tie_close(candidate.strain, concrete.strain, std.f64.abs(candidate.strain))
+        || !tie_close(candidate.strain, steel.state.eps, std.f64.abs(candidate.strain)) {
+        fail TieError.Validation { reason: "concrete and steel do not share the imposed strain" }
+    }
+    TieStep {
+        state: TieState { concrete: concrete.state, steel: steel.state },
+        strain: candidate.strain,
+        concrete,
+        steel,
+        concrete_force,
+        steel_force,
+        force,
+        tangent,
+    }
+}
+
+pub fn tie_update_total(material: TieMaterial, previous: TieState, total_strain: f64) -> TieStep fails { TieError } {
+    let candidate = tie_trial(material, previous, total_strain)?
+    tie_validate(material, candidate)?
+}
+
+pub fn TieStep.updated_state(s: TieStep) -> TieState { s.state }
+pub fn TieStep.strain(s: TieStep) -> f64 { s.strain }
+pub fn TieStep.concrete_damage(s: TieStep) -> f64 { s.concrete.damage }
+pub fn TieStep.concrete_stress(s: TieStep) -> f64 { s.concrete.stress }
+pub fn TieStep.concrete_tangent(s: TieStep) -> f64 { s.concrete.tangent }
+pub fn TieStep.concrete_energy(s: TieStep) -> f64 { s.concrete.energy }
+pub fn TieStep.concrete_loading(s: TieStep) -> bool { s.concrete.loading }
+pub fn TieStep.concrete_kappa(s: TieStep) -> f64 { s.concrete.state.kappa }
+pub fn TieStep.steel_stress(s: TieStep) -> f64 { s.steel.stress }
+pub fn TieStep.steel_yield(s: TieStep) -> f64 { s.steel.yield_value }
+pub fn TieStep.steel_plastic_strain(s: TieStep) -> f64 { s.steel.state.eps_p }
+pub fn TieStep.steel_alpha(s: TieStep) -> f64 { s.steel.state.alpha }
+pub fn TieStep.steel_dissipation(s: TieStep) -> f64 { s.steel.state.dissipation }
+pub fn TieStep.steel_tangent(s: TieStep) -> f64 { s.steel.tangent_value }
+pub fn TieStep.steel_energy(s: TieStep) -> f64 { s.steel.energy }
+pub fn TieStep.steel_plastic(s: TieStep) -> bool { s.steel.plastic }
+pub fn TieStep.steel_step_dissipation(s: TieStep) -> f64 { s.steel.ddiss }
+pub fn TieStep.concrete_force(s: TieStep) -> f64 { s.concrete_force }
+pub fn TieStep.steel_force(s: TieStep) -> f64 { s.steel_force }
+pub fn TieStep.force(s: TieStep) -> f64 { s.force }
+pub fn TieStep.tangent(s: TieStep) -> f64 { s.tangent }

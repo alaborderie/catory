@@ -75,9 +75,8 @@ study establishes convergence or experimental validation. See the
 [offline audit kit](python/studies/notched_beam/external/README.md) and
 [refinement results](python/studies/notched_beam/refinement/README.md).
 
-The [local web interface](ui/README.md) exposes two plane-stress strip
-examples through a loopback server with live fields and a force curve;
-it is published with the repository and needs Node only for browser tests.
+The [interfaces and prototypes](#interfaces-and-prototypes) below are local
+tools around these solvers.
 
 The [Mazars strip](python/examples/mazars_strip.py) loads, unloads and
 reloads a plane-stress mesh. Its JSON history records the maximum equivalent
@@ -364,6 +363,38 @@ From Python, `model.solve(direct=True)` or `direct=MiB`; results carry `method` 
 Parallel computation here means the PCG kernels (matrix-vector product, vector updates,
 reductions). It gives the same output bytes at every thread count. Systems under 50,000
 dofs stay on one thread. It is distinct from the output formatting threads below.
+
+## Interfaces and prototypes
+
+These are local prototypes. What their guides report was observed on Linux,
+mostly on small examples. It is not a validation, a scaling study or a claim
+that 10 million degrees of freedom can be solved. Each guide gives the full
+prerequisites, commands and limits; the guides under `ui/` and `perf/` are in
+French.
+
+| Guide | Content | Main prerequisites beyond Python 3 and Blood |
+| --- | --- | --- |
+| [Web interface](ui/README.md) | Two plane-stress strip examples on a loopback server | Built `plane`; Node 22+ and Chrome or Chromium for the browser test only |
+| [Native application](ui/native/README.md) | The same two examples in a GPU-rendered window | Clang 19+, Vulkan driver and system libraries, network for setup |
+| [Text bridge](ui/bridge/README.md) | Solver results as a text file, read by the native application and the offline rendering | Built `plane` |
+| [GLB export](ui/glb/README.md) | Three solved states of a small 3D bar as glTF binaries | Built `solid` |
+| [Offline rendering](ui/bloodshot/README.md) | Stills and film from computed states | Linux x86_64, Vulkan GPU, FFmpeg, network for setup |
+
+The [phase 5 profile](perf/phase5/README.md) times the linear bending case up to
+66,306 degrees of freedom. Four separate prototypes study the matrix-vector
+product or the conjugate gradient on that structured mesh. They are not part of
+the `plane` solver.
+
+| Guide | Content | Main limit |
+| --- | --- | --- |
+| [Matrix-free operator](perf/phase5/operator/README.md) | `Kx` without a stored matrix, on one thread | Product only, no solve |
+| [Matrix-free PCG](perf/phase5/pcg/README.md) | Jacobi-preconditioned solve on one thread | The bending case only, `ny <= 128` |
+| [Distributed operator](perf/phase5/distributed/README.md) | `Kx` split between local processes with halo exchange | One host, no distributed solve |
+| [Vulkan operator](perf/phase5/gpu/README.md) | FP64 `Kx` on a GPU | Accepts only the PCI id `1002:73bf`; product only |
+
+The [reinforced concrete tie](reinforced/README.md) is a separate uniaxial
+model with perfect bond, Mazars tension damage and an elastoplastic steel. It
+has no experimental validation and is not a beam or structural model.
 
 ## Three-dimensional traction at scale
 

@@ -16,10 +16,11 @@ son commit et le SHA-256 exact de ses 38 sources solveur (`workspace.blood`,
   (campagne historique `results/bending-ny128-70f71081.json`).
 - `ba421d34` : commit `ba421d3436cfcd2541d3f28d42e6e649d7deff66`, sources
   SHA-256 `12a6dd34fcb960c752f5c2b56359730d6dda3d1d5d653b7c2080aca1715cda37`,
-  binaire reconstruit proprement dans une copie temporaire isolée
-  `git archive ba421d34` SHA-256
+  binaire reconstruit proprement dans une copie temporaire isolée des sources
+  `ba421d34` SHA-256
   `fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b`
-  (campagne `results/bending-ny128-ba421d34.json`).
+  (campagne `results/bending-ny128-ba421d34.json`). L'archive publique
+  actuelle porte exactement ces 38 sources (`12a6dd34…`).
 
 Le harnais accepte une campagne explicite (`--campaign 70f71081` ou
 `--campaign ba421d34`, sinon identité déduite de l'empreinte exacte des sources)
@@ -188,12 +189,12 @@ signifie 4,45 fois plus de temps CPU, pas une accélération).
   pas d'attribuer causalement le gain ou son absence à un surcoût interne
   particulier.
 
-## Campagne `ba421d34` (28 décembre 2026)
+## Campagne Newton courante `ba421d34` (28 décembre 2026)
 
-Reconstruction propre de `plane` dans une copie temporaire isolée
-`git archive ba421d34` (aucun changement du checkout), sous un seul `flock
-/tmp/catory-heavy.lock` avec préflight mémoire strict sous ce verrou : sources
-SHA-256 `12a6dd34…`, binaire SHA-256 `fcf858a4…`. Harnais actualisé SHA-256
+Reconstruction propre de `plane` dans une copie temporaire isolée aux sources
+`ba421d34`, sous un seul `flock /tmp/catory-heavy.lock` avec préflight mémoire
+strict sous ce verrou : sources SHA-256 `12a6dd34…`, binaire SHA-256
+`fcf858a4…`. Harnais actualisé SHA-256
 `98fbb7f56c611731ebb7dc7b0ac0ebf306b558658453e37f602131e00bcc1f3a` ; campagne
 lancée avec `--campaign ba421d34` depuis cette copie sans Git
 (`hash_only_no_git`, sources vérifiées, binaire conforme à la campagne). 3 tours
@@ -252,66 +253,40 @@ Comparaison avec la campagne historique `70f71081` :
 
 ## Commandes de reproduction
 
+Depuis la racine de l'archive publique actuelle (sans `.git`, sources
+`ba421d34` SHA-256 `12a6dd34…`), reconstruire `plane` proprement sous un seul
+`flock /tmp/catory-heavy.lock` avec le préflight mémoire strict sous ce même
+verrou, puis vérifier le binaire `fcf858a4…`. Les tests ne prennent pas de
+`flock` externe : le harnais prend lui-même le verrou et refait le préflight
+sous ce verrou pour chaque résolution (évite un double verrou).
+
 ```sh
-flock /tmp/catory-heavy.lock make -C plane plane
+flock /tmp/catory-heavy.lock bash -c 'set -e
+python3 -I -c "import sys; sys.path.insert(0, \"perf/phase5\"); import bench; bench.preflight_memory(128)"
+make -C plane clean
+make -C plane plane'
+sha256sum plane/build/plane
 python3 -m unittest discover -s perf/phase5 -v
-python3 -I perf/phase5/bench.py --campaign 70f71081 --ny 128 \
+python3 -I perf/phase5/bench.py --campaign ba421d34 --ny 128 \
   --threads 1 2 4 8 16 --repeat 3 \
-  --out perf/phase5/results/bending-ny128-replay.json
+  --out perf/phase5/results/bending-ny128-replay-ba421d34.json
 ```
 
-Pour la campagne `ba421d34`, extraire `git archive ba421d34` dans une copie
-temporaire isolée, y placer le harnais actualisé, reconstruire `plane` sous
-verrou avec préflight sous le même verrou puis lancer avec
-`--campaign ba421d34` depuis cette copie (sans changer le checkout). `--out`
-refuse d'écraser un fichier existant : les rapports historiques
-`bending-ny128-70f71081.json` et `bending-ny128-ba421d34.json` ne sont pas
-réécrits ; choisir un nouveau nom pour rejouer. Les sorties brutes du solveur
-restent dans un dossier temporaire supprimé à la fin ; seul le JSON nettoyé est
-conservé.
+La campagne historique `70f71081` exige un arbre ancien aux sources
+`7192d8b4…` et un binaire `4384e3fd…` ; elle n'est pas rejouable depuis
+l'archive publique actuelle (sources `12a6dd34…`). Son JSON archivé reste
+vérifié octet pour octet par les tests. `--out` refuse d'écraser un fichier
+existant : les rapports historiques `bending-ny128-70f71081.json` et
+`bending-ny128-ba421d34.json` ne sont pas réécrits ; le nom de rejeu ci-dessus
+est absent de l'archive. Les sorties brutes du solveur restent dans un dossier
+temporaire supprimé à la fin ; seul le JSON nettoyé est conservé.
 
-## Périmètre de publication
+## Guides par lot
 
-**14 fichiers publiables CPU** du lot (5 profil + 9 operator), sans le journal
-`perf/phase5/JOURNAL.md` :
-
-Profil (5) :
-
-- `perf/phase5/bench.py`
-- `perf/phase5/test_bench.py`
-- `perf/phase5/README.md`
-- `perf/phase5/results/bending-ny128-70f71081.json`
-- `perf/phase5/results/bending-ny128-ba421d34.json`
-
-Operator (9) :
-
-- `perf/phase5/operator/.gitignore`
-- `perf/phase5/operator/Makefile`
-- `perf/phase5/operator/README.md`
-- `perf/phase5/operator/bench_operator.py`
-- `perf/phase5/operator/results/ny128.json`
-- `perf/phase5/operator/src/main.blood`
-- `perf/phase5/operator/src/package.blood`
-- `perf/phase5/operator/test_operator.py`
-- `perf/phase5/operator/workspace.blood`
-
-## Périmètre de publication GPU
-
-**11 fichiers publiables GPU** du lot, dans une rubrique distincte des 14
-fichiers CPU ci-dessus (le manifeste est géré par la phase 3 et n'est pas
-modifié ici) :
-
-- `perf/phase5/gpu/.gitignore`
-- `perf/phase5/gpu/Makefile`
-- `perf/phase5/gpu/README.md`
-- `perf/phase5/gpu/bench_gpu.py`
-- `perf/phase5/gpu/results/ny128.json`
-- `perf/phase5/gpu/shader/operator.comp`
-- `perf/phase5/gpu/src/main.blood`
-- `perf/phase5/gpu/src/package.blood`
-- `perf/phase5/gpu/test_gpu.py`
-- `perf/phase5/gpu/vulkan_fp64.py`
-- `perf/phase5/gpu/workspace.blood`
+- [Opérateur Kx sans matrice](operator/README.md)
+- [Opérateur Vulkan compute FP64](gpu/README.md)
+- [Prototype distribué local](distributed/README.md)
+- [Prototype PCG sans matrice](pcg/README.md)
 
 ## Limites
 

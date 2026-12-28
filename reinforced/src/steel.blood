@@ -1,0 +1,394 @@
+namespace reinforced;
+
+// Uniaxial small-strain elastoplastic steel with linear isotropic hardening.
+// Same formulation as the repository plastic point law:
+//   sigma = E (eps - eps_p), yield = fy + H alpha,
+//   radial return with dgamma = (|sigma_tr| - yield) / (E + H),
+//   consistent tangent E on elastic steps and E H / (E + H) on plastic steps.
+
+const STEEL_TOL: f64 = 1e-9
+const STEEL_MACHINE_EPS: f64 = 2.220446049250313e-16
+const STEEL_YIELD_ROUNDOFF: f64 = 4.0
+/// Bound on a plastic increment too small to move the accumulated plastic
+/// strain alpha. Beyond the yield roundoff band, accumulated rounding over
+/// long cycles can still put the trial stress a few ulps outside the yield
+/// surface with a multiplier below half an ulp of alpha. Such a step cannot
+/// change alpha, so it is treated as a rounding plateau (no plastic evolution)
+/// only when the multiplier is inside this explicit bound. Larger increments
+/// or inconsistent states remain hard failures.
+const STEEL_PLATEAU_ROUNDOFF: f64 = 4.0
+
+@derive(Show)
+pub enum SteelError {
+    Material { reason: str },
+    State { reason: str },
+    Strain { reason: str },
+    Range { what: str },
+    Validation { reason: str },
+}
+
+pub fn describe_steel(error: SteelError) -> str {
+    match error {
+        .Material { reason } => "steel material: $reason",
+        .State { reason } => "steel state: $reason",
+        .Strain { reason } => "steel strain: $reason",
+        .Range { what } => "value out of the finite f64 range: $what",
+        .Validation { reason } => "steel state validation failed: $reason",
+    }
+}
+
+fn steel_finite(x: f64) -> bool { std.f64.is_finite(x) }
+
+fn steel_close(a: f64, b: f64, scale: f64) -> bool {
+    if !steel_finite(a) || !steel_finite(b) || !steel_finite(scale) { return false }
+    let diff = std.f64.abs(a - b)
+    let size = std.num.max(std.num.max(std.f64.abs(a), std.f64.abs(b)), std.f64.abs(scale))
+    diff <= STEEL_TOL * size
+}
+
+@derive(Copy)
+pub struct SteelMaterial {
+    E: f64,
+    fy: f64,
+    H: f64,
+}
+
+@derive(Copy)
+pub struct SteelState {
+    eps: f64,
+    eps_p: f64,
+    alpha: f64,
+    dissipation: f64,
+}
+
+pub struct SteelTrial {
+    previous: SteelState,
+    increment: f64,
+    state: SteelState,
+    stress: f64,
+    yield_value: f64,
+    tangent_value: f64,
+    ddiss: f64,
+    energy: f64,
+    plastic: bool,
+}
+
+pub struct SteelStep {
+    state: SteelState,
+    stress: f64,
+    yield_value: f64,
+    tangent_value: f64,
+    ddiss: f64,
+    energy: f64,
+    plastic: bool,
+}
+
+fn steel_material_reason(young: f64, yield_stress: f64, hardening: f64) -> Option<str> {
+    if !steel_finite(young) || !steel_finite(yield_stress) || !steel_finite(hardening) {
+        return .Some("E, yield stress and hardening must be finite")
+    }
+    if !(young > 0.0) { return .Some("E must be greater than zero") }
+    if !(yield_stress > 0.0) { return .Some("yield stress must be greater than zero") }
+    if !(hardening >= 0.0) { return .Some("hardening modulus must be non-negative") }
+    .None
+}
+
+pub fn steel_material(young: f64, yield_stress: f64, hardening: f64) -> SteelMaterial fails { SteelError } {
+    match steel_material_reason(young, yield_stress, hardening) {
+        .Some(reason) => fail SteelError.Material { reason },
+        .None => SteelMaterial { E: young, fy: yield_stress, H: hardening },
+    }
+}
+
+pub fn SteelMaterial.young_modulus(m: SteelMaterial) -> f64 { m.E }
+pub fn SteelMaterial.initial_yield(m: SteelMaterial) -> f64 { m.fy }
+pub fn SteelMaterial.hardening_modulus(m: SteelMaterial) -> f64 { m.H }
+
+pub fn initial_steel_state() -> SteelState {
+    SteelState { eps: 0.0, eps_p: 0.0, alpha: 0.0, dissipation: 0.0 }
+}
+
+pub fn SteelState.total_strain(s: SteelState) -> f64 { s.eps }
+pub fn SteelState.plastic_strain(s: SteelState) -> f64 { s.eps_p }
+pub fn SteelState.accumulated_plastic_strain(s: SteelState) -> f64 { s.alpha }
+pub fn SteelState.cumulative_dissipation(s: SteelState) -> f64 { s.dissipation }
+pub fn SteelStep.updated_state(s: SteelStep) -> SteelState { s.state }
+pub fn SteelStep.stress(s: SteelStep) -> f64 { s.stress }
+pub fn SteelStep.current_yield(s: SteelStep) -> f64 { s.yield_value }
+pub fn SteelStep.tangent(s: SteelStep) -> f64 { s.tangent_value }
+pub fn SteelStep.step_dissipation(s: SteelStep) -> f64 { s.ddiss }
+pub fn SteelStep.stored_energy_density(s: SteelStep) -> f64 { s.energy }
+pub fn SteelStep.is_plastic(s: SteelStep) -> bool { s.plastic }
+
+fn steel_parallel(young: f64, hardening: f64) -> f64 {
+    if hardening == 0.0 { return 0.0 }
+    if hardening > young {
+        let ratio = young / hardening
+        young / (1.0 + ratio)
+    } else {
+        let ratio = hardening / young
+        hardening / (1.0 + ratio)
+    }
+}
+
+fn steel_multiplier(force: f64, young: f64, hardening: f64) -> f64 {
+    if young >= hardening {
+        let ratio = hardening / young
+        (force / young) / (1.0 + ratio)
+    } else {
+        let ratio = young / hardening
+        (force / hardening) / (1.0 + ratio)
+    }
+}
+
+fn steel_yield_roundoff(young: f64, eps_new: f64, eps_p_old: f64, yield_old: f64) -> f64 {
+    let strain_scale = std.f64.abs(eps_new) + std.f64.abs(eps_p_old)
+    let stress_scale = young * strain_scale
+    let scale = std.num.max(stress_scale, yield_old)
+    STEEL_YIELD_ROUNDOFF * STEEL_MACHINE_EPS * scale
+}
+
+fn steel_check_previous(material: SteelMaterial, previous: SteelState) -> () fails { SteelError } {
+    let sy = material.fy
+    if !steel_finite(previous.eps) || !steel_finite(previous.eps_p)
+        || !steel_finite(previous.alpha) || !steel_finite(previous.dissipation) {
+        fail SteelError.State { reason: "previous state contains a non-finite value" }
+    }
+    if !(previous.alpha >= 0.0) { fail SteelError.State { reason: "accumulated plastic strain must be non-negative" } }
+    if !(previous.dissipation >= 0.0) { fail SteelError.State { reason: "cumulative dissipation must be non-negative" } }
+    if previous.dissipation > 0.0 {
+        if !steel_close(previous.dissipation, sy * previous.alpha, std.num.max(previous.alpha * sy, previous.dissipation)) {
+            fail SteelError.State { reason: "cumulative dissipation does not match initial yield times accumulated plastic strain" }
+        }
+        let size = std.num.max(previous.alpha, std.f64.abs(previous.eps_p))
+        if !(previous.alpha + STEEL_TOL * size >= std.f64.abs(previous.eps_p)) {
+            fail SteelError.State { reason: "accumulated plastic strain is smaller than the plastic strain magnitude" }
+        }
+    } else {
+        if previous.alpha != 0.0 || previous.eps_p != 0.0 {
+            fail SteelError.State { reason: "zero dissipation with non-zero plastic state" }
+        }
+    }
+}
+
+fn steel_energy_of(stress: f64, alpha: f64, hardening: f64, young: f64) -> f64 fails { SteelError } {
+    let elastic = 0.5 * stress * (stress / young)
+    let hardening_energy = 0.5 * (hardening * alpha) * alpha
+    let total = elastic + hardening_energy
+    if !steel_finite(elastic) || !steel_finite(hardening_energy) || !steel_finite(total) {
+        fail SteelError.Range { what: "steel stored energy" }
+    }
+    total
+}
+
+/// Elastic predictor and radial return from a prescribed total strain target.
+pub fn steel_trial_total(material: SteelMaterial, previous: SteelState, total_strain: f64) -> SteelTrial fails { SteelError } {
+    match steel_material_reason(material.E, material.fy, material.H) {
+        .Some(reason) => fail SteelError.Material { reason },
+        .None => {},
+    }
+    steel_check_previous(material, previous)?
+    if !steel_finite(total_strain) {
+        fail SteelError.Strain { reason: "total strain must be finite" }
+    }
+    let E = material.E
+    let sy = material.fy
+    let H = material.H
+    let eps_new = total_strain
+    let increment = eps_new - previous.eps
+    if !steel_finite(increment) { fail SteelError.Range { what: "steel strain increment" } }
+    let stress_trial = E * (eps_new - previous.eps_p)
+    if !steel_finite(stress_trial) { fail SteelError.Range { what: "trial stress" } }
+    let hardening_old = H * previous.alpha
+    if !steel_finite(hardening_old) { fail SteelError.Range { what: "hardening stress" } }
+    let yield_old = sy + hardening_old
+    if !steel_finite(yield_old) { fail SteelError.Range { what: "current yield stress" } }
+    let magnitude = std.f64.abs(stress_trial)
+    let excess = magnitude - yield_old
+    if !steel_finite(excess) { fail SteelError.Range { what: "yield function" } }
+    let roundoff = steel_yield_roundoff(E, eps_new, previous.eps_p, yield_old)
+    if !(excess > roundoff) {
+        let stress = if excess > 0.0 {
+            if stress_trial > 0.0 { yield_old } else { 0.0 - yield_old }
+        } else {
+            stress_trial
+        }
+        let energy = steel_energy_of(stress, previous.alpha, H, E)?
+        let state = SteelState { eps: eps_new, eps_p: previous.eps_p, alpha: previous.alpha, dissipation: previous.dissipation }
+        return SteelTrial {
+            previous,
+            increment,
+            state,
+            stress,
+            yield_value: yield_old,
+            tangent_value: E,
+            ddiss: 0.0,
+            energy,
+            plastic: false,
+        }
+    }
+    let multiplier = steel_multiplier(excess, E, H)
+    if !steel_finite(multiplier) || !(multiplier > 0.0) {
+        fail SteelError.Range { what: "plastic multiplier" }
+    }
+    let sign = if stress_trial > 0.0 { 1.0 } else { -1.0 }
+    let alpha_new = previous.alpha + multiplier
+    if !steel_finite(alpha_new) {
+        fail SteelError.Range { what: "accumulated plastic strain" }
+    }
+    let eps_p_new = previous.eps_p + sign * multiplier
+    if !steel_finite(eps_p_new) { fail SteelError.Range { what: "plastic strain" } }
+    if !(alpha_new > previous.alpha) {
+        let alpha_scale = std.num.max(
+            std.num.max(previous.alpha, std.f64.abs(previous.eps_p)),
+            yield_old / E,
+        )
+        let plateau_bound = STEEL_PLATEAU_ROUNDOFF * STEEL_MACHINE_EPS * alpha_scale
+        if !(multiplier > 0.0) || !(multiplier <= plateau_bound) {
+            fail SteelError.Range { what: "accumulated plastic strain" }
+        }
+        // Demonstrated rounding plateau: alpha cannot advance. Keep the
+        // accepted plastic state unchanged, project stress onto the current
+        // yield surface and report the elastic predictor tangent.
+        let stress = if stress_trial > 0.0 { yield_old } else { 0.0 - yield_old }
+        let energy = steel_energy_of(stress, previous.alpha, H, E)?
+        return SteelTrial {
+            previous,
+            increment,
+            state: SteelState {
+                eps: eps_new,
+                eps_p: previous.eps_p,
+                alpha: previous.alpha,
+                dissipation: previous.dissipation,
+            },
+            stress,
+            yield_value: yield_old,
+            tangent_value: E,
+            ddiss: 0.0,
+            energy,
+            plastic: false,
+        }
+    }
+    let hardening_new = H * alpha_new
+    if !steel_finite(hardening_new) { fail SteelError.Range { what: "hardening stress" } }
+    let yield_new = sy + hardening_new
+    if !steel_finite(yield_new) { fail SteelError.Range { what: "current yield stress" } }
+    let stress = if sign > 0.0 { yield_new } else { 0.0 - yield_new }
+    let ddiss = sy * multiplier
+    if !steel_finite(ddiss) { fail SteelError.Range { what: "dissipation increment" } }
+    let dissipation = previous.dissipation + ddiss
+    if !steel_finite(dissipation) { fail SteelError.Range { what: "cumulative dissipation" } }
+    let energy = steel_energy_of(stress, alpha_new, H, E)?
+    let tangent = steel_parallel(E, H)
+    if !steel_finite(tangent) { fail SteelError.Range { what: "consistent tangent" } }
+    SteelTrial {
+        previous,
+        increment,
+        state: SteelState { eps: eps_new, eps_p: eps_p_new, alpha: alpha_new, dissipation },
+        stress,
+        yield_value: yield_new,
+        tangent_value: tangent,
+        ddiss,
+        energy,
+        plastic: true,
+    }
+}
+
+/// Independent acceptance check of a steel candidate.
+pub fn steel_validate(material: SteelMaterial, candidate: SteelTrial) -> SteelStep fails { SteelError } {
+    match steel_material_reason(material.E, material.fy, material.H) {
+        .Some(reason) => fail SteelError.Material { reason },
+        .None => {},
+    }
+    let E = material.E
+    let sy = material.fy
+    let H = material.H
+    let old = candidate.previous
+    let new = candidate.state
+    if !steel_finite(old.eps) || !steel_finite(old.eps_p) || !steel_finite(old.alpha) || !steel_finite(old.dissipation) {
+        fail SteelError.Validation { reason: "previous state contains a non-finite value" }
+    }
+    if !steel_finite(candidate.increment) || !steel_finite(new.eps) || !steel_finite(new.eps_p)
+        || !steel_finite(new.alpha) || !steel_finite(new.dissipation) || !steel_finite(candidate.stress)
+        || !steel_finite(candidate.yield_value) || !steel_finite(candidate.tangent_value)
+        || !steel_finite(candidate.ddiss) || !steel_finite(candidate.energy) {
+        fail SteelError.Validation { reason: "candidate contains a non-finite value" }
+    }
+    if !(old.alpha >= 0.0) || !(old.dissipation >= 0.0) || !(new.alpha >= old.alpha) {
+        fail SteelError.Validation { reason: "accumulated plastic strain decreased or is negative" }
+    }
+    if !(new.dissipation >= old.dissipation) || !(candidate.ddiss >= 0.0) {
+        fail SteelError.Validation { reason: "dissipation decreased or is negative" }
+    }
+    if !steel_close(new.eps, old.eps + candidate.increment, std.f64.abs(old.eps)) {
+        fail SteelError.Validation { reason: "total strain does not equal previous strain plus increment" }
+    }
+    if !steel_close(new.dissipation - old.dissipation, candidate.ddiss, new.dissipation) {
+        fail SteelError.Validation { reason: "cumulative dissipation does not advance by the step dissipation" }
+    }
+    if !steel_close(new.dissipation, sy * new.alpha, std.num.max(new.dissipation, sy * new.alpha)) {
+        fail SteelError.Validation { reason: "cumulative dissipation does not equal initial yield times accumulated plastic strain" }
+    }
+    let yield_expected = sy + H * new.alpha
+    if !steel_finite(yield_expected) || !steel_close(candidate.yield_value, yield_expected, yield_expected) {
+        fail SteelError.Validation { reason: "yield stress does not follow linear isotropic hardening" }
+    }
+    let magnitude = std.f64.abs(candidate.stress)
+    let tolerance = STEEL_TOL * yield_expected
+    if !steel_finite(magnitude) || !(magnitude <= yield_expected + tolerance) {
+        fail SteelError.Validation { reason: "stress violates the yield condition" }
+    }
+    let law = E * (new.eps - new.eps_p)
+    let propagated = steel_yield_roundoff(E, new.eps, new.eps_p, magnitude)
+    let allowance = std.num.min(propagated, 1e-6 * magnitude)
+    if !steel_finite(law) || (!steel_close(law, candidate.stress, std.num.max(std.f64.abs(law), magnitude))
+        && std.f64.abs(law - candidate.stress) > allowance) {
+        fail SteelError.Validation { reason: "stress does not satisfy the uniaxial elastic law" }
+    }
+    let energy_expected = 0.5 * candidate.stress * (candidate.stress / E) + 0.5 * (H * new.alpha) * new.alpha
+    if !steel_finite(energy_expected) || !steel_close(candidate.energy, energy_expected, energy_expected) {
+        fail SteelError.Validation { reason: "stored energy does not match elastic and hardening parts" }
+    }
+    if candidate.plastic {
+        if !(candidate.ddiss > 0.0) || !(new.alpha > old.alpha) {
+            fail SteelError.Validation { reason: "plastic step without plastic evolution" }
+        }
+        let dalpha = new.alpha - old.alpha
+        let deps_p = std.f64.abs(new.eps_p - old.eps_p)
+        if !steel_close(dalpha, deps_p, new.alpha) {
+            fail SteelError.Validation { reason: "plastic strain increment does not match accumulated plastic strain" }
+        }
+        if !steel_close(candidate.ddiss, sy * dalpha, new.dissipation) {
+            fail SteelError.Validation { reason: "step dissipation does not equal initial yield times plastic increment" }
+        }
+        if !steel_close(magnitude, yield_expected, yield_expected) {
+            fail SteelError.Validation { reason: "plastic step does not end on the yield surface" }
+        }
+        let tangent_expected = steel_parallel(E, H)
+        if !steel_close(candidate.tangent_value, tangent_expected, tangent_expected) {
+            fail SteelError.Validation { reason: "consistent tangent does not equal E*H/(E+H)" }
+        }
+    } else {
+        if new.alpha != old.alpha || new.eps_p != old.eps_p || candidate.ddiss != 0.0
+            || new.dissipation != old.dissipation {
+            fail SteelError.Validation { reason: "elastic step changed plastic state or dissipation" }
+        }
+        let old_stress = E * (old.eps - old.eps_p)
+        if !steel_close(candidate.stress, old_stress + E * candidate.increment,
+            std.num.max(magnitude, std.f64.abs(E * old.eps))) {
+            fail SteelError.Validation { reason: "elastic stress increment does not equal E times strain increment" }
+        }
+        if !steel_close(candidate.tangent_value, E, E) {
+            fail SteelError.Validation { reason: "elastic tangent does not equal E" }
+        }
+    }
+    SteelStep {
+        state: new,
+        stress: candidate.stress,
+        yield_value: candidate.yield_value,
+        tangent_value: candidate.tangent_value,
+        ddiss: candidate.ddiss,
+        energy: candidate.energy,
+        plastic: candidate.plastic,
+    }
+}

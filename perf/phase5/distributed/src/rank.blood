@@ -1,0 +1,478 @@
+namespace p5dist;
+
+// Local distributed PKx prototype for the structured T3 pure-bending mesh.
+// Each process owns a contiguous band of node rows [LO, HI).  It reads only
+// its owned slice of x, exchanges one halo row with each existing neighbour
+// over inherited Unix-domain socketpair descriptors at every Kx application,
+// and applies the T3 element kernel only to its owned output rows.  No global
+// matrix or mesh is stored or replicated.  The element formulas are copied
+// locally from the isolated CSR Blood operator (perf/phase5/operator/).
+
+const LENGTH: f64 = 2.0
+const HEIGHT: f64 = 1.0
+const THICKNESS: f64 = 0.01
+const YOUNG: f64 = 210e9
+const POISSON: f64 = 0.3
+const DIM: u64 = 2
+const MAX_NY: u64 = 128
+const MAX_DOFS: u64 = 70000
+const MAX_APPS: u64 = 1000000
+const VECTOR_BYTES_PER_DOF: u64 = 64
+const VECTOR_BYTES_SLACK: u64 = 64
+
+const USAGE: str =
+    "usage: p5dist NY APPS LO HI DOWN_FD UP_FD VECTOR_FILE"
+
+@derive(Copy)
+struct Triangle { gx: [f64; 3], gy: [f64; 3], area: f64 }
+
+@derive(Copy)
+struct Elasticity { d11: f64, d12: f64, d33: f64 }
+
+enum InputError {
+    Number { name: str, text: str },
+    Ny { text: str },
+    Apps { text: str },
+    Row { name: str, text: str },
+    Fd { name: str, text: str },
+    Partition { text: str },
+    Count { got: u64, expected: u64 },
+    Value { index: u64, text: str },
+}
+
+fn describe_input(error: InputError) -> str {
+    match error {
+        .Number { name, text } => "$name '$text' is not a finite number",
+        .Ny { text } => "ny '$text' must be an even integer in [2, 128]",
+        .Apps { text } => "applications '$text' must be an integer in [1, 1000000]",
+        .Row { name, text } => "$name '$text' must be an integer in [0, 128]",
+        .Fd { name, text } => "$name '$text' must be -1 or a non-negative descriptor",
+        .Partition { text } => "$text",
+        .Count { got, expected } => "vector has $got values, expected $expected",
+        .Value { index, text } => "vector value $index '$text' is not a finite number",
+    }
+}
+
+fn parse_u64_named(text: str, name: str) -> u64 fails { InputError } {
+    let value = try { std.num.parse_u64(text)? } catch {
+        std.Malformed { .. } => fail InputError.Number { name: name.clone(), text: text.clone() },
+        std.Overflow { .. } => fail InputError.Number { name: name.clone(), text: text.clone() },
+    }
+    value
+}
+
+fn parse_ny(text: str) -> u64 fails { InputError } {
+    let value = try { std.num.parse_u64(text)? } catch {
+        std.Malformed { .. } => fail InputError.Ny { text: text.clone() },
+        std.Overflow { .. } => fail InputError.Ny { text: text.clone() },
+    }
+    if value < 2 || value % 2 != 0 || value > MAX_NY {
+        fail InputError.Ny { text: text.clone() }
+    }
+    value
+}
+
+fn parse_apps(text: str) -> u64 fails { InputError } {
+    let value = try { std.num.parse_u64(text)? } catch {
+        std.Malformed { .. } => fail InputError.Apps { text: text.clone() },
+        std.Overflow { .. } => fail InputError.Apps { text: text.clone() },
+    }
+    if value < 1 || value > MAX_APPS { fail InputError.Apps { text: text.clone() } }
+    value
+}
+
+fn parse_row(text: str, name: str) -> u64 fails { InputError } {
+    let value = try { std.num.parse_u64(text)? } catch {
+        std.Malformed { .. } => fail InputError.Row { name: name.clone(), text: text.clone() },
+        std.Overflow { .. } => fail InputError.Row { name: name.clone(), text: text.clone() },
+    }
+    if value > MAX_NY + 1 { fail InputError.Row { name: name.clone(), text: text.clone() } }
+    value
+}
+
+fn parse_fd(text: str, name: str) -> i64 fails { InputError } {
+    if text == "-1" { return -1 }
+    let value = try { std.num.parse_u64(text)? } catch {
+        std.Malformed { .. } => fail InputError.Fd { name: name.clone(), text: text.clone() },
+        std.Overflow { .. } => fail InputError.Fd { name: name.clone(), text: text.clone() },
+    }
+    if value == 0 || value > 2147483647 {
+        fail InputError.Fd { name: name.clone(), text: text.clone() }
+    }
+    value.to_i64()
+}
+
+fn parse_finite(text: str, name: str) -> f64 fails { InputError } {
+    let value = try { std.num.parse_f64(text)? } catch {
+        std.Malformed { .. } => fail InputError.Number { name: name.clone(), text: text.clone() },
+    }
+    if !std.f64.is_finite(value) {
+        fail InputError.Number { name: name.clone(), text: text.clone() }
+    }
+    value
+}
+
+fn parse_vector(text: str, expected: u64) -> Vec<f64> fails { InputError } {
+    let clean = text.replace("\n", " ").replace("\r", " ").replace("\t", " ")
+    let values = Vec.with_capacity(expected)
+    for part in clean.split(" ") {
+        if !part.is_empty() {
+            let index = values.len()
+            if index >= expected {
+                fail InputError.Count { got: index + 1, expected: expected }
+            }
+            let value = try { std.num.parse_f64(part)? } catch {
+                std.Malformed { .. } => fail InputError.Value { index: index, text: part.clone() },
+            }
+            if !std.f64.is_finite(value) {
+                fail InputError.Value { index: index, text: part.clone() }
+            }
+            values.push(value)
+        }
+    }
+    if values.len() != expected {
+        fail InputError.Count { got: values.len(), expected: expected }
+    }
+    values
+}
+
+fn zeros(n: u64) -> Vec<f64> {
+    let out = Vec.with_capacity(n)
+    for _ in 0..n { out.push(0.0) }
+    out
+}
+
+fn unit_triangle(second: bool) -> Triangle {
+    if !second {
+        return Triangle {
+            gx: [-1.0, 1.0, 0.0],
+            gy: [0.0, -1.0, 1.0],
+            area: 0.5,
+        }
+    }
+    Triangle {
+        gx: [0.0, 1.0, -1.0],
+        gy: [-1.0, 0.0, 1.0],
+        area: 0.5,
+    }
+}
+
+fn elasticity(poisson: f64) -> Elasticity {
+    let d11 = 1.0 / (1.0 - poisson * poisson)
+    Elasticity { d11: d11, d12: poisson * d11, d33: 0.5 / (1.0 + poisson) }
+}
+
+fn unit_entry(t: Triangle, d: Elasticity, row: u64, col: u64) -> f64 {
+    let i = row / DIM
+    let j = col / DIM
+    let a = if row % DIM == 0 {
+        if col % DIM == 0 {
+            t.gx[i] * d.d11 * t.gx[j]
+        } else {
+            t.gx[i] * d.d12 * t.gy[j]
+        }
+    } else {
+        if col % DIM == 0 {
+            t.gy[i] * d.d12 * t.gx[j]
+        } else {
+            t.gy[i] * d.d11 * t.gy[j]
+        }
+    }
+    let b = if row % DIM == 0 {
+        if col % DIM == 0 {
+            t.gy[i] * d.d33 * t.gy[j]
+        } else {
+            t.gy[i] * d.d33 * t.gx[j]
+        }
+    } else {
+        if col % DIM == 0 {
+            t.gx[i] * d.d33 * t.gy[j]
+        } else {
+            t.gx[i] * d.d33 * t.gx[j]
+        }
+    }
+    (a + b) * t.area
+}
+
+fn local_matrix(second: bool) -> [f64; 36] {
+    let t = unit_triangle(second)
+    let d = elasticity(POISSON)
+    let factor = YOUNG * THICKNESS
+    let out = [0.0f64; 36]
+    for row in 0..6 {
+        for col in 0..6 {
+            out[row * 6 + col] = unit_entry(t, d, row, col) * factor
+        }
+    }
+    out
+}
+
+fn fixed_dof(dof: u64, ny: u64) -> bool {
+    let stride = 2 * ny + 1
+    let middle = 2 * ((ny / 2) * stride)
+    let top = 2 * (ny * stride)
+    dof == middle || dof == middle + 1 || dof == top
+}
+
+// Apply one triangle to the owned output rows only.  Global DOF indices are
+// mapped into the local buffer (owned rows plus halo rows) and the owned
+// output block.  Accumulation order matches the sequential element operator.
+fn apply_triangle_owned(
+    ke: [f64; 36], n0: u64, n1: u64, n2: u64,
+    xbuf: [f64], buf_dof_start: u64,
+    mut out: Vec<f64>, owned_dof_start: u64,
+) {
+    let r = [
+        2 * n0, 2 * n0 + 1,
+        2 * n1, 2 * n1 + 1,
+        2 * n2, 2 * n2 + 1,
+    ]
+    let u = [
+        xbuf[r[0] - buf_dof_start], xbuf[r[1] - buf_dof_start],
+        xbuf[r[2] - buf_dof_start], xbuf[r[3] - buf_dof_start],
+        xbuf[r[4] - buf_dof_start], xbuf[r[5] - buf_dof_start],
+    ]
+    let owned_dof_end = owned_dof_start + out.len()
+    for p in 0..6 {
+        let sum = 0.0
+        for q in 0..6 { sum = sum + ke[p * 6 + q] * u[q] }
+        let target = r[p]
+        if target >= owned_dof_start && target < owned_dof_end {
+            out[target - owned_dof_start] = out[target - owned_dof_start] + sum
+        }
+    }
+}
+
+fn compute_owned(
+    ke1: [f64; 36], ke2: [f64; 36],
+    xbuf: [f64], ny: u64,
+    lo: u64, hi: u64,
+    buf_dof_start: u64,
+    mut out: Vec<f64>,
+) {
+    let nx = 2 * ny
+    let stride = nx + 1
+    let owned_dof_start = DIM * lo * stride
+    let n = out.len()
+    for i in 0..n { out[i] = 0.0 }
+    let first_cell = if lo > 0 { lo - 1 } else { 0 }
+    let last_cell = if hi < ny + 1 { hi } else { ny }
+    for j in first_cell..last_cell {
+        for i in 0..nx {
+            let a = j * stride + i
+            let b = a + 1
+            let c = a + stride + 1
+            let d = a + stride
+            apply_triangle_owned(ke1, a, b, c, xbuf, buf_dof_start, mut out, owned_dof_start)
+            apply_triangle_owned(ke2, a, c, d, xbuf, buf_dof_start, mut out, owned_dof_start)
+        }
+    }
+    for dof in 0..n {
+        if fixed_dof(owned_dof_start + dof, ny) { out[dof] = 0.0 }
+    }
+}
+
+fn send_row(fd: std.os.Fd, src: [f64], start: u64, count: u64) -> bool needs { std.os.Libc } {
+    let bytes = std.bytes.Bytes.with_capacity(count * 8)
+    for i in 0..count { bytes.push_u64_le(std.f64.to_bits(src[start + i])) }
+    let ok = try {
+        std.os.send_all(fd, bytes.view_of())?
+        true
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+    ok
+}
+
+fn recv_row(fd: std.os.Fd, mut dst: Vec<f64>, start: u64, count: u64) -> bool needs { std.os.Libc } {
+    let nbytes = count * 8
+    let raw = std.bytes.Bytes.zeroed(nbytes)
+    let got: u64 = 0
+    while got < nbytes {
+        let step = try { std.os.recv(fd, mut raw.slice_mut(got, nbytes))? } catch {
+            std.os.Errno { .. } => return false,
+        }
+        if step == 0 { return false }
+        got = got + step
+    }
+    let reader = std.bytes.Reader.new(raw.view_of())
+    for i in 0..count {
+        let bits = match reader.u64_le() {
+            .Some(v) => v,
+            .None => return false,
+        }
+        dst[start + i] = std.f64.from_bits(bits)
+    }
+    true
+}
+
+fn all_finite(values: [f64]) -> bool {
+    for value in values {
+        if !std.f64.is_finite(value) { return false }
+    }
+    true
+}
+
+fn command(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.Libc, std.sys.Process } {
+    std.sys.Process.ignore_sigpipe()
+    let start = std.perf.now_ns()
+    if args.len() != 7 {
+        std.sys.Stdio.eprintln("p5dist: $USAGE")
+        return 2
+    }
+    let ny = try { parse_ny(args[0].clone())? } catch {
+        e => { std.sys.Stdio.eprintln("p5dist: ${describe_input(e)}"); return 2 },
+    }
+    let apps = try { parse_apps(args[1].clone())? } catch {
+        e => { std.sys.Stdio.eprintln("p5dist: ${describe_input(e)}"); return 2 },
+    }
+    let lo = try { parse_row(args[2].clone(), "LO")? } catch {
+        e => { std.sys.Stdio.eprintln("p5dist: ${describe_input(e)}"); return 2 },
+    }
+    let hi = try { parse_row(args[3].clone(), "HI")? } catch {
+        e => { std.sys.Stdio.eprintln("p5dist: ${describe_input(e)}"); return 2 },
+    }
+    let down_raw = try { parse_fd(args[4].clone(), "DOWN_FD")? } catch {
+        e => { std.sys.Stdio.eprintln("p5dist: ${describe_input(e)}"); return 2 },
+    }
+    let up_raw = try { parse_fd(args[5].clone(), "UP_FD")? } catch {
+        e => { std.sys.Stdio.eprintln("p5dist: ${describe_input(e)}"); return 2 },
+    }
+    let path = args[6].clone()
+    let total_rows = ny + 1
+    if lo >= hi || hi > total_rows {
+        std.sys.Stdio.eprintln("p5dist: invalid row band LO=$lo HI=$hi for ny=$ny")
+        return 2
+    }
+    let has_down = lo > 0
+    let has_up = hi < total_rows
+    if has_down != (down_raw >= 0) || has_up != (up_raw >= 0) {
+        std.sys.Stdio.eprintln("p5dist: neighbour descriptor inconsistent with band LO=$lo HI=$hi")
+        return 2
+    }
+    let nx = 2 * ny
+    let stride = nx + 1
+    let row_dofs = DIM * stride
+    let owned_rows = hi - lo
+    let owned_dofs = owned_rows * row_dofs
+    if owned_dofs > MAX_DOFS {
+        std.sys.Stdio.eprintln("p5dist: owned dofs $owned_dofs exceed the small-case cap $MAX_DOFS")
+        return 2
+    }
+    let limit = VECTOR_BYTES_PER_DOF * owned_dofs + VECTOR_BYTES_SLACK
+    let raw = try { std.sys.Fs.read_regular_bounded(path, limit)? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("p5dist: cannot read '$path' as a regular file within $limit bytes")
+            return 2
+        },
+    }
+    let text = try { raw.into_str()? } catch {
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("p5dist: '$path' is not UTF-8 text")
+            return 2
+        },
+    }
+    let owned_x = try { parse_vector(text, owned_dofs)? } catch {
+        e => { std.sys.Stdio.eprintln("p5dist: ${describe_input(e)}"); return 2 },
+    }
+    let read_done = std.perf.now_ns()
+
+    let setup_start = std.perf.now_ns()
+    let buf_start_row = if has_down { lo - 1 } else { lo }
+    let buf_end_row = if has_up { hi } else { hi - 1 }
+    let buf_rows = buf_end_row - buf_start_row + 1
+    let buf_dof_start = DIM * buf_start_row * stride
+    let owned_dof_start = DIM * lo * stride
+    let xbuf = zeros(buf_rows * row_dofs)
+    for i in 0..owned_dofs {
+        xbuf[owned_dof_start - buf_dof_start + i] = owned_x[i]
+    }
+    let ke1 = local_matrix(false)
+    let ke2 = local_matrix(true)
+    let down_fd = std.os.from_raw(down_raw.to_i32())
+    let up_fd = std.os.from_raw(up_raw.to_i32())
+    defer std.sys.Fs.close_quiet(move down_fd)
+    defer std.sys.Fs.close_quiet(move up_fd)
+    let out = zeros(owned_dofs)
+    let setup_done = std.perf.now_ns()
+
+    let checksum = 0.0
+    let exchange_ns: u64 = 0
+    let compute_ns: u64 = 0
+    let apply_start = std.perf.now_ns()
+    for app in 0..apps {
+        let ex_start = std.perf.now_ns()
+        let first_owned = owned_dof_start - buf_dof_start
+        let last_owned = first_owned + (owned_rows - 1) * row_dofs
+        if has_down {
+            if !send_row(down_fd, xbuf.view_of(), first_owned, row_dofs) {
+                std.sys.Stdio.eprintln("p5dist: halo send to down neighbour failed")
+                return 3
+            }
+        }
+        if has_up {
+            if !send_row(up_fd, xbuf.view_of(), last_owned, row_dofs) {
+                std.sys.Stdio.eprintln("p5dist: halo send to up neighbour failed")
+                return 3
+            }
+        }
+        if has_down {
+            if !recv_row(down_fd, mut xbuf, 0, row_dofs) {
+                std.sys.Stdio.eprintln("p5dist: halo receive from down neighbour failed")
+                return 3
+            }
+        }
+        if has_up {
+            let up_start = (hi - buf_start_row) * row_dofs
+            if !recv_row(up_fd, mut xbuf, up_start, row_dofs) {
+                std.sys.Stdio.eprintln("p5dist: halo receive from up neighbour failed")
+                return 3
+            }
+        }
+        let ex_done = std.perf.now_ns()
+        exchange_ns = exchange_ns + (ex_done - ex_start)
+
+        let comp_start = std.perf.now_ns()
+        compute_owned(ke1, ke2, xbuf.view_of(), ny, lo, hi, buf_dof_start, mut out)
+        let comp_done = std.perf.now_ns()
+        compute_ns = compute_ns + (comp_done - comp_start)
+
+        checksum = checksum + out[0] + out[owned_dofs - 1]
+        if app == 0 && !all_finite(out.view_of()) {
+            std.sys.Stdio.eprintln("p5dist: non-finite operator output")
+            return 2
+        }
+        if !std.f64.is_finite(checksum) {
+            std.sys.Stdio.eprintln("p5dist: non-finite operator checksum")
+            return 2
+        }
+    }
+    let apply_done = std.perf.now_ns()
+    if !all_finite(out.view_of()) {
+        std.sys.Stdio.eprintln("p5dist: non-finite operator output")
+        return 2
+    }
+
+    let write_start = std.perf.now_ns()
+    let bytes = std.bytes.Bytes.new()
+    for value in out { bytes.push_str("$value\n") }
+    try { std.sys.Stdio.write_out(bytes.view_of())? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("p5dist: cannot write results"); return 1 },
+    }
+    let write_done = std.perf.now_ns()
+
+    let read_ns = read_done - start
+    let setup_ns = setup_done - setup_start
+    let apply_ns = apply_done - apply_start
+    let write_ns = write_done - write_start
+    let total_ns = write_done - start
+    let neighbours = (if has_down { 1 } else { 0 }) + (if has_up { 1 } else { 0 })
+    let halo_bytes = 8 * row_dofs * neighbours
+    std.sys.Stdio.eprintln("timing mode=distributed ny=$ny apps=$apps lo=$lo hi=$hi owned_rows=$owned_rows owned_dofs=$owned_dofs read_ns=$read_ns setup_ns=$setup_ns exchange_ns=$exchange_ns compute_ns=$compute_ns apply_ns=$apply_ns write_ns=$write_ns total_ns=$total_ns halo_bytes_per_app=$halo_bytes checksum=$checksum")
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Process } {
+    let args = std.os.args()
+    command(args.view_of())
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "p5pcg"
+    version: "0.1.0"
+    entry: "p5pcg.main"
+}

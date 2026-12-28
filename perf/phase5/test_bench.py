@@ -5,7 +5,9 @@
     python3 -m unittest discover -s perf/phase5 -v
 """
 
+import contextlib
 import fcntl
+import io
 import json
 import math
 import os
@@ -389,6 +391,80 @@ class TimingAndReport(unittest.TestCase):
         self.assertAlmostEqual(summary["speedup_vs_witness"]["solve_ns"], 1 / 80)
         self.assertAlmostEqual(summary["speedup_vs_witness"]["wall_s"], 0.5)
         self.assertEqual(medians["wall_s"], 2.0)
+
+    def test_zero_gnu_time_medians_never_invent_speedups(self):
+        def sample(wall_s):
+            return {
+                "wall_s": wall_s, "user_s": 0.0, "system_s": 0.0,
+                "cpu_s": 0.0, "peak_rss_kib": 1024,
+                "peak_rss_MiB": 1.0, "tasks": 1,
+                "parse_ns": 10, "assembly_ns": 20, "supports_ns": 5,
+                "solve_ns": 100, "post_and_write_ns": 25, "total_ns": 150,
+            }
+
+        for witness_wall, other_wall in (
+            (0.0, 0.0), (0.0, 0.02), (0.02, 0.0),
+        ):
+            with self.subTest(witness=witness_wall, other=other_wall):
+                witness_summary, witness_medians = bench.summarize_samples(
+                    [sample(witness_wall)]
+                )
+                other_summary, other_medians = bench.summarize_samples(
+                    [sample(other_wall)]
+                )
+                bench.add_speedups(
+                    witness_summary, witness_medians, witness_medians
+                )
+                bench.add_speedups(
+                    other_summary, other_medians, witness_medians
+                )
+                self.assertIsNone(
+                    other_summary["speedup_vs_witness"]["wall_s"]
+                )
+                self.assertIsNone(
+                    other_summary["speedup_vs_witness"]["cpu_s"]
+                )
+                self.assertIsNotNone(
+                    other_summary["speedup_vs_witness"]["solve_ns"]
+                )
+                # Strict JSON: no NaN/Infinity, and a zero-resolution wall
+                # ratio stays null rather than a fabricated number.
+                encoded = json.dumps(other_summary, allow_nan=False)
+                self.assertNotIn("NaN", encoded)
+                self.assertNotIn("Infinity", encoded)
+
+        report = {
+            "case": {"ny": 16, "dofs": 34, "free_dofs": 31},
+            "rounds": 1,
+            "configurations": {
+                "1": {"summary": witness_summary},
+                "2": {"summary": other_summary},
+            },
+            "bottleneck": {
+                "dominant_phase": "solve",
+                "sequential_shares_of_total_median": {"solve": 2 / 3},
+                "best_wall_configuration_threads": None,
+                "best_wall_speedup_vs_witness": None,
+            },
+            "witness": {"verified": True},
+            "all_outputs_identical": True,
+            "passed": True,
+        }
+        table = bench.format_table(report)
+        self.assertIn("insufficient resolution", table)
+        self.assertNotIn("nan", table.lower())
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "report.json"
+            stream = io.StringIO()
+            with contextlib.redirect_stdout(stream):
+                bench.write_report(report, out)
+            text = stream.getvalue()
+            self.assertIn("insufficient resolution", text)
+            written = json.loads(out.read_text())
+            self.assertIsNone(
+                written["configurations"]["2"]["summary"]
+                ["speedup_vs_witness"]["wall_s"]
+            )
 
     def test_solution_gaps_are_relative_to_witness_scale(self):
         witness = ([2.0, -1.0], [0.0, 0.0], [(100.0, 0.0, 0.0)])

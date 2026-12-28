@@ -1,0 +1,6 @@
+Package {
+    name: "p5dist"
+    version: "0.1.0"
+    entry: "p5dist.main"
+    ffi: .Some { value: Ffi { symbols: ["*"] } }
+}

@@ -54,9 +54,18 @@ current yield surface so a repeated plateau reports the same stress and no
 plastic evolution or dissipation. The band covers both roundings and scales
 with the strain magnitude, so cancellation on large-strain plateaus does not
 create spurious yielding; genuine overshoots above the band remain plastic.
-The tests cover plateaus at `0.00317` and `0.00121`, the seven-step
-inverse-yield history and its coarse cycle, and small overshoots at ordinary
-and large strains.
+After long repeated cycles, accumulated rounding can still leave the trial
+stress a few ulps outside the yield band with a plastic multiplier below half
+an ulp of `alpha`. Such a step cannot advance `alpha`; it is accepted as a
+rounding plateau (no plastic evolution, stress projected on the current yield
+surface, elastic tangent) only when
+`0 < multiplier <= 4 * 2^-52 * max(alpha, |eps_p|, yield/E)`. When `alpha`
+cannot advance, the multiplier lies within this bound in practice; a
+representable overshoot still yields plastically. The tests cover
+plateaus at `0.00317` and `0.00121`, the seven-step inverse-yield history and
+its coarse cycle, repeated cyclic rounding plateaus with resumed flow at a
+relative overshoot of `1e-9`, and small overshoots at ordinary and large
+strains.
 
 If `f_tr` exceeds the band the step is plastic with `sign = sigma_tr / |sigma_tr|`:
 

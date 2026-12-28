@@ -1,9 +1,9 @@
 # Phase 5 — opérateur Kx sans matrice sur le maillage structuré de flexion
 
-Prototype **isolé** Blood (aucun fichier solveur, `fem/`, `plane/`, racine ou
-journal partagé modifié) d'un opérateur `K x` sans stockage de matrice ni de
-maillage, sur le même maillage structuré T3 et les mêmes conditions limites que
-le profil de flexion `ny=128` (`70f71081`, résolution 96,59 % du temps).
+Prototype **isolé** Blood (aucun fichier solveur, `fem/`, `plane/` ni racine
+modifié) d'un opérateur `K x` sans stockage de matrice ni de maillage, sur le
+même maillage structuré T3 et les mêmes conditions limites que le profil de
+flexion `ny=128` (`70f71081`, résolution 96,59 % du temps).
 Il inclut un opérateur CSR séquentiel de référence assemblé à partir des mêmes
 éléments T3, pour profilage et comparaison. Aucun 10M n'est généré ni résolu.
 
@@ -100,9 +100,19 @@ uniquement le produit projeté `P K x`. Il ne fournit ni PCG ni résolution.
 
 ## Commandes de reproduction
 
+Depuis la racine de l'archive publique actuelle, construire et vérifier
+proprement sous un seul `flock /tmp/catory-heavy.lock` avec le préflight
+mémoire strict sous ce même verrou. Les tests ne sont pas enveloppés dans un
+`flock` externe : l'intégration lourde de `test_operator.py` lance
+`bench_operator.py`, qui prend lui-même le verrou et refait le préflight sous
+ce verrou (évite un double verrou).
+
 ```sh
-flock /tmp/catory-heavy.lock make -C perf/phase5/operator operator
-flock /tmp/catory-heavy.lock make -C perf/phase5/operator check
+flock /tmp/catory-heavy.lock bash -c 'set -e
+python3 -I -c "import sys; sys.path.insert(0, \"perf/phase5\"); import bench; bench.preflight_memory(128)"
+make -C perf/phase5/operator clean
+make -C perf/phase5/operator operator
+make -C perf/phase5/operator check'
 python3 -m unittest discover -s perf/phase5/operator -v
 python3 -I perf/phase5/operator/bench_operator.py --ny 128 --apps 1000 --repeat 3 \
   --out perf/phase5/operator/results/ny128-replay.json
@@ -110,8 +120,7 @@ python3 -I perf/phase5/operator/bench_operator.py --ny 128 --apps 1000 --repeat 
 
 `--out` refuse d'écraser un rapport existant : le rapport historique
 `results/ny128.json` n'est pas réécrit, choisir un nouveau nom pour rejouer.
-Les deux constructions passent par `flock /tmp/catory-heavy.lock`. Le harnais
-refait le préflight mémoire strict (`perf/phase5/bench.py` : hôte
+Le harnais refait le préflight mémoire strict (`perf/phase5/bench.py` : hôte
 `MemAvailable` + **tous** les ancêtres cgroup v2 `memory.high`/`memory.max`
 moins `memory.current`, swap jamais crédité) sous le verrou exclusif avant
 chacune des 6 exécutions. Il plafonne ce jalon à `ny ≤ 128` et
@@ -254,4 +263,4 @@ de sortie du binaire de démonstration sont exclus de ce budget de tableaux.
   toujours `O(dofs)` mais avec un fort facteur constant, inadapté tel quel à
   10M ; un futur pilote PCG devra générer et échanger les vecteurs sans texte.
 - Aucun 10M, aucune grande taille, aucun changement des solveurs, du parseur,
-  de la racine, du journal partagé, de l'article ni publication.
+  de la racine ni de l'article.

@@ -716,8 +716,18 @@ def add_speedups(summary, medians, witness_medians):
     for field in ("wall_s", "cpu_s", "solve_ns", "total_ns"):
         base = witness_medians[field]
         value = medians[field]
-        speedups[field] = base / value if value > 0 else None
+        # GNU time reports centisecond resolution.  A zero median (for example
+        # ny=16 finishing within one tick) carries no ratio information: never
+        # divide by zero, never turn an unmeasurable 0/positive into a fake 0.
+        if base > 0 and value > 0:
+            speedups[field] = base / value
+        else:
+            speedups[field] = None
     summary["speedup_vs_witness"] = speedups
+
+
+def format_speedup(value):
+    return "insufficient resolution" if value is None else f"{value:.3f}"
 
 
 def git_query(args, repository=REPOSITORY):
@@ -1148,13 +1158,31 @@ def measure_case(
     witness_summary = configurations["1"]["summary"]
     witness_medians = configurations["1"]["_medians"]
     shares = witness_summary["shares_of_total_median"]
-    best_key = min(
-        configurations,
-        key=lambda key: (
-            configurations[key]["summary"]["wall_s"]["median"],
-            int(key),
-        ),
-    )
+    wall_medians = {
+        key: configurations[key]["summary"]["wall_s"]["median"]
+        for key in configurations
+    }
+    if all(value > 0 for value in wall_medians.values()):
+        best_key = min(
+            configurations,
+            key=lambda key: (wall_medians[key], int(key)),
+        )
+    else:
+        best_key = None
+    if best_key is None:
+        best_wall_threads = None
+        best_wall_median = None
+        best_wall_speedup = None
+        best_solve_speedup = None
+    else:
+        best_wall_threads = int(best_key)
+        best_wall_median = wall_medians[best_key]
+        best_wall_speedup = (
+            configurations[best_key]["summary"]["speedup_vs_witness"]["wall_s"]
+        )
+        best_solve_speedup = (
+            configurations[best_key]["summary"]["speedup_vs_witness"]["solve_ns"]
+        )
     bottleneck = {
         "sequential_wall_median_s": witness_medians["wall_s"],
         "sequential_total_median_ns": witness_medians["total_ns"],
@@ -1166,12 +1194,10 @@ def measure_case(
         "sequential_shares_of_total_median": shares,
         "dominant_phase": max(shares, key=shares.get),
         "best_wall_configuration": best_key,
-        "best_wall_configuration_threads": int(best_key),
-        "best_wall_median_s": configurations[best_key]["summary"]["wall_s"]["median"],
-        "best_wall_speedup_vs_witness":
-            configurations[best_key]["summary"]["speedup_vs_witness"]["wall_s"],
-        "best_solve_speedup_vs_witness":
-            configurations[best_key]["summary"]["speedup_vs_witness"]["solve_ns"],
+        "best_wall_configuration_threads": best_wall_threads,
+        "best_wall_median_s": best_wall_median,
+        "best_wall_speedup_vs_witness": best_wall_speedup,
+        "best_solve_speedup_vs_witness": best_solve_speedup,
         "tasks_by_configuration": {
             key: configurations[key]["summary"]["tasks"]["median"]
             for key in configurations
@@ -1274,8 +1300,8 @@ def format_table(report):
             f"| {key} | {med('tasks'):.0f} | {med('assembly_ns') / 1e9:.4f} "
             f"| {med('solve_ns') / 1e9:.4f} | {med('total_ns') / 1e9:.4f} "
             f"| {wall['median']:.3f} [{wall['min']:.3f}, {wall['max']:.3f}] "
-            f"| {summary['speedup_vs_witness']['wall_s']:.3f} "
-            f"| {summary['speedup_vs_witness']['solve_ns']:.3f} "
+            f"| {format_speedup(summary['speedup_vs_witness']['wall_s'])} "
+            f"| {format_speedup(summary['speedup_vs_witness']['solve_ns'])} "
             f"| {med('cpu_s'):.2f} | {med('peak_rss_MiB'):.1f} |"
         )
     return "\n".join(lines)
@@ -1288,12 +1314,18 @@ def write_report(report, out):
             stream.write(text)
     print(format_table(report))
     bottleneck = report["bottleneck"]
+    if bottleneck["best_wall_configuration_threads"] is None:
+        best_wall = "best wall=insufficient resolution"
+    else:
+        best_wall = (
+            f"best wall threads={bottleneck['best_wall_configuration_threads']} "
+            f"speedup={format_speedup(bottleneck['best_wall_speedup_vs_witness'])}"
+        )
     print(
         f"bottleneck: dominant={bottleneck['dominant_phase']} "
         f"(sequential solve share "
         f"{bottleneck['sequential_shares_of_total_median']['solve']:.3f}); "
-        f"best wall threads={bottleneck['best_wall_configuration_threads']} "
-        f"speedup={bottleneck['best_wall_speedup_vs_witness']:.3f}; "
+        f"{best_wall}; "
         f"witness_verified={report['witness']['verified']}; "
         f"identical_outputs={report['all_outputs_identical']}; "
         f"passed={report['passed']}"

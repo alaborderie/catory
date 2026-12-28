@@ -1,10 +1,10 @@
 # Phase 5 — prototype Vulkan compute FP64 de l'opérateur T3 `P K x`
 
 Lot **isolé** sous `perf/phase5/gpu/` uniquement (aucun fichier des solveurs,
-de `perf/phase5/operator/`, du harnais partagé, du journal partagé ni du worker
-PCG modifié). Il exécute sur GPU le même opérateur `y = P K x` que
-`perf/phase5/operator/` (maillage structuré T3 de flexion, appuis nuls, lignes
-imposées remises à zéro), avec :
+de `perf/phase5/operator/`, du harnais partagé ni de la racine modifié). Il
+exécute sur GPU le même opérateur `y = P K x` que `perf/phase5/operator/`
+(maillage structuré T3 de flexion, appuis nuls, lignes imposées remises à
+zéro), avec :
 
 - un **cœur de référence Blood inchangé** : copie octet pour octet de
   `perf/phase5/operator/src/main.blood` au commit
@@ -51,6 +51,7 @@ verrou**, dans le même `bash -c` : aucun verrou n'est imbriqué.
 ```sh
 flock /tmp/catory-heavy.lock bash -c 'set -e
 python3 -I -c "import sys; sys.path.insert(0, \"perf/phase5\"); import bench; bench.preflight_memory(128)"
+make -C perf/phase5/gpu clean
 make -C perf/phase5/gpu all'
 
 flock /tmp/catory-heavy.lock bash -c 'set -e
@@ -78,11 +79,12 @@ rapport existant et le JSON historique `results/ny128.json` n'est pas réécrit.
 Le harnais accepte aussi `--campaign 70f71081` ou `--campaign ba421d34`
 (détection par empreinte exacte des sources si omis).
 
-`make all` reconstruit la référence Blood et compile le shader sous un verrou
-`flock` avec préflight strict sous ce même verrou. Les tests unitaires de
-validation GPU et la sonde GPU sont exécutés sous ce même verrou avec le
-préflight strict préalable ; le préflight GPU de `--probe` exige le device
-`0x1002:0x73bf` avec `shaderFloat64` et refuse `llvmpipe`.
+`make clean all` reconstruit proprement la référence Blood et compile le shader
+sous un verrou `flock` avec préflight strict sous ce même verrou. Les tests
+unitaires de validation GPU et la sonde GPU sont exécutés sous ce même verrou
+avec le préflight strict préalable, car `test_gpu.py` lance directement les
+processus ; le préflight GPU de `--probe` exige le device `0x1002:0x73bf` avec
+`shaderFloat64` et refuse `llvmpipe`.
 
 Outils observés pour cette campagne : Blood `0.0.22 (#22a8a91f, store vintage
 #97d9c993)`, `glslc` shaderc `v2026.5-rc1 unknown hash, 2026-12-03`
@@ -291,6 +293,4 @@ Résultats mesurés, médianes (min–max sur 3 tours) :
 - La sortie GPU n'est pas identique octet pour octet à la sortie Blood
   (ordre d'accumulation FP64 différent, écarts ~`1e-16`), mais elle est
   déterministe entre tours et validée sous le seuil `1e-12`.
-- Aucun changement des solveurs, du parseur, de l'opérateur partagé, du
-  journal partagé, du worker PCG, aucune publication, réseau, VM, dépense ni
-  délégation.
+- Aucun changement des solveurs, du parseur ni de l'opérateur partagé.

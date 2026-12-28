@@ -1,9 +1,14 @@
 # Adaptateur texte `ui/bridge`
 
 Adaptateur stdlib, sans dépendance ni modification de l'interface web, entre
-les exemples réels `ui.examples` / `ui.solver` (solveur Blood `plane`) et un
-outil texte consommateur (futur rendu Bloodshot). Aucun calcul n'est
+les exemples réels `ui.examples` / `ui.solver` (solveur Blood `plane`) et les
+consommateurs du fichier texte : l'[application native](../native/README.md) et
+le [rendu hors ligne](../bloodshot/README.md). Aucun calcul n'est
 réimplémenté ici et aucun scénario ou ressource externe n'est utilisé.
+
+Prototype local, observé sous Linux sur les deux exemples ; ce n'est pas une
+validation. Prérequis : Python 3 et le solveur `plane` compilé avec Blood
+(`flock /tmp/catory-heavy.lock make -C plane plane`).
 
 ## Commande
 
@@ -53,9 +58,10 @@ END
 ```
 
 `damage` vaut `-1` lorsqu'il est absent (modèle élastique) et une valeur dans
-`[0, 1]` pour l'AT2. Le fichier se termine par `END\n`. Deux captures réelles
-sont préparées dans `ui/bridge/out/` (ignoré par Git) pour le futur rendu :
-`elastic.txt` (100 µm) et `at2.txt` (300 µm).
+`[0, 1]` pour l'AT2. Le fichier se termine par `END\n`. Les fichiers produits
+ne sont pas suivis par Git (`ui/bridge/out/` est ignoré) ; le
+[rendu hors ligne](../bloodshot/README.md) donne la commande qui recalcule son
+entrée AT2.
 
 ## Bornes et vérifications
 

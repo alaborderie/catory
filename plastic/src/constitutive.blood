@@ -18,6 +18,15 @@ const MACHINE_EPS: f64 = 2.220446049250313e-16
 /// margin while staying far below any plastic increment above roundoff.
 const YIELD_ROUNDOFF: f64 = 4.0
 
+/// Bound on a plastic multiplier too small to advance the accumulated plastic
+/// strain. Beyond the yield-roundoff band, accumulated rounding over long
+/// cycles can still leave the trial stress a few ulps outside the yield
+/// surface with a multiplier below half an ulp of alpha. Such a step cannot
+/// change alpha, so it is treated as a rounding plateau (no plastic evolution)
+/// only when the multiplier is inside this explicit bound. Larger increments
+/// or inconsistent states remain hard failures.
+const PLATEAU_ROUNDOFF: f64 = 4.0
+
 @derive(Show)
 pub enum Error {
     Material { reason: str },
@@ -258,11 +267,43 @@ fn build_trial(material: Material, previous: State, eps_new: f64, strain_increme
         }
         let sign = if stress_trial > 0.0 { 1.0 } else { -1.0 }
         let alpha_new = previous.alpha + multiplier
-        if !finite(alpha_new) || !(alpha_new > previous.alpha) {
+        if !finite(alpha_new) {
             fail Error.Range { what: "accumulated plastic strain" }
         }
         let eps_p_new = previous.eps_p + sign * multiplier
         if !finite(eps_p_new) { fail Error.Range { what: "plastic strain" } }
+        if !(alpha_new > previous.alpha) {
+            let alpha_scale = std.num.max(
+                std.num.max(previous.alpha, std.f64.abs(previous.eps_p)),
+                yield_old / E,
+            )
+            let plateau_bound = PLATEAU_ROUNDOFF * MACHINE_EPS * alpha_scale
+            if !(multiplier > 0.0) || !(multiplier <= plateau_bound) {
+                fail Error.Range { what: "accumulated plastic strain" }
+            }
+            // Demonstrated rounding plateau: alpha cannot advance. Keep the
+            // accepted plastic state unchanged, project stress onto the
+            // current yield surface and report the elastic predictor tangent.
+            let stress = if stress_trial > 0.0 { yield_old } else { 0.0 - yield_old }
+            let energy = energy_of(stress, previous.alpha, H, E)?
+            let step = State {
+                eps: eps_new,
+                eps_p: previous.eps_p,
+                alpha: previous.alpha,
+                dissipation: previous.dissipation,
+            }
+            return Trial {
+                previous,
+                increment: strain_increment,
+                state: step,
+                stress,
+                yield_value: yield_old,
+                tangent_value: E,
+                ddiss: 0.0,
+                energy,
+                plastic: false,
+            }
+        }
         let hardening_new = H * alpha_new
         if !finite(hardening_new) { fail Error.Range { what: "hardening stress" } }
         let yield_new = sy + hardening_new

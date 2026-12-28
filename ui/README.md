@@ -2,6 +2,12 @@
 
 Interface ingénieur en français : `ui/static/` (HTML, CSS, JavaScript, sans dépendance ni ressource distante).
 
+Prototype local, essayé sous Linux sur deux exemples de 8 triangles. Il ne constitue pas une validation.
+Prérequis : Python 3, Blood et Clang pour compiler `plane`.
+
+Autres interfaces : [application native](native/README.md), [pont texte](bridge/README.md),
+[export GLB](glb/README.md), [rendu hors ligne](bloodshot/README.md).
+
 ```sh
 python3 ui/server.py
 ```

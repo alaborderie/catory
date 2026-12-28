@@ -1,7 +1,8 @@
 # Application native Catory
 
 Prototype d'interface ingénieur native en Blood, avec `pkg/ui` de Blood 0.0.22 (rendu GPU, sans web ni Rust).
-Tous les nombres affichés viennent du solveur Blood `plane`, via `python3 ui/bridge/run.py`.
+Tous les nombres affichés viennent du solveur Blood `plane`, via le [pont texte](../bridge/README.md)
+(`python3 ui/bridge/run.py`). Prototype local, observé sous Linux x86_64 ; ce n'est pas une validation.
 L'application ne calcule aucune physique.
 
 ## Construire et lancer

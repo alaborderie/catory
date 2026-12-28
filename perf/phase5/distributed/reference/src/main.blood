@@ -1,0 +1,452 @@
+namespace p5operator;
+
+// Isolated matrix-free T3 plane-stress Kx prototype on the structured pure
+// bending mesh used by plane/validation/bending.py, with a sequential CSR
+// reference operator assembled from the same T3 element matrices and the same
+// three zero supports.  Nothing in the solver packages is imported or changed.
+
+const LENGTH: f64 = 2.0
+const HEIGHT: f64 = 1.0
+const THICKNESS: f64 = 0.01
+const YOUNG: f64 = 210e9
+const POISSON: f64 = 0.3
+const DIM: u64 = 2
+// Explicit small-case ceiling checked before any index/count arithmetic or
+// allocation; it matches the profiling harness limits.
+const MAX_NY: u64 = 128
+const MAX_DOFS: u64 = 70000
+const MAX_APPS: u64 = 1000000
+// At most 64 bytes of text per DOF plus a small fixed allowance.
+const VECTOR_BYTES_PER_DOF: u64 = 64
+const VECTOR_BYTES_SLACK: u64 = 64
+
+const USAGE: str =
+    "usage: p5operator <reference|prototype> NY APPS VECTOR_FILE"
+
+struct Csr { start: Vec<u64>, col: Vec<u64>, val: Vec<f64> }
+
+@derive(Copy)
+struct Triangle { gx: [f64; 3], gy: [f64; 3], area: f64 }
+
+@derive(Copy)
+struct Elasticity { d11: f64, d12: f64, d33: f64 }
+
+enum InputError {
+    Mode { text: str },
+    Number { name: str, text: str },
+    Ny { text: str },
+    Apps { text: str },
+    Count { got: u64, expected: u64 },
+    Value { index: u64, text: str },
+}
+
+fn describe_input(error: InputError) -> str {
+    match error {
+        .Mode { text } => "mode '$text' is not reference or prototype",
+        .Number { name, text } => "$name '$text' is not a finite number",
+        .Ny { text } => "ny '$text' must be an even integer in [2, 128]",
+        .Apps { text } => "applications '$text' must be an integer in [1, 1000000]",
+        .Count { got, expected } => "vector has $got values, expected $expected",
+        .Value { index, text } => "vector value $index '$text' is not a finite number",
+    }
+}
+
+fn parse_finite(text: str, name: str) -> f64 fails { InputError } {
+    let value = try { std.num.parse_f64(text)? } catch {
+        std.Malformed { .. } => fail InputError.Number { name: name.clone(), text: text.clone() },
+    }
+    if !std.f64.is_finite(value) {
+        fail InputError.Number { name: name.clone(), text: text.clone() }
+    }
+    value
+}
+
+fn parse_ny(text: str) -> u64 fails { InputError } {
+    let value = try { std.num.parse_u64(text)? } catch {
+        std.Malformed { .. } => fail InputError.Ny { text: text.clone() },
+        std.Overflow { .. } => fail InputError.Ny { text: text.clone() },
+    }
+    if value < 2 || value % 2 != 0 || value > MAX_NY {
+        fail InputError.Ny { text: text.clone() }
+    }
+    value
+}
+
+fn parse_apps(text: str) -> u64 fails { InputError } {
+    let value = try { std.num.parse_u64(text)? } catch {
+        std.Malformed { .. } => fail InputError.Apps { text: text.clone() },
+        std.Overflow { .. } => fail InputError.Apps { text: text.clone() },
+    }
+    if value < 1 || value > MAX_APPS { fail InputError.Apps { text: text.clone() } }
+    value
+}
+
+fn parse_vector(text: str, expected: u64) -> Vec<f64> fails { InputError } {
+    let clean = text.replace("\n", " ").replace("\r", " ").replace("\t", " ")
+    let values = Vec.new()
+    for part in clean.split(" ") {
+        if !part.is_empty() {
+            let index = values.len()
+            if index >= expected {
+                fail InputError.Count { got: index + 1, expected: expected }
+            }
+            let value = try { std.num.parse_f64(part)? } catch {
+                std.Malformed { .. } => fail InputError.Value { index: index, text: part.clone() },
+            }
+            if !std.f64.is_finite(value) {
+                fail InputError.Value { index: index, text: part.clone() }
+            }
+            values.push(value)
+        }
+    }
+    if values.len() != expected {
+        fail InputError.Count { got: values.len(), expected: expected }
+    }
+    values
+}
+
+fn output_finite(out: [f64], checksum: f64) -> bool {
+    if !std.f64.is_finite(checksum) { return false }
+    for value in out {
+        if !std.f64.is_finite(value) { return false }
+    }
+    true
+}
+
+fn zeros(n: u64) -> Vec<f64> {
+    let out = Vec.with_capacity(n)
+    for _ in 0..n { out.push(0.0) }
+    out
+}
+
+/// Unit triangle in normalized coordinates: first half of the split cell has
+/// corners (0,0), (1,0), (1,1); second half has (0,0), (1,1), (0,1).
+fn unit_triangle(second: bool) -> Triangle {
+    if !second {
+        return Triangle {
+            gx: [-1.0, 1.0, 0.0],
+            gy: [0.0, -1.0, 1.0],
+            area: 0.5,
+        }
+    }
+    Triangle {
+        gx: [0.0, 1.0, -1.0],
+        gy: [-1.0, 0.0, 1.0],
+        area: 0.5,
+    }
+}
+
+fn elasticity(poisson: f64) -> Elasticity {
+    let d11 = 1.0 / (1.0 - poisson * poisson)
+    Elasticity { d11: d11, d12: poisson * d11, d33: 0.5 / (1.0 + poisson) }
+}
+
+fn unit_entry(t: Triangle, d: Elasticity, row: u64, col: u64) -> f64 {
+    let i = row / DIM
+    let j = col / DIM
+    let a = if row % DIM == 0 {
+        if col % DIM == 0 {
+            t.gx[i] * d.d11 * t.gx[j]
+        } else {
+            t.gx[i] * d.d12 * t.gy[j]
+        }
+    } else {
+        if col % DIM == 0 {
+            t.gy[i] * d.d12 * t.gx[j]
+        } else {
+            t.gy[i] * d.d11 * t.gy[j]
+        }
+    }
+    let b = if row % DIM == 0 {
+        if col % DIM == 0 {
+            t.gy[i] * d.d33 * t.gy[j]
+        } else {
+            t.gy[i] * d.d33 * t.gx[j]
+        }
+    } else {
+        if col % DIM == 0 {
+            t.gx[i] * d.d33 * t.gy[j]
+        } else {
+            t.gx[i] * d.d33 * t.gx[j]
+        }
+    }
+    (a + b) * t.area
+}
+
+fn local_matrix(second: bool) -> [f64; 36] {
+    let t = unit_triangle(second)
+    let d = elasticity(POISSON)
+    let factor = YOUNG * THICKNESS
+    let out = [0.0f64; 36]
+    for row in 0..6 {
+        for col in 0..6 {
+            out[row * 6 + col] = unit_entry(t, d, row, col) * factor
+        }
+    }
+    out
+}
+
+fn fixed_dof(dof: u64, ny: u64) -> bool {
+    let stride = 2 * ny + 1
+    let middle = 2 * ((ny / 2) * stride)
+    let top = 2 * (ny * stride)
+    dof == middle || dof == middle + 1 || dof == top
+}
+
+/// Sorted CSR pattern of the structured mesh: node (i,j) is linked to SW, S,
+/// W, E, N and NE neighbours when they exist; each link is a 2x2 nodal block.
+fn structured_pattern(ny: u64) -> Csr {
+    let nx = 2 * ny
+    let stride = nx + 1
+    let nodes = (nx + 1) * (ny + 1)
+    let start = Vec.with_capacity(2 * nodes + 1)
+    let col = Vec.with_capacity(28 * nodes)
+    start.push(0)
+    for node in 0..nodes {
+        let i = node % stride
+        let j = node / stride
+        for _axis in 0..2 {
+            if i > 0 && j > 0 {
+                let nb = node - stride - 1
+                col.push(2 * nb)
+                col.push(2 * nb + 1)
+            }
+            if j > 0 {
+                let nb = node - stride
+                col.push(2 * nb)
+                col.push(2 * nb + 1)
+            }
+            if i > 0 {
+                let nb = node - 1
+                col.push(2 * nb)
+                col.push(2 * nb + 1)
+            }
+            col.push(2 * node)
+            col.push(2 * node + 1)
+            if i < nx {
+                let nb = node + 1
+                col.push(2 * nb)
+                col.push(2 * nb + 1)
+            }
+            if j < ny {
+                let nb = node + stride
+                col.push(2 * nb)
+                col.push(2 * nb + 1)
+            }
+            if i < nx && j < ny {
+                let nb = node + stride + 1
+                col.push(2 * nb)
+                col.push(2 * nb + 1)
+            }
+            start.push(col.len())
+        }
+    }
+    let val = zeros(col.len())
+    Csr { start: start, col: col, val: val }
+}
+
+fn csr_slot(start: [u64], cols: [u64], row: u64, col: u64) -> u64 {
+    loop (low: u64 = start[row], high: u64 = start[row + 1]) {
+        let mid = low + (high - low) / 2
+        if cols[mid] == col { break mid }
+        if cols[mid] < col { continue(mid + 1, high) }
+        continue(low, mid)
+    }
+}
+
+fn csr_add(mut k: Csr, row: u64, col: u64, value: f64) {
+    let at = csr_slot(k.start.view_of(), k.col.view_of(), row, col)
+    k.val[at] = k.val[at] + value
+}
+
+fn assemble_reference(ny: u64) -> Csr {
+    let nx = 2 * ny
+    let stride = nx + 1
+    let k = structured_pattern(ny)
+    let ke1 = local_matrix(false)
+    let ke2 = local_matrix(true)
+    let nodes = (nx + 1) * (ny + 1)
+    let dofs = DIM * nodes
+    for j in 0..ny {
+        for i in 0..nx {
+            let a = j * stride + i
+            let b = a + 1
+            let c = a + stride + 1
+            let d = a + stride
+            // First triangle (a, b, c), orientation ke1.
+            let n1 = [a, b, c]
+            for p in 0..6 {
+                let row = DIM * n1[p / 2] + p % 2
+                for q in 0..6 {
+                    let col = DIM * n1[q / 2] + q % 2
+                    csr_add(mut k, row, col, ke1[p * 6 + q])
+                }
+            }
+            // Second triangle (a, c, d), orientation ke2.
+            let n2 = [a, c, d]
+            for p in 0..6 {
+                let row = DIM * n2[p / 2] + p % 2
+                for q in 0..6 {
+                    let col = DIM * n2[q / 2] + q % 2
+                    csr_add(mut k, row, col, ke2[p * 6 + q])
+                }
+            }
+        }
+    }
+    // Guard against unused-variable warnings for dofs above.
+    if dofs == 0 { return k }
+    k
+}
+
+fn apply_reference(k: Csr, x: [f64], ny: u64, mut out: Vec<f64>) {
+    let n = out.len()
+    for row in 0..n {
+        let sum = 0.0
+        for at in k.start[row]..k.start[row + 1] {
+            sum = sum + k.val[at] * x[k.col[at]]
+        }
+        out[row] = if fixed_dof(row, ny) { 0.0 } else { sum }
+    }
+}
+
+fn apply_triangle(
+    ke: [f64; 36], n0: u64, n1: u64, n2: u64,
+    x: [f64], mut out: Vec<f64>,
+) {
+    let u = [
+        x[2 * n0], x[2 * n0 + 1],
+        x[2 * n1], x[2 * n1 + 1],
+        x[2 * n2], x[2 * n2 + 1],
+    ]
+    let r = [2 * n0, 2 * n0 + 1, 2 * n1, 2 * n1 + 1, 2 * n2, 2 * n2 + 1]
+    for p in 0..6 {
+        let sum = 0.0
+        for q in 0..6 { sum = sum + ke[p * 6 + q] * u[q] }
+        out[r[p]] = out[r[p]] + sum
+    }
+}
+
+fn apply_prototype(ke1: [f64; 36], ke2: [f64; 36], x: [f64], ny: u64, mut out: Vec<f64>) {
+    let nx = 2 * ny
+    let stride = nx + 1
+    let n = out.len()
+    for i in 0..n { out[i] = 0.0 }
+    for j in 0..ny {
+        for i in 0..nx {
+            let a = j * stride + i
+            let b = a + 1
+            let c = a + stride + 1
+            let d = a + stride
+            apply_triangle(ke1, a, b, c, x, mut out)
+            apply_triangle(ke2, a, c, d, x, mut out)
+        }
+    }
+    for dof in 0..n {
+        if fixed_dof(dof, ny) { out[dof] = 0.0 }
+    }
+}
+
+fn command(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let start = std.perf.now_ns()
+    if args.len() != 4 {
+        std.sys.Stdio.eprintln("p5operator: $USAGE")
+        return 2
+    }
+    let mode = args[0].clone()
+    if mode != "reference" && mode != "prototype" {
+        std.sys.Stdio.eprintln("p5operator: ${describe_input(InputError.Mode { text: mode })}")
+        return 2
+    }
+    let ny = try { parse_ny(args[1].clone())? } catch {
+        e => { std.sys.Stdio.eprintln("p5operator: ${describe_input(e)}"); return 2 },
+    }
+    let apps = try { parse_apps(args[2].clone())? } catch {
+        e => { std.sys.Stdio.eprintln("p5operator: ${describe_input(e)}"); return 2 },
+    }
+    let path = args[3].clone()
+    // ny has already been capped at MAX_NY, so these products cannot overflow.
+    let nx = 2 * ny
+    let nodes = (nx + 1) * (ny + 1)
+    let dofs = DIM * nodes
+    let elements = 2 * nx * ny
+    if dofs > MAX_DOFS {
+        std.sys.Stdio.eprintln("p5operator: dofs $dofs exceed the small-case cap $MAX_DOFS")
+        return 2
+    }
+    let limit = VECTOR_BYTES_PER_DOF * dofs + VECTOR_BYTES_SLACK
+    let raw = try { std.sys.Fs.read_regular_bounded(path, limit)? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("p5operator: cannot read '$path' as a regular file within $limit bytes")
+            return 2
+        },
+    }
+    let text = try { raw.into_str()? } catch {
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("p5operator: '$path' is not UTF-8 text"); return 2 },
+    }
+    let x = try { parse_vector(text, dofs)? } catch {
+        e => { std.sys.Stdio.eprintln("p5operator: ${describe_input(e)}"); return 2 },
+    }
+    let read_done = std.perf.now_ns()
+
+    let setup_start = std.perf.now_ns()
+    let ke1 = local_matrix(false)
+    let ke2 = local_matrix(true)
+    let setup_done = std.perf.now_ns()
+
+    let assembly_start = std.perf.now_ns()
+    let k = if mode == "reference" { assemble_reference(ny) } else {
+        structured_pattern_empty()
+    }
+    let assembly_done = std.perf.now_ns()
+
+    let out = zeros(dofs)
+    let checksum = 0.0
+    let apply_start = std.perf.now_ns()
+    for app in 0..apps {
+        if mode == "reference" {
+            apply_reference(k, x.view_of(), ny, mut out)
+        } else {
+            apply_prototype(ke1, ke2, x.view_of(), ny, mut out)
+        }
+        checksum = checksum + out[0] + out[dofs - 1]
+        if app == 0 && !output_finite(out.view_of(), checksum) {
+            std.sys.Stdio.eprintln("p5operator: non-finite operator output or checksum")
+            return 2
+        }
+        if !std.f64.is_finite(checksum) {
+            std.sys.Stdio.eprintln("p5operator: non-finite operator checksum")
+            return 2
+        }
+    }
+    let apply_done = std.perf.now_ns()
+    if !output_finite(out.view_of(), checksum) {
+        std.sys.Stdio.eprintln("p5operator: non-finite operator output or checksum")
+        return 2
+    }
+
+    let write_start = std.perf.now_ns()
+    let bytes = std.bytes.Bytes.new()
+    for value in out { bytes.push_str("$value\n") }
+    try { std.sys.Stdio.write_out(bytes.view_of())? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("p5operator: cannot write results"); return 1 },
+    }
+    let write_done = std.perf.now_ns()
+
+    let read_ns = read_done - start
+    let setup_ns = setup_done - setup_start
+    let assembly_ns = assembly_done - assembly_start
+    let apply_ns = apply_done - apply_start
+    let write_ns = write_done - write_start
+    let total_ns = write_done - start
+    std.sys.Stdio.eprintln("timing mode=$mode ny=$ny nodes=$nodes elements=$elements dofs=$dofs apps=$apps read_ns=$read_ns setup_ns=$setup_ns assembly_ns=$assembly_ns apply_ns=$apply_ns write_ns=$write_ns total_ns=$total_ns checksum=$checksum")
+    0
+}
+
+fn structured_pattern_empty() -> Csr {
+    Csr { start: Vec.new(), col: Vec.new(), val: Vec.new() }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let args = std.os.args()
+    command(args.view_of())
+}

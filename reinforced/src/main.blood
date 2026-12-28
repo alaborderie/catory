@@ -1,0 +1,62 @@
+namespace reinforced;
+
+const USAGE: str = "usage: reinforced MODEL_FILE"
+
+fn write_output(material: TieMaterial, steps: Vec<TieStep>, strains: Vec<f64>) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    let c = material.concrete
+    let s = material.steel
+    out.push_str("# reinforced uniaxial tie: perfect bond, common imposed strain, additive forces\n")
+    out.push_str("# concrete Ec_Pa ${c.E} K0 ${c.K0} AT ${c.AT} BT ${c.BT}\n")
+    out.push_str("# steel Es_Pa ${s.E} fy_Pa ${s.fy} H_Pa ${s.H}\n")
+    out.push_str("# section Ac_m2 ${material.Ac} As_m2 ${material.As}\n")
+    out.push_str("# columns step strain concrete_damage concrete_stress_Pa concrete_tangent_Pa concrete_regime concrete_energy_J_m3 steel_stress_Pa steel_yield_Pa steel_plastic_strain steel_alpha steel_tangent_Pa steel_dissipation_J_m3 steel_energy_J_m3 steel_regime concrete_force_N steel_force_N force_N tangent_N\n")
+    let index = 0u64
+    for step in steps {
+        index = index + 1
+        let target = strains[index - 1]
+        let concrete_regime = if TieStep.concrete_loading(step) {
+            if TieStep.concrete_damage(step) > 0.0 { "damage" } else { "elastic" }
+        } else {
+            "secant"
+        }
+        let steel_regime = if TieStep.steel_plastic(step) { "plastic" } else { "elastic" }
+        out.push_str("step $index $target ${TieStep.concrete_damage(step)} ${TieStep.concrete_stress(step)} ${TieStep.concrete_tangent(step)} $concrete_regime ${TieStep.concrete_energy(step)} ${TieStep.steel_stress(step)} ${TieStep.steel_yield(step)} ${TieStep.steel_plastic_strain(step)} ${TieStep.steel_alpha(step)} ${TieStep.steel_tangent(step)} ${TieStep.steel_dissipation(step)} ${TieStep.steel_energy(step)} $steel_regime ${TieStep.concrete_force(step)} ${TieStep.steel_force(step)} ${TieStep.force(step)} ${TieStep.tangent(step)}\n")
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+}
+
+/// Exit status: 0 solved, 2 input rejected, 1 computation or output failed.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("reinforced: $USAGE")
+        return 2
+    }
+    let path = args[0].clone()
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("reinforced: cannot read '$path'"); return 2 },
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("reinforced: '$path' is not UTF-8 text"); return 2 },
+    }
+    let input = try { parse(text)? } catch {
+        e => { std.sys.Stdio.eprintln("reinforced: ${describe_input(e)}"); return 2 },
+    }
+    let state = initial_tie_state()
+    let steps: Vec<TieStep> = Vec.new()
+    let index = 0u64
+    for target in input.strains {
+        index = index + 1
+        let candidate = try { tie_trial(input.material, state, target)? } catch {
+            e => { std.sys.Stdio.eprintln("reinforced: step $index: ${describe_tie(e)}"); return 1 },
+        }
+        let step = try { tie_validate(input.material, candidate)? } catch {
+            e => { std.sys.Stdio.eprintln("reinforced: step $index: ${describe_tie(e)}"); return 1 },
+        }
+        state = TieStep.updated_state(step)
+        steps.push(step)
+    }
+    try { write_output(input.material, steps, input.strains)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("reinforced: cannot write results"); return 1 },
+    }
+    0
+}

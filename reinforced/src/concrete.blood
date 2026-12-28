@@ -1,0 +1,267 @@
+namespace reinforced;
+
+// Uniaxial tension-damage concrete for the reinforced tie.
+// The damage law is the Mazars tension branch with beta = 1:
+//   keep(kappa) = (1 - AT) K0 / kappa + AT exp(-BT (kappa - K0)),  kappa > K0
+//   D = 1 - keep, with kappa = max historical positive strain.
+// Stresses, moduli and energies are per unit volume (Pa, J/m^3); strain and
+// kappa are dimensionless. Compression is elastic with the current secant
+// stiffness and never increases kappa or damage.
+
+const CONC_TOL: f64 = 1e-9
+const CONC_MACHINE_EPS: f64 = 2.220446049250313e-16
+
+@derive(Show)
+pub enum ConcreteError {
+    Material { reason: str },
+    State { reason: str },
+    Strain { reason: str },
+    Range { what: str },
+    Validation { reason: str },
+}
+
+pub fn describe_concrete(error: ConcreteError) -> str {
+    match error {
+        .Material { reason } => "concrete material: $reason",
+        .State { reason } => "concrete state: $reason",
+        .Strain { reason } => "concrete strain: $reason",
+        .Range { what } => "value out of the finite f64 range: $what",
+        .Validation { reason } => "concrete state validation failed: $reason",
+    }
+}
+
+fn conc_finite(x: f64) -> bool { std.f64.is_finite(x) }
+
+fn conc_close(a: f64, b: f64, scale: f64) -> bool {
+    if !conc_finite(a) || !conc_finite(b) || !conc_finite(scale) { return false }
+    let diff = std.f64.abs(a - b)
+    let size = std.num.max(std.num.max(std.f64.abs(a), std.f64.abs(b)), std.f64.abs(scale))
+    diff <= CONC_TOL * size
+}
+
+@derive(Copy)
+pub struct ConcreteMaterial {
+    E: f64,
+    K0: f64,
+    AT: f64,
+    BT: f64,
+}
+
+@derive(Copy)
+pub struct ConcreteState {
+    kappa: f64,
+}
+
+@derive(Copy)
+pub struct ConcreteTrial {
+    previous: ConcreteState,
+    strain: f64,
+    state: ConcreteState,
+    stress: f64,
+    damage: f64,
+    tangent: f64,
+    energy: f64,
+    loading: bool,
+}
+
+@derive(Copy)
+pub struct ConcreteStep {
+    state: ConcreteState,
+    strain: f64,
+    stress: f64,
+    damage: f64,
+    tangent: f64,
+    energy: f64,
+    loading: bool,
+}
+
+fn conc_material_reason(young: f64, k0: f64, at: f64, bt: f64) -> Option<str> {
+    if !conc_finite(young) || !conc_finite(k0) || !conc_finite(at) || !conc_finite(bt) {
+        return .Some("E, K0, AT and BT must be finite")
+    }
+    if !(young > 0.0) { return .Some("E must be greater than zero") }
+    if !(k0 > 0.0) { return .Some("K0 must be greater than zero") }
+    if !(at >= 0.0 && at <= 1.0) { return .Some("AT must lie in [0, 1]") }
+    if !(bt >= 0.0) { return .Some("BT must be non-negative") }
+    .None
+}
+
+pub fn concrete_material(young: f64, k0: f64, at: f64, bt: f64) -> ConcreteMaterial fails { ConcreteError } {
+    match conc_material_reason(young, k0, at, bt) {
+        .Some(reason) => fail ConcreteError.Material { reason },
+        .None => ConcreteMaterial { E: young, K0: k0, AT: at, BT: bt },
+    }
+}
+
+pub fn ConcreteMaterial.young_modulus(m: ConcreteMaterial) -> f64 { m.E }
+pub fn ConcreteMaterial.threshold(m: ConcreteMaterial) -> f64 { m.K0 }
+pub fn ConcreteMaterial.tension_at(m: ConcreteMaterial) -> f64 { m.AT }
+pub fn ConcreteMaterial.tension_bt(m: ConcreteMaterial) -> f64 { m.BT }
+
+pub fn initial_concrete_state() -> ConcreteState {
+    ConcreteState { kappa: 0.0 }
+}
+
+pub fn ConcreteState.kappa(s: ConcreteState) -> f64 { s.kappa }
+pub fn ConcreteStep.updated_state(s: ConcreteStep) -> ConcreteState { s.state }
+pub fn ConcreteStep.strain(s: ConcreteStep) -> f64 { s.strain }
+pub fn ConcreteStep.stress(s: ConcreteStep) -> f64 { s.stress }
+pub fn ConcreteStep.damage(s: ConcreteStep) -> f64 { s.damage }
+pub fn ConcreteStep.tangent(s: ConcreteStep) -> f64 { s.tangent }
+pub fn ConcreteStep.stored_energy_density(s: ConcreteStep) -> f64 { s.energy }
+pub fn ConcreteStep.is_loading(s: ConcreteStep) -> bool { s.loading }
+
+/// Retained stiffness factor for Mazars tension branch, clamped to [0, 1].
+fn conc_retained(kappa: f64, k0: f64, at: f64, bt: f64) -> f64 fails { ConcreteError } {
+    if !(kappa > k0) { return 1.0 }
+    let delta = kappa - k0
+    let arg = bt * delta
+    if !conc_finite(delta) || arg < 0.0 || !conc_finite(arg) {
+        fail ConcreteError.Range { what: "Mazars damage exponent" }
+    }
+    let nonlinear = if arg > 1500.0 {
+        0.0
+    } else {
+        let half = std.f64.exp(0.0 - 0.5 * arg)
+        (at * half) * half
+    }
+    let ratio = k0 / kappa
+    if !conc_finite(ratio) { fail ConcreteError.Range { what: "Mazars threshold ratio" } }
+    let linear = (1.0 - at) * ratio
+    let raw = linear + nonlinear
+    if !conc_finite(linear) || !conc_finite(nonlinear) || !conc_finite(raw) {
+        fail ConcreteError.Range { what: "Mazars retained stiffness" }
+    }
+    if !(raw > 0.0) { return 0.0 }
+    if raw > 1.0 { return 1.0 }
+    raw
+}
+
+fn conc_damage_slope(kappa: f64, k0: f64, at: f64, bt: f64) -> f64 fails { ConcreteError } {
+    if !(kappa > k0) { return 0.0 }
+    let ratio = k0 / (kappa * kappa)
+    if !conc_finite(ratio) { fail ConcreteError.Range { what: "Mazars damage slope" } }
+    let linear = (1.0 - at) * ratio
+    let delta = kappa - k0
+    let arg = bt * delta
+    if !conc_finite(arg) || arg < 0.0 { fail ConcreteError.Range { what: "Mazars damage slope exponent" } }
+    let decay = if arg > 1500.0 {
+        0.0
+    } else {
+        let half = std.f64.exp(0.0 - 0.5 * arg)
+        half * half
+    }
+    let nonlinear = at * bt * decay
+    let slope = linear + nonlinear
+    if !conc_finite(slope) || slope < 0.0 {
+        fail ConcreteError.Range { what: "Mazars damage slope" }
+    }
+    slope
+}
+
+/// Elastic predictor for the scalar concrete law, with an irreversible maximum
+/// tensile strain history kappa and the algorithmic tangent d sigma / d strain.
+pub fn concrete_trial(material: ConcreteMaterial, previous: ConcreteState, total_strain: f64) -> ConcreteTrial fails { ConcreteError } {
+    match conc_material_reason(material.E, material.K0, material.AT, material.BT) {
+        .Some(reason) => fail ConcreteError.Material { reason },
+        .None => {},
+    }
+    if !conc_finite(previous.kappa) || !(previous.kappa >= 0.0) {
+        fail ConcreteError.State { reason: "kappa must be finite and non-negative" }
+    }
+    if !conc_finite(total_strain) {
+        fail ConcreteError.Strain { reason: "total strain must be finite" }
+    }
+    let eps_eq = if total_strain > 0.0 { total_strain } else { 0.0 }
+    let kappa = std.num.max(previous.kappa, eps_eq)
+    if !conc_finite(kappa) { fail ConcreteError.Range { what: "concrete damage history" } }
+    let keep = conc_retained(kappa, material.K0, material.AT, material.BT)?
+    let damage = 1.0 - keep
+    if !conc_finite(damage) || !(damage >= 0.0 && damage <= 1.0) {
+        fail ConcreteError.Range { what: "concrete damage" }
+    }
+    let stress = keep * material.E * total_strain
+    if !conc_finite(stress) { fail ConcreteError.Range { what: "concrete stress" } }
+    let loading = total_strain > previous.kappa && total_strain > 0.0
+    let tangent = if loading && keep < 1.0 {
+        let slope = conc_damage_slope(kappa, material.K0, material.AT, material.BT)?
+        let value = keep * material.E - material.E * total_strain * slope
+        if !conc_finite(value) { fail ConcreteError.Range { what: "concrete tangent" } }
+        value
+    } else {
+        let value = keep * material.E
+        if !conc_finite(value) { fail ConcreteError.Range { what: "concrete tangent" } }
+        value
+    }
+    let energy = 0.5 * stress * total_strain
+    if !conc_finite(energy) { fail ConcreteError.Range { what: "concrete stored energy" } }
+    ConcreteTrial {
+        previous,
+        strain: total_strain,
+        state: ConcreteState { kappa },
+        stress,
+        damage,
+        tangent,
+        energy,
+        loading,
+    }
+}
+
+/// Independent acceptance check of a concrete candidate.
+pub fn concrete_validate(material: ConcreteMaterial, candidate: ConcreteTrial) -> ConcreteStep fails { ConcreteError } {
+    match conc_material_reason(material.E, material.K0, material.AT, material.BT) {
+        .Some(reason) => fail ConcreteError.Material { reason },
+        .None => {},
+    }
+    let old = candidate.previous
+    let new = candidate.state
+    if !conc_finite(old.kappa) || !(old.kappa >= 0.0) {
+        fail ConcreteError.Validation { reason: "previous kappa is invalid" }
+    }
+    if !conc_finite(candidate.strain) || !conc_finite(new.kappa)
+        || !conc_finite(candidate.stress) || !conc_finite(candidate.damage)
+        || !conc_finite(candidate.tangent) || !conc_finite(candidate.energy) {
+        fail ConcreteError.Validation { reason: "candidate contains a non-finite value" }
+    }
+    if !(new.kappa >= old.kappa) {
+        fail ConcreteError.Validation { reason: "irreversible history kappa decreased" }
+    }
+    let eps_eq = if candidate.strain > 0.0 { candidate.strain } else { 0.0 }
+    let expected_kappa = std.num.max(old.kappa, eps_eq)
+    if !conc_close(new.kappa, expected_kappa, expected_kappa) {
+        fail ConcreteError.Validation { reason: "kappa is not max(previous kappa, positive strain)" }
+    }
+    let keep = conc_retained(new.kappa, material.K0, material.AT, material.BT)?
+    let expected_damage = 1.0 - keep
+    if !(expected_damage >= 0.0 && expected_damage <= 1.0)
+        || !conc_close(candidate.damage, expected_damage, 1.0) {
+        fail ConcreteError.Validation { reason: "damage does not follow the Mazars tension branch" }
+    }
+    let expected_stress = keep * material.E * candidate.strain
+    if !conc_close(candidate.stress, expected_stress, std.num.max(std.f64.abs(expected_stress), keep * material.E)) {
+        fail ConcreteError.Validation { reason: "stress does not equal damaged elasticity" }
+    }
+    let loading = candidate.strain > old.kappa && candidate.strain > 0.0
+    let expected_tangent = if loading && keep < 1.0 {
+        let slope = conc_damage_slope(new.kappa, material.K0, material.AT, material.BT)?
+        keep * material.E - material.E * candidate.strain * slope
+    } else {
+        keep * material.E
+    }
+    if !conc_close(candidate.tangent, expected_tangent, std.num.max(std.f64.abs(expected_tangent), keep * material.E)) {
+        fail ConcreteError.Validation { reason: "consistent tangent does not match the active branch" }
+    }
+    let expected_energy = 0.5 * candidate.stress * candidate.strain
+    if !conc_close(candidate.energy, expected_energy, std.num.max(std.f64.abs(expected_energy), std.f64.abs(candidate.stress))) {
+        fail ConcreteError.Validation { reason: "stored energy does not equal half stress times strain" }
+    }
+    ConcreteStep {
+        state: new,
+        strain: candidate.strain,
+        stress: candidate.stress,
+        damage: candidate.damage,
+        tangent: candidate.tangent,
+        energy: candidate.energy,
+        loading,
+    }
+}

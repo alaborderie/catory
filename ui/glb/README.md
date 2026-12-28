@@ -6,6 +6,9 @@ binaire les états déformés réels d'un petit exemple solide 3D Catory existan
 Aucun calcul n'est réimplémenté : le solveur Blood `solid` est appelé via
 `catory.SolidModel`.
 
+Prototype local, observé sous Linux sur un seul maillage grossier ; ce n'est pas
+une validation. Prérequis : Python 3 et le solveur `solid` compilé avec Blood.
+
 ## Commande
 
 Depuis la racine du dépôt :
@@ -101,11 +104,14 @@ fait échouer l'export.
 python3 -m unittest discover -s ui/glb/tests -v
 ```
 
+La suite compte 14 tests : 12 sans solveur et 2 avec le solveur `solid`
+compilé, qui échouent s'il manque.
+
 - Tests sans solveur : géométrie de surface d'un tétraèdre (orientations et
   volume), boîte T4, rejet des maillages invalides, aller-retour GLB statique
   et morphologique, en-tête/chunks/accesseurs, rejet de corruption, bornes,
   erreurs d'entrée, verrou occupé/relâché sur un fichier de verrou temporaire.
-- `RealSolveTests` : trois calculs réels Blood via `catory.SolidModel` sous le
+- `RealSolveTests` (2 tests) : trois calculs réels Blood via `catory.SolidModel` sous le
   verrou partagé, concordance avant conversion avec la solution exacte
   (`u_x`, contraction latérale `u_y`, réaction), concordance après conversion
   float32 des trois GLB statiques et du GLB animé, relecture de `proof.json`.
@@ -144,7 +150,8 @@ compilé sous `flock /tmp/catory-heavy.lock make -C solid solid`, commande
   quelles ; les tests écrivent uniquement dans un dossier temporaire isolé.
 - Empreintes SHA-256 : animation `dee697e2…39e2`, états `89ff7628…139f`,
   `da0ff58b…fca2`, `c6f06a22…5fa4` (valeurs complètes dans `proof.json`).
-- Tests `python3 -m unittest discover -s ui/glb/tests -v` : 12/12 réussis,
+- Tests `python3 -m unittest discover -s ui/glb/tests -v` (suite d'alors, avant
+  les 14 tests actuels) : 12/12 réussis,
   42,366 s (attente du verrou partagé comprise), pic RSS 28 068 Kio.
 - Rejeu des `RealSolveTests` de `ui/bridge` sans modifier leurs fichiers :
   `python3 -m unittest -v ui.bridge.tests.test_bridge.RealSolveTests` →
@@ -180,7 +187,6 @@ compilé sous `flock /tmp/catory-heavy.lock make -C solid solid`, commande
   d'erreur de discrétisation n'est fournie.
 - Géométrie de surface tétraédrique uniquement, sans normales stockées, sans
   matériaux ni textures glTF.
-- Preuve locale hors ligne, aucune ressource ni dépendance externe ; la seule
-  sortie Git autorisée reste le commit local demandé.
+- Preuve locale hors ligne, sans ressource ni dépendance externe.
 - L'animation ne crée pas de trajectoire physique : elle commute entre états
   réels amplifiés avec `STEP`.

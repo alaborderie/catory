@@ -250,6 +250,54 @@ class TestThresholdAndPlasticFlow(Base):
         self.assertClose(exact[-1]["dissipation"], 800000.0, rel=1e-12, label="final dissipation")
         self.assertClose(exact[-1]["energy"], 160000.0, rel=1e-12, label="final energy")
 
+    def test_repeated_cycle_rounding_plateau_keeps_state_and_elastic_tangent(self):
+        material = (210e9, 500e6, 2e9)
+        strains = [0.0111, -0.026] * 3 + [0.0, 0.0]
+        got = solve(material, strains)
+        self.assertEqual([s["regime"] for s in got], ["plastic"] * 7 + ["elastic"])
+        first_zero, repeated = got[6], got[7]
+        self.assertEqual(repeated["deps"], 0.0)
+        self.assertEqual(repeated["ddiss"], 0.0)
+        for name in ("eps_p", "alpha", "yield", "dissipation", "energy"):
+            self.assertEqual(repeated[name], first_zero[name], name)
+        # The rounding plateau projects the trial stress on the current yield
+        # surface without plastic evolution, so the tangent is elastic.
+        self.assertEqual(repeated["sigma"], first_zero["yield"])
+        self.assertEqual(repeated["tangent"], 210e9)
+
+    def test_plastic_flow_resumes_at_relative_overshoot_1e_9(self):
+        material = (210e9, 500e6, 2e9)
+        ey = material[1] / material[0]
+        got = solve(material, [ey * (1.0 + 1e-9)])[0]
+        reference = oracle(material, [ey * (1.0 + 1e-9)])[0]
+        self.assertEqual(got["regime"], "plastic")
+        self.assertGreater(got["alpha"], 0.0)
+        self.assertGreater(got["ddiss"], 0.0)
+        self.assertClose(got["alpha"], reference["alpha"], rel=1e-9, label="alpha")
+        self.assertClose(got["sigma"], reference["sigma"], rel=1e-9, label="sigma")
+        self.assertClose(
+            got["tangent"], 210e9 * 2e9 / (210e9 + 2e9), rel=1e-12, label="tangent",
+        )
+
+    def test_plastic_flow_resumes_after_rounding_plateau(self):
+        material = (210e9, 500e6, 2e9)
+        strains = [0.0111, -0.026] * 3 + [0.0, 0.0, 1e-9]
+        got = solve(material, strains)
+        plateau, resumed = got[7], got[8]
+        self.assertEqual(plateau["regime"], "elastic")
+        self.assertEqual(resumed["regime"], "plastic")
+        self.assertGreater(resumed["alpha"], plateau["alpha"])
+        self.assertGreater(resumed["ddiss"], 0.0)
+        self.assertGreater(resumed["eps_p"], plateau["eps_p"])
+        self.assertAlmostEqual(
+            resumed["alpha"] - plateau["alpha"],
+            resumed["eps_p"] - plateau["eps_p"],
+            delta=1e-15,
+        )
+        self.assertClose(
+            resumed["tangent"], 210e9 * 2e9 / (210e9 + 2e9), rel=1e-12, label="tangent",
+        )
+
     def test_small_overshoots_above_roundoff_stay_plastic(self):
         material = (200.0, 100.0, 20.0)
         for delta in (1e-13, 1e-12, 1e-10):

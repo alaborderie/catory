@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Adaptateur texte Catory pour le futur rendu Bloodshot.
+"""Adaptateur texte Catory pour l'application native et le rendu Bloodshot.
 
 Usage depuis la racine du dépôt :
 
