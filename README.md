@@ -52,9 +52,12 @@ only the positive part of the strain energy.
 The [notched beam study](python/studies/notched_beam/README.md) compares
 both laws in three-point bending using the geometry of specimen Ep134.
 At 10 µm of imposed travel, the spectral model places the highest damage
-at the notch crown for all three loading widths. The fracture parameters
-are illustrative. These early steps do not establish peak load or crack
-propagation.
+at the notch crown for all three loading widths. An extended run to
+100 µm exports an offline damage animation and compares force against
+crack mouth opening displacement. With illustrative parameters, the
+sampled maximum force is 3.27 times the measured maximum. The work
+gap and tensile reactions under the loading pad limit interpretation
+of the load drop. Fracture remains unvalidated.
 
 The [Mazars strip](python/examples/mazars_strip.py) loads, unloads and
 reloads a plane-stress mesh. Its JSON history records the maximum equivalent

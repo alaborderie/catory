@@ -17,6 +17,7 @@ sys.path.insert(0, str(PACKAGE))
 sys.path.insert(0, str(PACKAGE / "studies" / "notched_beam"))
 import catory  # noqa: E402
 from footprint import probe  # noqa: E402
+from bending_path import simulate  # noqa: E402
 from elastic import measure  # noqa: E402
 import mesh_writer as generator  # noqa: E402
 
@@ -290,6 +291,48 @@ class ElasticBeam(unittest.TestCase):
 
 
 class Footprint(unittest.TestCase):
+    def test_path_fields_and_irreversibility(self):
+        geometry = dict(length=0.35, height=0.101, span=0.25, thickness=0.0502,
+                        notch_width=0.002, notch_depth=0.0507)
+        case = probe(geometry, 0.02, 0.02, spectral=True, fields=True,
+                     fractions=(0.5, 1.), travel=2e-5)
+        first, last = case["history"]
+        self.assertEqual((first["travel_m"], last["travel_m"]), (1e-5, 2e-5))
+        self.assertEqual(len(case["points"]), len(first["damage"]))
+        self.assertTrue(case["cells"])
+        self.assertEqual(max(last["damage"]), last["max_damage"])
+        self.assertTrue(all(0 <= a <= b <= 1 for a, b in zip(first["damage"], last["damage"])))
+        self.assertLessEqual(last["mechanical_residual"], 1e-10)
+        self.assertLessEqual(last["damage_residual"], 1e-9)
+        self.assertAlmostEqual(last["work_trapezoid_J"],
+                               (2 * first["force_N"] + last["force_N"]) * 5e-6)
+        for fractions in ((), (0., 1.), (1., 1.), (.5, .4, 1.), (.5,), (math.nan, 1.)):
+            with self.assertRaises(ValueError):
+                probe(geometry, 0.02, 0.02, fractions=fractions)
+        for travel in (0., -1., math.inf, math.nan):
+            with self.assertRaises(ValueError):
+                probe(geometry, 0.02, 0.02, travel=travel)
+
+    def test_simulation_summary_and_units(self):
+        record = dict(specimen="synthetic", role="test", source="synthetic",
+                      geometry_m=dict(length=0.35, height=0.101, span=0.25, thickness=0.0502,
+                                      notch_width=0.002, notch_depth=0.0507))
+        args = dict(h=.02, width=.02, travel=2e-5, steps=2, gc=100.,
+                    binary=None, direct=True, timeout=30)
+        case = simulate(record, **args)
+        self.assertEqual(case["peak_sample"], 2)
+        self.assertTrue(case["peak_at_boundary"])
+        self.assertTrue(case["bilateral_loading"])
+        self.assertEqual(case["method"], "direct")
+        for row in case["history"]:
+            self.assertLess(abs(row["force_imbalance_N"]), 1e-6)
+            self.assertAlmostEqual(row["work_gap_J"], row["work_trapezoid_J"]
+                                   - row["elastic_J"] - row["fracture_J"])
+        for key, value in (("steps", 0), ("steps", True), ("gc", -1.),
+                           ("h", 0.), ("timeout", math.inf), ("travel", math.nan)):
+            with self.assertRaises(ValueError):
+                simulate(record, **{**args, key: value})
+
     def test_spectral_peak_at_notch_with_point_loading(self):
         geometry = dict(length=0.35, height=0.101, span=0.25, thickness=0.0502,
                         notch_width=0.002, notch_depth=0.0507)

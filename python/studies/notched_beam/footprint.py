@@ -12,30 +12,38 @@ FRACTIONS = (0.1, 0.25, 0.5, 0.75, 1.)
 TRAVEL = 1e-5
 
 
-def probe(geometry, h, width, *, binary=None, direct=True, spectral=False):
+def probe(geometry, h, width, *, binary=None, direct=True, spectral=False,
+          travel=TRAVEL, fractions=FRACTIONS, at2=AT2, fields=False, timeout=30):
+    """Solve a complete increasing path. Keep fields only for visualization."""
+    fractions = tuple(fractions)
+    if not math.isfinite(travel) or travel <= 0:
+        raise ValueError("travel must be finite and positive")
+    if (not fractions or fractions[-1] != 1. or
+            not all(0. <= a < b for a, b in zip((0.,) + fractions, fractions))):
+        raise ValueError("fractions must increase from above zero to one")
     if not 0 <= width <= geometry["length"]:
         raise ValueError("loading width must lie within the beam")
-    model, left, right, _, (a, b) = beam(geometry, h, at2=AT2, fractions=FRACTIONS,
-                                            spectral=spectral)
+    model, left, right, _, (a, b) = beam(geometry, h, at2=at2, fractions=fractions,
+                                           spectral=spectral)
     points = model.mesh.points
     pad = [i for i, (x, y) in enumerate(points)
            if y == geometry["height"] and abs(x) <= width / 2]
     crown = [i for i, (x, y) in enumerate(points)
              if y == geometry["notch_depth"] and abs(x) <= geometry["notch_width"] / 2]
     for i in pad:
-        model.fix(i, uy=-TRAVEL)
-    result = model.solve(binary=binary, direct=direct, timeout=30)
+        model.fix(i, uy=-travel)
+    result = model.solve(binary=binary, direct=direct, timeout=timeout)
     history = []
     work = last_force = last_travel = 0.
     for step in result.fraction_history:
         nodes = step.nodes
         force = -math.fsum(nodes[i].ry_N for i in pad)
-        travel = TRAVEL * step.fraction
-        work += (travel - last_travel) * (force + last_force) / 2
-        last_force, last_travel = force, travel
+        current = travel * step.fraction
+        work += (current - last_travel) * (force + last_force) / 2
+        last_force, last_travel = force, current
         worst = max(nodes, key=lambda n: n.damage)
         history.append(dict(
-            travel_m=travel, force_N=force, cmod_m=nodes[b].ux_m - nodes[a].ux_m,
+            travel_m=current, force_N=force, cmod_m=nodes[b].ux_m - nodes[a].ux_m,
             left_N=nodes[left].ry_N, right_N=nodes[right].ry_N,
             tensile_pad_N=math.fsum(max(0., nodes[i].ry_N) for i in pad),
             max_damage=worst.damage, maximum_at_m=points[worst.node],
@@ -44,8 +52,16 @@ def probe(geometry, h, width, *, binary=None, direct=True, spectral=False):
             support_damage=max(nodes[left].damage, nodes[right].damage),
             work_trapezoid_J=work, elastic_J=step.elastic_energy_J,
             fracture_J=step.fracture_energy_J))
-    return dict(requested_width_m=width, driven_nodes=len(pad),
+        if fields:
+            history[-1].update(damage=[node.damage for node in nodes],
+                               alternations=step.alternations,
+                               mechanical_residual=step.mechanical_residual,
+                               damage_residual=step.damage_residual)
+    case = dict(requested_width_m=width, driven_nodes=len(pad),
                 driven_span_m=2 * max(abs(points[i][0]) for i in pad), history=history)
+    if fields:
+        case.update(points=points, cells=model.mesh.cells)
+    return case
 
 
 if __name__ == "__main__":

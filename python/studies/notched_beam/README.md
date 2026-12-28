@@ -90,3 +90,69 @@ The maximum occurs at the notch crown in all three cases. Across the
 15 states, trapezoidal work differs from the sum of elastic and fracture
 energies by less than 0.008% of that sum. This comparison concerns early
 damage only. It does not identify a physical roller width or a peak load.
+
+## Exploratory path beyond the sampled maximum
+
+Run from the repository root with the original archive cited above.
+The example writes simulation fields, a self-contained HTML animation
+and a separate comparison file containing interpolated experimental
+values. Keep that comparison file local.
+
+```sh
+study=python/studies/notched_beam
+PYTHONPATH=python python3 "$study/bending_path.py" zenodo.24785838.zip ep134.json \
+  --html ep134.html --comparison ep134-comparison.json
+```
+
+The default path uses the direct solver, the spectral split, h = 10 mm,
+the same illustrative fracture parameters and a requested width of 20 mm
+(actual driven span 15.78 mm). All 20 steps prescribe equal increments
+of 5 µm down to a final travel of 100 µm. In the animation, select Play
+to replay the history from the beginning. Colour denotes mean nodal
+damage on each undeformed triangle. A value of one at a node does not
+by itself establish an open crack.
+
+The highest sampled force was 5,604 N at a CMOD of 73.55 µm. The raw
+Ep134 maximum was 1,713 N at 49.70 µm. The predicted maximum is 3.27
+times the experimental maximum. Ep134 is reserved for calibration.
+No parameters were fitted in this run.
+
+For each of 101 equally spaced openings from 5.22 to 154.43 µm, the
+comparison uses the first increasing segment crossing that opening in
+each series. Linear interpolation preserves acquisition order and
+excludes extrapolation. Simulated minus recorded force has mean +1,692 N
+and root mean square 2,177 N. These metrics cover only the common
+interval. The imposed travel is not compared with machine travel.
+
+At 70 µm travel the force was 5,486 N. At 75 µm it fell to 2,289 N.
+The largest vertical imbalance was below 3.2e-8 N. However, the gap
+between trapezoidal work and the sum of elastic and fracture energies
+reached 8.22% of that sum. The imposed pad displacement can pull
+upwards on parts of the beam. The sum of those tensile reactions reached
+1,454 N at the last step. This boundary condition cannot represent a
+roller losing contact. These discrepancies preclude a claim of
+validated fracture. Loading contact, step sensitivity and mesh
+convergence remain open.
+
+Repeating the default path with `--pcg` changed the force by less than
+9e-13 in relative terms and the nodal damage by less than 9e-13 in
+absolute terms across all steps. Agreement between solvers does not
+resolve the physical discrepancies above. A coarser exploratory run
+(h = 20 mm, ten steps to 100 µm) failed the mechanical convergence
+check at 50 µm. No partial history was accepted from that run.
+
+### Slow numerical regression
+
+After building the plane solver, run both methods without downloading
+the experimental archive. Allow several minutes for this separate test.
+
+```sh
+PYTHONPATH=python python3 python/studies/notched_beam/check_transition.py
+```
+
+This replays all 20 increments using the dimensions above. It checks
+irreversibility and vertical balance, integrates the fracture energy
+from the nodal fields, and checks elastic energy against half the
+force times travel. The regression records the load drop, tensile pad
+reaction and work gap at 75 µm to catch changes in the numerical path.
+Reproducing the gap does not establish energy conservation at the jump.

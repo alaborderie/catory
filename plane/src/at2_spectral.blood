@@ -488,6 +488,7 @@ struct At2SpectralEvaluation {
     residual: Vec<f64>,
     worst: f64,
     needs_correction_check: bool,
+    force_residual: f64,
     neighbor_dof: u64,
     candidates: Vec<u64>,
     residual_sum: f64,
@@ -637,6 +638,7 @@ fn at2_spectral_evaluate(
     }
     let residual = fem.zeros(dofs)
     let probe = fem.zeros(dofs)
+    let force_residual = 0.0
     let needed = false
     let unresolved = false
     let worst = 0.0
@@ -659,8 +661,10 @@ fn at2_spectral_evaluate(
             fail At2SpectralError.Range { what: "AT2 spectral mechanical residual" }
         }
         let force = wide_add(forces[i], wide_abs(load))
+        let strict = wide_abs(diff).over(force).value()
+        force_residual = std.num.max(force_residual, strict)
         if relative <= AT2_SPECTRAL_MECHANICAL_TOL
-            && wide_abs(diff).over(force).value() > AT2_SPECTRAL_NEWTON_TOL {
+            && strict > AT2_SPECTRAL_NEWTON_TOL {
             if external[i] != 0.0 && std.f64.abs(value) >= std.f64.abs(external[i]) {
                 unresolved = true
             }
@@ -730,6 +734,11 @@ fn at2_spectral_evaluate(
             worst = std.num.max(worst, checked)
         }
     }
+    // If the original force equations already meet the final bound,
+    // a displacement probe cannot invalidate that stronger certificate.
+    if force_residual <= AT2_SPECTRAL_MECHANICAL_TOL {
+        worst = std.num.min(worst, force_residual)
+    }
     At2SpectralEvaluation {
         stresses,
         positive,
@@ -738,6 +747,7 @@ fn at2_spectral_evaluate(
         residual,
         worst,
         needs_correction_check: needed,
+        force_residual,
         neighbor_dof,
         candidates,
         residual_sum,
@@ -869,11 +879,18 @@ fn at2_spectral_mechanics(
             }
         }
         if newton == AT2_SPECTRAL_MAX_NEWTON {
+            // Same final tolerance as a failed line search, but only
+            // when the force balance holds without displacement slack.
+            if eval.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL && !eval.unresolved_load {
+                return At2SpectralMechanics {
+                    u, eval, linear_iterations, factor_bytes,
+                }
+            }
             fail At2SpectralError.Mechanical {
                 fraction,
                 iteration: outer_iteration,
                 newton,
-                reason: "fixed-damage Newton did not converge (residual ${eval.worst})",
+                reason: "fixed-damage Newton did not converge (residual ${eval.worst}, before displacement allowance ${eval.force_residual})",
             }
         }
         let k = at2_spectral_assemble_tangent(
@@ -1027,6 +1044,19 @@ fn at2_spectral_mechanics(
                 match attempt {
                     .Some(trial_eval) => {
                         last_trial_worst = trial_eval.worst
+                        // A large mesh can keep changing by a few ulps
+                        // somewhere even at equilibrium. Require both
+                        // states around a full coupled correction to meet
+                        // the Newton target and the final force bound
+                        // without any displacement allowance.
+                        if limited && tries == 0 && !rounded
+                            && eval.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
+                            && trial_eval.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
+                            && trial_eval.worst <= AT2_SPECTRAL_NEWTON_TOL {
+                            return At2SpectralMechanics {
+                                u, eval, linear_iterations, factor_bytes,
+                            }
+                        }
                         // At a branch change the midpoint tangent may be
                         // much stiffer than the active tensile branch. A
                         // positive residual work still means the convex
@@ -1350,7 +1380,7 @@ pub fn solve_at2_spectral(
                 // The coupled correction was checked at current_mean_g.
                 // Recheck after a damage update if roundoff matters.
                 let checked = true
-                if final_eval.needs_correction_check {
+                if final_eval.force_residual > AT2_SPECTRAL_MECHANICAL_TOL {
                     for e in 0..elements {
                         if current_mean_g[e] != damage_result.mean_g[e] { checked = false }
                     }

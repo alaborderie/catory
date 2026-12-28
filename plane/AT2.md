@@ -96,6 +96,16 @@ can also be accepted when the residual
 work along the correction is still positive, indicating a downhill
 direction for the convex fixed-damage energy. The final equilibrium
 and damage checks still apply.
+At fixed damage, an equilibrium near the floating-point limit may still
+change a few coordinates at each iteration. For a full coupled correction,
+the solver can retain the current state when both endpoints meet the
+Newton target and both force residuals are at most 1e-10 without the
+displacement allowance. At the 50-correction limit the solver accepts
+only if the force residual without that allowance meets 1e-10 and no
+applied load is unresolved. The final state is checked after the damage
+update. If the force balance then needs the displacement allowance,
+the coupled correction must have been checked at the same degradation.
+
 The same records are emitted for both laws.
 
 ## Solution and output
