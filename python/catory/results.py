@@ -108,6 +108,51 @@ class FrictionNodeRecord:
 
 
 @dataclass(frozen=True)
+class SolidFrictionNodeRecord:
+    """Immutable 3D contact diagnostic of one declared friction node at one step.
+
+    `node` is the 0-based mesh node. `status` is `"open"`, `"stick"` or `"slip"`.
+    `normal_N` is the normal contact reaction `N >= 0` on the body in `+z`;
+    `tangential_x_N` and `tangential_y_N` are the signed tangential contact
+    force components on the body and `tangential_N` is their Euclidean norm.
+    `clearance_M` is `GAP_M + uz`, `slip_x_M` and `slip_y_M` are the signed
+    tangential displacement increments since the last accepted tangential
+    reference, and `slip_M` is their Euclidean norm. Lengths are in m, forces
+    in N and energy in J.
+    """
+
+    node: int
+    status: str
+    normal_N: float
+    tangential_x_N: float
+    tangential_y_N: float
+    tangential_N: float
+    clearance_M: float
+    slip_x_M: float
+    slip_y_M: float
+    slip_M: float
+    dissipation_J: float
+    clearance_tol_M: float
+    tangential_tol_M: float
+    force_tol_N: float
+
+    @property
+    def is_open(self):
+        """True when `N = T = 0` and the node is clear of the plane."""
+        return self.status == "open"
+
+    @property
+    def is_sticking(self):
+        """True when the node is closed with zero tangential increment."""
+        return self.status == "stick"
+
+    @property
+    def is_sliding(self):
+        """True on three-dimensional slip (`slip`)."""
+        return self.status == "slip"
+
+
+@dataclass(frozen=True)
 class FrictionFractionRecord:
     """Immutable plane friction diagnostic of one accepted load fraction.
 
@@ -140,6 +185,58 @@ class FrictionFractionRecord:
     cumulative_dissipation_J: float
     max_penetration_M: float
     max_slip_M: float
+    nodes: tuple = ()
+
+    def __post_init__(self):
+        object.__setattr__(self, "nodes", tuple(self.nodes))
+
+    @property
+    def slip_count(self):
+        """Number of sliding contact nodes (`slip` is not a distance)."""
+        return self.slip
+
+    @property
+    def incremental_dissipation_J(self):
+        """Friction dissipation increment of this fraction, in J."""
+        return self.dissipation_J
+
+
+@dataclass(frozen=True)
+class SolidFrictionFractionRecord:
+    """Immutable 3D friction diagnostic of one accepted load fraction.
+
+    `sum_rx_N`, `sum_ry_N` and `sum_rz_N` are the reaction resultants on the
+    driven prescribed degrees of freedom, not contact efforts. `active`, `open`,
+    `stick` and `slip` count the nodes of each state. `dissipation_J` is the
+    increment of this fraction, `cumulative_dissipation_J` the non-decreasing
+    total, and `max_penetration_M`/`max_slip_M` are the largest penetration and
+    Euclidean slip increment over the declared nodes. `sum_fx_N` through
+    `sum_mz_Nm` are the force and moment balance resultants of this step.
+    `nodes` holds one `SolidFrictionNodeRecord` per declared friction node in
+    declaration order.
+    """
+
+    fraction: float
+    step: int
+    active_set_iterations: int
+    accepted_residual_norm: float
+    sum_rx_N: float
+    sum_ry_N: float
+    sum_rz_N: float
+    active: int
+    open: int
+    stick: int
+    slip: int
+    dissipation_J: float
+    cumulative_dissipation_J: float
+    max_penetration_M: float
+    max_slip_M: float
+    sum_fx_N: float
+    sum_fy_N: float
+    sum_fz_N: float
+    sum_mx_Nm: float
+    sum_my_Nm: float
+    sum_mz_Nm: float
     nodes: tuple = ()
 
     def __post_init__(self):
@@ -252,7 +349,24 @@ _FRICTION_SUMMARY_RE = re.compile(
     r"^# fraction (\S+): friction step ([0-9]+) active ([0-9]+) "
     r"open ([0-9]+) stick ([0-9]+) slip ([0-9]+) dissipation_J (\S+) "
     r"cumulative_dissipation_J (\S+) max_penetration_M (\S+) max_slip_M (\S+)$")
+_SOLID_FRICTION_NODE_RE = re.compile(
+    r"^# fraction (\S+): friction step ([0-9]+) node ([0-9]+) "
+    r"status (\S+) normal_N (\S+) tangential_x_N (\S+) "
+    r"tangential_y_N (\S+) tangential_N (\S+) clearance_M (\S+) "
+    r"slip_x_M (\S+) slip_y_M (\S+) slip_M (\S+) dissipation_J (\S+) "
+    r"clearance_tol_M (\S+) tangential_tol_M (\S+) force_tol_N (\S+)$")
+_SOLID_CONTACT_RE = re.compile(
+    r"^# fraction (\S+): contact step ([0-9]+) active_set_iterations ([0-9]+) "
+    r"accepted_residual_norm (\S+) sum_rx_N (\S+) sum_ry_N (\S+) "
+    r"sum_rz_N (\S+)$")
+_SOLID_FRICTION_SUMMARY_RE = re.compile(
+    r"^# fraction (\S+): friction step ([0-9]+) active ([0-9]+) "
+    r"open ([0-9]+) stick ([0-9]+) slip ([0-9]+) dissipation_J (\S+) "
+    r"cumulative_dissipation_J (\S+) max_penetration_M (\S+) "
+    r"max_slip_M (\S+) sum_fx_N (\S+) sum_fy_N (\S+) sum_fz_N (\S+) "
+    r"sum_mx_Nm (\S+) sum_my_Nm (\S+) sum_mz_Nm (\S+)$")
 _FRICTION_STATUSES = ("open", "stick", "slip_pos", "slip_neg")
+_SOLID_FRICTION_STATUSES = ("open", "stick", "slip")
 _FRICTION_REL = 1e-8
 _TIMING_RE = re.compile(
     r"^timing tasks=[0-9]+ parse_ns=[0-9]+ assembly_ns=[0-9]+ supports_ns=[0-9]+ "
@@ -755,6 +869,251 @@ def parse_friction_history(stderr, expected_fractions, frictions, *,
                 "final friction reaction resultants disagree with the solved reactions: "
                 f"got ({last.sum_rx_N!r}, {last.sum_fy_N!r}) instead of "
                 f"({want_rx!r}, {want_fy!r})")
+    return tuple(records)
+
+
+def parse_solid_friction_history(
+        stderr, expected_fractions, frictions, *, displacement=None,
+        expected_final_reactions=None, expected_final_balance=None):
+    """Strictly parses 3D nodal friction diagnostics from the solid solver stderr.
+
+    `expected_fractions` is the ordered sequence of fractions the model asks
+    the solver to report (one `1.0` for a friction model without `fractions`),
+    repeated values included. `frictions` is the ordered declaration sequence
+    of `(node, gap_M, mu)` with 0-based node indices. Every step requires the
+    node lines in declaration order, then the contact summary, then the
+    friction summary. Missing, extra, reordered, malformed, non-finite or
+    underflowed lines, wrong fractions, step numbers or node ids, statuses,
+    Euclidean tangential and slip norms, Coulomb disk and vector opposition
+    laws, dissipation signs, counts, node and cumulative dissipation, maximum
+    penetration and slip, or a final clearance disagreeing with the solved
+    displacement raise OutputError. When provided, `displacement` is the final
+    stdout displacement, `expected_final_reactions` is `(sum_rx, sum_ry,
+    sum_rz, scale)` recomputed from the final stdout support reactions and
+    `expected_final_balance` maps each summary balance field to `(value,
+    scale)`.
+    """
+    expected = tuple(float(value) for value in expected_fractions)
+    specs = tuple((int(node), float(gap), float(mu))
+                  for node, gap, mu in frictions)
+    if not specs:
+        raise OutputError("friction diagnostics require at least one friction node")
+    records = []
+    step_index = 0
+    node_index = 0
+    partial_nodes = []
+    contact = None
+    cumulative_previous = 0.0
+    max_active = 64 + 6 * len(specs)
+
+    def check_step(line, fraction_text, step_text):
+        if step_index >= len(expected):
+            raise OutputError(f"unexpected friction diagnostic: {line!r}")
+        fraction = _number(fraction_text, line)
+        want = expected[step_index]
+        if fraction != want:
+            raise OutputError(
+                f"friction diagnostic reports fraction {fraction!r} instead of {want!r}: {line!r}")
+        step = int(step_text)
+        if step != step_index + 1:
+            raise OutputError(
+                f"friction diagnostic reports step {step} instead of {step_index + 1}: {line!r}")
+        return fraction, step
+
+    def close(got, want, label, line, scale=None):
+        size = max(abs(got), abs(want),
+                   1e-300 if scale is None else abs(scale))
+        if not math.isfinite(want) or abs(got - want) > _FRICTION_REL * size:
+            raise OutputError(
+                f"inconsistent friction {label} ({got!r} instead of {want!r}): {line!r}")
+
+    for line in stderr.splitlines():
+        if not line.strip():
+            raise OutputError(f"blank line in 3D friction diagnostics: {line!r}")
+        if _TIMING_RE.match(line):
+            if partial_nodes or contact is not None:
+                raise OutputError(f"timing line inside a 3D friction step: {line!r}")
+            continue
+        node_match = _SOLID_FRICTION_NODE_RE.match(line)
+        if node_match:
+            if contact is not None:
+                raise OutputError(f"friction node line after the contact summary: {line!r}")
+            if node_index >= len(specs):
+                raise OutputError(f"extra friction node line for step {step_index + 1}: {line!r}")
+            check_step(line, node_match.group(1), node_match.group(2))
+            node_id = int(node_match.group(3))
+            spec_node, gap, mu = specs[node_index]
+            if node_id != spec_node + 1:
+                raise OutputError(
+                    f"friction diagnostic reports node {node_id} instead of {spec_node + 1}: {line!r}")
+            status = node_match.group(4)
+            if status not in _SOLID_FRICTION_STATUSES:
+                raise OutputError(f"unknown 3D friction status in solver output: {line!r}")
+            values = [_number(node_match.group(index), line)
+                      for index in range(5, 17)]
+            (normal, tx, ty, tangential, clearance, slip_x, slip_y, slip,
+             dissipation, clearance_tol, tangential_tol, force_tol) = values
+            if clearance_tol < 0.0 or tangential_tol < 0.0 or force_tol < 0.0:
+                raise OutputError(f"negative friction tolerance: {line!r}")
+            if (clearance < -clearance_tol
+                    or (status != "open" and abs(clearance) > clearance_tol)):
+                raise OutputError(f"clearance incompatible with 3D contact status: {line!r}")
+            if normal < 0.0:
+                raise OutputError(f"negative normal contact reaction: {line!r}")
+            tangent_norm = math.hypot(tx, ty)
+            slip_norm = math.hypot(slip_x, slip_y)
+            close(tangential, tangent_norm, "tangential norm", line)
+            close(slip, slip_norm, "slip norm", line)
+            force_scale = max(abs(normal), mu * max(normal, 0.0),
+                              abs(tangential), abs(tx), abs(ty), 1e-300)
+            if status == "open":
+                if (normal != 0.0 or tx != 0.0 or ty != 0.0
+                        or tangential != 0.0 or slip_x != 0.0
+                        or slip_y != 0.0 or slip != 0.0
+                        or dissipation != 0.0):
+                    raise OutputError(
+                        f"open 3D contact with non-zero force, slip or dissipation: {line!r}")
+            elif status == "stick":
+                if (slip_x != 0.0 or slip_y != 0.0 or slip != 0.0
+                        or dissipation != 0.0):
+                    raise OutputError(
+                        f"sticking 3D contact with non-zero slip or dissipation: {line!r}")
+                limit = mu * normal
+                if tangential > limit + _FRICTION_REL * max(
+                        abs(tangential), limit, abs(normal), 1e-300):
+                    raise OutputError(
+                        f"sticking 3D force outside the Euclidean Coulomb disk: {line!r}")
+            else:
+                if slip <= 0.0:
+                    raise OutputError(
+                        f"sliding 3D contact with non-positive slip magnitude: {line!r}")
+                dir_x, dir_y = slip_x / slip, slip_y / slip
+                close(tx, -mu * normal * dir_x,
+                      f"vector opposition of node {spec_node + 1} x", line,
+                      force_scale)
+                close(ty, -mu * normal * dir_y,
+                      f"vector opposition of node {spec_node + 1} y", line,
+                      force_scale)
+            if dissipation < 0.0:
+                raise OutputError(f"negative 3D node friction dissipation: {line!r}")
+            raw = -(tx * slip_x + ty * slip_y)
+            close(dissipation, raw, f"dissipation of node {spec_node + 1}", line)
+            partial_nodes.append(SolidFrictionNodeRecord(
+                node=spec_node, status=status, normal_N=normal,
+                tangential_x_N=tx, tangential_y_N=ty, tangential_N=tangential,
+                clearance_M=clearance, slip_x_M=slip_x, slip_y_M=slip_y,
+                slip_M=slip, dissipation_J=dissipation,
+                clearance_tol_M=clearance_tol,
+                tangential_tol_M=tangential_tol, force_tol_N=force_tol))
+            node_index += 1
+            continue
+        contact_match = _SOLID_CONTACT_RE.match(line)
+        if contact_match:
+            if contact is not None:
+                raise OutputError(f"repeated contact summary in 3D friction diagnostics: {line!r}")
+            if node_index != len(specs):
+                raise OutputError(f"contact summary before all friction node lines: {line!r}")
+            check_step(line, contact_match.group(1), contact_match.group(2))
+            iterations = int(contact_match.group(3))
+            if not 1 <= iterations <= max_active:
+                raise OutputError(f"impossible 3D active-set iteration count: {line!r}")
+            residual = _number(contact_match.group(4), line)
+            if residual < 0.0:
+                raise OutputError(f"negative 3D contact residual norm: {line!r}")
+            contact = {
+                "active_set_iterations": iterations,
+                "accepted_residual_norm": residual,
+                "sum_rx_N": _number(contact_match.group(5), line),
+                "sum_ry_N": _number(contact_match.group(6), line),
+                "sum_rz_N": _number(contact_match.group(7), line),
+            }
+            continue
+        summary_match = _SOLID_FRICTION_SUMMARY_RE.match(line)
+        if summary_match:
+            if contact is None:
+                raise OutputError(f"3D friction summary without contact summary: {line!r}")
+            check_step(line, summary_match.group(1), summary_match.group(2))
+            active, open_count, stick, slip_count = (
+                int(summary_match.group(index)) for index in range(3, 7))
+            numbers = [_number(summary_match.group(index), line)
+                       for index in range(7, 17)]
+            (dissipation, cumulative, max_penetration, max_slip,
+             sum_fx, sum_fy, sum_fz, sum_mx, sum_my, sum_mz) = numbers[:10]
+            statuses = [record.status for record in partial_nodes]
+            if (active + open_count != len(specs)
+                    or stick + slip_count != active
+                    or open_count != statuses.count("open")
+                    or stick != statuses.count("stick")
+                    or slip_count != statuses.count("slip")
+                    or active != len(specs) - open_count):
+                raise OutputError(f"inconsistent 3D friction status counts: {line!r}")
+            if dissipation < 0.0 or cumulative < 0.0:
+                raise OutputError(f"negative dissipation in 3D friction summary: {line!r}")
+            if max_penetration < 0.0 or max_slip < 0.0:
+                raise OutputError(f"negative maximum penetration or slip: {line!r}")
+            node_dissipation = 0.0
+            node_penetration = 0.0
+            node_slip = 0.0
+            for record in partial_nodes:
+                node_dissipation += record.dissipation_J
+                if record.clearance_M < 0.0:
+                    node_penetration = max(node_penetration, -record.clearance_M)
+                node_slip = max(node_slip, record.slip_M)
+            close(dissipation, node_dissipation, "step dissipation", line)
+            close(cumulative, cumulative_previous + dissipation,
+                  "cumulative dissipation", line)
+            close(max_penetration, node_penetration, "maximum penetration", line)
+            close(max_slip, node_slip, "maximum slip", line)
+            if step_index == len(expected) - 1 and displacement is not None:
+                for record, (node, gap, _) in zip(partial_nodes, specs):
+                    if node >= len(displacement):
+                        raise OutputError(
+                            f"3D friction diagnostic names node {node + 1} outside the mesh: {line!r}")
+                    expected_clearance = gap + displacement[node][2]
+                    close(record.clearance_M, expected_clearance,
+                          f"clearance of node {node + 1}", line)
+            fraction = expected[step_index]
+            records.append(SolidFrictionFractionRecord(
+                fraction=fraction, step=step_index + 1,
+                active=active, open=open_count, stick=stick, slip=slip_count,
+                dissipation_J=dissipation,
+                cumulative_dissipation_J=cumulative,
+                max_penetration_M=max_penetration, max_slip_M=max_slip,
+                sum_fx_N=sum_fx, sum_fy_N=sum_fy, sum_fz_N=sum_fz,
+                sum_mx_Nm=sum_mx, sum_my_Nm=sum_my, sum_mz_Nm=sum_mz,
+                nodes=tuple(partial_nodes), **contact))
+            cumulative_previous = cumulative
+            step_index += 1
+            node_index = 0
+            partial_nodes = []
+            contact = None
+            continue
+        raise OutputError(f"unexpected line in 3D friction diagnostics: {line!r}")
+
+    if contact is not None or partial_nodes:
+        raise OutputError("incomplete 3D friction diagnostic for the last fraction")
+    if step_index != len(expected):
+        raise OutputError(
+            f"expected {len(expected)} 3D friction steps, read {step_index}")
+    if expected_final_reactions is not None and records:
+        want_rx, want_ry, want_rz, scale = expected_final_reactions
+        size = max(abs(want_rx), abs(want_ry), abs(want_rz), abs(scale), 1e-300)
+        last = records[-1]
+        if (abs(last.sum_rx_N - want_rx) > _FRICTION_REL * size
+                or abs(last.sum_ry_N - want_ry) > _FRICTION_REL * size
+                or abs(last.sum_rz_N - want_rz) > _FRICTION_REL * size):
+            raise OutputError(
+                "final 3D friction reaction resultants disagree with the solved reactions: "
+                f"got ({last.sum_rx_N!r}, {last.sum_ry_N!r}, {last.sum_rz_N!r}) instead of "
+                f"({want_rx!r}, {want_ry!r}, {want_rz!r})")
+    if expected_final_balance is not None and records:
+        last = records[-1]
+        for name, (want, scale) in expected_final_balance.items():
+            got = getattr(last, name)
+            size = max(abs(got), abs(want), abs(scale), 1e-300)
+            if not math.isfinite(want) or abs(got - want) > _FRICTION_REL * size:
+                raise OutputError(
+                    f"final 3D friction {name} {got!r} disagrees with the solved balance {want!r}")
     return tuple(records)
 
 

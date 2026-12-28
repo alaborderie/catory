@@ -3021,6 +3021,23 @@ complet. Le fichier VTU décrit le dernier état, après décharge. Ce cas véri
 la loi discrète avec des déplacements volontairement amplifiés. La dissipation
 dépend des incréments choisis et ne constitue pas une mesure expérimentale.</p></section>
 
+<section id="frottement-spatial"><h2>Changement de direction du glissement sur un tétraèdre</h2>
+<p>Dans <code>solid/examples/friction_oblique.txt</code>, la face bloquée est
+inclinée et le sommet libre vient buter sur un plan horizontal. La force
+appliquée garde la même orientation. Pourtant, la direction du glissement
+tourne pendant la charge. La raideur varie avec la direction et le déplacement
+horizontal influe sur la réaction normale.</p>
+<p>Le frottement borne la norme de la force tangentielle. Ses composantes
+doivent ensemble rester dans le disque de Coulomb. Pendant le glissement,
+la force est opposée au déplacement tangent du pas. Le solveur ajuste son angle
+en tenant compte de la variation de la réaction normale.</p>
+<p>Pour vérifier ce calcul, <code>solid/tests/test_solid.py</code> cherche
+par dichotomie le coefficient qui relie la force de frottement au glissement
+et place cette force sur le bord du disque. Le test compare les déplacements,
+les réactions et la dissipation à chaque pas. Les mouvements sont amplifiés
+pour vérifier les équations en petites déformations. Ce cas ne démontre
+pas la convergence pour un ensemble quelconque de contacts.</p></section>
+
 <section id="tetra-hyperelastique"><h2>Grande déformation sur tétraèdres</h2>
 <p>Un tétraèdre soumis à des étirements suivant ses arêtes peut ensuite tourner
 sans emmagasiner davantage d’énergie. Les contraintes et les forces tournent avec
@@ -3075,10 +3092,10 @@ permet aussi d’importer des maillages Gmsh ASCII.</li>
 <li>Assemblage, contraintes et écriture séquentiels ; LDLᵀ monofil.</li>
 <li>Temps sur machine chargée, souvent un seul essai : ni référence de performance, ni loi d'échelle.</li>
 <li>Le contact de la barre utilise des butées sans frottement. Le frottement de
-Coulomb en deux dimensions concerne des nœuds de triangles élastiques en petites
+Coulomb concerne des nœuds de triangles ou de tétraèdres élastiques en petites
 déformations contre un plan horizontal rigide. Les appuis doivent stabiliser la
 structure même lorsque tous les contacts sont ouverts. Le contact entre surfaces
-déformables et le contact tridimensionnel restent hors du modèle.</li>
+déformables reste hors du modèle.</li>
 <li>En grandes déformations, l’ordre de quadrature du travail concerne la barre seule.
 Le modèle néo-hookéen compressible sur triangles en contraintes planes et sur tétraèdres est réversible.
 Il exclut plasticité, endommagement, thermique, dynamique et contact.</li>

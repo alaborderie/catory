@@ -1,0 +1,22 @@
+# Fixed inclined face x + z = 1. The obstacle under node 1 is horizontal.
+# Amplified displacements for a small-strain algebraic verification.
+material 3000 0
+node 1 0 0 0
+node 2 0 0 1
+node 3 1 0 0
+node 4 0 1 1
+element 1 1 2 3 4
+fix 2 x 0
+fix 2 y 0
+fix 2 z 0
+fix 3 x 0
+fix 3 y 0
+fix 3 z 0
+fix 4 x 0
+fix 4 y 0
+fix 4 z 0
+force 1 x 120
+force 1 y 160
+force 1 z -400
+friction 1 0.1 0.25
+fractions 0.125 0.25 0.5 1 0.75 0.5 0.375 0

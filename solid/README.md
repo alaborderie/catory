@@ -1,7 +1,8 @@
 # Catory solid
 
 3D linear isotropic elasticity, small-strain von Mises plasticity with linear
-isotropic hardening, and finite-strain compressible neo-Hookean hyperelasticity,
+isotropic hardening, finite-strain compressible neo-Hookean hyperelasticity,
+and small-strain nodal unilateral Coulomb friction against a fixed rigid plane,
 4-node tetrahedra (T4), written in Blood.
 Sparse matrix, solver and number handling come from `../fem`, shared with `../plane`.
 
@@ -33,6 +34,7 @@ Statements may come in any order. SI units: m, N, Pa.
 | `hyperelastic` | optional, once, no arguments; enables the finite-strain 3D compressible neo-Hookean path; cannot be combined with `plastic` |
 | `plastic sy H` | optional, once; enables small-strain 3D von Mises plasticity for every element by default, `sy > 0` Pa, `H >= 0` Pa |
 | `plastic_element id sy H` | optional, once per element; overrides `sy` and `H` for the T4 element `id`; requires a `plastic` line |
+| `friction NODE GAP_M MU` | optional, once per node; nodal unilateral Coulomb contact against the rigid horizontal plane at `z = z_node - GAP_M` with normal `+z` and isotropic disk friction in `(x, y)`, `GAP_M >= 0`, `MU >= 0`; enables the friction contact path |
 | `fractions v1 v2 ...` | optional, once; solve the load history at the load/displacement fractions `v_k`, each finite and `>= 0` |
 | `node id x y z` | ids are 1, 2, 3, ... in file order |
 | `element id n1 n2 n3 n4` | ids are 1, 2, 3, ... in file order; either orientation |
@@ -52,6 +54,26 @@ together with `plastic` and has no plastic history. At fraction `v` every nodal
 force and prescribed displacement is multiplied by `v`. Without `fractions`
 there is one solve at fraction 1. Elastic properties are global; `plastic_element`
 overrides only the yield stress and hardening modulus.
+
+With `friction`, the model is small-strain isotropic 3D elasticity on T4 with
+one or more nodal candidate contacts. Each `friction NODE GAP_M MU` names a
+1-based node, its initial normal clearance `GAP_M` in metres and its Coulomb
+coefficient `MU`. The immutable rigid plane has normal `+z`; the
+non-penetration condition at node `i` is `uz_i >= -GAP_M`, the contact plane
+lies at `z = z_node - GAP_M`, and the contact reaction on the body is
+`(Tx, Ty, N)` with `N >= 0` in `+z` and tangential force `T = (Tx, Ty)` in the
+plane satisfying the isotropic Euclidean Coulomb disk `||T|| <= MU N`. The
+incremental friction law is not two independent scalar laws. If all friction
+nodes share one horizontal plane at `z = 0`, set `GAP_M = z_node`. The friction
+path is refused together with `hyperelastic` and `plastic`; a friction node may
+not also carry a `fix` on any of its `x`, `y` or `z` dofs, at most 128 friction
+nodes are accepted, and the structure must still be restrained independently
+of the contacts by the ordinary `fix` statements (the existing support rank
+check runs before contact). Without `fractions` there is one friction solve at
+fraction 1; with `fractions` every nodal force and prescribed displacement is
+scaled by `v`, and each fraction starts from the previously accepted
+tangential position, slip direction and contact status. Contact state is
+committed only after the fraction is solved, validated and equilibrium-checked.
 
 Distributed loads must be converted to nodal forces by the user. For a uniform
 traction on a triangular face, each of its nodes gets `traction * area / 3`.
@@ -104,6 +126,40 @@ determinants `J = det F` over the elements. The three reaction sums are over the
 driven prescribed dofs (fixed dofs whose prescribed value is non-zero before
 fraction scaling); zero-valued supports and free dofs are excluded.
 
+With `friction`, per-step diagnostics go to stderr in an additional parseable
+format; the integer `STEP` is 1-based in the `fractions` sequence and
+disambiguates repeated fraction values:
+
+```
+# fraction V: friction step STEP node ID status open|stick|slip normal_N N tangential_x_N TX tangential_y_N TY tangential_N T clearance_M C slip_x_M SX slip_y_M SY slip_M S dissipation_J D clearance_tol_M C_TOL tangential_tol_M T_TOL force_tol_N F_TOL
+# fraction V: contact step STEP active_set_iterations K accepted_residual_norm R sum_rx_N RX sum_ry_N RY sum_rz_N RZ
+# fraction V: friction step STEP active A open O stick S slip P dissipation_J D cumulative_dissipation_J CD max_penetration_M P max_slip_M L sum_fx_N FX sum_fy_N FY sum_fz_N FZ sum_mx_Nm MX sum_my_Nm MY sum_mz_Nm MZ
+```
+
+`normal_N` is the normal contact reaction `N >= 0` on the body in `+z`;
+`tangential_x_N`, `tangential_y_N` are the signed tangential contact force
+components on the body and `tangential_N` is their Euclidean norm.
+`clearance_M` is `GAP_M + uz`, `slip_x_M` and `slip_y_M` are the signed
+tangential displacement increments since the last accepted tangential
+reference, and `slip_M` is their Euclidean norm. For `stick` and `open` the
+slip components are zero; for `slip` they are nonzero and the friction force
+opposes them. `dissipation_J` is `-Tx slip_x - Ty slip_y >= 0`. The three
+tolerances are the local normal displacement, tangential displacement and
+contact force tolerances used by validation for that node. The `contact step`
+line reports the active-set iteration count, the larger of the final linear
+residual and the normalized contact-condition residual, and the resultant of
+the reactions on driven prescribed dofs along `x`, `y`, `z`. The final
+`friction step` line reports state counts, increment and cumulative
+dissipation, maximum penetration and slip magnitude, and the force and moment
+balance resultants over loads and support reactions. The cumulative
+dissipation is non-decreasing. For friction the `# solver` line reports the
+solver iterations of the final fraction and its accepted relative residual,
+and `factor_bytes` comes from the last direct solve (0 for CG). Contact forces
+are external nodal loads in the final equilibrium and balance checks, so free
+contact nodes print near-zero reactions and the contact `(Tx, Ty, N)` values
+live in the diagnostics above. A failure exits 1 with no stdout and names the
+fraction and active-set iteration.
+
 For a nonlinear final state the `# solver` line reports the Newton iterations of
 the final fraction and its accepted relative residual; `factor_bytes` comes from
 the last direct correction (0 for CG or an uncorrected fraction). A linear model
@@ -136,6 +192,124 @@ A closed pipe ends the program with SIGPIPE.
   would read as zero. Such a model may be solvable after rescaling.
 - An element is degenerate when `6 volume <= 1e-10 * longest_edge^3`. An element
   smaller than `1e-100` times the largest one is refused.
+
+### Nodal unilateral Coulomb friction (small strain)
+
+- **Model and signs** (`src/contact.blood`). Each declared node is a candidate
+  contact against the fixed horizontal plane `z = z_node - GAP_M`, with normal
+  `+z`. The non-penetration condition is `g = GAP_M + uz >= 0`, the normal
+  reaction is `N >= 0`, and complementarity is `N g = 0`. Tangential Coulomb
+  friction is incremental per accepted fraction and isotropic in the tangent
+  plane `(x, y)`: with `delta = (ux - ux_prev, uy - uy_prev)`, the contact
+  state is open (`T = 0, N = 0`), sticking (`delta = 0`, `||T|| <= MU N`) or
+  sliding in the direction `d = delta / ||delta||` with `T = -MU N d`, using
+  the single Euclidean disk inequality `||T|| <= MU N` (never two independent
+  scalar laws). The incremental friction dissipation `-T . delta` is
+  non-negative. A sticking node retains its previous tangential reference
+  exactly, so roundoff in the solved displacement cannot accumulate during
+  unloading. Sliding and open nodes update the tangential reference to the
+  accepted displacement so reclosure starts from the latest open position. At
+  fraction zero, all loads and prescribed motions vanish; with nonnegative
+  initial gaps the undeformed solution is admissible. The active set starts
+  open, including at zero clearance, and the usual equilibrium and contact
+  checks still apply. The cumulative dissipation is retained. A decreasing
+  fraction can reverse or rotate the slip direction and flip the friction
+  force; there is no elastic tangential compliance, non-associated softening,
+  velocity, temperature or normal/tangential coupling beyond the structural
+  flexibility.
+- **Condensation and local active set.** The linear T4 stiffness is condensed
+  onto the `3 * nc` contact dofs `(ux, uy, uz)` by solving the existing `fem`
+  PCG or sparse LDLt system once for each unit contact force; each fraction also
+  solves its base elastic response with the fraction-scaled user loads and
+  prescribed values. The local coupled contact problem is solved in
+  contact-force unknowns `(Tx_i, Ty_i, N_i)` by a dense row-scaled
+  partial-pivot solve: open nodes impose `Tx_i = Ty_i = N_i = 0`, stuck nodes
+  impose `ux_i = ux_prev_i`, `uy_i = uy_prev_i` and `uz_i = -GAP_M`, and
+  sliding nodes impose `uz_i = -GAP_M` together with
+  `Tx_i = -MU d_x N_i` and `Ty_i = -MU d_y N_i` for the stored unit direction
+  `d`. Active statuses and slip directions are updated until all
+  non-penetration, `N >= 0`, Euclidean Coulomb disk, sticking and slip-direction
+  conditions hold. To turn a slip direction, a local Newton step enforces
+  zero slip perpendicular to that direction. It differentiates the normal
+  constraint and the two tangential forces with respect to the angle, holding
+  other contact forces fixed for this prediction. The update adds at most
+  one unit of the perpendicular vector before renormalizing. If the local
+  pivot or slope is unsuitable, the predictor uses the measured slip
+  direction. Each new equality solve still includes every contact.
+  A feasible free response starts with all nodes open. For
+  zero force on free dofs and supports prescribing a common translation that
+  respects every gap, both linear solutions use that exact translation to
+  avoid roundoff at lift-off. If statuses still change after 12 solves, a
+  single restart predicts the active set. For one candidate it uses the
+  free displacement and last accepted position. For multiple candidates it
+  starts from zero forces and takes up to 2048 projected iterations using the full
+  flexibility matrix. Each update subtracts the clearance and tangential
+  displacement increment divided by the maximum absolute row sum of the
+  flexibility matrix, then projects the normal force onto the nonnegative
+  half-line and the tangent force onto the corresponding Coulomb disk.
+  The projection stops early if every normal and tangential force change
+  is within `1e-14` of the larger of the normal force and the unprojected
+  tangent force magnitude. Open force columns are eliminated before
+  pivoting so open nodes carry exactly zero force.
+  Only the statuses and slip directions seed the next equality solve.
+  This heuristic does not guarantee convergence. The active-set cap is `64 + 6 * nc` equality
+  solves per fraction; a singular local system, non-finite value or cap hit
+  fails cleanly with exit 1 and names the fraction and active-set iteration,
+  without stdout.
+- **Validation and final solve.** After the local active set converges, the
+  full structure is solved again with the accepted contact forces added to the
+  external nodal forces. The full displacement field, element stresses,
+  reactions, force resultants and moment are then checked with the ordinary
+  equilibrium code. An independent `contact_validate` pass verifies
+  non-penetration, non-negative normal reaction, the Euclidean Coulomb disk,
+  opposition of the friction force to the incremental slip direction,
+  non-negative per-node and total dissipation, finite state and complementarity
+  in the solved displacement field. For very short slips the angle can be
+  sensitive to roundoff. The local update accepts a transverse displacement
+  within 64 machine epsilons of the tangential displacement scale. If the
+  direction from the full solve fails the force check, the local direction
+  at the full slip magnitude must agree with the full increment within
+  `tangential_tol_M` and pass the same force check. This displacement
+  discrepancy enters the reported residual. Only after all checks pass does the
+  fraction commit the tangential reference, canonical slip direction, status
+  history and diagnostics; a failure leaves stdout empty.
+- **Scope and limits.** Small-strain isotropic linear 3D elasticity only (the
+  ordinary global `material` E and nu are used); the contact plane is fixed,
+  rigid, frictionless-normal or Coulomb-dry, with a single contact condition
+  per node and constant initial gap per declaration. It is not coupled to
+  finite strain, hyperelasticity, plasticity, thermal expansion, damage,
+  dynamics, pressure-dependent friction, contact of element edges or faces,
+  self-contact or a moving obstacle. The existing support rank check is applied
+  before contact, so contacts do not replace the need for `fix` statements to
+  remove rigid motions, and none of a friction node's three dofs can be fixed.
+  Condensation costs `3 * nc` linear solves once plus fraction solves and a
+  dense local solve of size `3 * nc`; `nc <= 128` is an explicit input bound.
+  Contact conditions and diagnostics are checked with relative tolerances
+  `1e-9` (active decisions) and `1e-8` (validation). Each candidate has
+  separate normal and tangential displacement scales, and the tangential scale
+  is the larger of the `x` and `y` direction scales. The normal scale includes
+  the gap and the magnitudes of the free and corrected vertical displacements.
+  The tangential scale uses the previous, free and corrected horizontal
+  displacements. To account for cancellation in the global solves, define
+  `S_i(u) = max(|u_i|, sum_j |K_ij u_j| / K_ii)` for the stiffness row of each
+  contact direction. The displacement tolerance has a floor of
+  `B_i + sum_j R_i(v_j) |F_j|`, where `v_j` is the response to a unit contact
+  force and `F_j` is the corresponding force component. Each solve contributes
+  `R_i(u) = max(64 eps, r) S_i(u)`, with binary64 machine epsilon `eps` and
+  that solve's recomputed relative residual `r`. During active decisions `B_i`
+  uses the free solution's estimate. Validation takes the larger estimate of
+  the free and corrected solutions. This accounts for cancellation and
+  iterative solver error near symmetry. It cannot guarantee displacement
+  accuracy on ill-conditioned systems. The cone and force-law tolerance scales
+  with the larger of the tangential force magnitude, the normal reaction
+  magnitude and `MU N`. Negative normal reactions and nonzero open forces fail
+  validation. Nearly degenerate geometries and extreme scales may still cause
+  refusal or loss of precision. Only explicit `fractions` drive history; there
+  is no automatic stepping, and a single fraction cannot represent a load path
+  inside that step. The tests exercise oblique sliding on the disk, sticking,
+  unloading, opening and reclosure, slip reversal, rotations about `z`,
+  multiple candidates, input refusals and open-contact linear non-regression
+  with both PCG and LDLt.
 
 ### Nonlinear 3D plasticity
 
@@ -339,7 +513,7 @@ A closed pipe ends the program with SIGPIPE.
 - Plasticity is 3D small strain, von Mises with linear isotropic hardening
   (`sy > 0`, `H >= 0`; no softening). One constant state is stored per T4
   element. Load history is driven only by explicit `fractions`; there is no
-  arc-length, automatic load stepping or contact. Elastic `E` and `nu` are global;
+  arc-length, automatic load stepping or plastic-contact coupling. Elastic `E` and `nu` are global;
   yield stress and hardening may vary by `plastic_element`.
 - Hyperelasticity is 3D total-Lagrangian compressible neo-Hookean on T4 with
   global `E` and `nu`, one constant state per element (determinant and stored
@@ -356,3 +530,22 @@ A closed pipe ends the program with SIGPIPE.
   not applicable to hyperelasticity because `E` and `nu` are global. No general
   buckling, near-incompressible or arbitrarily distorted-mesh accuracy bound is
   claimed; T4 shear locking remains.
+- Friction contact is 3D small-strain linear elastic T4 only, with unilateral
+  nodal constraints against the fixed rigid plane `z = z_node - GAP_M` (normal
+  `+z`) and isotropic Euclidean-disk dry friction in `(x, y)`. At most 128
+  candidate nodes are accepted; each fraction costs a bounded local active-set
+  solve with cap `64 + 6 * nc` and a dense `3 * nc` system, plus `3 * nc` unit
+  condensation solves once and one full solve per fraction (twice if rigid
+  lift-off handling applies). The active-set restart heuristic and fixed cap do
+  not guarantee convergence on every possible configuration; a cap hit fails
+  cleanly with status 1 and no stdout. No elastic tangential compliance,
+  non-associated softening, pressure or velocity dependence, moving obstacle,
+  edge/face or self-contact, or coupling to hyperelasticity, plasticity,
+  thermal expansion, damage or dynamics is provided. Friction is refused
+  together with `hyperelastic` and `plastic`. Contact is checked against the
+  final solved field and equilibrium, with relative tolerances `1e-9` for
+  active decisions and `1e-8` for validation; displacement accuracy is not
+  guaranteed on ill-conditioned systems. Only explicit `fractions` drive the
+  contact history; there is no automatic stepping. Diagnostics are printed per
+  fraction to stderr with signed tangential slip components, tolerances,
+  dissipation, reaction resultants and equilibrium balances.

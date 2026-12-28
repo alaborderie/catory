@@ -689,11 +689,15 @@ class SolidModel(_Mechanical):
 
     _solver = "solid"
 
-    def __init__(self, mesh, young, poisson, fractions=None, hyperelastic=False):
+    def __init__(self, mesh, young, poisson, fractions=None, hyperelastic=False,
+                 frictions=None):
         flag = _boolean(hyperelastic, "hyperelastic")
         super().__init__(mesh, young, poisson, 3)
         self._fractions = None
         self._hyperelastic = flag
+        self._frictions = {}
+        if frictions is not None:
+            self._add_friction_batch(self._parse_frictions(frictions))
         if fractions is not None:
             self._fractions = _fraction_values(fractions)
 
@@ -704,7 +708,10 @@ class SolidModel(_Mechanical):
 
     @hyperelastic.setter
     def hyperelastic(self, value):
-        self._hyperelastic = _boolean(value, "hyperelastic")
+        flag = _boolean(value, "hyperelastic")
+        if flag and self._frictions:
+            raise ModelError("'friction' cannot be combined with 'hyperelastic'")
+        self._hyperelastic = flag
 
     @property
     def fractions(self):
@@ -715,16 +722,142 @@ class SolidModel(_Mechanical):
     def fractions(self, values):
         self._fractions = None if values is None else _fraction_values(values)
 
+    @property
+    def frictions(self):
+        """Mapping of 0-based friction node to `(gap_m, mu)`."""
+        return dict(self._frictions)
+
+    @property
+    def friction_nodes(self):
+        """Sorted 0-based friction node indices."""
+        return tuple(sorted(self._frictions))
+
+    def _parse_frictions(self, values):
+        entries = []
+        if isinstance(values, dict):
+            entries = list(values.items())
+        else:
+            if isinstance(values, (str, bytes, Set)):
+                raise ModelError(
+                    "frictions must map nodes or groups to (gap_m, mu) pairs")
+            try:
+                raw = list(values)
+            except TypeError:
+                raise ModelError(
+                    "frictions must map nodes or groups to (gap_m, mu) pairs, "
+                    f"got {values!r}") from None
+            for entry in raw:
+                if isinstance(entry, (str, bytes, Set)):
+                    raise ModelError(
+                        f"frictions entries must be (where, gap_m, mu) or (where, (gap_m, mu)), got {entry!r}")
+                try:
+                    items = tuple(entry)
+                except TypeError:
+                    raise ModelError(
+                        f"frictions entries must be (where, gap_m, mu) or (where, (gap_m, mu)), got {entry!r}") from None
+                if len(items) == 3:
+                    where, gap, mu = items
+                    entries.append((where, (gap, mu)))
+                elif len(items) == 2:
+                    entries.append((items[0], items[1]))
+                else:
+                    raise ModelError(
+                        f"frictions entries must be (where, gap_m, mu) or (where, (gap_m, mu)), got {entry!r}")
+        additions = {}
+        for where, spec in entries:
+            pair = _friction_spec(spec, f"friction for {where!r}")
+            for node in self.mesh.nodes(where):
+                old = additions.get(node)
+                if old is not None and old != pair:
+                    raise ModelError(
+                        f"conflicting friction for node {node}: {old!r} and {pair!r}")
+                additions[node] = pair
+        return additions
+
+    def _add_friction_batch(self, additions):
+        if not additions:
+            return
+        if self._hyperelastic:
+            raise ModelError("'friction' cannot be combined with 'hyperelastic'")
+        for node, pair in additions.items():
+            if any(key[0] == node for key in self._fixed):
+                raise ModelError(
+                    f"friction node {node} cannot have a 'fix' on x, y or z")
+            old = self._frictions.get(node)
+            if old is not None and old != pair:
+                raise ModelError(
+                    f"conflicting friction for node {node}: {old!r} and {pair!r}")
+        merged = dict(self._frictions)
+        merged.update(additions)
+        if len(merged) > 128:
+            raise ModelError(
+                f"at most 128 friction nodes are accepted, got {len(merged)}")
+        self._frictions = merged
+
+    def _check_fix(self, nodes, axes):
+        if self._frictions:
+            for node in nodes:
+                if node in self._frictions:
+                    raise ModelError(
+                        f"friction node {node} cannot have a 'fix' on x, y or z")
+
+    def friction(self, where, gap=None, mu=None, *, gap_m=None):
+        """Declares nodal unilateral Coulomb contact on nodes selected by `where`.
+
+        `where` is a boundary group name (including Gmsh groups), a 0-based node
+        index or an iterable of 0-based node indices. `gap` (or `gap_m`) is the
+        initial normal clearance in m and `mu` the Coulomb coefficient; both are
+        finite and non-negative. Repeating the same condition on a node is
+        idempotent; changing it raises ModelError. A friction node cannot have a
+        `fix` on x, y or z, and at most 128 friction nodes are accepted. The
+        model is unchanged when this call raises ModelError.
+        """
+        if gap_m is not None:
+            if gap is not None:
+                raise ModelError("give either gap or gap_m, not both")
+            gap = gap_m
+        if gap is None or mu is None:
+            raise ModelError("friction needs both a gap (m) and a coefficient mu")
+        pair = _friction_spec((gap, mu), f"friction for {where!r}")
+        additions = {node: pair for node in self.mesh.nodes(where)}
+        self._add_friction_batch(additions)
+
+    add_friction = friction
+
     def _lines(self):
         yield f"material {self.young!r} {self.poisson!r}"
         if self._hyperelastic:
             yield "hyperelastic"
         if self._fractions is not None:
             yield "fractions " + " ".join(repr(v) for v in self._fractions)
+        for node in sorted(self._frictions):
+            gap, mu = self._frictions[node]
+            yield f"friction {node + 1} {gap!r} {mu!r}"
         yield from self._mesh_lines()
         yield from self._load_lines()
 
     def _read(self, output, method, stderr=""):
+        if self._frictions:
+            result = results.read_mechanical(self._solver, self.mesh, output, method)
+            expected = self._fractions if self._fractions is not None else (1.0,)
+            specs = tuple((node, gap, mu)
+                          for node, (gap, mu) in sorted(self._frictions.items()))
+            reaction_terms = [[], [], []]
+            for (node, axis), value in self._fixed.items():
+                if value != 0.0:
+                    reaction_terms[axis].append(result.reaction[node][axis])
+            sums = [sum(terms) for terms in reaction_terms]
+            magnitudes = [sum(abs(value) for value in terms)
+                          for terms in reaction_terms]
+            expected_reactions = (
+                sums[0], sums[1], sums[2],
+                max([abs(value) for value in sums + magnitudes] + [0.0]))
+            history = results.parse_solid_friction_history(
+                stderr, expected, specs, displacement=result.displacement,
+                expected_final_reactions=expected_reactions)
+            result.fraction_history = history
+            self._check_friction_balance(result, history)
+            return result
         if self._fractions is not None:
             expected = self._fractions
         elif self._hyperelastic:
@@ -739,6 +872,75 @@ class SolidModel(_Mechanical):
         if self._hyperelastic:
             self._check_hyperelastic_balance(result, history[-1])
         return result
+
+    def _check_friction_balance(self, result, history):
+        """Checks final 3D friction diagnostics against solved loads/reactions."""
+        final = history[-1]
+        if (result.iterations != final.active_set_iterations
+                or result.residual != final.accepted_residual_norm):
+            raise OutputError(
+                "final solid friction step disagrees with the solver line: "
+                f"({final.active_set_iterations!r}, {final.accepted_residual_norm!r}) "
+                f"instead of ({result.iterations!r}, {result.residual!r})")
+        nodes = len(self.mesh.points)
+        raw = {}
+        for load in self._loads:
+            for node, axis, value in self._nodal_forces(load):
+                raw.setdefault((node, axis), []).append(value)
+        scaled = [[0.0, 0.0, 0.0] for _ in range(nodes)]
+        for (node, axis), values in raw.items():
+            scaled[node][axis] = math.fsum(values) * final.fraction
+        contacts = {
+            record.node: (record.tangential_x_N, record.tangential_y_N,
+                          record.normal_N)
+            for record in final.nodes
+        }
+        fixed = set(self._fixed)
+        forces = [[0.0, 0.0, 0.0] for _ in range(nodes)]
+        total_force = [0.0, 0.0, 0.0]
+        total_moment = [0.0, 0.0, 0.0]
+        force_terms = [0.0, 0.0, 0.0]
+        moment_terms = [0.0, 0.0, 0.0]
+        for node in range(nodes):
+            point = self.mesh.points[node]
+            contact = contacts.get(node, (0.0, 0.0, 0.0))
+            for axis in range(3):
+                load = scaled[node][axis] + contact[axis]
+                if (node, axis) in fixed:
+                    value = result.reaction[node][axis] + load
+                else:
+                    value = load
+                forces[node][axis] = value
+                total_force[axis] += value
+                force_terms[axis] += abs(value)
+            terms = (
+                point[1] * forces[node][2], point[2] * forces[node][1],
+                point[2] * forces[node][0], point[0] * forces[node][2],
+                point[0] * forces[node][1], point[1] * forces[node][0],
+            )
+            total_moment[0] += terms[0] - terms[1]
+            total_moment[1] += terms[2] - terms[3]
+            total_moment[2] += terms[4] - terms[5]
+            for axis in range(3):
+                moment_terms[axis] += abs(terms[2 * axis]) + abs(terms[2 * axis + 1])
+        fields = (
+            ("sum_fx_N", 0, total_force[0], force_terms[0]),
+            ("sum_fy_N", 1, total_force[1], force_terms[1]),
+            ("sum_fz_N", 2, total_force[2], force_terms[2]),
+            ("sum_mx_Nm", 0, total_moment[0], moment_terms[0]),
+            ("sum_my_Nm", 1, total_moment[1], moment_terms[1]),
+            ("sum_mz_Nm", 2, total_moment[2], moment_terms[2]),
+        )
+        for name, _, computed, terms in fields:
+            summary = getattr(final, name)
+            equilibrium = result.equilibrium[name]
+            for label, reported in (("summary", summary),
+                                    ("equilibrium", equilibrium)):
+                scale = max(abs(computed), abs(reported), terms, 1e-300)
+                if abs(reported - computed) > 1e-7 * scale:
+                    raise OutputError(
+                        f"solid friction {label} {name} {reported!r} disagrees with "
+                        f"solved loads, reactions and contact forces {computed!r}")
 
     def _check_hyperelastic_balance(self, result, final):
         """Checks the final fraction summary against the solved state."""

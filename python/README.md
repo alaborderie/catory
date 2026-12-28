@@ -2,7 +2,7 @@
 
 Builds plane stress, 3D elasticity and finite-strain hyperelasticity and steady
 conduction models, exposes the uniaxial elastoplastic material point, bar chain,
-unilateral contact, plane nodal Coulomb friction, finite strain, cohesive
+unilateral contact, plane and 3D nodal Coulomb friction, finite strain, cohesive
 fracture and elastic dynamics,
 runs the Catory Blood binaries on them and exports finite element results for
 ParaView. No dependency beyond Python 3.9+. The package does no finite element
@@ -114,7 +114,7 @@ one dimension is refused instead of silently merging the groups.
 | Model | Methods |
 | --- | --- |
 | `PlaneModel(mesh, young, poisson, thickness, plastic=None, plastic_elements=None, fractions=None, hyperelastic=False, frictions=None)` (plane **stress**) | `fix(where, ux=, uy=)`, `clamp(where)`, `force(node, fx=, fy=)`, `traction(group, tx=, ty=)`, `assign_material(group, material)`, `thermal_expansion(result, alpha=None, reference, unit="K")`, `plastic_element(cell, (sy, H))`, `assign_plastic(group, (sy, H))`, `friction(where, gap_m=, mu=)` |
-| `SolidModel(mesh, young, poisson, fractions=None, hyperelastic=False)` | `fix`, `clamp`, `force`, `traction` with `uz=`, `fz=`, `tz=` |
+| `SolidModel(mesh, young, poisson, fractions=None, hyperelastic=False, frictions=None)` | `fix`, `clamp`, `force`, `traction` with `uz=`, `fz=`, `tz=`, `friction(where, gap_m=, mu=)` |
 | `ThermalModel(mesh, conductivity, thickness=None, temperature_unit="K")` | `temperature(where, T)`, `flux(group, q)`, `source(q, cells=None)`, `assign_material(group, material)` |
 
 - `force` is in N on one node; `traction` is in Pa on boundary facets and is
@@ -134,6 +134,19 @@ one dimension is refused instead of silently merging the groups.
   global `plastic` law. `to_text()` emits `plastic`, `plastic_element id sy H`
   and `fractions v1 v2 ...` statements; a linear model without them keeps its
   previous text unchanged.
+- `SolidModel.friction(where, gap_m, mu)` declares nodal unilateral Coulomb
+  contact against the horizontal rigid plane `z = z_node - GAP_M` (`gap` is
+  accepted as a keyword alias of `gap_m`). `where` accepts a boundary group
+  name (including Gmsh groups), a 0-based node index or an iterable of node
+  indices. `frictions={where: (gap_m, mu)}` or an ordered sequence of
+  `(where, gap_m, mu)` / `(where, (gap_m, mu))` entries sets the same
+  conditions at construction. It composes with ordered `fractions`; `to_text()`
+  emits one sorted `friction NODE GAP_M MU` line per node. It is incompatible
+  with `hyperelastic` in both directions, and a friction node cannot also have
+  a `fix` on `x`, `y` or `z`; every conflicting call raises `ModelError` and
+  leaves the model unchanged. Repeating the same condition is idempotent,
+  changing it raises, and at most 128 friction nodes are accepted. See
+  [Solid nodal Coulomb friction results](#solid-nodal-coulomb-friction-results).
 - `PlaneModel(..., hyperelastic=True)` selects the finite-strain plane-stress
   compressible neo-Hookean T3 path of [plane](../plane/README.md). It is an
   explicit boolean, incompatible with `plastic` (including per-cell overrides)
@@ -380,7 +393,8 @@ compressible neo-Hookean T4 path of [solid](../solid/README.md). The Python
 package writes the global `material`, the `hyperelastic` statement, ordered
 `fractions`, the mesh and the loads, then reads the binary output and strict
 per-fraction diagnostics. The option is an explicit boolean; `fractions` is an
-ordered iterable of finite non-negative numbers, repeated values included.
+ordered iterable of finite non-negative numbers, repeated values included. It
+is refused together with `frictions`.
 Boundary groups from `box`, a custom `Mesh` or `read_gmsh`, and the `fix`,
 `clamp`, `force` and `traction` methods compose exactly as for the linear
 solid model. `young` and `poisson` are global; there is no per-element material
@@ -588,6 +602,139 @@ documents the solver tolerances and limitations; the Python tests check the
 8-step rational reference oracle (cumulative dissipation `155/8 = 19.375 J`)
 with both solvers, unloading and reversal, repeated fractions, Gmsh groups and
 materials, malformed inputs and outputs, and the example's JSON/VTU files.
+
+### Solid nodal Coulomb friction results
+
+With `friction(...)` or constructor `frictions=...`, `SolidModel` runs the
+small-strain elastic T4 nodal unilateral Coulomb contact path of
+[solid](../solid/README.md). Each declared node contacts the fixed horizontal
+rigid plane at `z = z_node - GAP_M` with normal `+z`; `GAP_M >= 0` is the
+initial normal clearance in metres and `MU >= 0` is the Coulomb coefficient.
+The structure must still be restrained independently of the contacts by
+ordinary `fix` statements (the solver support rank check runs before contact),
+and a friction node cannot be fixed on any of `x`, `y` or `z`. The option is
+refused together with `hyperelastic` in both directions and before any model
+mutation.
+
+```python
+import catory
+
+mesh = catory.Mesh(
+    [(0.0, 0.0, 0.0), (0.0, 0.0, 1.0),
+     (1.0, 0.0, 1.0), (0.0, 1.0, 1.0)],
+    [(0, 1, 2, 3)],                   # 0-based nodes and cells
+)
+model = catory.SolidModel(
+    mesh, 3000.0, 0.0,
+    fractions=(0.125, 0.25, 0.5, 1.0, 0.75, 0.5, 0.375, 0.0))
+model.clamp(1)
+model.clamp(2)
+model.clamp(3)
+model.friction(0, gap_m=0.2, mu=0.25)
+model.force(0, fx=120.0, fy=160.0, fz=-400.0)
+result = model.solve()
+last = result.fraction_history[-1]
+node = last.nodes[0]
+print(node.status, node.normal_N, node.tangential_x_N,
+      node.tangential_y_N, last.cumulative_dissipation_J)
+```
+
+`where` accepts boundary groups, a 0-based node index or an iterable of
+indices, so declarations compose directly with box and Gmsh groups.
+`model.frictions` returns a copy of the `{node: (gap_m, mu)}` mapping and
+`model.friction_nodes` the sorted 0-based node tuple. `to_text()` emits
+`friction NODE GAP_M MU` lines with 1-based solver node ids in ascending node
+order, alongside any `fractions`. Repeating the same condition on a node is
+idempotent; a conflicting value, negative gap or coefficient, non-finite
+number, empty or unknown selection, more than 128 nodes, friction on a fixed
+node or `friction` combined with `hyperelastic` raise `ModelError` without
+changing the model.
+
+Every accepted fraction is an immutable `SolidFrictionFractionRecord` in
+`result.fraction_history` (also `result.fractions`). Repeated fraction values
+keep one record each in the requested order and `step` is their 1-based
+position. Each record carries the contact step and friction summary lines:
+
+| Field | Meaning |
+| --- | --- |
+| `fraction`, `step` | requested fraction value and 1-based step number |
+| `active_set_iterations`, `accepted_residual_norm` | contact active-set count and accepted contact residual norm |
+| `sum_rx_N`, `sum_ry_N`, `sum_rz_N` | reaction resultants on driven prescribed dofs (non-zero prescribed value before scaling), N; not contact efforts |
+| `active`, `open`, `stick`, `slip` | contact status counts; `slip` is the number of sliding nodes, not a distance (`slip_count` is an alias) |
+| `dissipation_J` | dissipation increment of this fraction, J (`incremental_dissipation_J` alias) |
+| `cumulative_dissipation_J` | non-decreasing cumulative dissipation, J |
+| `max_penetration_M`, `max_slip_M` | largest penetration and Euclidean slip increment over the declared nodes, m |
+| `sum_fx_N`, `sum_fy_N`, `sum_fz_N`, `sum_mx_Nm`, `sum_my_Nm`, `sum_mz_Nm` | force and moment balance resultants of the step about the origin |
+| `nodes` | tuple of `SolidFrictionNodeRecord` in declared node order |
+
+Each `SolidFrictionNodeRecord` is frozen and names a 0-based mesh `node`:
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `"open"`, `"stick"` or `"slip"` |
+| `normal_N` | normal contact reaction `N >= 0` on the body in `+z`, N |
+| `tangential_x_N`, `tangential_y_N` | signed tangential contact force components on the body, N |
+| `tangential_N` | Euclidean norm `hypot(tangential_x_N, tangential_y_N)`, N |
+| `clearance_M` | `GAP_M + uz`, m |
+| `slip_x_M`, `slip_y_M` | signed tangential displacement increment since the accepted tangential reference, m |
+| `slip_M` | Euclidean norm `hypot(slip_x_M, slip_y_M)`, m |
+| `dissipation_J` | `-(T . slip) >= 0` (zero when open or sticking), J |
+| `clearance_tol_M`, `tangential_tol_M`, `force_tol_N` | local validation tolerances reported by the solver |
+
+Open contacts carry `N = T = 0` and zero slip; sticking contacts have zero
+slip inside the Euclidean Coulomb disk `||T|| <= MU N`; sliding contacts obey
+the vector law `T = -MU N slip/||slip||` with nonzero slip and non-negative
+dissipation. The convenience properties `is_open`, `is_sticking` and
+`is_sliding` classify a node record. `result.reaction` and the `sum_rx_N` /
+`sum_ry_N` / `sum_rz_N` fields are **support reactions**; contact forces are
+applied as external nodal loads by the solver, so a free contact node prints a
+near-zero support reaction while its normal and tangential efforts live in the
+per-node diagnostics. The final `result.displacement`, `result.stress`,
+`result.von_mises`, `result.reaction` and `result.equilibrium` are the ordinary
+stdout fields of the final accepted fraction, and `write_vtu` keeps the usual
+layout; the per-node contact diagnostics are carried by the immutable history,
+not by invented VTU arrays.
+
+The parser is strict: missing, extra, reordered, malformed, non-finite,
+numeric-separator or underflowed tokens, wrong fractions, step numbers or node
+ids, unknown statuses, Euclidean tangential or slip norm mismatches, a
+sticking force outside the Coulomb disk, sliding force not opposing the slip
+vector, negative or inconsistent dissipation, wrong counts, node or cumulative
+dissipation, maximum penetration or slip, penetration or closed separation
+beyond `clearance_tol_M` at any step, a final clearance that disagrees with the
+final stdout displacement, final reaction resultants that disagree with the
+solved support reactions, final summary force or moment balance fields that
+disagree with the solved loads, reactions and applied contact forces, final
+`# solver` iterations or residual that disagree with the final contact step,
+or equilibrium fields that disagree with the recomputed balance raise
+`OutputError`. A friction model without `fractions` still produces one record
+at fraction `1.0`. Every intermediate step is checked against the local laws
+and totals, not only the last one.
+
+The [3D friction cycle example](examples/friction_solid_cycle.py) builds the
+tetrahedron above with an oblique tangential load direction
+`(3/5, 4/5)`, solves the 8 fractions in one run (opening, oblique sliding on
+the Euclidean disk, unloading with sticking, reversal and final opening) and
+writes the per-step JSON curve plus the final VTU. The rational oracle gives
+cumulative dissipation `155/8 = 19.375 J`. With one `.vtu` argument the JSON
+is written to `friction_solid_cycle.json` in the current directory, so the
+script also works from an isolated package install:
+
+```sh
+PYTHONPATH=python python3 python/examples/friction_solid_cycle.py curve.json final.vtu
+python3 friction_solid_cycle.py final.vtu       # isolated install, JSON defaults
+```
+
+Limits: small-strain 3D isotropic linear T4 elasticity only, at most 128
+declared contact nodes, one contact condition per node, fixed horizontal rigid
+plane `z = z_node - GAP_M`, dry incremental Coulomb friction with the
+Euclidean tangent disk and no tangential elastic compliance, and no coupling
+to finite strain, hyperelasticity, plasticity, thermal expansion, damage,
+dynamics, edge/face or self-contact. Contact history is driven only by explicit
+`fractions`; there is no automatic stepping. The existing support rank check
+still requires ordinary `fix` statements, and none of a friction node's three
+dofs may be fixed. The solid README documents solver tolerances, active-set
+bound and limitations.
 
 ### Thermal expansion in plane stress
 
