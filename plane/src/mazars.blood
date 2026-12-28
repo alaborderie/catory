@@ -1,0 +1,1433 @@
+namespace plane;
+
+// Local isotropic Mazars damage model in plane stress on T3 elements, with a
+// scalar irreversible history variable kappa and a bounded global secant
+// iteration. All local trials are immutable; accepted history changes only
+// after a fraction has converged, validated and passed the equilibrium check.
+
+const MAZARS_TOL: f64 = 1e-9
+const MAZARS_MACHINE_EPS: f64 = 2.220446049250313e-16
+
+/// Maximum secant corrections per load/displacement fraction.
+const MAZARS_SECANT_MAX: u64 = 100
+
+/// Maximum step-length reductions in the residual line search.
+const MAZARS_LINE_TRIES: u64 = 40
+
+/// Acceptance of the free residual, relative to its initial value per dof,
+/// and rounding floor relative to the element force terms (nonlinear paths).
+const MAZARS_TARGET: f64 = 1e-14
+const MAZARS_ROUNDING: f64 = 1.5e-13
+const MAZARS_STRAIN_ROUNDOFF: f64 = 16.0
+
+@derive(Show)
+pub enum MazarsError {
+    Material { reason: str },
+    State { reason: str },
+    Strain { reason: str },
+    Range { what: str },
+    Validation { reason: str },
+}
+
+pub fn describe_mazars(error: MazarsError) -> str {
+    match error {
+        .Material { reason } => "mazars material: $reason",
+        .State { reason } => "mazars state: $reason",
+        .Strain { reason } => "strain: $reason",
+        .Range { what } => "value out of the finite f64 range: $what",
+        .Validation { reason } => "mazars state validation failed: $reason",
+    }
+}
+
+/// K0 > 0 is the damage threshold equivalent strain; AT, BT, AC and BC are
+/// the tension and compression branch parameters. AC may exceed one; branch
+/// values are bounded to the physical interval [0, 1] in `mazars_branch`.
+@derive(Copy)
+pub struct MazarsMaterial {
+    young: f64,
+    poisson: f64,
+    k0: f64,
+    at: f64,
+    bt: f64,
+    ac: f64,
+    bc: f64,
+}
+
+/// Accepted scalar history of one material point: kappa = max equivalent
+/// strain reached by the converged states. It never decreases.
+@derive(Copy)
+pub struct MazarsState {
+    kappa: f64,
+}
+
+pub struct MazarsMatrix {
+    m: [f64; 9],
+}
+
+/// Candidate local update before validation.
+pub struct MazarsTrial {
+    previous: MazarsState,
+    strain: [f64; 3],
+    state: MazarsState,
+    stress: [f64; 3],
+    effective: [f64; 3],
+    alpha_t: f64,
+    alpha_c: f64,
+    damage_t: f64,
+    damage_c: f64,
+    damage: f64,
+    eps_eq: f64,
+    ezz: f64,
+    secant: MazarsMatrix,
+}
+
+/// Validated local update with accepted scalar history and secant stiffness.
+pub struct MazarsStep {
+    state: MazarsState,
+    stress: [f64; 3],
+    effective: [f64; 3],
+    alpha_t: f64,
+    alpha_c: f64,
+    damage_t: f64,
+    damage_c: f64,
+    damage: f64,
+    eps_eq: f64,
+    ezz: f64,
+    secant: MazarsMatrix,
+}
+
+fn mazars_finite(x: f64) -> bool { std.f64.is_finite(x) }
+
+fn mazars_close(a: f64, b: f64, scale: f64) -> bool {
+    if !mazars_finite(a) || !mazars_finite(b) || !mazars_finite(scale) { return false }
+    let diff = std.f64.abs(a - b)
+    let size = std.num.max(std.num.max(std.f64.abs(a), std.f64.abs(b)), std.f64.abs(scale))
+    diff <= MAZARS_TOL * size
+}
+
+fn mazars_material_reason(
+    young: f64, poisson: f64, k0: f64, at: f64, bt: f64, ac: f64, bc: f64,
+) -> Option<str> {
+    if !mazars_finite(young) || !mazars_finite(poisson) || !mazars_finite(k0)
+        || !mazars_finite(at) || !mazars_finite(bt) || !mazars_finite(ac)
+        || !mazars_finite(bc) {
+        return .Some("E, nu and Mazars parameters must be finite")
+    }
+    if !(young > 0.0) { return .Some("E must be greater than zero") }
+    if !(poisson > -1.0 && poisson < 0.5) { return .Some("nu must satisfy -1 < nu < 0.5") }
+    if !(k0 > 0.0) { return .Some("K0 must be greater than zero") }
+    if !(at >= 0.0) { return .Some("AT must be non-negative") }
+    if !(bt >= 0.0) { return .Some("BT must be non-negative") }
+    if !(ac >= 0.0) { return .Some("AC must be non-negative") }
+    if !(bc >= 0.0) { return .Some("BC must be non-negative") }
+    .None
+}
+
+pub fn mazars_material(
+    young: f64, poisson: f64, k0: f64, at: f64, bt: f64, ac: f64, bc: f64,
+) -> MazarsMaterial fails { MazarsError } {
+    match mazars_material_reason(young, poisson, k0, at, bt, ac, bc) {
+        .Some(reason) => fail MazarsError.Material { reason },
+        .None => MazarsMaterial { young, poisson, k0, at, bt, ac, bc },
+    }
+}
+
+/// Virgin history: no strain has been seen, kappa = 0.
+pub fn initial_mazars_state() -> MazarsState {
+    MazarsState { kappa: 0.0 }
+}
+
+fn mazars_hypot(x: f64, y: f64) -> f64 {
+    let ax = std.f64.abs(x)
+    let ay = std.f64.abs(y)
+    let top = std.num.max(ax, ay)
+    if top == 0.0 { return 0.0 }
+    let low = std.num.min(ax, ay) / top
+    top * std.f64.sqrt(1.0 + low * low)
+}
+
+// Dekker product residual for the cancellation-prone determinant.
+// Only used for operands whose products and split parts stay in range.
+fn mazars_product_error(a: f64, b: f64, product: f64) -> f64 {
+    let ca = 134217729.0 * a
+    let cb = 134217729.0 * b
+    let ah = ca - (ca - a)
+    let bh = cb - (cb - b)
+    let al = a - ah
+    let bl = b - bh
+    (((ah * bh - product) + al * bh) + ah * bl) + al * bl
+}
+
+// Scale the entire numerator by exact powers of two before taking
+// products. Carry the length divisor through the same scaling so that
+// the small eigenvalue need not be representable in length units.
+fn mazars_principal(xx: f64, yy: f64, gamma: f64, size: f64) -> (f64, f64) {
+    if gamma == 0.0 { return (std.num.max(xx, yy) / size, std.num.min(xx, yy) / size) }
+    let peak = std.num.max(std.f64.abs(gamma), std.num.max(std.f64.abs(xx), std.f64.abs(yy)))
+    let factor = 1.0
+    let block = 18446744073709551616.0
+    // At most fifteen 64-bit exponent shifts for any finite f64.
+    for _ in 0..15u64 {
+        if peak * factor < 1.0 / (block * block) {
+            factor = factor * block
+        } else if peak * factor > block * block {
+            factor = factor / block
+        } else {
+            break
+        }
+    }
+    let length = size * factor
+    let a = xx * factor
+    let b = yy * factor
+    let c = 0.5 * (gamma * factor)
+    if !mazars_finite(length) || length == 0.0 || a / factor != xx || b / factor != yy
+        || (2.0 * c) / factor != gamma {
+        return (std.f64.NAN, std.f64.NAN)
+    }
+    let (major, minor) = mazars_eigen2(a, b, c)
+    (major / length, minor / length)
+}
+
+/// Symmetric 2 by 2 eigenvalues of the scaled tensor, larger first.
+fn mazars_eigen2(xx: f64, yy: f64, xy: f64) -> (f64, f64) {
+    // Shift the diagonal entries rather than cancelling mean against radius
+    // when the principal values differ by many orders of magnitude.
+    let high = std.num.max(xx, yy)
+    let low = std.num.min(xx, yy)
+    if xy == 0.0 { return (high, low) }
+    let half = 0.5 * high - 0.5 * low
+    let rad = mazars_hypot(half, xy)
+    let shift = xy * ((xy / rad) / (1.0 + half / rad))
+    let large = if high > 0.0 - low { high + shift } else { low - shift }
+    let small = if high > 0.0 - low { low - shift } else { high + shift }
+    if std.f64.abs(small) < 0.125 * std.f64.abs(large) {
+        let diag = xx * yy
+        let shear = xy * xy
+        // An extreme ratio between components can still underflow the
+        // products. Never use a cancelled eigenvalue in that case.
+        if shear <= 1e-275 && std.f64.abs(diag) <= 1e-274 {
+            return (std.f64.NAN, std.f64.NAN)
+        } else {
+            let correction = mazars_product_error(xx, yy, diag) - mazars_product_error(xy, xy, shear)
+            let other = ((diag - shear) + correction) / large
+            if large > 0.0 { return (large, other) }
+            return (other, large)
+        }
+    }
+    (high + shift, low - shift)
+}
+
+fn mazars_elastic_matrix(material: MazarsMaterial) -> MazarsMatrix {
+    let nu = material.poisson
+    let d11 = material.young / (1.0 - nu * nu)
+    let d12 = nu * d11
+    let d33 = 0.5 * material.young / (1.0 + nu)
+    MazarsMatrix { m: [d11, d12, 0.0, d12, d11, 0.0, 0.0, 0.0, d33] }
+}
+
+// Add before scaling by Young's modulus. In particular a transverse
+// strain of exactly -nu * axial must give zero transverse stress.
+fn mazars_normal(x: f64, y: f64, nu: f64) -> f64 {
+    let product = nu * y
+    let sum = x + product
+    if std.f64.abs(y) < 1e290 && std.f64.abs(sum) < 0.5 * std.f64.abs(product) {
+        return sum + mazars_product_error(nu, y, product)
+    }
+    sum
+}
+
+fn mazars_effective(a: MazarsMatrix, x: [f64; 3], nu: f64) -> [f64; 3] {
+    [
+        a.m[0] * mazars_normal(x[0], x[1], nu),
+        a.m[4] * mazars_normal(x[1], x[0], nu),
+        a.m[8] * x[2],
+    ]
+}
+
+/// Return the retained stiffness directly, avoiding 1 - D near failure.
+/// The corresponding damage is:
+///   1 - (1 - A) K0 / kappa - A exp(-B (kappa - K0))   for kappa > K0,
+/// and 0 otherwise. The result is bounded to [0, 1] so AC > 1 cannot yield a
+/// negative damage near K0 or a damage above one at large kappa.
+fn mazars_retained(kappa: f64, k0: f64, a: f64, b: f64) -> f64 fails { MazarsError } {
+    if !(kappa > k0) { return 1.0 }
+    let delta = kappa - k0
+    let arg = b * delta
+    if !mazars_finite(delta) || arg < 0.0 || (arg != arg) {
+        fail MazarsError.Range { what: "Mazars damage exponent" }
+    }
+    // Scale before the second half of the decay, preserving small tails.
+    let nonlinear = if arg > 1500.0 {
+        0.0
+    } else {
+        let half = std.f64.exp(0.0 - 0.5 * arg)
+        (a * half) * half
+    }
+    let ratio = k0 / kappa
+    if !mazars_finite(ratio) { fail MazarsError.Range { what: "Mazars threshold ratio" } }
+    let linear = (1.0 - a) * ratio
+    if !mazars_finite(linear) || !mazars_finite(nonlinear) {
+        fail MazarsError.Range { what: "Mazars damage terms" }
+    }
+    let raw = linear + nonlinear
+    if !mazars_finite(raw) { fail MazarsError.Range { what: "Mazars damage" } }
+    if linear < 0.0 && std.f64.abs(raw) <= 16.0 * MAZARS_MACHINE_EPS * (nonlinear - linear) {
+        fail MazarsError.Range { what: "unresolved cancellation in Mazars retained stiffness" }
+    }
+    if !(raw > 0.0) { return 0.0 }
+    if raw > 1.0 { return 1.0 }
+    raw
+}
+
+fn mazars_clamp01(x: f64) -> f64 {
+    if !(x > 0.0) { return 0.0 }
+    if x > 1.0 { return 1.0 }
+    x
+}
+
+// A rounded zero principal stress is not sufficient evidence for a
+// single active branch. Certify the stress numerator and its zero
+// determinant without losing the low parts of the products.
+fn mazars_exact_rank_one(v: [f64; 3], nu: f64, nx: f64, ny: f64, shear: f64) -> bool {
+    for axis in 0..2u64 {
+        let other = v[1 - axis]
+        let term = nu * other
+        let normal = if axis == 0 { nx } else { ny }
+        if mazars_product_error(nu, other, term) != 0.0
+            || mazars_sum_error(v[axis], term, normal) != 0.0 { return false }
+    }
+    if v[2] == 0.0 { return nx == 0.0 || ny == 0.0 }
+    let factor = 1.0 - nu
+    if mazars_sum_error(1.0, 0.0 - nu, factor) != 0.0
+        || mazars_product_error(factor, v[2], shear) != 0.0 { return false }
+    let half = 0.5 * shear
+    let diag = nx * ny
+    if diag < 1e-275 || !mazars_finite(diag) || diag != half * half { return false }
+    mazars_product_error(nx, ny, diag) == mazars_product_error(half, half, diag)
+}
+
+/// Local Mazars trial from the previously accepted scalar history and the
+/// current plane-stress strain (xx, yy, engineering gxy).
+///
+/// Plane stress supplies ezz = -nu/(1-nu) (exx + eyy), so the equivalent strain
+/// is the Euclidean norm of the positive parts of the three principal strains.
+/// The effective stress is D_e eps; its principal values are split into
+/// positive and negative parts, their 3D compliance strains eps^t and eps^c
+/// are formed, and the weights are
+///   alpha_t = sum_i eps^t_i <eps_i>_+ / eps_eq^2,
+///   alpha_c = sum_i eps^c_i <eps_i>_+ / eps_eq^2,
+/// clipped to [0, 1] and normalised (their exact sum is one). With beta = 1,
+/// D = alpha_t D_t(kappa) + alpha_c D_c(kappa), kappa = max(old, eps_eq),
+/// and sigma = (1 - D) D_e eps.
+// The element gradients share one length divisor. Diagonalise before
+// dividing so that a rank-one tensor keeps its exact zero eigenvalue.
+fn mazars_scaled_trial(
+    material: MazarsMaterial, previous: MazarsState, numerator: [f64; 3],
+    size: f64, magnitudes: [f64; 3], exact_gradient: bool,
+) -> MazarsTrial fails { MazarsError } {
+    let strain = [numerator[0] / size, numerator[1] / size, numerator[2] / size]
+    match mazars_material_reason(
+        material.young, material.poisson, material.k0, material.at,
+        material.bt, material.ac, material.bc,
+    ) {
+        .Some(reason) => fail MazarsError.Material { reason },
+        .None => {},
+    }
+    if !mazars_finite(previous.kappa) || !(previous.kappa >= 0.0) {
+        fail MazarsError.State { reason: "kappa must be finite and non-negative" }
+    }
+    for value in strain {
+        if !mazars_finite(value) { fail MazarsError.Strain { reason: "strain must be finite" } }
+    }
+    let nu = material.poisson
+    let d = mazars_elastic_matrix(material)
+    let trace = (numerator[0] + numerator[1]) / size
+    let ezz = (0.0 - nu / (1.0 - nu)) * trace
+    if !mazars_finite(ezz) { fail MazarsError.Range { what: "plane-stress transverse strain" } }
+    let (e1, e2) = mazars_principal(numerator[0], numerator[1], numerator[2], size)
+    let e3 = ezz
+    if !mazars_finite(e1) || !mazars_finite(e2) || !mazars_finite(e3) {
+        fail MazarsError.Range { what: "principal strain" }
+    }
+    let effective = mazars_effective(d, strain, nu)
+    for value in effective {
+        if !mazars_finite(value) { fail MazarsError.Range { what: "effective stress" } }
+    }
+    // Diagonalise the stress numerator itself. Applying elasticity to
+    // rounded strain eigenvalues can erase a shear-induced principal
+    // stress of order gamma squared. Keep the common scale outside the
+    // eigensolve so exact lateral contraction still cancels.
+    let nx = mazars_normal(numerator[0], numerator[1], nu)
+    let ny = mazars_normal(numerator[1], numerator[0], nu)
+    let shear = (1.0 - nu) * numerator[2]
+    let (n1, n2) = mazars_principal(nx, ny, shear, size)
+    let s1 = n1 / (1.0 - nu * nu)
+    let s2 = n2 / (1.0 - nu * nu)
+    if !mazars_finite(s1) || !mazars_finite(s2) {
+        fail MazarsError.Range { what: "principal effective stress" }
+    }
+    let p1 = std.num.max(e1, 0.0)
+    let p2 = std.num.max(e2, 0.0)
+    let p3 = std.num.max(e3, 0.0)
+    let eps_eq = if p1 == 0.0 && p2 == 0.0 && p3 == 0.0 {
+        0.0
+    } else {
+        let top = std.num.max(p1, std.num.max(p2, p3))
+        let r1 = p1 / top
+        let r2 = p2 / top
+        let r3 = p3 / top
+        let value = top * std.f64.sqrt(r1 * r1 + r2 * r2 + r3 * r3)
+        if !mazars_finite(value) { fail MazarsError.Range { what: "equivalent strain" } }
+        value
+    }
+    // A positive extension at the resolution of the gradient sum cannot
+    // justify damage. For diagonal tensors only tensile axes contribute,
+    // preserving small resolved extensions beside a large compression.
+    let strain_error = 0.0
+    if eps_eq > 0.0 {
+        let scale = 0.0
+        if numerator[2] != 0.0 {
+            scale = magnitudes[0] + magnitudes[1] + magnitudes[2]
+        } else {
+            if strain[0] > 0.0 { scale = scale + magnitudes[0] }
+            if strain[1] > 0.0 { scale = scale + magnitudes[1] }
+        }
+        if ezz > 0.0 {
+            scale = scale + std.f64.abs(nu / (1.0 - nu)) * (magnitudes[0] + magnitudes[1])
+        }
+        strain_error = MAZARS_STRAIN_ROUNDOFF * MAZARS_MACHINE_EPS * (scale / size + eps_eq)
+        if eps_eq <= strain_error && std.num.max(previous.kappa, eps_eq) > material.k0 {
+            fail MazarsError.Range { what: "unresolved positive strain in Mazars history" }
+        }
+    }
+    let sp1 = std.num.max(s1, 0.0)
+    let sp2 = std.num.max(s2, 0.0)
+    let sn1 = std.num.min(s1, 0.0)
+    let sn2 = std.num.min(s2, 0.0)
+    let sum_sp = sp1 + sp2
+    let sum_sn = sn1 + sn2
+    if !mazars_finite(sum_sp) || !mazars_finite(sum_sn) {
+        fail MazarsError.Range { what: "principal effective stress sum" }
+    }
+    let et1 = sp1 - nu * sp2
+    let et2 = sp2 - nu * sp1
+    let et3 = 0.0 - nu * sum_sp
+    let ec1 = sn1 - nu * sn2
+    let ec2 = sn2 - nu * sn1
+    let ec3 = 0.0 - nu * sum_sn
+    let all_strains = [et1, et2, et3, ec1, ec2, ec3]
+    for value in all_strains {
+        if !mazars_finite(value) { fail MazarsError.Range { what: "damage split strain" } }
+    }
+    let alpha_t = 0.0
+    let alpha_c = 0.0
+    if eps_eq > 0.0 {
+        let r1 = p1 / eps_eq
+        let r2 = p2 / eps_eq
+        let r3 = p3 / eps_eq
+        let raw_t = (et1 * r1 + et2 * r2 + et3 * r3) / eps_eq
+        let raw_c = (ec1 * r1 + ec2 * r2 + ec3 * r3) / eps_eq
+        if !mazars_finite(raw_t) || !mazars_finite(raw_c) {
+            fail MazarsError.Range { what: "damage weights" }
+        }
+        let at = mazars_clamp01(raw_t)
+        let ac = mazars_clamp01(raw_c)
+        let total = at + ac
+        if !mazars_finite(total) { fail MazarsError.Range { what: "damage weight sum" } }
+        if total > 0.0 {
+            alpha_t = at / total
+            alpha_c = ac / total
+        }
+    }
+    let kappa = std.num.max(previous.kappa, eps_eq)
+    if !mazars_finite(kappa) { fail MazarsError.Range { what: "irreversible history kappa" } }
+    let kt = mazars_retained(kappa, material.k0, material.at, material.bt)?
+    let kc = mazars_retained(kappa, material.k0, material.ac, material.bc)?
+    // A one-ulp error near the threshold can unload an entire element
+    // for steep exponential branches. Check both sides before committing
+    // a new maximum, including a computed value just below the threshold.
+    let upper = std.num.max(previous.kappa, eps_eq + strain_error)
+    let lower = std.num.max(previous.kappa, eps_eq - strain_error)
+    if upper > material.k0 && upper > lower {
+        if !mazars_finite(upper) { fail MazarsError.Range { what: "Mazars history interval" } }
+        for bound in [lower, upper] {
+            let bt = mazars_retained(bound, material.k0, material.at, material.bt)?
+            let bc = mazars_retained(bound, material.k0, material.ac, material.bc)?
+            if !mazars_close(bt, kt, kt) || !mazars_close(bc, kc, kc) {
+                fail MazarsError.Range { what: "unresolved Mazars stiffness over strain rounding interval" }
+            }
+        }
+    }
+    let damage_t = 1.0 - kt
+    let damage_c = 1.0 - kc
+    let keep = if eps_eq == 0.0 { 1.0 } else if kt == kc { kt } else {
+        mazars_clamp01(alpha_t * kt + alpha_c * kc)
+    }
+    // If a principal sign is uncertain, removing that branch must not
+    // materially change the retained stiffness. A tiny positive fraction
+    // can be just as sensitive as a completely broken branch.
+    if eps_eq > 0.0 && kt != kc {
+        // Bound the strain perturbation before cancellation in B u. The
+        // spectral norm bounds each principal value's absolute error.
+        // Plane stress maps these errors to stress/E with row norm
+        // (1 + |nu|)/(1 - nu^2). Include the final arithmetic as well.
+        let gradient_scale = (magnitudes[0] + magnitudes[1] + 0.5 * magnitudes[2]) / size
+        let split_scale = gradient_scale / (1.0 - std.f64.abs(nu))
+        let stress_scale = std.num.max(std.f64.abs(s1), std.f64.abs(s2))
+        let uncertainty = MAZARS_STRAIN_ROUNDOFF * MAZARS_MACHINE_EPS * (split_scale + stress_scale)
+        let near_split = std.f64.abs(s2) <= uncertainty || std.f64.abs(s1) <= uncertainty
+        if near_split {
+            // Test the possible contribution even when rounding erased
+            // it completely, or changed the sign of the principal stress.
+            let spread = std.num.min(1.0, 4.0 * uncertainty / eps_eq) * std.f64.abs(kt - kc)
+            let sensitive = spread > MAZARS_TOL * keep
+                || (s2 < 0.0 && 0.0 - s2 <= uncertainty && !mazars_close(keep, kt, kt))
+                || (s1 > 0.0 && s1 <= uncertainty && !mazars_close(keep, kc, kc))
+            if sensitive && !(exact_gradient && mazars_exact_rank_one(numerator, nu, nx, ny, shear)) {
+                fail MazarsError.Range { what: "unresolved principal stress sign after damage" }
+            }
+        }
+    }
+    let damage = 1.0 - keep
+    if !mazars_finite(keep) { fail MazarsError.Range { what: "damaged stiffness factor" } }
+    let stress = [keep * effective[0], keep * effective[1], keep * effective[2]]
+    for value in stress {
+        if !mazars_finite(value) { fail MazarsError.Range { what: "damaged stress" } }
+    }
+    let secant_m = [0.0f64; 9]
+    for i in 0..9u64 {
+        let value = keep * d.m[i]
+        if !mazars_finite(value) { fail MazarsError.Range { what: "secant stiffness" } }
+        secant_m[i] = value
+    }
+    let state = MazarsState { kappa }
+    MazarsTrial {
+        previous,
+        strain,
+        state,
+        stress,
+        effective,
+        alpha_t,
+        alpha_c,
+        damage_t,
+        damage_c,
+        damage,
+        eps_eq,
+        ezz,
+        secant: MazarsMatrix { m: secant_m },
+    }
+}
+
+/// Independent acceptance check of a local candidate. Verifies finiteness,
+/// irreversible history, physical damage bounds, split weights, branch laws,
+/// damaged elasticity and secant stiffness before committing a state.
+pub fn mazars_validate(
+    material: MazarsMaterial, candidate: MazarsTrial,
+) -> MazarsStep fails { MazarsError } {
+    match mazars_material_reason(
+        material.young, material.poisson, material.k0, material.at,
+        material.bt, material.ac, material.bc,
+    ) {
+        .Some(reason) => fail MazarsError.Material { reason },
+        .None => {},
+    }
+    let old = candidate.previous
+    let new = candidate.state
+    if !mazars_finite(old.kappa) || !mazars_finite(new.kappa)
+        || !mazars_finite(candidate.eps_eq) || !mazars_finite(candidate.ezz)
+        || !mazars_finite(candidate.alpha_t) || !mazars_finite(candidate.alpha_c)
+        || !mazars_finite(candidate.damage_t) || !mazars_finite(candidate.damage_c)
+        || !mazars_finite(candidate.damage) {
+        fail MazarsError.Validation { reason: "candidate contains a non-finite value" }
+    }
+    for value in candidate.strain {
+        if !mazars_finite(value) {
+            fail MazarsError.Validation { reason: "candidate strain is not finite" }
+        }
+    }
+    for value in candidate.stress {
+        if !mazars_finite(value) {
+            fail MazarsError.Validation { reason: "candidate stress is not finite" }
+        }
+    }
+    for value in candidate.effective {
+        if !mazars_finite(value) {
+            fail MazarsError.Validation { reason: "candidate effective stress is not finite" }
+        }
+    }
+    for value in candidate.secant.m {
+        if !mazars_finite(value) {
+            fail MazarsError.Validation { reason: "candidate secant is not finite" }
+        }
+    }
+    if !(old.kappa >= 0.0) || !(new.kappa >= old.kappa) {
+        fail MazarsError.Validation { reason: "history kappa decreased or is negative" }
+    }
+    if !(candidate.eps_eq >= 0.0) {
+        fail MazarsError.Validation { reason: "equivalent strain is negative" }
+    }
+    let expected_kappa = std.num.max(old.kappa, candidate.eps_eq)
+    if candidate.eps_eq > new.kappa + MAZARS_TOL * std.num.max(new.kappa, candidate.eps_eq) {
+        fail MazarsError.Validation { reason: "history kappa is below the current equivalent strain" }
+    }
+    if std.f64.abs(new.kappa - expected_kappa)
+        > MAZARS_TOL * std.num.max(std.num.max(new.kappa, expected_kappa), 1e-300) {
+        fail MazarsError.Validation { reason: "history kappa is not max(old, equivalent strain)" }
+    }
+    if !(candidate.alpha_t >= 0.0 && candidate.alpha_t <= 1.0)
+        || !(candidate.alpha_c >= 0.0 && candidate.alpha_c <= 1.0) {
+        fail MazarsError.Validation { reason: "damage weight outside [0, 1]" }
+    }
+    if candidate.eps_eq > 0.0 {
+        if !mazars_close(candidate.alpha_t + candidate.alpha_c, 1.0, 1.0) {
+            fail MazarsError.Validation { reason: "damage weights do not sum to one" }
+        }
+    } else if candidate.alpha_t != 0.0 || candidate.alpha_c != 0.0 {
+        fail MazarsError.Validation { reason: "damage weights must vanish at zero equivalent strain" }
+    }
+    if !(candidate.damage >= 0.0 && candidate.damage <= 1.0)
+        || !(candidate.damage_t >= 0.0 && candidate.damage_t <= 1.0)
+        || !(candidate.damage_c >= 0.0 && candidate.damage_c <= 1.0) {
+        fail MazarsError.Validation { reason: "damage outside [0, 1]" }
+    }
+    let kt = mazars_retained(new.kappa, material.k0, material.at, material.bt)?
+    let kc = mazars_retained(new.kappa, material.k0, material.ac, material.bc)?
+    let expected_dt = 1.0 - kt
+    let expected_dc = 1.0 - kc
+    let keep = if candidate.eps_eq == 0.0 { 1.0 } else if kt == kc { kt } else {
+        mazars_clamp01(candidate.alpha_t * kt + candidate.alpha_c * kc)
+    }
+    if !mazars_close(candidate.damage_t, expected_dt, 1.0)
+        || !mazars_close(candidate.damage_c, expected_dc, 1.0) {
+        fail MazarsError.Validation { reason: "damage branch does not match kappa" }
+    }
+    let expected_damage = candidate.alpha_t * candidate.damage_t
+        + candidate.alpha_c * candidate.damage_c
+    if !mazars_close(candidate.damage, expected_damage, 1.0) {
+        fail MazarsError.Validation { reason: "combined damage does not match the weights" }
+    }
+    let d = mazars_elastic_matrix(material)
+    let effective = mazars_effective(d, candidate.strain, material.poisson)
+    for i in 0..3u64 {
+        if !mazars_finite(effective[i]) {
+            fail MazarsError.Validation { reason: "recomputed effective stress is not finite" }
+        }
+        if !mazars_close(candidate.effective[i], effective[i], effective[i]) {
+            fail MazarsError.Validation { reason: "effective stress does not match plane-stress elasticity" }
+        }
+        let want = keep * effective[i]
+        if !mazars_close(candidate.stress[i], want, want) {
+            fail MazarsError.Validation { reason: "stress does not equal damaged effective stress" }
+        }
+    }
+    for i in 0..9u64 {
+        let want = keep * d.m[i]
+        if !mazars_close(candidate.secant.m[i], want, want) {
+            fail MazarsError.Validation { reason: "secant stiffness does not match damaged elasticity" }
+        }
+    }
+    MazarsStep {
+        state: new,
+        stress: candidate.stress,
+        effective: candidate.effective,
+        alpha_t: candidate.alpha_t,
+        alpha_c: candidate.alpha_c,
+        damage_t: candidate.damage_t,
+        damage_c: candidate.damage_c,
+        damage: candidate.damage,
+        eps_eq: candidate.eps_eq,
+        ezz: candidate.ezz,
+        secant: MazarsMatrix { m: candidate.secant.m },
+    }
+}
+
+// ---- Global bounded secant solver -----------------------------------------
+
+pub struct MazarsSolveError {
+    fraction: f64,
+    iteration: u64,
+    reason: str,
+}
+
+pub fn describe_mazars_solve(error: MazarsSolveError) -> str {
+    let fraction = error.fraction
+    let iteration = error.iteration
+    let reason = error.reason
+    "fraction $fraction: iteration $iteration: $reason"
+}
+
+enum MazarsEvalError {
+    Constitutive { element: u64, reason: str },
+    Range { what: str },
+}
+
+fn describe_mazars_eval(error: MazarsEvalError) -> str {
+    match error {
+        .Constitutive { element, reason } => {
+            let shown = element + 1
+            "element $shown: $reason"
+        },
+        .Range { what } => "value out of the finite f64 range: $what",
+    }
+}
+
+struct MazarsEvaluation {
+    trials: Vec<MazarsTrial>,
+    secants: Vec<MazarsMatrix>,
+    residual: Vec<f64>,
+    terms: Vec<f64>,
+    noise: Vec<f64>,
+}
+
+pub struct MazarsResult {
+    u: Vec<f64>,
+    stresses: Vec<Stress>,
+    reactions: Vec<f64>,
+    balance: Balance,
+    fraction: f64,
+    iterations: u64,
+    residual: f64,
+    factor_bytes: u64,
+}
+
+fn mazars_element_material(model: Model, e: u64) -> MazarsMaterial fails { MazarsEvalError } {
+    let material = try {
+        mazars_material(
+            model.element_young[e], model.element_poisson[e],
+            model.mazars_k0, model.mazars_at, model.mazars_bt,
+            model.mazars_ac, model.mazars_bc,
+        )?
+    } catch {
+        err => fail MazarsEvalError.Constitutive { element: e, reason: describe_mazars(err) },
+    }
+    material
+}
+
+// TwoSum recovers the part discarded by a rounded addition, including
+// the subtraction of the displacement at the reference vertex.
+fn mazars_sum_error(a: f64, b: f64, sum: f64) -> f64 {
+    let v = sum - a
+    (a - (sum - v)) + (b - v)
+}
+
+// A zero extension may be resolved exactly even below the usual error
+// scale. Check the two shape gradients used in the strain against the
+// physical edge vectors. Their dot products must give size times the
+// identity without any rounding in the differences, products or sums.
+fn mazars_exact_gradients(model: Model, t: Triangle, e: u64) -> bool {
+    let first = model.conn[3 * e]
+    for j in 1..3u64 {
+        let node = model.conn[3 * e + j]
+        let x = model.coords[DIM * node]
+        let y = model.coords[DIM * node + 1]
+        let a = 0.0 - model.coords[DIM * first]
+        let b = 0.0 - model.coords[DIM * first + 1]
+        let dx = x + a
+        let dy = y + b
+        if mazars_sum_error(x, a, dx) != 0.0 || mazars_sum_error(y, b, dy) != 0.0 { return false }
+        for i in 1..3u64 {
+            let px = t.gx[i] * dx
+            let py = t.gy[i] * dy
+            let target = if i == j { t.size } else { 0.0 }
+            if px + py != target || mazars_sum_error(px, py, target) != 0.0
+                || mazars_product_error(t.gx[i], dx, px) != 0.0
+                || mazars_product_error(t.gy[i], dy, py) != 0.0 { return false }
+        }
+    }
+    true
+}
+
+fn mazars_element_strain(
+    model: Model, t: Triangle, e: u64, u: [f64], material: MazarsMaterial,
+    prescribed_tail: [f64],
+) -> ([f64; 3], [f64; 3], bool) fails { MazarsEvalError } {
+    // Use all three edges for the rounding scale, regardless of which
+    // vertex is the origin of the displacement differences below. At a
+    // vertex the largest incident jump bounds either choice of origin.
+    let magnitudes = [0.0f64; 3]
+    let rounded = false
+    for i in 0..3u64 {
+        let node = model.conn[3 * e + i]
+        let xmax = 0.0
+        let ymax = 0.0
+        for j in 0..3u64 {
+            let other = model.conn[3 * e + j]
+            // Only differences of product errors affect strain. A common
+            // translation cancels. Include both parts in the magnitude
+            // of each compensated jump used below.
+            let dx = prescribed_tail[DIM * node] - prescribed_tail[DIM * other]
+            let dy = prescribed_tail[DIM * node + 1] - prescribed_tail[DIM * other + 1]
+            if dx != 0.0 || dy != 0.0 { rounded = true }
+            let x = std.f64.abs(u[DIM * node] - u[DIM * other]) + std.f64.abs(dx)
+            let y = std.f64.abs(u[DIM * node + 1] - u[DIM * other + 1]) + std.f64.abs(dy)
+            xmax = std.num.max(xmax, x)
+            ymax = std.num.max(ymax, y)
+        }
+        let gx = std.f64.abs(t.gx[i])
+        let gy = std.f64.abs(t.gy[i])
+        magnitudes[0] = magnitudes[0] + gx * xmax
+        magnitudes[1] = magnitudes[1] + gy * ymax
+        magnitudes[2] = magnitudes[2] + gy * xmax + gx * ymax
+    }
+    let first = model.conn[3 * e]
+    let sums = [0.0f64; 3]
+    let tails = [0.0f64; 3]
+    for i in 1..3u64 {
+        let node = model.conn[3 * e + i]
+        for axis in 0..DIM {
+            let a = u[DIM * node + axis]
+            let b = 0.0 - u[DIM * first + axis]
+            // Subtract the prescribed displacements as two-part values.
+            // A large rigid translation can leave the actual extension
+            // split between the rounded jump and the product residuals.
+            let high = a + b
+            let pa = prescribed_tail[DIM * node + axis]
+            let pb = 0.0 - prescribed_tail[DIM * first + axis]
+            let correction = pa + pb
+            let jump = high + correction
+            if !mazars_finite(jump) || std.f64.abs(jump) > 1e290 {
+                fail MazarsEvalError.Range { what: "displacement difference" }
+            }
+            let tail = mazars_sum_error(a, b, high) + mazars_sum_error(pa, pb, correction)
+                + mazars_sum_error(high, correction, jump)
+            for direction in 0..DIM {
+                let k = if direction == axis { axis } else { 2u64 }
+                let g = if direction == 0 { t.gx[i] } else { t.gy[i] }
+                let product = g * jump
+                let low = mazars_product_error(g, jump, product)
+                let sum = sums[k] + product
+                let lost = mazars_sum_error(sums[k], product, sum)
+                if tail != 0.0 || low != 0.0 || lost != 0.0 { rounded = true }
+                tails[k] = tails[k] + (g * tail + low) + lost
+                sums[k] = sum
+            }
+        }
+    }
+    let exx = sums[0] + tails[0]
+    let eyy = sums[1] + tails[1]
+    let gxy = sums[2] + tails[2]
+    // A computed zero at the tensile boundary is inconclusive if the
+    // gradient calculation lost precision on the scale of the threshold.
+    let scale = (magnitudes[0] + magnitudes[1] + magnitudes[2]) / t.size
+    let noise = MAZARS_STRAIN_ROUNDOFF * MAZARS_MACHINE_EPS * scale
+    let exact = !rounded && mazars_exact_gradients(model, t, e)
+    if noise >= material.k0 && !exact {
+        let (in_plane, _) = mazars_principal(exx, eyy, gxy, t.size)
+        let transverse = (0.0 - material.poisson / (1.0 - material.poisson)) * ((exx + eyy) / t.size)
+        if in_plane <= 0.0 && transverse <= 0.0
+            && (in_plane >= 0.0 - noise || (material.poisson != 0.0 && transverse >= 0.0 - noise)) {
+            fail MazarsEvalError.Range { what: "unresolved zero extension in Mazars history" }
+        }
+    }
+    ([exx, eyy, gxy], magnitudes, exact)
+}
+
+/// Connectivity graph with unit entries, independent of stiffness values.
+fn mazars_connectivity(model: Model) -> fem.Csr {
+    let nodes = model.nodes()
+    let k = fem.pattern(nodes, model.conn.view_of(), 3, DIM)
+    for e in 0..model.elements() {
+        for p in 0..3 * DIM {
+            let corner_p = p / DIM
+            let axis_p = p % DIM
+            let row = DIM * model.conn[3 * e + corner_p] + axis_p
+            for q in 0..3 * DIM {
+                let corner_q = q / DIM
+                let axis_q = q % DIM
+                let column = DIM * model.conn[3 * e + corner_q] + axis_q
+                k.add(row, column, 1.0)
+            }
+        }
+    }
+    k
+}
+
+/// Builds the CSR secant stiffness normalized by E_ref, so physical K is
+/// E_ref t * CSR, in the same convention as the linear and plastic paths.
+fn assemble_mazars_tangent(
+    model: Model, triangles: [Triangle], secants: [MazarsMatrix],
+) -> fem.Csr fails { MazarsEvalError } {
+    let nodes = model.nodes()
+    let k = fem.pattern(nodes, model.conn.view_of(), 3, DIM)
+    let reference = model.reference_young
+    if !(reference > 0.0) || !std.f64.is_finite(reference) {
+        fail MazarsEvalError.Range { what: "reference Young modulus" }
+    }
+    for e in 0..model.elements() {
+        let t = triangles[e]
+        let c = secants[e]
+        let ce = [0.0f64; 9]
+        for i in 0..9u64 {
+            let value = c.m[i] / reference
+            if !std.f64.is_finite(value) { fail MazarsEvalError.Range { what: "element secant stiffness" } }
+            ce[i] = value
+        }
+        for p in 0..3 * DIM {
+            let corner_p = p / DIM
+            let axis_p = p % DIM
+            let bp = if axis_p == 0 {
+                [t.gx[corner_p], 0.0, t.gy[corner_p]]
+            } else {
+                [0.0f64, t.gy[corner_p], t.gx[corner_p]]
+            }
+            let row = DIM * model.conn[3 * e + corner_p] + axis_p
+            for q in 0..3 * DIM {
+                let corner_q = q / DIM
+                let axis_q = q % DIM
+                let bq = if axis_q == 0 {
+                    [t.gx[corner_q], 0.0, t.gy[corner_q]]
+                } else {
+                    [0.0f64, t.gy[corner_q], t.gx[corner_q]]
+                }
+                let column = DIM * model.conn[3 * e + corner_q] + axis_q
+                let sum = 0.0
+                for a in 0..3u64 {
+                    for b in 0..3u64 { sum = sum + bp[a] * ce[3 * a + b] * bq[b] }
+                }
+                let entry = t.area * sum
+                if !std.f64.is_finite(entry) { fail MazarsEvalError.Range { what: "secant entry" } }
+                k.add(row, column, entry)
+            }
+        }
+    }
+    k
+}
+
+fn evaluate_mazars(
+    model: Model, triangles: [Triangle], states: [MazarsState],
+    u: [f64], external: [f64], prescribed_tail: [f64],
+) -> MazarsEvaluation fails { MazarsEvalError } {
+    let nodes = model.nodes()
+    let dofs = nodes * DIM
+    let trials: Vec<MazarsTrial> = Vec.with_capacity(model.elements())
+    let secants: Vec<MazarsMatrix> = Vec.with_capacity(model.elements())
+    let internal: Vec<f64> = fem.zeros(dofs)
+    let terms: Vec<f64> = fem.zeros(dofs)
+    let noise: Vec<f64> = fem.zeros(dofs)
+    for e in 0..model.elements() {
+        let t = triangles[e]
+        let material = mazars_element_material(model, e)?
+        let (numerator, magnitudes, exact) = mazars_element_strain(model, t, e, u, material, prescribed_tail)?
+        let candidate = try { mazars_scaled_trial(material, states[e], numerator, t.size, magnitudes, exact)? } catch {
+            err => fail MazarsEvalError.Constitutive { element: e, reason: describe_mazars(err) },
+        }
+        let sxx = candidate.stress[0]
+        let syy = candidate.stress[1]
+        let sxy = candidate.stress[2]
+        let geom = model.thickness * t.area * t.size
+        if !std.f64.is_finite(geom) { fail MazarsEvalError.Range { what: "element internal force factor" } }
+        let first = model.conn[3 * e]
+        let travel = 0.0
+        for corner in 1..3u64 {
+            let node = model.conn[3 * e + corner]
+            for axis in 0..DIM {
+                let moved = std.f64.abs(u[DIM * node + axis] - u[DIM * first + axis])
+                if !std.f64.is_finite(moved) { fail MazarsEvalError.Range { what: "displacement difference" } }
+                travel = std.num.max(travel, moved)
+            }
+        }
+        let gsum = 0.0
+        for corner in 0..3u64 {
+            gsum = gsum + std.f64.abs(t.gx[corner]) + std.f64.abs(t.gy[corner])
+        }
+        let nu = material.poisson
+        let d_inf = material.young / (1.0 - nu)
+        if !std.f64.is_finite(d_inf) { fail MazarsEvalError.Range { what: "elasticity rounding scale" } }
+        let stress_noise = MAZARS_STRAIN_ROUNDOFF * MAZARS_MACHINE_EPS * d_inf * gsum * (travel / t.size)
+        if !std.f64.is_finite(stress_noise) { fail MazarsEvalError.Range { what: "stress rounding scale" } }
+        for corner in 0..3u64 {
+            let node = model.conn[3 * e + corner]
+            let gx = t.gx[corner]
+            let gy = t.gy[corner]
+            let tx = geom * gx * sxx
+            let ty = geom * gy * sxy
+            let fx = tx + ty
+            let ux = geom * gy * syy
+            let uy = geom * gx * sxy
+            let fy = ux + uy
+            if !std.f64.is_finite(fx) || !std.f64.is_finite(fy) {
+                fail MazarsEvalError.Range { what: "element internal force" }
+            }
+            let dx = DIM * node
+            let dy = DIM * node + 1
+            internal[dx] = internal[dx] + fx
+            internal[dy] = internal[dy] + fy
+            terms[dx] = terms[dx] + (std.f64.abs(tx) + std.f64.abs(ty))
+            terms[dy] = terms[dy] + (std.f64.abs(ux) + std.f64.abs(uy))
+            let share = std.f64.abs(gx) + std.f64.abs(gy)
+            noise[dx] = noise[dx] + geom * share * stress_noise
+            noise[dy] = noise[dy] + geom * share * stress_noise
+        }
+        let secant = MazarsMatrix { m: candidate.secant.m }
+        trials.push(move candidate)
+        secants.push(move secant)
+    }
+    let residual: Vec<f64> = fem.zeros(dofs)
+    for i in 0..dofs {
+        if !std.f64.is_finite(internal[i]) || !std.f64.is_finite(terms[i]) {
+            fail MazarsEvalError.Range { what: "assembled internal force" }
+        }
+        if model.fixed[i] {
+            residual[i] = 0.0
+        } else {
+            let value = external[i] - internal[i]
+            if !std.f64.is_finite(value) { fail MazarsEvalError.Range { what: "free residual" } }
+            residual[i] = value
+        }
+    }
+    MazarsEvaluation { trials, secants, residual, terms, noise }
+}
+
+fn fail_mazars_eval(error: MazarsEvalError, fraction: f64, iteration: u64) -> MazarsSolveError {
+    MazarsSolveError { fraction, iteration, reason: describe_mazars_eval(error) }
+}
+
+/// Per-dof convergence test with the same target and rounding floor as the
+/// other nonlinear paths, returning (converged, worst component residual,
+/// merit = worst |r_i| / allowed_i for the line search).
+fn mazars_judge(
+    parts: fem.Components, residual: [f64], reference: [f64], terms: [f64],
+    fixed: [bool],
+) -> (bool, f64, f64) fails { MazarsSolveError } {
+    let count = residual.len()
+    let converged = true
+    for i in 0..count {
+        if fixed[i] { continue }
+        if !std.f64.is_finite(residual[i]) || !std.f64.is_finite(terms[i])
+            || !std.f64.is_finite(reference[i]) {
+            fail MazarsSolveError { fraction: 0.0, iteration: 0, reason: "non-finite residual" }
+        }
+        let allowed = std.num.max(
+            MAZARS_TARGET * std.f64.abs(reference[i]),
+            MAZARS_ROUNDING * terms[i],
+        )
+        if !(std.f64.abs(residual[i]) <= allowed) { converged = false }
+    }
+    let size = parts.norms(residual)
+    let around = parts.norms(reference)
+    let force_scale = parts.norms(terms)
+    let worst = 0.0
+    for c in 0..size.len() {
+        let denom = std.num.max(around[c], force_scale[c])
+        if denom > 0.0 {
+            worst = std.num.max(worst, size[c] / denom)
+        }
+    }
+    (converged, worst, worst)
+}
+
+/// Relaxed acceptance after a demonstrated stall: only force-free free dofs
+/// within their own strain/stress rounding scale may fail the primary bound.
+fn mazars_stalled_at_noise(
+    residual: [f64], reference: [f64], terms: [f64], noise: [f64],
+    external: [f64], fixed: [bool],
+) -> bool fails { MazarsSolveError } {
+    let count = residual.len()
+    for i in 0..count {
+        if fixed[i] { continue }
+        if !std.f64.is_finite(residual[i]) || !std.f64.is_finite(terms[i])
+            || !std.f64.is_finite(reference[i]) || !std.f64.is_finite(noise[i]) {
+            fail MazarsSolveError { fraction: 0.0, iteration: 0, reason: "non-finite residual" }
+        }
+        let allowed = std.num.max(
+            MAZARS_TARGET * std.f64.abs(reference[i]),
+            MAZARS_ROUNDING * terms[i],
+        )
+        if !(std.f64.abs(residual[i]) <= allowed) {
+            if external[i] != 0.0 { return false }
+            if !(std.f64.abs(residual[i]) <= noise[i]) { return false }
+        }
+    }
+    true
+}
+
+/// Global bounded secant iteration over all fractions. Trial states come from
+/// the last accepted history; accepted kappa, stresses and reactions change
+/// only after a fraction has converged, validated and passed equilibrium.
+/// Each fraction starts from an elastic linear predictor, then bounded secant
+/// corrections with a backtracking residual line search are applied.
+pub fn solve_mazars(
+    model: Model, triangles: [Triangle], elastic_stiffness: fem.Csr,
+    method: fem.Method, plan: fem.Plan,
+) -> MazarsResult needs { std.sys.Stdio, std.tasks.Tasks } fails { MazarsSolveError } {
+    let nodes = model.nodes()
+    let dofs = nodes * DIM
+    let elements = model.elements()
+    let states: Vec<MazarsState> = Vec.with_capacity(elements)
+    for _ in 0..elements { states.push(initial_mazars_state()) }
+    let u: Vec<f64> = fem.zeros(dofs)
+    let graph = mazars_connectivity(model)
+    let parts = fem.components(graph, model.fixed.view_of())
+    let stiffness_factor = fem.wide(model.reference_young).times(fem.wide(model.thickness))
+    let prescribed_zero = fem.zeros(dofs)
+    let fraction_count = if model.fractions.is_empty() { 1u64 } else { model.fractions.len() }
+    let final_fraction = if model.fractions.is_empty() { 1.0 } else { model.fractions[fraction_count - 1] }
+
+    let iterations_out = 0u64
+    let residual_out = 0.0
+    let factor_bytes = 0u64
+    let final_u: Vec<f64> = Vec.new()
+    let final_stresses: Vec<Stress> = Vec.new()
+    let final_reactions: Vec<f64> = Vec.new()
+    let final_balance = Balance { fx: 0.0, fy: 0.0, mz: 0.0 }
+
+    for f in 0..fraction_count {
+        let fraction = if model.fractions.is_empty() { 1.0 } else { model.fractions[f] }
+        let step_index = f + 1
+        factor_bytes = 0u64
+        let external: Vec<f64> = fem.zeros(dofs)
+        let prescribed: Vec<f64> = fem.zeros(dofs)
+        let prescribed_tail = fem.zeros(dofs)
+        let zero_target = true
+        for i in 0..dofs {
+            let value = model.force[i] * fraction
+            if !std.f64.is_finite(value) {
+                fail MazarsSolveError { fraction, iteration: 0, reason: "applied force leaves the f64 range" }
+            }
+            external[i] = value
+            if value != 0.0 { zero_target = false }
+            if model.fixed[i] {
+                let pres = model.prescribed[i] * fraction
+                if !std.f64.is_finite(pres) {
+                    fail MazarsSolveError { fraction, iteration: 0, reason: "prescribed displacement leaves the f64 range" }
+                }
+                // Keep the low part of the fraction product through all
+                // trial evaluations. Rounded boundary values alone cannot
+                // certify an exactly uniaxial stress state.
+                if fraction != 0.0 && fraction != 1.0 && model.prescribed[i] != 0.0 {
+                    let tail = mazars_product_error(model.prescribed[i], fraction, pres)
+                    if !mazars_finite(tail) || std.f64.abs(pres) < 1e-290 {
+                        fail MazarsSolveError { fraction, iteration: 0, reason: "unresolved prescribed displacement product" }
+                    }
+                    prescribed_tail[i] = tail
+                }
+                prescribed[i] = pres
+                if pres != 0.0 { zero_target = false }
+            }
+        }
+        if zero_target {
+            // With zero loads and motions, u = 0 is the stress-free state;
+            // the accepted kappa history is preserved.
+            for i in 0..dofs { u[i] = 0.0 }
+        } else {
+            // Elastic linear predictor for this fraction; it only seeds the
+            // displacement and never touches accepted history.
+            let predicted = try {
+                fem.solve_planned(
+                    elastic_stiffness, model.fixed.view_of(), prescribed.view_of(),
+                    external.view_of(), stiffness_factor, method, plan,
+                )?
+            } catch {
+                err => fail MazarsSolveError {
+                    fraction, iteration: 0,
+                    reason: "elastic predictor solve failed: ${fem.describe_solve(err)}",
+                },
+            }
+            for i in 0..dofs { u[i] = predicted.u[i] }
+        }
+        for i in 0..dofs {
+            if model.fixed[i] { u[i] = prescribed[i] }
+        }
+        let evaluation = try {
+            evaluate_mazars(model, triangles, states.view_of(), u.view_of(), external.view_of(), prescribed_tail.view_of())?
+        } catch {
+            err => fail fail_mazars_eval(err, fraction, 0)
+        }
+        let reference: Vec<f64> = fem.zeros(dofs)
+        for i in 0..dofs { reference[i] = evaluation.residual[i] }
+        for i in 0..dofs {
+            if !std.f64.is_finite(reference[i]) {
+                fail MazarsSolveError { fraction, iteration: 0, reason: "non-finite initial residual" }
+            }
+        }
+        let evaluation_now = evaluation
+        let iteration = 0u64
+
+        for correction in 0..(MAZARS_SECANT_MAX + 1) {
+            iteration = correction
+            let terms = fem.zeros(dofs)
+            for i in 0..dofs {
+                terms[i] = evaluation_now.terms[i] + std.f64.abs(external[i])
+            }
+            let outcome = try {
+                mazars_judge(
+                    parts, evaluation_now.residual.view_of(), reference.view_of(),
+                    terms.view_of(), model.fixed.view_of(),
+                )?
+            } catch {
+                err => fail MazarsSolveError { fraction, iteration, reason: err.reason }
+            }
+            let ok = outcome.0
+            let worst = outcome.1
+            let merit = outcome.2
+            std.sys.Stdio.eprintln(
+                "# fraction $fraction: mazars step $step_index iteration $iteration residual_norm $worst",
+            )
+            if ok {
+                break
+            } else {
+                if iteration >= MAZARS_SECANT_MAX {
+                    let relaxed = try {
+                        mazars_stalled_at_noise(
+                            evaluation_now.residual.view_of(), reference.view_of(),
+                            terms.view_of(), evaluation_now.noise.view_of(),
+                            external.view_of(), model.fixed.view_of(),
+                        )?
+                    } catch {
+                        err => fail MazarsSolveError { fraction, iteration, reason: err.reason }
+                    }
+                    if relaxed {
+                        break
+                    } else {
+                        fail MazarsSolveError {
+                            fraction,
+                            iteration,
+                            reason: "secant iteration did not converge after $MAZARS_SECANT_MAX iterations (residual_norm $worst)",
+                        }
+                    }
+                }
+                let tangent = try {
+                    assemble_mazars_tangent(model, triangles, evaluation_now.secants.view_of())?
+                } catch {
+                    err => fail fail_mazars_eval(err, fraction, iteration)
+                }
+                let next_iteration = iteration + 1
+                let solution = try {
+                    fem.solve_planned(
+                        tangent, model.fixed.view_of(), prescribed_zero.view_of(),
+                        evaluation_now.residual.view_of(), stiffness_factor, method, plan,
+                    )?
+                } catch {
+                    err => fail MazarsSolveError {
+                        fraction,
+                        iteration: next_iteration,
+                        reason: "secant solve failed: ${fem.describe_solve(err)}",
+                    },
+                }
+                factor_bytes = solution.factor_bytes
+                let alpha = 1.0
+                let accepted_step = false
+                let tries = 0u64
+                let chosen: Option<MazarsEvaluation> = .None
+                let line_reason = "secant line search failed to reduce the free residual"
+                while !accepted_step && tries < MAZARS_LINE_TRIES {
+                    let trial_u: Vec<f64> = Vec.with_capacity(dofs)
+                    for i in 0..dofs { trial_u.push(u[i]) }
+                    let finite_step = true
+                    for i in 0..dofs {
+                        if !model.fixed[i] {
+                            let next = u[i] + alpha * solution.u[i]
+                            if !std.f64.is_finite(next) {
+                                finite_step = false
+                                line_reason = "displacement update leaves the f64 range"
+                            } else {
+                                trial_u[i] = next
+                            }
+                        }
+                    }
+                    if finite_step {
+                        let eval_reason = ""
+                        let attempt: Option<MazarsEvaluation> = try {
+                            .Some(evaluate_mazars(
+                                model, triangles, states.view_of(),
+                                trial_u.view_of(), external.view_of(), prescribed_tail.view_of(),
+                            )?)
+                        } catch {
+                            err => { eval_reason = describe_mazars_eval(err); .None }
+                        }
+                        match attempt {
+                            .Some(trial_eval) => {
+                                let trial_terms = fem.zeros(dofs)
+                                for i in 0..dofs {
+                                    trial_terms[i] = trial_eval.terms[i] + std.f64.abs(external[i])
+                                }
+                                let trial_outcome = try {
+                                    mazars_judge(
+                                        parts, trial_eval.residual.view_of(), reference.view_of(),
+                                        trial_terms.view_of(), model.fixed.view_of(),
+                                    )?
+                                } catch {
+                                    err => fail MazarsSolveError { fraction, iteration: next_iteration, reason: err.reason }
+                                }
+                                let trial_ok = trial_outcome.0
+                                let trial_merit = trial_outcome.2
+                                let improves = trial_merit <= merit * (1.0 - 1e-4 * alpha)
+                                if trial_ok || improves {
+                                    for i in 0..dofs { u[i] = trial_u[i] }
+                                    chosen = .Some(move trial_eval)
+                                    accepted_step = true
+                                } else {
+                                    alpha = 0.5 * alpha
+                                    tries = tries + 1
+                                }
+                            },
+                            .None => {
+                                if !eval_reason.is_empty() { line_reason = eval_reason.clone() }
+                                alpha = 0.5 * alpha
+                                tries = tries + 1
+                            },
+                        }
+                    } else {
+                        alpha = 0.5 * alpha
+                        tries = tries + 1
+                    }
+                }
+                if !accepted_step {
+                    let relaxed = try {
+                        mazars_stalled_at_noise(
+                            evaluation_now.residual.view_of(), reference.view_of(),
+                            terms.view_of(), evaluation_now.noise.view_of(),
+                            external.view_of(), model.fixed.view_of(),
+                        )?
+                    } catch {
+                        err => fail MazarsSolveError { fraction, iteration: next_iteration, reason: err.reason }
+                    }
+                    if relaxed {
+                        break
+                    } else {
+                        fail MazarsSolveError {
+                            fraction, iteration: next_iteration, reason: "$line_reason",
+                        }
+                    }
+                }
+                let next_eval = match chosen {
+                    .Some(value) => value,
+                    .None => fail MazarsSolveError { fraction, iteration: next_iteration, reason: "$line_reason" },
+                }
+                evaluation_now = next_eval
+            }
+        }
+
+        // A zero residual does not determine a displacement on a detached
+        // part. Recheck the rigid motions of the remaining triangles even
+        // when no secant correction was needed.
+        let lost = false
+        for e in 0..elements {
+            if evaluation_now.secants[e].m[0] == 0.0 { lost = true }
+        }
+        if lost {
+            let active: Vec<u64> = Vec.new()
+            for e in 0..elements {
+                if evaluation_now.secants[e].m[0] > 0.0 {
+                    for i in 0..3u64 { active.push(model.conn[3 * e + i]) }
+                }
+            }
+            try {
+                check_connected_supports(model, active.view_of(), true)?
+            } catch {
+                err => fail MazarsSolveError {
+                    fraction, iteration,
+                    reason: "secant support check failed after damage: ${describe_support(err)}",
+                },
+            }
+        }
+
+        // Validate all candidates before mutating accepted history.
+        let steps: Vec<MazarsStep> = Vec.with_capacity(elements)
+        for e in 0..elements {
+            let material = try { mazars_element_material(model, e)? } catch {
+                err => fail fail_mazars_eval(err, fraction, iteration),
+            }
+            let step = try { mazars_validate(material, evaluation_now.trials[e])? } catch {
+                err => fail MazarsSolveError {
+                    fraction,
+                    iteration,
+                    reason: "element ${e + 1}: ${describe_mazars(err)}",
+                },
+            }
+            steps.push(move step)
+        }
+        let stresses: Vec<Stress> = Vec.with_capacity(elements)
+        for e in 0..elements {
+            let step = steps[e]
+            states[e] = step.state
+            let stress = step.stress
+            let vm = von_mises(stress)
+            if !std.f64.is_finite(vm) {
+                fail MazarsSolveError { fraction, iteration, reason: "non-finite von Mises stress" }
+            }
+            stresses.push(Stress { xx: stress[0], yy: stress[1], xy: stress[2], von_mises: vm })
+            let kappa = step.state.kappa
+            let damage = step.damage
+            let eps_eq = step.eps_eq
+            let alpha_t = step.alpha_t
+            let alpha_c = step.alpha_c
+            let damage_t = step.damage_t
+            let damage_c = step.damage_c
+            let shown = e + 1
+            std.sys.Stdio.eprintln(
+                "# fraction $fraction: mazars step $step_index element $shown kappa $kappa damage $damage eps_eq $eps_eq alpha_t $alpha_t alpha_c $alpha_c d_t $damage_t d_c $damage_c",
+            )
+        }
+        let terms = fem.zeros(dofs)
+        for i in 0..dofs {
+            terms[i] = evaluation_now.terms[i] + std.f64.abs(external[i])
+        }
+        let final_outcome = try {
+            mazars_judge(
+                parts, evaluation_now.residual.view_of(), reference.view_of(),
+                terms.view_of(), model.fixed.view_of(),
+            )?
+        } catch {
+            err => fail MazarsSolveError { fraction, iteration, reason: err.reason }
+        }
+        let accepted = final_outcome.1
+        iterations_out = iteration
+        residual_out = accepted
+        let tangent = try {
+            assemble_mazars_tangent(model, triangles, evaluation_now.secants.view_of())?
+        } catch {
+            err => fail fail_mazars_eval(err, fraction, iteration)
+        }
+        let (reactions, balance) = try {
+            equilibrium_final(
+                model, triangles, stresses.view_of(), external.view_of(),
+                tangent, u.view_of(), stiffness_factor, .Some(reference.view_of()),
+            )?
+        } catch {
+            err => fail MazarsSolveError {
+                fraction,
+                iteration,
+                reason: fem.describe_balance(err),
+            },
+        }
+        let sum_rx = try {
+            reaction_resultant(model, reactions.view_of(), 0)?
+        } catch {
+            err => fail MazarsSolveError {
+                fraction,
+                iteration,
+                reason: fem.describe_balance(err),
+            },
+        }
+        let sum_fy = try {
+            reaction_resultant(model, reactions.view_of(), 1)?
+        } catch {
+            err => fail MazarsSolveError {
+                fraction,
+                iteration,
+                reason: fem.describe_balance(err),
+            },
+        }
+        std.sys.Stdio.eprintln(
+            "# fraction $fraction: mazars step $step_index iterations $iteration accepted_residual_norm $accepted sum_rx_N $sum_rx sum_fy_N $sum_fy",
+        )
+        if f + 1 == fraction_count {
+            for i in 0..dofs { final_u.push(u[i]) }
+            for s in stresses { final_stresses.push(move s) }
+            for r in reactions { final_reactions.push(r) }
+            final_balance = balance
+        }
+    }
+
+    MazarsResult {
+        u: final_u,
+        stresses: final_stresses,
+        reactions: final_reactions,
+        balance: final_balance,
+        fraction: final_fraction,
+        iterations: iterations_out,
+        residual: residual_out,
+        factor_bytes,
+    }
+}

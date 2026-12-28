@@ -58,6 +58,8 @@
       "plane/src/hyperelastic.blood",
       "plane/src/input.blood",
       "plane/src/main.blood",
+      "plane/src/mazars.blood",
+      "plane/src/mazars_tests.blood",
       "plane/src/mechanism.blood",
       "plane/src/model.blood",
       "plane/src/nonlinear.blood",
@@ -75,10 +77,10 @@
       "thermal/src/sum.blood",
       "thermal/src/systems.blood"
     ],
-    "solver_sources_sha256": "170c21f8f1d9dcc0c71fa274e26b531f4546fda781d9ae29fe0c3865c321fd22",
-    "plane_sources_sha256": "3423eacdea8e61741fb766fba04d4e8bcbcd9443bb7e72c9cf5a8b651daa97e8",
+    "solver_sources_sha256": "831c74272e5e2a26c6b9eb7cbba6becaae2de66d8d12828c853831f4a2a1d2fc",
+    "plane_sources_sha256": "10659bcf939f09cddeee4e0a3eb1c5b347799d86144d91ce9860d072f8c8468f",
     "thermal_sources_sha256": "f70d0585c09d3810003b562095c0c07ac9285cfa07398c4fd0233dc680d9aa7f",
-    "plane_binary_sha256": "960ca2c314bbd6157f44ea483d51d67bf41205b8531c27ee29404d818fa96f0a",
+    "plane_binary_sha256": "f611dcda375a60c3bfd382f23b71d7af66668cbfd6b2304b8d45c8525dd62924",
     "thermal_binary_sha256": "75552b5d1cc3bb9457ee667228888dfc1e7b638da23f39e226632ff993cb8dd8"
   },
   "thresholds": {

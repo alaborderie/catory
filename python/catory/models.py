@@ -52,6 +52,33 @@ def _plastic_law(value, name="plastic"):
     return (sy, hardening)
 
 
+def _mazars_law(value, name="mazars"):
+    """Validates a (K0, AT, BT, AC, BC) Mazars parameter tuple."""
+    if isinstance(value, (str, bytes, Set)):
+        raise ModelError(
+            f"{name} must be a (K0, AT, BT, AC, BC) tuple of numbers, got {value!r}")
+    try:
+        items = tuple(value)
+    except TypeError:
+        raise ModelError(
+            f"{name} must be a (K0, AT, BT, AC, BC) tuple of numbers, got {value!r}") from None
+    if len(items) != 5:
+        raise ModelError(
+            f"{name} must be a (K0, AT, BT, AC, BC) tuple, got {value!r}")
+    k0 = _check.number(items[0], f"{name} K0")
+    at = _check.number(items[1], f"{name} AT")
+    bt = _check.number(items[2], f"{name} BT")
+    ac = _check.number(items[3], f"{name} AC")
+    bc = _check.number(items[4], f"{name} BC")
+    if not k0 > 0.0:
+        raise ModelError(f"{name} K0 must be greater than zero, got {k0!r}")
+    for label, value_ in (("AT", at), ("BT", bt), ("AC", ac), ("BC", bc)):
+        if not value_ >= 0.0:
+            raise ModelError(
+                f"{name} {label} must be non-negative, got {value_!r}")
+    return (k0, at, bt, ac, bc)
+
+
 def _boolean(value, name):
     """Validates an explicit True/False option."""
     if not isinstance(value, bool):
@@ -229,7 +256,8 @@ class _Mechanical(_Model):
 
 class PlaneModel(_Mechanical):
     """Plane stress on T3: linear isotropic elasticity, small-strain von Mises
-    plasticity or finite-strain compressible neo-Hookean hyperelasticity.
+    plasticity, local Mazars scalar damage or finite-strain compressible
+    neo-Hookean hyperelasticity (with optional nodal Coulomb friction).
     SI units: m, N, Pa.
     """
 
@@ -237,10 +265,17 @@ class PlaneModel(_Mechanical):
 
     def __init__(self, mesh, young, poisson, thickness, plastic=None,
                  plastic_elements=None, fractions=None, hyperelastic=False,
-                 frictions=None):
+                 frictions=None, mazars=None):
         flag = _boolean(hyperelastic, "hyperelastic")
         if flag and (plastic is not None or plastic_elements is not None):
             raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
+        mazars_law = None
+        if mazars is not None:
+            mazars_law = _mazars_law(mazars, "mazars")
+            if flag:
+                raise ModelError("'mazars' cannot be combined with 'hyperelastic'")
+            if plastic is not None or plastic_elements is not None:
+                raise ModelError("'mazars' cannot be combined with 'plastic'")
         super().__init__(mesh, young, poisson, 2)
         self.thickness = _check.number(thickness, "thickness")
         self._thermal = None
@@ -250,6 +285,7 @@ class PlaneModel(_Mechanical):
         self._fractions = None
         self._hyperelastic = flag
         self._frictions = {}
+        self._mazars = mazars_law
         if plastic is not None:
             self._plastic = _plastic_law(plastic, "plastic")
         if plastic_elements is not None:
@@ -276,6 +312,8 @@ class PlaneModel(_Mechanical):
                 raise ModelError("'hyperelastic' cannot be combined with 'expansion'")
             if self._frictions:
                 raise ModelError("'friction' cannot be combined with 'hyperelastic'")
+            if self._mazars is not None:
+                raise ModelError("'hyperelastic' cannot be combined with 'mazars'")
         self._hyperelastic = flag
 
     @property
@@ -294,7 +332,30 @@ class PlaneModel(_Mechanical):
                 raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
             if self._frictions:
                 raise ModelError("'friction' cannot be combined with 'plastic'")
+            if self._mazars is not None:
+                raise ModelError("'plastic' cannot be combined with 'mazars'")
             self._plastic = _plastic_law(value, "plastic")
+
+    @property
+    def mazars(self):
+        """Global `(K0, AT, BT, AC, BC)` Mazars damage parameters, or None."""
+        return self._mazars
+
+    @mazars.setter
+    def mazars(self, value):
+        if value is None:
+            self._mazars = None
+            return
+        law = _mazars_law(value, "mazars")
+        if self._hyperelastic:
+            raise ModelError("'mazars' cannot be combined with 'hyperelastic'")
+        if self._plastic is not None or self._plastic_elements:
+            raise ModelError("'mazars' cannot be combined with 'plastic'")
+        if self._thermal is not None:
+            raise ModelError("'mazars' cannot be combined with 'expansion'")
+        if self._frictions:
+            raise ModelError("'mazars' cannot be combined with 'friction'")
+        self._mazars = law
 
     @property
     def fractions(self):
@@ -366,6 +427,8 @@ class PlaneModel(_Mechanical):
             raise ModelError("'friction' cannot be combined with 'plastic'")
         if self._thermal is not None:
             raise ModelError("'friction' cannot be combined with 'expansion'")
+        if self._mazars is not None:
+            raise ModelError("'friction' cannot be combined with 'mazars'")
         for node, pair in additions.items():
             if any(key[0] == node and key[1] in (0, 1) for key in self._fixed):
                 raise ModelError(
@@ -449,6 +512,8 @@ class PlaneModel(_Mechanical):
             raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
         if self._frictions:
             raise ModelError("'friction' cannot be combined with 'plastic'")
+        if self._mazars is not None:
+            raise ModelError("'plastic' cannot be combined with 'mazars'")
         if self._plastic is None:
             raise ModelError("plastic_element requires a global plastic law")
         index = _check.index(cell, len(self.mesh.cells), "cell")
@@ -466,6 +531,8 @@ class PlaneModel(_Mechanical):
             raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
         if self._frictions:
             raise ModelError("'friction' cannot be combined with 'plastic'")
+        if self._mazars is not None:
+            raise ModelError("'plastic' cannot be combined with 'mazars'")
         if self._plastic is None:
             raise ModelError("plastic_element requires a global plastic law")
         if not isinstance(group, CellGroup):
@@ -509,6 +576,8 @@ class PlaneModel(_Mechanical):
             raise ModelError("'friction' cannot be combined with 'expansion'")
         if self._hyperelastic:
             raise ModelError("'hyperelastic' cannot be combined with 'expansion'")
+        if self._mazars is not None:
+            raise ModelError("'expansion' cannot be combined with 'mazars'")
         if not isinstance(result, results.ThermalResult):
             raise ModelError("thermal_expansion needs the result of ThermalModel.solve()")
         if unit not in ("K", "degC"):
@@ -546,6 +615,35 @@ class PlaneModel(_Mechanical):
         self._thermal = (default_alpha, reference, tuple(field))
 
     def _read(self, output, method, stderr=""):
+        if self._mazars is not None:
+            result = results.read_mechanical(self._solver, self.mesh, output, method)
+            expected = self._fractions if self._fractions is not None else (1.0,)
+            rx_terms = [result.reaction[node][0]
+                        for (node, axis), value in self._fixed.items()
+                        if axis == 0 and value != 0.0]
+            fy_terms = [result.reaction[node][1]
+                        for (node, axis), value in self._fixed.items()
+                        if axis == 1 and value != 0.0]
+            expected_reactions = (
+                sum(rx_terms), sum(fy_terms),
+                max(sum(abs(value) for value in rx_terms),
+                    sum(abs(value) for value in fy_terms)))
+            history = results.parse_mazars_history(
+                stderr, expected, elements=len(self.mesh.cells),
+                parameters=self._mazars,
+                expected_final_reactions=expected_reactions)
+            final = history[-1]
+            if (result.iterations != final.iterations
+                    or result.residual != final.accepted_residual_norm):
+                raise OutputError(
+                    "final Mazars fraction disagrees with the solver line: "
+                    f"({final.iterations!r}, {final.accepted_residual_norm!r}) "
+                    f"instead of ({result.iterations!r}, {result.residual!r})")
+            result.fraction_history = history
+            result.damage = [element.damage for element in final.elements]
+            result.kappa = [element.kappa for element in final.elements]
+            self._check_mazars_balance(result, final)
+            return result
         if self._frictions:
             result = results.read_mechanical(self._solver, self.mesh, output, method)
             expected = self._fractions if self._fractions is not None else (1.0,)
@@ -583,6 +681,55 @@ class PlaneModel(_Mechanical):
         if self._plastic is not None:
             result.plastic_strain, result.equivalent_plastic_strain = self._plastic_fields(result)
         return result
+
+    def _check_mazars_balance(self, result, final):
+        """Checks final Mazars diagnostics against loads, reactions and equilibrium."""
+        nodes = len(self.mesh.points)
+        raw = {}
+        for load in self._loads:
+            for node, axis, value in self._nodal_forces(load):
+                raw.setdefault((node, axis), []).append(value)
+        scaled = [[0.0, 0.0] for _ in range(nodes)]
+        for (node, axis), values in raw.items():
+            scaled[node][axis] = math.fsum(values) * final.fraction
+        fixed = set(self._fixed)
+        force_x = [0.0] * nodes
+        force_y = [0.0] * nodes
+        force_terms = [0.0] * nodes
+        moment_terms = [0.0] * nodes
+        for node in range(nodes):
+            point = self.mesh.points[node]
+            for axis in (0, 1):
+                external = scaled[node][axis]
+                if (node, axis) in fixed:
+                    value = result.reaction[node][axis] + external
+                else:
+                    value = external
+                if axis == 0:
+                    force_x[node] = value
+                else:
+                    force_y[node] = value
+            force_terms[node] = (
+                abs(force_x[node]) + abs(force_y[node])
+                + abs(result.reaction[node][0]) + abs(result.reaction[node][1]))
+            moment_terms[node] = (
+                abs(point[0] * force_y[node]) + abs(point[1] * force_x[node]))
+        values = (
+            ("sum_fx_N", math.fsum(force_x), math.fsum(force_terms)),
+            ("sum_fy_N", math.fsum(force_y), math.fsum(force_terms)),
+            ("sum_mz_Nm",
+             math.fsum(self.mesh.points[node][0] * force_y[node]
+                       - self.mesh.points[node][1] * force_x[node]
+                       for node in range(nodes)),
+             math.fsum(moment_terms)),
+        )
+        for name, computed, terms in values:
+            reported = result.equilibrium[name]
+            scale = max(abs(computed), abs(reported), terms, 1e-300)
+            if abs(reported - computed) > 1e-7 * scale:
+                raise OutputError(
+                    f"Mazars equilibrium {name} {reported!r} disagrees with "
+                    f"solved loads and reactions {computed!r}")
 
     def _plastic_fields(self, result):
         """Recovers eps_p and p per cell from displacements and stresses.
@@ -655,6 +802,8 @@ class PlaneModel(_Mechanical):
         if self._thermal is not None:
             alpha, reference, _ = self._thermal
             yield f"expansion {alpha!r} {reference!r}"
+        if self._mazars is not None:
+            yield "mazars " + " ".join(repr(value) for value in self._mazars)
         if self._plastic is not None:
             sy, hardening = self._plastic
             yield f"plastic {sy!r} {hardening!r}"

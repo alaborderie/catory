@@ -10,7 +10,7 @@ check:
 	cd src && "$(BLOOD)" check && "$(BLOOD)" lint
 
 unit:
-	cd src && "$(BLOOD)" test plastic_tests.blood
+	cd src && "$(BLOOD)" test plastic_tests.blood && "$(BLOOD)" test mazars_tests.blood
 
 test: plane unit
 	python3 -m unittest discover -s tests -v

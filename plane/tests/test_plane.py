@@ -33,18 +33,21 @@ def run(text, options=()):
 def model_text(nodes, elements, fixes, forces, e=210e9, nu=0.3, t=0.01,
                expansion=None, temperatures=None, materials=None, alphas=None,
                plastic=None, plastic_elements=None, fractions=None,
-               hyperelastic=False, frictions=None):
+               hyperelastic=False, frictions=None, mazars=None):
     """`nodes` [(x, y)], `elements` [(i, j, k)], `fixes` and `forces`
     {(node, axis): value}; indices from 0 here, from 1 in the file.
     `expansion` is (alpha, reference), `temperatures` is one value per node.
     `materials` maps an element index to (E, nu), `alphas` to alpha.
     `plastic` is (sy, H), `plastic_elements` maps an element index to
-    (sy, H), `fractions` is a sequence of load/displacement fractions."""
+    (sy, H), `fractions` is a sequence of load/displacement fractions.
+    `mazars` is (K0, AT, BT, AC, BC)."""
     lines = [f"thickness {t!r}", f"material {e!r} {nu!r}"]
     if hyperelastic:
         lines.append("hyperelastic")
     if expansion is not None:
         lines.append(f"expansion {expansion[0]!r} {expansion[1]!r}")
+    if mazars is not None:
+        lines.append("mazars " + " ".join(repr(v) for v in mazars))
     if plastic is not None:
         lines.append(f"plastic {plastic[0]!r} {plastic[1]!r}")
     lines += [f"node {i + 1} {x!r} {y!r}" for i, (x, y) in enumerate(nodes)]
@@ -1301,6 +1304,63 @@ def parse_fraction_diagnostics(stderr):
     return records
 
 
+def parse_mazars_diagnostics(stderr):
+    """Per-step Mazars diagnostics keyed by 1-based step index, with the
+    irreversible scalar history and damage fields of every element."""
+    records = {}
+    iteration_re = re.compile(
+        r"^# fraction (?P<f>\S+): mazars step (?P<s>\d+) iteration (?P<k>\d+) "
+        r"residual_norm (?P<r>\S+)$")
+    summary_re = re.compile(
+        r"^# fraction (?P<f>\S+): mazars step (?P<s>\d+) iterations (?P<n>\d+) "
+        r"accepted_residual_norm (?P<r>\S+) "
+        r"sum_rx_N (?P<rx>\S+) sum_fy_N (?P<fy>\S+)$")
+    element_re = re.compile(
+        r"^# fraction (?P<f>\S+): mazars step (?P<s>\d+) element (?P<e>\d+) "
+        r"kappa (?P<kappa>\S+) damage (?P<damage>\S+) eps_eq (?P<eq>\S+) "
+        r"alpha_t (?P<at>\S+) alpha_c (?P<ac>\S+) "
+        r"d_t (?P<dt>\S+) d_c (?P<dc>\S+)$")
+    for line in stderr.splitlines():
+        match = iteration_re.match(line)
+        if match:
+            step = int(match.group("s"))
+            item = records.setdefault(step, {
+                "fraction": float(match.group("f")),
+                "elements": {}, "iterations": []})
+            item["iterations"].append(
+                (int(match.group("k")), float(match.group("r"))))
+            continue
+        match = summary_re.match(line)
+        if match:
+            step = int(match.group("s"))
+            item = records.setdefault(step, {
+                "fraction": float(match.group("f")),
+                "elements": {}, "iterations": []})
+            item.update({
+                "iterations_count": int(match.group("n")),
+                "accepted": float(match.group("r")),
+                "sum_rx_N": float(match.group("rx")),
+                "sum_fy_N": float(match.group("fy")),
+            })
+            continue
+        match = element_re.match(line)
+        if match:
+            step = int(match.group("s"))
+            item = records.setdefault(step, {
+                "fraction": float(match.group("f")),
+                "elements": {}, "iterations": []})
+            item["elements"][int(match.group("e"))] = {
+                "kappa": float(match.group("kappa")),
+                "damage": float(match.group("damage")),
+                "eps_eq": float(match.group("eq")),
+                "alpha_t": float(match.group("at")),
+                "alpha_c": float(match.group("ac")),
+                "d_t": float(match.group("dt")),
+                "d_c": float(match.group("dc")),
+            }
+    return records
+
+
 def parse_hyperelastic_states(stderr):
     """Final state diagnostics emitted per fraction by the hyperelastic path."""
     pattern = re.compile(
@@ -2247,6 +2307,900 @@ fractions 1.0
         self.assertEqual(threaded.stdout, cg.stdout)
         self.assertEqual(threaded.stderr, cg.stderr)
 
+
+
+def mazars_branch(kappa, k0, a, b):
+    if kappa <= k0:
+        return 0.0
+    value = 1.0 - (1.0 - a) * k0 / kappa - a * math.exp(-b * (kappa - k0))
+    return min(1.0, max(0.0, value))
+
+
+class MazarsDamage(Base):
+    E, NU, T = 1000.0, 0.3, 0.1
+    PARAMS = (1e-4, 0.5, 2000.0, 1.34, 2537.0)
+
+    def uniaxial_text(self, fixes, fractions, params=PARAMS):
+        nodes, elements = grid(2, 2, 1.0, 0.2)
+        return model_text(nodes, elements, fixes, {}, self.E, self.NU, self.T,
+                          mazars=params, fractions=fractions), nodes, elements
+
+    def test_roundoff_cannot_support_impossible_loads(self):
+        # Both mixed-mode branches are fully broken. The other cases
+        # exceed the exponential peak and the K0 plateau respectively.
+        cases = [
+            (0.2, (1e-4, 1.2, 12000., 1.2, 12000.), -0.003, 1e-18),
+            (0., (1e-4, 1., 12000., 1.2, 3000.), 0.0032, 5e-10),
+            (0., (1e-21, 0., 0., 0., 0.), -0.001, 1.5e-10),
+        ]
+        for nu, law, uy, force in cases:
+            fixed = {(0, 0): 0., (0, 1): 0., (1, 1): 0., (2, 1): uy}
+            if nu:
+                fixed[1, 0] = 0.00102
+                free = (2, 0)
+            else:
+                fixed[2, 0] = 0.
+                free = (1, 0)
+            text = model_text([(0, 0), (1, 0), (0, 1)], [(0, 1, 2)],
+                              fixed, {free: force}, 30e9, nu, 1., mazars=law)
+            for options in ((), ("--direct",)):
+                with self.subTest(law=law, options=options):
+                    result = run(text, options)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("secant", result.stderr)
+
+    def test_spectral_zero_and_extreme_branch_values(self):
+        # Exact rank-one compression, rotated uniaxial tension, unresolved
+        # cancellation, and a representable exponential tail respectively.
+        h = 1 / 65536
+        cases = [
+            (0., (1e-21, 1.2, 1e24, 1.2, 1e24), -h, 14*h, -49*h),
+            (0.25, (1e-4, 1.2, 12000., 1., 0.), -45*h, 70*h, 195*h),
+            (0., (1/1024, 1e18, 1024., 0., 0.), math.nextafter(1/1024, 1.), 0., -0.001),
+            (0., (1/1024, 1., 727040., 0., 0.), 1/512, 0., 0.),
+        ]
+        for i, (nu, law, x, shear, y) in enumerate(cases):
+            fixed = {(0, 0): 0., (0, 1): 0., (1, 0): x, (1, 1): 0.,
+                     (2, 0): shear, (2, 1): y}
+            text = model_text([(0, 0), (1, 0), (0, 1)], [(0, 1, 2)],
+                              fixed, {}, 30e9, nu, 1., mazars=law)
+            for options in ((), ("--direct",)):
+                with self.subTest(case=i, options=options):
+                    result = run(text, options)
+                    if i == 2:
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn("cancellation", result.stderr)
+                        self.assertEqual(result.stdout, "")
+                        continue
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    row = parse_mazars_diagnostics(result.stderr)[1]["elements"][1]
+                    sx = float(next(line.split()[2] for line in result.stdout.splitlines()
+                                    if line.startswith("element ")))
+                    if i == 0:
+                        self.assertEqual(row["kappa"], 0.)
+                        self.assertEqual(sx, 30e9*x)
+                    elif i == 1:
+                        self.assertEqual(row["alpha_c"], 0.)
+                        self.assertEqual(sx, 0.)
+                    else:
+                        self.assertTrue(math.isclose(sx, 30e9*x*math.exp(-710), rel_tol=1e-12))
+
+    def test_loss_of_support_after_complete_damage(self):
+        law = (1e-4, 1.2, 12000., 1.2, 12000.)
+        fixed = {(0, 0): 0., (0, 1): 0., (1, 0): 0.001, (1, 1): 0.}
+        for options in ((), ("--direct",)):
+            for axis, fractions in [(1, [1.]), (0, [0.05, 1., 0.05, 0., 0.1])]:
+                text = model_text([(0, 0), (1, 0), (0, 1)], [(0, 1, 2)],
+                                  {**fixed, (2, axis): 0.}, {}, 30e9, 0.2, 1.,
+                                  mazars=law, fractions=fractions)
+                result = run(text, options)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("secant support check", result.stderr)
+
+            # The upper triangle breaks in vertical tension. Every free
+            # node still belongs to the lower triangle, but it can rotate
+            # about node 1 unless node 2 is held vertically.
+            supports = {(0, 0): 0., (0, 1): 0., (1, 0): 0.,
+                        (2, 0): 0., (2, 1): 0.001}
+            for stable in (False, True):
+                if stable:
+                    supports[1, 1] = 0.
+                text = model_text([(0, 0), (1, 0), (0, 1), (1, -1)],
+                                  [(0, 1, 2), (1, 0, 3)], supports, {},
+                                  30e9, 0., 1., mazars=law)
+                result = run(text, options)
+                if stable:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("mechanism", result.stderr)
+                    self.assertEqual(result.stdout, "")
+
+    def test_uniaxial_failure_independent_of_stress_scale(self):
+        nu = 0.1875
+        x = 0.00115966796875
+        for young in (30e9, 32e9):
+            for options in ((), ("--direct",)):
+                # Exact lateral contraction leaves no compression branch
+                # to restrain the last free displacement after tensile failure.
+                for lateral in (-nu*x, -nu*x - 1e-14):
+                    fixed = {(0, 0): 0., (0, 1): 0., (1, 0): x,
+                             (1, 1): 0., (2, 1): lateral}
+                    text = model_text([(0, 0), (1, 0), (0, 1)], [(0, 1, 2)],
+                                      fixed, {}, young, nu, 1.,
+                                      mazars=(1e-4, 1.2, 12000., 1.34, 2537.))
+                    result = run(text, options)
+                    if lateral == -nu*x:
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertIn("secant support check", result.stderr)
+                        self.assertEqual(result.stdout, "")
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        row = parse_mazars_diagnostics(result.stderr)[1]["elements"][1]
+                        expected = -nu*(lateral + nu*x) / ((1-nu**2)*x)
+                        self.assertTrue(math.isclose(row["alpha_c"], expected, rel_tol=1e-12))
+
+    def test_failure_after_dividing_by_element_size(self):
+        for options in ((), ("--direct",)):
+            for change in (0., 3e-14, -3e-14):
+                fixed = {(0, 0): 0., (0, 1): 0., (1, 0): 1/256,
+                         (1, 1): 0., (2, 1): -0.1875/256 + change}
+                text = model_text([(0, 0), (3, 0), (0, 3)], [(0, 1, 2)],
+                                  fixed, {}, 30e9, 0.1875, 1.,
+                                  mazars=(1e-4, 1.2, 12000., 1.34, 2537.))
+                result = run(text, options)
+                if change < 0:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    row = parse_mazars_diagnostics(result.stderr)[1]["elements"][1]
+                    self.assertGreater(row["alpha_c"], 1e-12)
+                else:
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("support check", result.stderr)
+
+    def test_rank_one_compression_before_length_scaling(self):
+        # The strain numerator is -h * (1, -7) outer (1, -7). Dividing
+        # its components by three first can manufacture positive strain.
+        h = 2**-16
+        law = (1e-21, 1.2, 1e24, 1.2, 1e24)
+        for options in ((), ("--direct",)):
+            for length in (1, 3, 5, 7):
+                nodes = [(0, 0), (length, 0), (0, length)]
+                fixed = {(0, 0): 0., (0, 1): 0., (1, 0): -h,
+                         (1, 1): 0., (2, 0): 14*h, (2, 1): -49*h}
+                text = model_text(nodes, [(0, 1, 2)], fixed, {}, 30e9, 0., 1., mazars=law)
+                result = run(text, options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                row = parse_mazars_diagnostics(result.stderr)[1]["elements"][1]
+                self.assertEqual((row["kappa"], row["damage"]), (0., 0.))
+                rx = float(next(line.split()[6] for line in result.stdout.splitlines()
+                                if line.startswith("node 2 ")))
+                self.assertAlmostEqual(rx, -30e9*h/2, delta=1e-8)
+
+            nodes = [(0, 0), (3, 0), (0, 3), (6, 0), (3, 3), (3, -3), (6, -3)]
+            del fixed[1, 0]
+            for i, (x, y) in enumerate([(-2*h, 0.), (-h, .001), (-h, 0.), (-h, 0.)], 3):
+                fixed[i, 0], fixed[i, 1] = x, y
+            text = model_text(nodes, [(0, 1, 2), (1, 3, 4), (1, 5, 6)],
+                              fixed, {}, 30e9, 0., 1., mazars=law)
+            result = run(text, options)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("secant support check", result.stderr)
+
+    def test_slender_uniaxial_failure_independent_of_vertex_order(self):
+        # Rotation and axial extension on a thin right triangle. The
+        # vertical strain involves subtracting nearly equal products
+        # for some choices of origin. No free shear support remains.
+        nodes = [(0., 0.), (1.0009765625, 0.), (1.0009765625, 0.004638671875)]
+        fixed = {(0, 0): 0., (0, 1): 0., (1, 0): 0.0014051795008074297,
+                 (1, 1): 0.006842613220214844, (2, 1): 0.006841392256319325}
+        for order in itertools.permutations(range(3)):
+            text = model_text(nodes, [order], fixed, {}, 30e9, 0.1875, 1.,
+                              mazars=(1e-4, 1.2, 12000., 1.34, 2537.))
+            for options in ((), ("--direct",)):
+                with self.subTest(order=order, options=options):
+                    result = run(text, options)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertRegex(result.stderr, "stress sign|support check")
+
+    def test_unresolved_threshold_does_not_commit_damage(self):
+        # The exact strain is 11/1024 divided by 11. One ulp above
+        # threshold would destroy this material for the steep branch.
+        k0 = 1/1024
+        law = (k0, 1.2, 1e24, 1.2, 1e24)
+        for options in ((), ("--direct",)):
+            for width in (8, 11, 13):
+                nodes = [(0, 0), (width, 0), (0, 12)]
+                fixed = {(0, 0): 0., (0, 1): 0., (1, 0): width*k0,
+                         (1, 1): 0., (2, 0): 0., (2, 1): 0.}
+                for params in (law, (k0, 1.2, 12000., 1.2, 12000.)):
+                    text = model_text(nodes, [(0, 1, 2)], fixed, {}, 30e9, 0., 1.,
+                                      mazars=params, fractions=[1., 0., 0.5])
+                    result = run(text, options)
+                    if params == law:
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertEqual(result.stdout, "")
+                        self.assertIn("strain rounding interval", result.stderr)
+                        self.assertNotIn("accepted_residual_norm", result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        last = parse_mazars_diagnostics(result.stderr)[3]
+                        self.assertAlmostEqual(last["sum_rx_N"], 87890625., delta=1e-5)
+                        self.assertLess(last["elements"][1]["damage"], 1e-12)
+
+            nodes = [(0, 0), (11, 0), (0, 12), (22, 0), (22, 12), (11, -11), (22, -11)]
+            fixed = {(1, 1): 0.}
+            for i, x, y in [(0, -11, 0), (2, -11, 0), (3, 11, 0),
+                            (4, 11, 24), (5, 0, 0), (6, 0, 0)]:
+                fixed[i, 0], fixed[i, 1] = x*k0, y*k0
+            text = model_text(nodes, [(0, 1, 2), (3, 1, 4), (1, 5, 6)],
+                              fixed, {}, 30e9, 0., 1., mazars=law)
+            result = run(text, options)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("strain rounding interval", result.stderr)
+            self.assertEqual(result.stdout, "")
+
+    def test_tiny_extension_beside_rotation_is_not_lost(self):
+        # Referencing vertex 3 rounds the horizontal jump to vertex 2
+        # to exactly 2**-9 unless the subtraction residual is retained.
+        nodes = [(0., 0.), (1., 0.), (0., 1.)]
+        fixed = {(0, 0): 0., (0, 1): 0., (1, 0): 2**-64,
+                 (1, 1): 2**-9, (2, 0): -2**-9}
+        for order, options, loaded in itertools.product(
+                itertools.permutations(range(3)), ((), ("--direct",)), (False, True)):
+            with self.subTest(order=order, options=options, loaded=loaded):
+                supports = fixed.copy()
+                forces = {}
+                if loaded:
+                    forces[2, 1] = -30e9 / 2048
+                else:
+                    supports[2, 1] = -2**-10
+                text = model_text(nodes, [order], supports, forces, 30e9, 0., 1.,
+                                  mazars=(1e-21, 1.2, 1e24, 1.2, 1e24),
+                                  fractions=[1., 0., 0.5])
+                result = run(text, options)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("unresolved positive strain", result.stderr)
+                self.assertNotIn("accepted_residual_norm", result.stderr)
+
+    def test_spectral_sign_is_independent_of_length_units(self):
+        # det(eps) = -2**-80, so the positive principal strain exceeds
+        # K0 even though the direct difference of mean and radius is zero.
+        base, delta = 2**-10, 2**-40
+        for exponent, options, loaded in itertools.product(
+                (-700, -460, 0, 460, 700), ((), ("--direct",)), (False, True)):
+            length = math.ldexp(1., exponent)
+            nodes = [(0., 0.), (length, 0.), (0., length)]
+            fixed = {(0, 0): 0., (0, 1): 0., (1, 0): -(base+delta)*length,
+                     (1, 1): base*length, (2, 0): base*length}
+            forces = {}
+            if loaded:
+                forces[2, 1] = -15e9*(base-delta)
+            else:
+                fixed[2, 1] = -(base-delta)*length
+            text = model_text(nodes, [(0, 1, 2)], fixed, forces, 30e9, 0., 1/length,
+                              mazars=(1e-25, 1.2, 1e28, 1.2, 1e28),
+                              fractions=[1., 0., 0.5])
+            with self.subTest(exponent=exponent, options=options, loaded=loaded):
+                result = run(text, options)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("unresolved positive strain", result.stderr)
+                self.assertNotIn("accepted_residual_norm", result.stderr)
+
+    def test_shear_cycle_across_length_scales(self):
+        # The positive principal strain is 0.0002. Its tensile weight
+        # under pure shear is 1/(1+nu). The peak survives unloading.
+        nu = 0.2
+        law = (1e-4, 0.8, 12000., 1.2, 3000.)
+        dt = mazars_branch(0.0002, law[0], *law[1:3])
+        dc = mazars_branch(0.0002, law[0], *law[3:])
+        expected = 30e9 * 0.0001 / (1+nu) * (1-(dt+nu*dc)/(1+nu))
+        for exponent in (-700, -512, -460, -256, -128, -64, 0, 64, 128, 256, 460, 512, 700):
+            length = math.ldexp(1., exponent)
+            fixed = {(0, 0): 0., (0, 1): 0., (1, 0): 0., (1, 1): length*0.0002,
+                     (2, 0): length*0.0002, (2, 1): 0.}
+            text = model_text([(0., 0.), (length, 0.), (0., length)], [(0, 1, 2)],
+                              fixed, {}, 30e9, nu, 1/length, mazars=law, fractions=[1., 0., 0.5])
+            for options in ((), ("--direct",)):
+                with self.subTest(exponent=exponent, options=options):
+                    result = run(text, options)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    tau = float(next(line.split()[4] for line in result.stdout.splitlines()
+                                     if line.startswith("element ")))
+                    self.assertAlmostEqual(tau, expected, delta=1e-7)
+                    row = parse_mazars_diagnostics(result.stderr)[3]["elements"][1]
+                    self.assertAlmostEqual(row["kappa"], 0.0002, delta=1e-16)
+
+    def test_tiny_tensile_stiffness_survives_unloading(self):
+        # The retained fraction is positive even though printed damage
+        # rounds to one. Exact lateral contraction excludes compression.
+        nu, ux, young, thickness = 0.1875, 1/256, 30e9, 1e15
+        nodes = [(0., 0.), (3., 0.), (0., 3.)]
+        fixed = {(0, 0): 0., (0, 1): 0., (1, 0): ux,
+                 (1, 1): 0., (2, 1): -nu*ux}
+        fractions = (1., 0.5, 0., 0.5)
+        retained = math.exp(-60000*(ux/3 - 1e-4))
+        peak = thickness * young * ux * retained / 2
+        for compression in ((1.34, 2537.), (1., 60000.)):
+            text = model_text(nodes, [(0, 1, 2)], fixed, {}, young, nu, thickness,
+                              mazars=(1e-4, 1., 60000., *compression), fractions=fractions)
+            for options in ((), ("--direct",)):
+                result = run(text, options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                history = parse_mazars_diagnostics(result.stderr)
+                for step, f in enumerate(fractions, 1):
+                    row = history[step]
+                    self.assertEqual(row["elements"][1]["alpha_c"], 0.)
+                    self.assertTrue(math.isclose(row["sum_rx_N"], f*peak, rel_tol=1e-12))
+
+    def test_uncertain_weight_cannot_dominate_positive_stiffness(self):
+        nodes = [(0., 0.), (1.0009765625, 0.), (1.0009765625, 0.004638671875)]
+        fixed = {(0, 0): 0., (0, 1): 0., (1, 0): 0.0014051795008074297,
+                 (1, 1): 0.006842613220214844, (2, 1): 0.006841392256319325}
+        text = model_text(nodes, [(0, 1, 2)], fixed, {}, 30e9, 0.1875, 1.,
+                          mazars=(1e-4, 1., 60000., 1.34, 2537.))
+        for options in ((), ("--direct",)):
+            result = run(text, options)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("stress sign", result.stderr)
+
+    def test_shear_induced_compression_near_tensile_failure(self):
+        # The free y component gives zero transverse stress. With shear,
+        # the in-plane stress determinant is negative. The smaller stress
+        # is quadratic in shear and can disappear in the strain split.
+        x, nu = 2**-10, 0.1875
+        for options, gamma, equal in itertools.product(
+                ((), ("--direct",)), (0., 2**-38, -2**-38), (False, True)):
+            fixed = {(0, 0): 0., (0, 1): 0., (1, 0): x,
+                     (1, 1): gamma, (2, 0): 0.}
+            compression = (1., 90000.) if equal else (1.34, 2537.)
+            fractions = (1., 0.5, 0., 0.5)
+            text = model_text([(0., 0.), (1., 0.), (0., 1.)], [(0, 1, 2)],
+                              fixed, {}, 30e9, nu, 1e15, fractions=fractions,
+                              mazars=(1e-4, 1., 90000., *compression))
+            with self.subTest(options=options, gamma=gamma, equal=equal):
+                result = run(text, options)
+                if gamma and not equal:
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("stress sign", result.stderr)
+                    self.assertNotIn("accepted_residual_norm", result.stderr)
+                    continue
+                self.assertEqual(result.returncode, 0, result.stderr)
+                history = parse_mazars_diagnostics(result.stderr)
+                peak = 15e9 * 1e15 * x * math.exp(-90000*(x - 1e-4))
+                for step, f in enumerate(fractions, 1):
+                    self.assertTrue(math.isclose(history[step]["sum_rx_N"], f*peak,
+                                                 rel_tol=1e-12))
+                    ac = history[step]["elements"][1]["alpha_c"]
+                    if gamma and f:
+                        # Leading term, relative correction O((gamma/x)^2).
+                        expected = nu * (gamma / (2*(1+nu)*x))**2
+                        self.assertTrue(math.isclose(ac, expected, rel_tol=1e-12))
+                    else:
+                        self.assertEqual(ac, 0.)
+
+    def test_rotated_tension_cannot_hide_a_compressive_branch(self):
+        # At 45 degrees pure tension gives 38*x == 13*gamma. The
+        # perturbation may be lost in either the gradient sum or the
+        # conversion to stress, even though its effect dominates the load.
+        x, gamma = 13/32768, 38/32768
+        cases = [(x, gamma, 0.), (x, gamma, 2**-64), (x, gamma, 2**-62),
+                 (0.0003967285156250002, 0.0011596679687500007, 0.)]
+        for normal, shear, perturbation in cases:
+            excess = 13*(Fraction(shear)+Fraction(perturbation)) - 38*Fraction(normal)
+            self.assertGreaterEqual(excess, 0)
+            fixed = {(0, 0): 0., (0, 1): 0., (1, 0): normal, (1, 1): shear,
+                     (2, 0): perturbation, (2, 1): normal}
+            fractions = (1., 0.5, 0., 0.5)
+            text = model_text([(0., 0.), (1., 0.), (0., 1.)], [(0, 1, 2)],
+                              fixed, {}, 30e9, 0.1875, 1e15, fractions=fractions,
+                              mazars=(1e-4, 1., 90000., 1.34, 2537.))
+            for options in ((), ("--direct",)):
+                with self.subTest(options=options, excess=excess):
+                    result = run(text, options)
+                    if excess:
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertEqual(result.stdout, "")
+                        self.assertIn("stress sign", result.stderr)
+                        self.assertNotIn("accepted_residual_norm", result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        history = parse_mazars_diagnostics(result.stderr)
+                        peak = 7.5e24 / 1024 * math.exp(-90000*(1/1024 - 1e-4))
+                        for step, f in enumerate(fractions, 1):
+                            self.assertTrue(math.isclose(history[step]["sum_rx_N"], f*peak,
+                                                         rel_tol=1e-12))
+
+    def test_fraction_rounding_cannot_certify_rotated_tension(self):
+        scale = 61 / 64
+        normal = 0.00041623975409836063
+        shear = 0.0012167008196721312
+        # The exact input has a negative minor principal stress, but
+        # rounded prescribed displacements appear exactly uniaxial.
+        self.assertGreater(13*Fraction(shear), 38*Fraction(normal))
+        self.assertEqual(13*Fraction(shear*scale), 38*Fraction(normal*scale))
+        for options in ((), ("--direct",)):
+            for fractions in ((1.,), (scale,), (scale, 0., scale/2)):
+                fixed = {(0, 0): 0., (0, 1): 0., (1, 0): normal, (1, 1): shear,
+                         (2, 0): 0., (2, 1): normal}
+                text = model_text([(0., 0.), (1., 0.), (0., 1.)], [(0, 1, 2)],
+                                  fixed, {}, 30e9, 0.1875, 1e15, fractions=fractions,
+                                  mazars=(1e-4, 1., 90000., 1.34, 2537.))
+                with self.subTest(options=options, fractions=fractions):
+                    result = run(text, options)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("stress sign", result.stderr)
+                    self.assertNotIn("accepted_residual_norm", result.stderr)
+
+    def test_fractional_rigid_translation_preserves_reactions_and_history(self):
+        # The axial extension is one ulp of the translation. Rounding
+        # each scaled boundary value before subtraction changes it by 1/3.
+        params = (1e-4, 0.8, 12000., 1.34, 2537.)
+        for power, options in itertools.product((30, 40), ((), ("--direct",))):
+            extension = math.ulp(2.**power)
+            peak = 0.75 * extension
+            damage = mazars_branch(peak, *params[:3])
+            for shift, fractions in itertools.product(
+                    (0., 2.**power), ((0.75,), (0.75, 0., 0.5))):
+                fixed = {(0, 0): shift, (0, 1): 0., (1, 0): shift + extension,
+                         (1, 1): 0., (2, 0): shift}
+                text = model_text([(0., 0.), (1., 0.), (0., 1.)], [(0, 1, 2)],
+                                  fixed, {}, 30e9, 0.25, 1., mazars=params,
+                                  fractions=fractions)
+                with self.subTest(power=power, options=options, shift=shift, path=fractions):
+                    result = run(text, options)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    rows = parse_mazars_diagnostics(result.stderr)
+                    for step, f in enumerate(fractions, 1):
+                        row = rows[step]["elements"][1]
+                        self.assertAlmostEqual(row["kappa"], peak, delta=1e-16)
+                        self.assertAlmostEqual(row["eps_eq"], f*extension, delta=1e-16)
+                        self.assertAlmostEqual(row["damage"], damage if f else 0., delta=1e-12)
+                    nodes = {int(v[1]): list(map(float, v[4:])) for v in
+                             (line.split() for line in result.stdout.splitlines())
+                             if v and v[0] == "node"}
+                    axial = fractions[-1] * extension
+                    self.assertAlmostEqual(nodes[2][2], 15e9*axial*(1-damage), delta=1e-6)
+                    self.assertAlmostEqual(nodes[3][1], -0.25*axial, delta=1e-16)
+                    self.assertAlmostEqual(nodes[3][3], 0., delta=1e-6)
+
+    def test_rotated_affine_cycles(self):
+        # Prescribe a constant strain on the perimeter with a free centre.
+        # Start from principal effective stresses divided by E, so the oracle
+        # needs neither an eigensolver nor the solver's stress decomposition.
+        nodes = [(0, 0), (1, 0), (1, 1), (0, 1), (0.5, 0.5)]
+        cells = [(i, (i + 1) % 4, 4) for i in range(4)]
+        fractions = (0.25, 0.5, 1., 1., 0.25, 0., 0.75)
+        E, nu, k0 = 30e9, 0.2, 1e-4
+        params = (k0, 0.8, 12000., 1.2, 3000.)
+        for major, minor in [(2, 0), (0, -9), (2, -2), (2, 2),
+                             (-5, -5), (1, -8), (1, 0)]:
+            a, b = major * k0, minor * k0
+            x, y, z = a - nu*b, b - nu*a, -nu*(a + b)
+            eq = math.hypot(max(0, x), max(0, y), max(0, z))
+            if b >= 0:
+                weight = 1.
+            elif a <= 0:
+                weight = 0.
+            else:
+                # The tensile stress contributes a along the first axis
+                # and -nu*a out of plane. The second strain is negative.
+                weight = a * (x - nu*max(z, 0)) / eq**2
+            for theta in (0., 0.27, math.pi/4, 1.39, math.pi/2):
+                c, s = math.cos(theta), math.sin(theta)
+                ex, ey, shear = c*c*x + s*s*y, s*s*x + c*c*y, c*s*(x-y)
+                fixes = {}
+                for i, (u, v) in enumerate(nodes[:4]):
+                    fixes[i, 0] = ex*u + shear*v
+                    fixes[i, 1] = ey*v + shear*u
+                text = model_text(nodes, cells, fixes, {}, E, nu, 0.1,
+                                  fractions=fractions, mazars=params)
+                for options in ((), ("--direct",)):
+                    with self.subTest(a=a, b=b, theta=theta, options=options):
+                        result = run(text, options)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        history = parse_mazars_diagnostics(result.stderr)
+                        peak = 0.
+                        for step, f in enumerate(fractions, 1):
+                            peak = max(peak, f*eq)
+                            dt = mazars_branch(peak, k0, *params[1:3])
+                            dc = mazars_branch(peak, k0, *params[3:])
+                            damage = weight*dt + (1-weight)*dc if f else 0.
+                            fields = history[step]["elements"]
+                            self.assertEqual(len(fields), 4)
+                            for row in fields.values():
+                                self.assertAlmostEqual(row["kappa"], peak, delta=1e-14)
+                                self.assertAlmostEqual(row["eps_eq"], f*eq, delta=1e-14)
+                                self.assertAlmostEqual(row["damage"], damage, delta=1e-11)
+                        scale = E * fractions[-1] * (1-damage)
+                        expected = (c*c*a+s*s*b, s*s*a+c*c*b, c*s*(a-b))
+                        stresses = [line.split()[2:5] for line in result.stdout.splitlines()
+                                    if line.startswith("element ")]
+                        self.assertEqual(len(stresses), 4)
+                        for stress in stresses:
+                            for value, ref in zip(stress, expected):
+                                self.assertAlmostEqual(float(value), scale*ref, delta=1e-5)
+
+    def test_tension_cycle_analytic_history_and_unloading(self):
+        E, nu, t, W, H = self.E, self.NU, self.T, 1.0, 0.2
+        k0, at, bt, ac, bc = self.PARAMS
+        emax = 3e-4
+        fractions = [Fraction("0.5"), Fraction("1.0"), Fraction("0.35"),
+                     Fraction("0.0"), Fraction("0.8")]
+        fixes = {}
+        for j in range(3):
+            fixes[(j * 3, 0)] = 0.0
+            fixes[(j * 3 + 2, 0)] = emax
+        fixes[(0, 1)] = 0.0
+        peak = 0.0
+        for index, fraction in enumerate(fractions):
+            prefix = [float(v) for v in fractions[:index + 1]]
+            strain = float(fraction) * emax
+            peak = max(peak, strain)
+            damage_peak = mazars_branch(peak, k0, at, bt)
+            stress = (1.0 - damage_peak) * E * strain
+            text, nodes, _ = self.uniaxial_text(fixes, prefix)
+            result = run(text)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            out, elements_out, info = parse(result.stdout)
+            diag = parse_mazars_diagnostics(result.stderr)
+            step = index + 1
+            self.assertIn(step, diag)
+            self.assertEqual(diag[step]["fraction"], prefix[-1])
+            self.assertLessEqual(diag[step]["accepted"], 1e-8)
+            self.assertLessEqual(info["residual"], 1e-8)
+            for e in range(1, 9):
+                history = diag[step]["elements"][e]
+                self.close(history["kappa"], peak, max(peak, 1e-12), 1e-8)
+                self.close(history["eps_eq"], strain, max(strain, 1e-12), 1e-8)
+                self.close(history["d_t"], damage_peak, max(damage_peak, 1e-12), 1e-8)
+                self.close(history["d_c"], mazars_branch(peak, k0, ac, bc),
+                           max(mazars_branch(peak, k0, ac, bc), 1e-12), 1e-8)
+                if strain > 0.0:
+                    self.close(history["alpha_t"], 1.0, 1.0, 1e-8)
+                    self.assertLessEqual(history["alpha_c"], 1e-8)
+                    self.close(history["damage"], damage_peak,
+                               max(damage_peak, 1e-12), 1e-8)
+                else:
+                    self.assertEqual(history["damage"], 0.0)
+                    self.assertEqual(history["alpha_t"], 0.0)
+                    self.assertEqual(history["alpha_c"], 0.0)
+            scale = max(abs(stress), 1e-12)
+            for row in elements_out:
+                self.close(row[0], stress, scale)
+                self.close(row[1], 0.0, scale)
+                self.close(row[2], 0.0, scale)
+                self.close(row[3], abs(stress), scale)
+            for (x, y), row in zip(nodes, out):
+                self.close(row[2], strain * x, max(abs(strain) * W, 1e-14), 1e-7)
+                self.close(row[3], -nu * strain * y, max(abs(strain) * W, 1e-14), 1e-7)
+            expected_force = stress * t * H
+            self.close(diag[step]["sum_rx_N"], expected_force,
+                       max(abs(expected_force), 1e-12), 1e-7)
+            self.close(diag[step]["sum_fy_N"], 0.0, max(abs(expected_force), 1e-12), 1e-7)
+            for value in info["equilibrium"]:
+                self.assertLessEqual(abs(value), 1e-7 * max(abs(expected_force), 1e-6))
+
+    def test_compression_analytic_ac_above_one_ezz_and_both_solvers(self):
+        E, nu, t, W, H = self.E, self.NU, self.T, 1.0, 0.2
+        k0, at, bt, ac, bc = self.PARAMS
+        self.assertGreater(ac, 1.0)
+        axial = 7e-4
+        eps_eq = math.sqrt(2.0) * nu * axial
+        damage_c = mazars_branch(eps_eq, k0, ac, bc)
+        damage_t = mazars_branch(eps_eq, k0, at, bt)
+        stress = -(1.0 - damage_c) * E * axial
+        fixes = {}
+        for j in range(3):
+            fixes[(j * 3, 0)] = 0.0
+            fixes[(j * 3 + 2, 0)] = -axial
+        fixes[(0, 1)] = 0.0
+        text, nodes, _ = self.uniaxial_text(fixes, [0.5, 1.0])
+        runs = {}
+        for options in ((), ("--direct",)):
+            result = run(text, options)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            out, elements_out, info = parse(result.stdout)
+            diag = parse_mazars_diagnostics(result.stderr)
+            self.assertIn(2, diag)
+            self.assertEqual(diag[2]["fraction"], 1.0)
+            self.assertLessEqual(diag[2]["accepted"], 1e-8)
+            self.assertLessEqual(info["residual"], 1e-8)
+            for e in range(1, 9):
+                history = diag[2]["elements"][e]
+                self.close(history["kappa"], eps_eq, eps_eq, 1e-8)
+                self.close(history["eps_eq"], eps_eq, eps_eq, 1e-8)
+                # ezz from plane stress doubles the positive strain norm
+                # under uniaxial compression; omitting it would give
+                # eps_eq = nu * axial instead of sqrt(2) * nu * axial.
+                self.assertGreater(history["eps_eq"], 1.2 * nu * axial)
+                self.assertLessEqual(history["alpha_t"], 1e-9)
+                self.close(history["alpha_c"], 1.0, 1.0, 1e-9)
+                self.close(history["d_c"], damage_c, damage_c, 1e-8)
+                self.close(history["d_t"], damage_t, damage_t, 1e-8)
+                self.close(history["damage"], damage_c, damage_c, 1e-8)
+                self.assertGreater(history["damage"], 0.0)
+                self.assertLess(history["damage"], 1.0)
+            for row in elements_out:
+                self.close(row[0], stress, abs(stress))
+                self.close(row[1], 0.0, abs(stress))
+                self.close(row[2], 0.0, abs(stress))
+                self.close(row[3], abs(stress), abs(stress))
+            for (x, y), row in zip(nodes, out):
+                self.close(row[2], -axial * x, axial * W, 1e-7)
+                self.close(row[3], nu * axial * y, axial * H, 1e-7)
+            expected_force = stress * t * H
+            self.close(diag[2]["sum_rx_N"], expected_force, abs(expected_force), 1e-7)
+            for value in info["equilibrium"]:
+                self.assertLessEqual(abs(value), 1e-7 * max(abs(expected_force), 1e-6))
+            runs[options] = (out, elements_out, info)
+            if options == ("--direct",):
+                solver = [line for line in result.stdout.splitlines()
+                          if line.startswith("# solver ")]
+                self.assertEqual(len(solver), 1)
+                fields = solver[0].split()
+                self.assertEqual(fields[2:4], ["ldlt", "rcm"])
+                self.assertGreater(int(fields[9]), 0)
+        cg_out, cg_el, _ = runs[()]
+        d_out, d_el, _ = runs[("--direct",)]
+        for a, b in zip(cg_out, d_out):
+            for x, y in zip(a, b):
+                self.close(x, y, max(abs(x), abs(y), 1e-6), 1e-7)
+        for a, b in zip(cg_el, d_el):
+            for x, y in zip(a, b):
+                self.close(x, y, max(abs(x), abs(y), 1e-6), 1e-7)
+
+    def test_shear_analytic_weights_beta_one_and_both_solvers(self):
+        E, nu, t = self.E, self.NU, self.T
+        W, H, gamma = 1.0, 0.4, 4e-4
+        params = (1e-4, 0.8, 800.0, 1.34, 2537.0)
+        k0, at, bt, ac, bc = params
+        eps_eq = gamma / 2.0
+        dt = mazars_branch(eps_eq, k0, at, bt)
+        dc = mazars_branch(eps_eq, k0, ac, bc)
+        alpha_t = 1.0 / (1.0 + nu)
+        alpha_c = nu / (1.0 + nu)
+        damage = alpha_t * dt + alpha_c * dc
+        shear_modulus = E / (2.0 * (1.0 + nu))
+        stress_xy = (1.0 - damage) * shear_modulus * gamma
+        nodes, elements = grid(2, 2, W, H)
+        fixes = {}
+        for index, (x, y) in enumerate(nodes):
+            if index == 4:  # centre node remains free
+                continue
+            fixes[(index, 0)] = gamma * y
+            fixes[(index, 1)] = 0.0
+        text = model_text(nodes, elements, fixes, {}, E, nu, t,
+                          mazars=params, fractions=[0.5, 1.0])
+        runs = {}
+        for options in ((), ("--direct",)):
+            result = run(text, options)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            out, elements_out, info = parse(result.stdout)
+            diag = parse_mazars_diagnostics(result.stderr)
+            self.assertEqual(set(diag), {1, 2})
+            self.assertLessEqual(diag[2]["accepted"], 1e-8)
+            self.assertLessEqual(info["residual"], 1e-8)
+            for e in range(1, 9):
+                history = diag[2]["elements"][e]
+                self.close(history["kappa"], eps_eq, eps_eq, 1e-8)
+                self.close(history["eps_eq"], eps_eq, eps_eq, 1e-8)
+                self.close(history["alpha_t"], alpha_t, 1.0, 1e-8)
+                self.close(history["alpha_c"], alpha_c, 1.0, 1e-8)
+                self.close(history["d_t"], dt, dt, 1e-8)
+                self.close(history["d_c"], dc, dc, 1e-8)
+                self.close(history["damage"], damage, damage, 1e-8)
+            for row in elements_out:
+                self.close(row[0], 0.0, abs(stress_xy))
+                self.close(row[1], 0.0, abs(stress_xy))
+                self.close(row[2], stress_xy, abs(stress_xy))
+                self.close(row[3], math.sqrt(3.0) * abs(stress_xy),
+                           abs(stress_xy))
+            for (x, y), row in zip(nodes, out):
+                self.close(row[2], gamma * y, gamma * H, 1e-7)
+                self.close(row[3], 0.0, gamma * H, 1e-7)
+            for value in info["equilibrium"]:
+                self.assertLessEqual(abs(value), 1e-7 * max(abs(stress_xy), 1e-6))
+            runs[options] = (out, elements_out)
+        cg_out, cg_el = runs[()]
+        d_out, d_el = runs[("--direct",)]
+        for a, b in zip(cg_out, d_out):
+            for x, y in zip(a, b):
+                self.close(x, y, max(abs(x), abs(y), 1e-6), 1e-7)
+        for a, b in zip(cg_el, d_el):
+            for x, y in zip(a, b):
+                self.close(x, y, max(abs(x), abs(y), 1e-6), 1e-7)
+
+    def test_force_fraction_pre_peak(self):
+        E, nu, t, W, H = self.E, self.NU, self.T, 1.0, 0.2
+        k0, at, bt, ac, bc = self.PARAMS
+        target_stress = 0.12
+        nodes, elements = grid(2, 2, W, H)
+        fixes = {}
+        for j in range(3):
+            fixes[(j * 3, 0)] = 0.0
+        fixes[(0, 1)] = 0.0
+        total_force = target_stress * t * H
+        segment = total_force / 2.0
+        forces = {}
+        for j in range(3):
+            node = j * 3 + 2
+            forces[(node, 0)] = segment * (0.5 if j in (0, 2) else 1.0)
+        text = model_text(nodes, elements, fixes, forces, E, nu, t,
+                          mazars=self.PARAMS, fractions=[0.5, 1.0])
+
+        def stress_at(strain):
+            damage = mazars_branch(strain, k0, at, bt)
+            return (1.0 - damage) * E * strain
+
+        lo, hi = 0.0, 2e-4
+        for _ in range(200):
+            mid = 0.5 * (lo + hi)
+            if stress_at(mid) < target_stress:
+                lo = mid
+            else:
+                hi = mid
+        strain = 0.5 * (lo + hi)
+        damage = mazars_branch(strain, k0, at, bt)
+        result = run(text)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out, elements_out, info = parse(result.stdout)
+        diag = parse_mazars_diagnostics(result.stderr)
+        self.assertLessEqual(diag[2]["accepted"], 1e-8)
+        for row in elements_out:
+            self.close(row[0], target_stress, target_stress, 1e-7)
+        for e in range(1, 9):
+            history = diag[2]["elements"][e]
+            self.close(history["kappa"], strain, max(strain, 1e-12), 1e-7)
+            self.close(history["damage"], damage, max(damage, 1e-12), 1e-7)
+        for (x, y), row in zip(nodes, out):
+            self.close(row[2], strain * x, abs(strain) * W, 1e-7)
+            self.close(row[3], -nu * strain * y, abs(strain) * W, 1e-7)
+        expected_force = target_stress * t * H
+        # The load is applied on free dofs, so no driven prescribed support
+        # carries it and the reported prescribed-support resultant is zero.
+        self.assertEqual(diag[2]["sum_rx_N"], 0.0)
+        for value in info["equilibrium"]:
+            self.assertLessEqual(abs(value), 1e-7 * max(expected_force, 1e-6))
+
+    def test_partially_free_nonhomogeneous_history_and_equilibrium(self):
+        E, nu, t, W, H = self.E, self.NU, self.T, 2.0, 1.0
+        params = (1e-4, 0.5, 1000.0, 1.34, 2537.0)
+        nodes, elements = grid(4, 2, W, H)
+        fixes = {}
+        for j in range(3):
+            left = j * 5
+            fixes[(left, 0)] = 0.0
+            fixes[(left, 1)] = 0.0
+            fixes[(j * 5 + 4, 1)] = -0.002
+        text = model_text(nodes, elements, fixes, {}, E, nu, t,
+                          mazars=params, fractions=[0.5, 1.0])
+        result = run(text)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out, elements_out, info = parse(result.stdout)
+        diag = parse_mazars_diagnostics(result.stderr)
+        self.assertEqual(set(diag), {1, 2})
+        self.assertLessEqual(diag[2]["accepted"], 1e-8)
+        self.assertLessEqual(info["residual"], 1e-8)
+        self.assertGreater(info["iterations"], 0)
+        damages = []
+        for e in range(1, 17):
+            first = diag[1]["elements"][e]
+            second = diag[2]["elements"][e]
+            self.assertGreaterEqual(second["kappa"], first["kappa"] - 1e-12)
+            self.assertGreaterEqual(second["damage"], 0.0)
+            self.assertLessEqual(second["damage"], 1.0)
+            damages.append(second["damage"])
+        self.assertTrue(any(value == 0.0 for value in damages))
+        self.assertTrue(any(value > 0.1 for value in damages))
+        for j in range(3):
+            self.assertEqual(out[j * 5][2], 0.0)
+            self.assertEqual(out[j * 5][3], 0.0)
+            self.close(out[j * 5 + 4][3], -0.002, 0.002, 1e-8)
+        internal = [[0.0, 0.0] for _ in nodes]
+        peak = 0.0
+        for tri, stress in zip(elements, elements_out):
+            peak = max(peak, *(abs(v) for v in stress[:3]))
+            (x1, y1), (x2, y2), (x3, y3) = (nodes[i] for i in tri)
+            det = (x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1)
+            area = abs(det) / 2.0
+            grad = [((y2 - y3) / det, (x3 - x2) / det),
+                    ((y3 - y1) / det, (x1 - x3) / det),
+                    ((y1 - y2) / det, (x2 - x1) / det)]
+            sxx, syy, sxy = stress[:3]
+            for (gx, gy), node in zip(grad, tri):
+                internal[node][0] += t * area * (gx * sxx + gy * sxy)
+                internal[node][1] += t * area * (gy * syy + gx * sxy)
+        scale = peak * t * max(W, H)
+        for n in range(len(nodes)):
+            for axis in (0, 1):
+                if (n, axis) not in fixes:
+                    self.assertLessEqual(abs(internal[n][axis]), 1e-7 * scale)
+        total_rx = sum(row[4] for row in out)
+        total_ry = sum(row[5] for row in out)
+        self.assertLessEqual(abs(total_rx), 1e-7 * scale)
+        self.assertLessEqual(abs(total_ry), 1e-7 * scale)
+        driven_fy = sum(out[j * 5 + 4][5] for j in range(3))
+        self.close(diag[2]["sum_fy_N"], driven_fy, max(abs(driven_fy), 1e-12), 1e-7)
+        for value in info["equilibrium"]:
+            self.assertLessEqual(abs(value), 1e-7 * scale * max(W, H))
+
+    def test_mazars_statement_rejections(self):
+        nodes = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]
+        elements = [(0, 1, 2)]
+        fixes = {(0, 0): 0.0, (0, 1): 0.0, (1, 1): 0.0}
+        base = model_text(nodes, elements, fixes, {(1, 0): 1e-5},
+                          1000.0, 0.3, 0.1)
+        good = base + "mazars 1e-4 0.5 2000 1.34 2537\nfractions 0.5 1\n"
+        self.assertEqual(run(good).returncode, 0)
+        bad = [
+            (base + "mazars 1e-4 0.5 2000 1.34 2537\n"
+                   "mazars 1e-4 0.5 2000 1.34 2537\n", "given twice"),
+            (base + "mazars 0 0.5 2000 1.34 2537\n",
+             "K0 must be greater than zero"),
+            (base + "mazars -1e-4 0.5 2000 1.34 2537\n",
+             "K0 must be greater than zero"),
+            (base + "mazars 1e-4 -0.1 2000 1.34 2537\n",
+             "AT must be non-negative"),
+            (base + "mazars 1e-4 0.5 -1 1.34 2537\n",
+             "BT must be non-negative"),
+            (base + "mazars 1e-4 0.5 2000 -1 2537\n",
+             "AC must be non-negative"),
+            (base + "mazars 1e-4 0.5 2000 1.34 -1\n",
+             "BC must be non-negative"),
+            (base + "mazars nan 0.5 2000 1.34 2537\n", "not finite"),
+            (base + "mazars 1e-4 inf 2000 1.34 2537\n", "not finite"),
+            (base + "mazars 1e-4 0.5 2000 1.34\n",
+             "expected: mazars K0 AT BT AC BC"),
+            (base + "mazars 1e-4 0.5 2000 1.34 2537 1\n",
+             "expected: mazars K0 AT BT AC BC"),
+            (base + "mazars abc 0.5 2000 1.34 2537\n", "not a number"),
+            (base + "mazars 1e-4 0.5 2000 1.34 2537\n"
+                   "plastic 100 100\n",
+             "'mazars' cannot be combined with 'plastic'"),
+            (base + "mazars 1e-4 0.5 2000 1.34 2537\nhyperelastic\n",
+             "'mazars' cannot be combined with 'hyperelastic'"),
+            (base + "mazars 1e-4 0.5 2000 1.34 2537\n"
+                   "expansion 1e-5 300\n",
+             "'mazars' cannot be combined with 'expansion'"),
+            (base + "mazars 1e-4 0.5 2000 1.34 2537\nfriction 2 0 0.1\n",
+             "'friction' cannot be combined with 'mazars'"),
+        ]
+        for text, message in bad:
+            with self.subTest(message=message):
+                result = run(text)
+                self.assertEqual((result.returncode, result.stdout), (2, ""),
+                                 result.stderr)
+                self.assertIn(message, result.stderr)
+
+    def test_mazars_nonconvergence_fails_cleanly(self):
+        nodes, elements = grid(2, 2, 1.0, 0.2)
+        fixes = {}
+        for j in range(3):
+            fixes[(j * 3, 0)] = 0.0
+        fixes[(0, 1)] = 0.0
+        forces = {}
+        for j in range(3):
+            node = j * 3 + 2
+            forces[(node, 0)] = 1.0 * (0.5 if j in (0, 2) else 1.0)
+        text = model_text(nodes, elements, fixes, forces, self.E, self.NU,
+                          self.T, mazars=self.PARAMS, fractions=[1.0])
+        result = run(text)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("fraction 1.0", result.stderr)
+        self.assertIn("iteration", result.stderr)
+        self.assertTrue("line search" in result.stderr
+                        or "did not converge" in result.stderr)
 
 
 def neo_hookean_uniaxial(e, nu, lam_x):

@@ -1,9 +1,10 @@
 # catory (Python)
 
-Builds plane stress, 3D elasticity and finite-strain hyperelasticity and steady
-conduction models, exposes the uniaxial elastoplastic material point, bar chain,
-unilateral contact, plane and 3D nodal Coulomb friction, finite strain, cohesive
-fracture and elastic dynamics,
+Builds plane stress (linear, plastic, local Mazars damage, nodal friction and
+finite-strain hyperelastic), 3D elasticity and finite-strain hyperelasticity
+and steady conduction models, exposes the uniaxial elastoplastic material
+point, bar chain, unilateral contact, plane and 3D nodal Coulomb friction,
+finite strain, cohesive fracture and elastic dynamics,
 runs the Catory Blood binaries on them and exports finite element results for
 ParaView. No dependency beyond Python 3.9+. The package does no finite element
 or constitutive computation itself: it writes the binaries' text model files
@@ -113,7 +114,7 @@ one dimension is refused instead of silently merging the groups.
 
 | Model | Methods |
 | --- | --- |
-| `PlaneModel(mesh, young, poisson, thickness, plastic=None, plastic_elements=None, fractions=None, hyperelastic=False, frictions=None)` (plane **stress**) | `fix(where, ux=, uy=)`, `clamp(where)`, `force(node, fx=, fy=)`, `traction(group, tx=, ty=)`, `assign_material(group, material)`, `thermal_expansion(result, alpha=None, reference, unit="K")`, `plastic_element(cell, (sy, H))`, `assign_plastic(group, (sy, H))`, `friction(where, gap_m=, mu=)` |
+| `PlaneModel(mesh, young, poisson, thickness, plastic=None, plastic_elements=None, fractions=None, hyperelastic=False, frictions=None, mazars=None)` (plane **stress**) | `fix(where, ux=, uy=)`, `clamp(where)`, `force(node, fx=, fy=)`, `traction(group, tx=, ty=)`, `assign_material(group, material)`, `thermal_expansion(result, alpha=None, reference, unit="K")`, `plastic_element(cell, (sy, H))`, `assign_plastic(group, (sy, H))`, `friction(where, gap_m=, mu=)`, `mazars` property |
 | `SolidModel(mesh, young, poisson, fractions=None, hyperelastic=False, frictions=None)` | `fix`, `clamp`, `force`, `traction` with `uz=`, `fz=`, `tz=`, `friction(where, gap_m=, mu=)` |
 | `ThermalModel(mesh, conductivity, thickness=None, temperature_unit="K")` | `temperature(where, T)`, `flux(group, q)`, `source(q, cells=None)`, `assign_material(group, material)` |
 
@@ -147,6 +148,15 @@ one dimension is refused instead of silently merging the groups.
   leaves the model unchanged. Repeating the same condition is idempotent,
   changing it raises, and at most 128 friction nodes are accepted. See
   [Solid nodal Coulomb friction results](#solid-nodal-coulomb-friction-results).
+- `PlaneModel(..., mazars=(K0, AT, BT, AC, BC))` enables local plane-stress
+  Mazars damage with `K0 > 0` and `AT, BT, AC, BC >= 0` (`AC > 1` is accepted
+  and branch values are clamped to `[0, 1]`). It composes with `fractions`,
+  `assign_material` and cell groups; `to_text()` emits `mazars K0 AT BT AC BC`.
+  It is incompatible with `plastic` (including overrides), `hyperelastic`,
+  `thermal_expansion` and `friction` in both directions; conflicting calls
+  raise `ModelError` without changing the model. See
+  [Mazars guide](MAZARS.md) and
+  [Plane local Mazars damage results](#plane-local-mazars-damage-results).
 - `PlaneModel(..., hyperelastic=True)` selects the finite-strain plane-stress
   compressible neo-Hookean T3 path of [plane](../plane/README.md). It is an
   explicit boolean, incompatible with `plastic` (including per-cell overrides)
@@ -265,6 +275,7 @@ see [perf/pcg/README.md](../perf/pcg/README.md)).
 | `reaction` (node, mechanics) | N | `reaction_N` |
 | `stress` (cell): plane `sxx syy sxy`; solid `sxx syy szz sxy syz szx` | Pa | `stress_Pa`, 6 components `XX YY ZZ XY YZ XZ` |
 | `von_mises` (cell) | Pa | `von_mises_Pa` |
+| `damage`, `kappa` (cell, Mazars only) | dimensionless | `damage`, `kappa` |
 | `temperature` (node) | K or degC | `temperature_K` or `temperature_degC` |
 | `reaction` (node, thermal) | W | `reaction_W` |
 | `flux` (cell), `q = -k grad T` | W/m2 | `heat_flux_W_m2` |
@@ -467,6 +478,96 @@ coupling and no automatic load stepping. Per-element J and energy are not
 exported, and coarse T4 meshes lock in bending and near incompressibility. The
 solid README documents the solver limits and the independently checked
 uniaxial and isochoric-rotation references.
+
+### Plane local Mazars damage results
+
+With `mazars=(K0, AT, BT, AC, BC)` (constructor or `model.mazars = ...`),
+`PlaneModel` runs the local plane-stress Mazars scalar damage path of
+[plane](../plane/README.md) on T3 elements. The parameters are validated in
+Python (`K0 > 0`, `AT, BT, AC, BC >= 0`, finite; `AC` may exceed one and each
+branch is clamped to `[0, 1]`). The global `E` and `nu` can be overridden per
+cell with `material_element` lines through `assign_material` and `CellGroup`
+or Gmsh groups; the damage parameters stay global. `to_text()` emits the
+`mazars K0 AT BT AC BC` statement alongside `material_element` lines and
+ordered `fractions`. `mazars` is incompatible with `plastic` (including
+`plastic_elements`, `plastic_element` and `assign_plastic`), `hyperelastic`,
+`thermal_expansion` and `friction` in both directions; every conflict raises
+`ModelError` before mutating the model. Without `fractions` one fraction at
+`v = 1` is solved; explicit fractions scale forces and prescribed
+displacements. A zero-target fraction returns `u = 0`, zero stress and zero
+current damage while preserving `kappa`.
+
+Each accepted fraction in `result.fraction_history` (also `result.fractions`)
+is a frozen `MazarsFractionRecord`:
+
+| Field | Meaning |
+| --- | --- |
+| `fraction`, `step` | requested fraction value and 1-based step number (repeated values keep separate records) |
+| `iterations` | secant corrections of the fraction (`0` valid; aliases `newton_iterations`, `secant_iterations`) |
+| `accepted_residual_norm` | accepted relative free residual |
+| `sum_rx_N`, `sum_fy_N` | reaction resultants on driven prescribed dofs (non-zero target before scaling), N |
+| `elements` | tuple of frozen `MazarsElementRecord`, one per 0-based mesh cell in order |
+
+Each `MazarsElementRecord` carries `element` (0-based, alias `index`), `kappa`,
+`damage`, `eps_eq` (alias `equivalent_strain`), `alpha_t`, `alpha_c`, `d_t`
+(alias `damage_t`) and `d_c` (alias `damage_c`). `kappa` is the irreversible
+history `max(eps_eq)`: it never decreases and is not changed by unloading,
+unloading to zero or a zero fraction. At `eps_eq = 0` the tension and
+compression weights and the combined `damage` are zero while `kappa`, `d_t`
+and `d_c` retain their history. The combined damage is
+`alpha_t d_t(kappa) + alpha_c d_c(kappa)` (with `beta = 1`), so it depends on
+the stress direction through the weights and is not constrained to be
+monotonic in fraction value; the branch values follow the documented clamped
+Mazars law. The result exposes the final per-cell fields as `result.damage`
+(alias `mazars_damage`), `result.kappa` (alias `mazars_kappa`) and
+`result.mazars_elements`. `write_vtu` adds scalar cell arrays `damage` and
+`kappa` for a Mazars model; other paths omit them.
+
+The parser is strict. Each fraction requires consecutive `mazars step`
+iteration traces starting at iteration zero, all element lines in 1-based
+element order, and a summary whose iterations and accepted residual match the
+last trace. It checks the irreversible relation
+`kappa = max(previous kappa, eps_eq)`, non-negative history and strain,
+`[0, 1]` damage/weight/branch bounds, weights summing to one when `eps_eq > 0`
+and all weights plus damage zero when `eps_eq = 0`, the branch laws and
+combined damage from the model parameters, zero-fraction stress-free history
+preservation, and timing only between steps. Missing, extra, duplicate,
+reordered, malformed, non-finite, numeric-separator or underflowed tokens,
+wrong fraction/step/element ids, decreasing `kappa`, wrong branch or damage
+values, or inconsistent traces raise `OutputError`. The final summary
+iterations and accepted residual must match the stdout `# solver` line, its
+`sum_rx_N`/`sum_fy_N` must match the sums of stdout support reactions on the
+driven prescribed dofs, and the stdout equilibrium resultants and moment are
+checked against the final fraction-scaled loads and reactions. Solver input
+rejection or non-convergence raises `InputRejected` or `SolveFailed` with the
+fraction and iteration diagnostic and no stdout result. The full constant
+equations, limits and scope are in the [Mazars guide](MAZARS.md) and
+[plane/README.md](../plane/README.md).
+
+The [strip cycle example](examples/mazars_strip.py) rebuilds
+`plane/examples/mazars_strip.txt` and solves fractions `0.5 1.0 0.35 0.0 0.8`
+(tension, peak, unloading, zero load, reloading). It writes the JSON curve with
+per-fraction and per-element `kappa`, `damage`, `eps_eq`, weights and branch
+damages, plus the final VTU with `damage` and `kappa` cell arrays:
+
+```sh
+PYTHONPATH=python python3 python/examples/mazars_strip.py curve.json strip.vtu
+python3 mazars_strip.py strip.vtu
+```
+
+With one `.vtu` argument the default `mazars_strip.json` is written in the
+current directory; with one `.json` argument the VTU is written beside it.
+Limits: local small-strain plane-stress scalar damage on T3 with `beta = 1`,
+one accepted scalar history per element, no nonlocal or fracture-energy
+regularization, no crack closure or unilateral stiffness recovery, no
+plasticity, thermal, contact, finite-strain or dynamics coupling. Softening is
+mesh dependent and explicit `fractions` are required for a load path; the
+bounded secant iteration may fail honestly on force-controlled steps past the
+peak or at zero secant stiffness. `material_element` overrides `E` and `nu`
+only, not the damage parameters. The Python tests cover PCG/direct oracles for
+tension, compression with out-of-plane `ezz` and `AC > 1`, shear weights and
+direction, unloading/zero-load/reloading, immutability, material overrides,
+the JSON/VTU example, clean non-convergence and strict diagnostics/reactions.
 
 ### Plane nodal Coulomb friction results
 

@@ -1,10 +1,11 @@
 # Catory plane
 
 2D linear isotropic elasticity in **plane stress**, 3-node triangles (T3), written in Blood.
-It also provides small-strain plane-stress von Mises plasticity, a finite-strain
-plane-stress compressible neo-Hookean hyperelastic path, and a small-strain
-nodal unilateral Coulomb friction contact path against a horizontal rigid plane
-on the same T3 mesh and sparse engine. Independent of the 1D bar at the repository root. The sparse matrix, solver,
+It also provides small-strain plane-stress von Mises plasticity, local
+plane-stress Mazars damage, a finite-strain plane-stress compressible
+neo-Hookean hyperelastic path, and a small-strain nodal unilateral Coulomb
+friction contact path against a horizontal rigid plane on the same T3 mesh and
+sparse engine. Independent of the 1D bar at the repository root. The sparse matrix, solver,
 rank test and number handling are in `../fem`, shared with `../solid`; `../workspace.blood`
 links the three packages.
 
@@ -36,6 +37,7 @@ Statements may come in any order. SI units: m, N, Pa.
 | `expansion_element id alpha` | optional, once per element; overrides `alpha` for the T3 element `id` |
 | `plastic sy H` | optional, once; enables small-strain plane-stress von Mises plasticity for every element by default, `sy > 0` Pa, `H >= 0` Pa |
 | `plastic_element id sy H` | optional, once per element; overrides `sy` and `H` for the T3 element `id`; requires a `plastic` line |
+| `mazars K0 AT BT AC BC` | optional, once; enables local plane-stress Mazars damage for every element, `K0 > 0`, `AT, BT, AC, BC >= 0`; `AC` may exceed 1; cannot be combined with `plastic`, `hyperelastic`, `expansion` or `friction` |
 | `friction NODE GAP_M MU` | optional, once per node; nodal unilateral Coulomb contact against the horizontal rigid plane at `y = y_node - GAP_M`, `GAP_M >= 0`, `MU >= 0`; enables the friction contact path |
 | `fractions v1 v2 ...` | optional, once; solve the load history at the load/displacement fractions `v_k`, each finite and `>= 0` |
 | `node id x y` | ids are 1, 2, 3, ... in file order |
@@ -49,13 +51,27 @@ statements may appear in any order, including before the mesh. A duplicate
 override or an unknown element id is refused. The global `material` line is
 still required; `expansion_element` requires an `expansion` line, and
 `plastic_element` requires a `plastic` line. `plastic` without any
-`plastic_element` applies the same law to every element. Without `plastic` the
-model stays linear elastic. With `plastic`, each element has one accepted
+`plastic_element` applies the same law to every element. With no nonlinear directive the
+mechanical response is linear elastic. With `plastic`, each element has one accepted
 history (three plastic-strain Voigt components and accumulated plastic strain
 `p`), kept across fractions. At fraction `v` every nodal force and prescribed
 displacement is multiplied by `v`; temperatures and thermal strains keep their
 full value at every fraction. Without `fractions` there is one solve at
-fraction 1, unchanged from the linear model when `plastic` is absent.
+fraction 1.
+
+With `mazars`, each T3 element carries one accepted scalar history
+`kappa = max(equivalent strain)` (see the method below) and uses the global
+`material` or per-element `material_element` `E` and `nu`. `AT, BT` are the
+tension branch parameters and `AC, BC` the compression branch parameters;
+`AC > 1` is accepted and damage values are bounded to `[0, 1]`. `fractions`
+drives a displacement and/or force history: at fraction `v` every nodal force
+and every prescribed displacement is multiplied by `v`; temperatures are
+unavailable because `mazars` cannot be combined with `expansion`. Without
+`fractions` there is one fraction at `v = 1`. Trial states always start from
+the last accepted history; accepted `kappa` and stress are written back only
+after a fraction converges, validates and passes the equilibrium check.
+`mazars` is incompatible with `plastic`, `hyperelastic`, `expansion` and
+`friction`.
 
 With `expansion`, each element carries the isotropic thermal strain
 `alpha_i * (mean(T) - T_ref)`, where `mean(T)` is the average of its three nodal
@@ -151,8 +167,21 @@ accepted state:
 The `hyperelastic` energy line is emitted only by the hyperelastic path, once
 per accepted fraction: total stored energy `U` in J (reference volume times the
 per-element energy density), and the minimum and maximum three-dimensional
-determinant `J` and thickness stretch `t = F_zz` over the elements. Both summary
-lines end with the reaction resultants `sum_rx_N` and `sum_fy_N`. They
+determinant `J` and thickness stretch `t = F_zz` over the elements. With
+`mazars`, per-fraction and per-element history is emitted on stderr in a
+parseable format keyed by the 1-based fraction `STEP` (which disambiguates
+repeated fraction values):
+
+```
+# fraction V: mazars step S iteration K residual_norm R
+# fraction V: mazars step S element E kappa K damage D eps_eq EE alpha_t AT alpha_c AC d_t DT d_c DC
+# fraction V: mazars step S iterations N accepted_residual_norm R sum_rx_N FX sum_fy_N FY
+```
+
+The element records report the accepted irreversible scalar history `kappa`,
+the combined damage `D` and its tension/compression branches `d_t`, `d_c`,
+equivalent strain, and weights `alpha_t`, `alpha_c`. The summary lines end with
+the reaction resultants `sum_rx_N` and `sum_fy_N`. They
 sum the corresponding reaction components over the **driven prescribed dofs**: fixed
 dofs whose prescribed value in the model file is non-zero before fraction scaling. The
 reactions are computed like the equilibrium line from element stresses and external
@@ -254,6 +283,116 @@ contact `(T, N)` values live in the diagnostics above.
   missing; this boundary is not mapped by a test.
 - A triangle is degenerate when `2 area <= 1e-10 * longest_edge^2`, or when its size is
   below the normal f64 range.
+
+### Local plane-stress Mazars damage
+
+- **Constitutive kernel** (`src/mazars.blood`). Small-strain isotropic scalar
+  damage on plane-stress T3 elements. The undamaged effective stress is
+  `sigma_eff = D_e eps` with the plane-stress elasticity matrix `D_e` of the
+  element's `E` and `nu`. Plane stress supplies the out-of-plane strain
+  `ezz = -nu/(1-nu) (exx + eyy)`, so the three principal strains
+  `eps_1, eps_2, eps_3` include `ezz`. The equivalent strain is the Mazars norm
+  of their positive parts:
+  `eps_eq = sqrt(sum_i <eps_i>_+^2)`.
+  The strain calculation accumulates corrections for rounded displacement
+  differences, gradient products and sums. Each trial includes the low
+  parts of fraction-scaled prescribed displacements in the edge jumps.
+  Printed displacements remain rounded to f64. Subtracting them after a
+  large common translation can lose strain retained by the solver. If a nontrivial fraction produces
+  a nonzero prescribed product below `1e-290` in magnitude or underflows
+  to zero, the solver rejects the step. If the estimated roundoff spans
+  the damage threshold, a computed zero near the tensile boundary requires
+  exact gradient identities and no detected loss in the displacement terms.
+  Before computing principal strains, the solver scales the numerator
+  and element length together by a power of two. This avoids overflow
+  or underflow of the determinant under changes of length scale.
+  An unresolved ratio of tensor components can still cause rejection. When damage is active, a positive equivalent strain
+  within the rounding scale of the gradient sum is rejected.
+  Before updating the history, the solver evaluates both retained
+  stiffness fractions at the ends of the estimated strain rounding
+  interval. It rejects a relative change above `1e-9` on either branch.
+  Very steep laws can therefore be refused even at the exact threshold.
+  The single scalar history variable is irreversible,
+  `kappa = max(previous kappa, eps_eq)`, stored per element and initialized to
+  zero. It never decreases when the load is removed.
+- **Damage branches.** For `kappa > K0`, with `K0 > 0` the threshold and
+  `A, B >= 0` each branch is the classical form
+  `D(kappa) = 1 - (1 - A) K0/kappa - A exp(-B (kappa - K0))`, with
+  `D_t(kappa)` using `AT, BT` and `D_c(kappa)` using `AC, BC`; below threshold
+  both branches are zero only while the historical maximum stays at or
+  below the threshold. Unloading below it can retain damage. The compression parameter `AC` may exceed
+  one (`1.34, 2537` is a common set). In that domain the raw formula can become
+  slightly negative near `K0` or exceed one at large `kappa`, so each branch is
+  clamped to the physical interval `[0, 1]`, all exponentials are evaluated
+  without overflow, and non-finite values are rejected with a range
+  diagnostic. The solver combines retained stiffness fractions directly to
+  avoid cancellation near failure. If terms of opposite sign make the
+  retained stiffness numerically unresolved, the step is rejected.
+  Reported damage may round to one while
+  the remaining stiffness is still positive. A zero retained fraction in
+  every active branch gives zero stress and zero secant stiffness.
+  Before accepting a step with fully broken triangles, the solver checks
+  the supports again on the remaining mesh, even at zero residual. A free
+  displacement at a detached node or an unconstrained rigid motion causes
+  rejection. Detached nodes with both components prescribed are allowed.
+- **Weights and beta = 1.** The effective stress is split in its principal
+  basis into positive and negative parts, `sigma_i^+ = <sigma_i>_+` and
+  `sigma_i^- = -<-sigma_i>_+` (the out-of-plane principal stress is zero).
+  The solver diagonalises the effective stress tensor independently of
+  the strain tensor. A small shear can create a compressive principal
+  stress proportional to the square of the shear, even at zero transverse
+  stress. The normal components are combined before division by the
+  element size to preserve exact lateral cancellation. When a principal stress is
+  close to zero, the solver estimates how much an uncertain sign could
+  change the combined stiffness, even if the computed stress vanished.
+  A relative change above `1e-9` causes rejection unless exact gradient
+  and stress identities establish a zero determinant. This applies even
+  if both branches retain positive stiffness.
+  The sign check estimates rounding before cancellation in the strain
+  gradients using displacement differences on all three edges. This
+  conservative check can reject a small real stiffness on a thin triangle.
+  The 3D compliance strains caused by each part are
+  `eps_i^t = ((1+nu) sigma_i^+ - nu sum_j sigma_j^+)/E` and
+  `eps_i^c = ((1+nu) sigma_i^- - nu sum_j sigma_j^-)/E`. With
+  `r_i = <eps_i>_+ / eps_eq`, the weights are
+  `alpha_t = sum_i (eps_i^t / eps_eq) r_i` and
+  `alpha_c = sum_i (eps_i^c / eps_eq) r_i`; their exact sum is one (because
+  `eps_i = eps_i^t + eps_i^c`). They are clipped to `[0, 1]` and normalised to
+  sum to one to secure roundoff at the boundaries. At `eps_eq = 0` both weights
+  and the current damage are zero while `kappa` is retained. With `beta = 1`
+  (the shear exponent fixed to one), `D = alpha_t D_t(kappa) + alpha_c D_c(kappa)`
+  and the stress is `sigma = (1 - D) D_e eps`. The printed element stress is
+  the damaged in-plane stress and its von Mises equivalent. Both damage
+  branches remain zero while `kappa <= K0`. After the threshold has been
+  exceeded, unloading to a positive equivalent strain below `K0` can
+  retain damage.
+- **CLI and load path.** The statement is `mazars K0 AT BT AC BC` (see the
+  model table). Every configured `fractions` value scales nodal forces and
+  prescribed displacements; without `fractions` one fraction at `v = 1` is
+  solved. Each fraction starts with a linear elastic predictor displacement,
+  then runs a bounded global secant iteration: evaluate all trial states from
+  the last accepted `kappa`, verify the true free residual, assemble the secant
+  stiffness `(1 - D) D_e`, solve the correction with the existing PCG or
+  `--direct` engine, and backtrack at most 40 step lengths on the free residual
+  merit. At most 100 secant corrections are allowed per fraction. Acceptance
+  checks every free degree of freedom with the same per-dof relative target
+  `1e-14` of its initial imbalance and rounding floor `1.5e-13` of its force
+  terms as the other nonlinear paths; after a demonstrated stall, only
+  force-free dofs within their own strain/stress rounding scale may be
+  accepted. The reported `accepted_residual_norm` is the worst connected
+  component residual relative to the larger of its initial residual and its
+  force-term norm. Trial states never mutate accepted history; every converged
+  candidate passes `mazars_validate` (finiteness, non-decreasing `kappa`,
+  physical damage and weight bounds, branch laws, damaged elasticity and
+  secant stiffness) before `kappa` is committed. Final stresses, reactions,
+  resultants and moment are recomputed from the damaged element stresses and
+  the fraction-scaled external forces. A zero target returns `u = 0` while
+  preserving `kappa`. Non-convergence, a singular secant system or a failed
+  range check exits 1 with empty stdout and a diagnostic naming the fraction
+  and iteration. Per-step and per-element history is written to stderr in the
+  parseable `mazars step` format above. The example
+  `examples/mazars_strip.txt` drives a tension, unloading, zero-load and
+  reloading cycle with `./build/plane examples/mazars_strip.txt`.
 
 ### Nonlinear plane-stress plasticity
 
@@ -707,6 +846,19 @@ matters when the right-hand side is only noise (a prescribed rigid motion).
   completely; a partial loss is not detected. Couplings below `1e-12` of its
   local scale are accepted as geometry noise, including nearly aligned
   triangles; this is not a bound on displacement or stress error.
+- Mazars damage is local, small strain, isotropic scalar damage in plane stress
+  with one scalar history `kappa` per T3 element and fixed `beta = 1`. It has no
+  fracture-energy regularization, nonlocal averaging, crack closure/ unilateral
+  stiffness recovery model, plasticity or viscosity. Softening is mesh dependent and
+  local snap-back is outside the solver. Load history is driven only by
+  explicit `fractions`; there is no arc-length or automatic load stepping.
+  The secant iteration is bounded (100 corrections, 40 backtracking attempts per
+  correction) and may fail honestly on a force-controlled step past the peak or
+  on a step with zero secant stiffness (`D = 1`). Branch damage values are
+  clamped to `[0, 1]` even when `AC > 1`. `K0 > 0`, `AT, BT, AC, BC >= 0` are
+  required and non-finite inputs are rejected. It is incompatible with
+  `plastic`, `hyperelastic`, `expansion` and `friction`, and `material_element`
+  overrides `E` and `nu` per element but not the damage parameters.
 - Hyperelasticity is plane stress only, isotropic compressible neo-Hookean, with
   one constant state per T3 element. It is not coupled to thermal expansion,
   plasticity, damage, contact or dynamics, has no viscosity or path-dependent
@@ -796,12 +948,12 @@ convergence order.
 
 Measured with `blood build` of the sources listed in `results.json`: `workspace.blood`,
 `fem/` and `plane/src/`, with the direct solver and the parallel PCG merged (SHA-256 of
-paths, lengths and contents `3423eacdea8e6174...`; executable `960ca2c314bbd615...`).
+paths, lengths and contents `10659bcf939f09cd...`; executable `f611dcda375a60c3...`).
 A test fails when the sources no longer match the recorded hash. Both reports record
 `requested_thread_environment`; this field records the requested settings, not the
-active thread count. The previous [six-level study](validation/history/results-eea0a2e5.json)
-and [combined run](../perf/pcg/results/history/bending-integrated-ny512-t4-eea0a2e5.json)
-predate the plane friction solver. The physical indicators are unchanged.
+active thread count. The previous [six-level study](validation/history/results-3423eacd.json)
+and [combined run](../perf/pcg/results/history/bending-integrated-ny512-t4-3423eacd.json)
+predate the local Mazars solver. The physical indicators are unchanged.
 Full data, hardware and versions are in
 [`validation/results.json`](validation/results.json) and
 [`../perf/pcg/results/bending-integrated-ny512-t4.json`](../perf/pcg/results/bending-integrated-ny512-t4.json).
@@ -837,12 +989,12 @@ from 0.9502 to 0.99995 of the exact value.
 
 | dofs | CG iterations | solver residual | global residual (Python) | wall s, median (min to max) | CPU s | peak MiB |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 306 | 173 | 3.8e-11 | 3.8e-11 | below 0.01 | below 0.01 | 2.7 |
-| 1,122 | 369 | 4.6e-11 | 4.6e-11 | below 0.01 | below 0.01 | 3.2 |
-| 4,290 | 763 | 5.0e-11 | 5.0e-11 | 0.05 (0.05 to 0.05) | 0.05 | 5.2 |
-| 16,770 | 1,545 | 4.9e-11 | 4.9e-11 | 0.42 (0.42 to 0.43) | 0.42 | 13.7 |
-| 66,306 | 3,107 | 5.8e-11 | 5.8e-11 | 3.97 (3.84 to 4.01) | 3.97 | 44.5 |
-| 263,682 | 6,239 | 1.3e-10 | 1.3e-10 | 35.39 (35.10 to 35.90) | 35.38 | 159.3 |
+| 306 | 173 | 3.8e-11 | 3.8e-11 | below 0.01 | below 0.01 | 2.8 |
+| 1,122 | 369 | 4.6e-11 | 4.6e-11 | below 0.01 (below 0.01 to 0.01) | below 0.01 | 3.3 |
+| 4,290 | 763 | 5.0e-11 | 5.0e-11 | 0.05 (0.05 to 0.05) | 0.05 | 5.3 |
+| 16,770 | 1,545 | 4.9e-11 | 4.9e-11 | 0.42 (0.42 to 0.42) | 0.41 | 13.9 |
+| 66,306 | 3,107 | 5.8e-11 | 5.8e-11 | 4.19 (4.17 to 4.42) | 4.18 | 44.5 |
+| 263,682 | 6,239 | 1.3e-10 | 1.3e-10 | 38.61 (36.80 to 38.89) | 38.59 | 159.3 |
 
 On the largest mesh the residual is above the `1e-10` target and below the accepted
 `1e-8`. GNU time reports hundredths of a second: "below 0.01" means under its resolution,
@@ -860,14 +1012,14 @@ cover the solver process only: reading the model, solving and writing results.
   diagonal mesh family. It says nothing about distorted meshes, singularities, `nu`
   near 0.5, slender parts or mixed-material costs.
 - The machine was shared. Load averages over 1, 5 and 15 minutes were
-  1.8, 1.6, 2.3 before and 2.6, 2.0, 2.3 after the six-level run,
-  and 2.2, 2.3, 2.4 before and 6.6, 5.2, 3.6 after the combined run.
+  4.0, 4.1, 3.5 before and 6.8, 5.0, 3.9 after the six-level run,
+  and 4.2, 4.3, 3.9 before and 5.8, 5.3, 4.4 after the combined run.
   These timings do not establish a speedup.
 - The combined [256 and 512 run](../perf/pcg/results/bending-integrated-ny512-t4.json) requested
   `CATORY_THREADS=4` and `BLOOD_THREADS=4`, one run per mesh. At 263,682 dofs its
   physical indicators agree with the six-level run. At 1,051,650 dofs (1,051,647
   free) it reached a recomputed relative residual of 4.63e-10 in 12,508 iterations,
-  with wall time 196.73 s, CPU time 735.29 s and peak RSS 599.5 MiB. The executable
+  with wall time 186.07 s, CPU time 707.41 s and peak RSS 599.6 MiB. The executable
   and source hashes were the same as in the six-level run at that time. The record
   states requested settings only; it does not establish the active thread count.
 - The earlier [four-thread regression](validation/bending-ny512-t4.json)

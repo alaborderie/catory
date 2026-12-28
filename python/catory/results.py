@@ -46,6 +46,85 @@ class HyperelasticFractionRecord(NamedTuple):
     max_thickness: float
 
 
+@dataclass(frozen=True)
+class MazarsElementRecord:
+    """Immutable Mazars history and damage state of one T3 element at a fraction.
+
+    `element` is the 0-based mesh cell. `kappa` is the irreversible scalar
+    history `max(eps_eq)` (never decreases), `damage` is the combined scalar
+    damage `alpha_t d_t + alpha_c d_c` in `[0, 1]`, `eps_eq` is the equivalent
+    strain of the current accepted state, `alpha_t` and `alpha_c` are the
+    tension/compression weights, and `d_t` and `d_c` are the branch damages
+    evaluated at `kappa`. At `eps_eq = 0` the weights and current damage are
+    zero while `kappa`, `d_t` and `d_c` retain their history.
+    """
+
+    element: int
+    kappa: float
+    damage: float
+    eps_eq: float
+    alpha_t: float
+    alpha_c: float
+    d_t: float
+    d_c: float
+
+    @property
+    def index(self):
+        """Alias for the 0-based element index."""
+        return self.element
+
+    @property
+    def equivalent_strain(self):
+        """Alias for `eps_eq`."""
+        return self.eps_eq
+
+    @property
+    def damage_t(self):
+        """Alias for the tension branch damage `d_t`."""
+        return self.d_t
+
+    @property
+    def damage_c(self):
+        """Alias for the compression branch damage `d_c`."""
+        return self.d_c
+
+
+@dataclass(frozen=True)
+class MazarsFractionRecord:
+    """Immutable Mazars diagnostics of one accepted load fraction.
+
+    `fraction` is the value requested in the model (repeated values keep
+    separate records) and `step` is the 1-based position in the fraction
+    sequence. `iterations` is the number of secant corrections of the fraction
+    (`0` is valid). `accepted_residual_norm` is the accepted relative free
+    residual and `sum_rx_N`/`sum_fy_N` are reaction resultants on driven
+    prescribed dofs (non-zero prescribed value before fraction scaling), not
+    element stresses. `elements` holds one frozen `MazarsElementRecord` per
+    mesh cell in 0-based cell order.
+    """
+
+    fraction: float
+    step: int
+    iterations: int
+    accepted_residual_norm: float
+    sum_rx_N: float
+    sum_fy_N: float
+    elements: tuple = ()
+
+    def __post_init__(self):
+        object.__setattr__(self, "elements", tuple(self.elements))
+
+    @property
+    def newton_iterations(self):
+        """Alias of `iterations` for consistency with `FractionRecord`."""
+        return self.iterations
+
+    @property
+    def secant_iterations(self):
+        """Explicit alias of `iterations` (bounded secant corrections)."""
+        return self.iterations
+
+
 class SolidFractionRecord(NamedTuple):
     """One per-fraction diagnostic summary from the linear solid solver."""
 
@@ -271,11 +350,31 @@ class MechanicalResult:
     fraction_history: tuple = ()  # One immutable record per load fraction
     plastic_strain: list = field(default_factory=list)  # per cell (ep_xx, ep_yy, ep_xy), tensor components
     equivalent_plastic_strain: list = field(default_factory=list)  # per cell p = sqrt(2/3 ep:ep)
+    damage: list = field(default_factory=list)  # per cell Mazars damage, dimensionless
+    kappa: list = field(default_factory=list)  # per cell irreversible Mazars history, dimensionless
 
     @property
     def fractions(self):
         """Alias of `fraction_history`."""
         return self.fraction_history
+
+    @property
+    def mazars_damage(self):
+        """Alias of `damage` (per-cell Mazars damage)."""
+        return self.damage
+
+    @property
+    def mazars_kappa(self):
+        """Alias of `kappa` (per-cell irreversible Mazars history)."""
+        return self.kappa
+
+    @property
+    def mazars_elements(self):
+        """Final accepted `MazarsElementRecord` tuple, or empty for other paths."""
+        if (self.fraction_history
+                and isinstance(self.fraction_history[-1], MazarsFractionRecord)):
+            return self.fraction_history[-1].elements
+        return ()
 
     def write_vtu(self, path):
         """VTK XML unstructured grid for ParaView."""
@@ -291,6 +390,10 @@ class MechanicalResult:
                 ("equivalent_plastic_strain",
                  [(p,) for p in self.equivalent_plastic_strain], None),
             ]
+        if self.damage:
+            cell_data.append(("damage", [(v,) for v in self.damage], None))
+        if self.kappa:
+            cell_data.append(("kappa", [(v,) for v in self.kappa], None))
         cell_data.append(("von_mises_Pa", [(v,) for v in self.von_mises], None))
         _write_vtu(path, self.mesh,
                    [("displacement_m", _pad(self.displacement), "XYZ"),
@@ -338,6 +441,16 @@ _SOLID_HYPER_STATE_RE = re.compile(
 _SOLID_LINEAR_SUMMARY_RE = re.compile(
     r"^# fraction (\S+): newton iterations ([0-9]+) "
     r"accepted_residual_norm (\S+)$")
+_MAZARS_TRACE_RE = re.compile(
+    r"^# fraction (\S+): mazars step ([0-9]+) iteration ([0-9]+) "
+    r"residual_norm (\S+)$")
+_MAZARS_ELEMENT_RE = re.compile(
+    r"^# fraction (\S+): mazars step ([0-9]+) element ([0-9]+) "
+    r"kappa (\S+) damage (\S+) eps_eq (\S+) alpha_t (\S+) alpha_c (\S+) "
+    r"d_t (\S+) d_c (\S+)$")
+_MAZARS_SUMMARY_RE = re.compile(
+    r"^# fraction (\S+): mazars step ([0-9]+) iterations ([0-9]+) "
+    r"accepted_residual_norm (\S+) sum_rx_N (\S+) sum_fy_N (\S+)$")
 _FRICTION_NODE_RE = re.compile(
     r"^# fraction (\S+): friction step ([0-9]+) node ([0-9]+) "
     r"status (\S+) normal_N (\S+) tangential_N (\S+) clearance_M (\S+) "
@@ -368,6 +481,9 @@ _SOLID_FRICTION_SUMMARY_RE = re.compile(
 _FRICTION_STATUSES = ("open", "stick", "slip_pos", "slip_neg")
 _SOLID_FRICTION_STATUSES = ("open", "stick", "slip")
 _FRICTION_REL = 1e-8
+_MAZARS_REL = 1e-9
+_MAZARS_HISTORY_REL = 1e-12
+_MAZARS_REACTION_REL = 1e-8
 _TIMING_RE = re.compile(
     r"^timing tasks=[0-9]+ parse_ns=[0-9]+ assembly_ns=[0-9]+ supports_ns=[0-9]+ "
     r"solve_ns=[0-9]+ total_ns=[0-9]+$")
@@ -505,6 +621,240 @@ def parse_fraction_history(stderr, expected_fractions, *, plastic,
     if summary_index != len(expected):
         raise OutputError(
             f"expected {len(expected)} fraction diagnostics, read {summary_index}")
+    return tuple(records)
+
+
+def _mazars_branch(kappa, k0, a, b, line):
+    """Mazars branch law, bounded to [0, 1], matching the Blood kernel."""
+    if not kappa > k0:
+        return 0.0
+    delta = kappa - k0
+    if not math.isfinite(delta) or delta < 0.0:
+        raise OutputError(f"invalid Mazars kappa increment: {line!r}")
+    arg = b * delta
+    if math.isnan(arg) or arg < 0.0:
+        raise OutputError(f"invalid Mazars damage exponent: {line!r}")
+    half = math.exp(-0.5 * arg)
+    linear = (1.0 - a) * (k0 / kappa)
+    nonlinear = (a * half) * half
+    retained = linear + nonlinear
+    if not math.isfinite(retained):
+        raise OutputError(f"invalid Mazars retained stiffness: {line!r}")
+    if linear < 0 and abs(retained) <= 16 * math.ulp(1.0) * (nonlinear - linear):
+        raise OutputError(f"unresolved Mazars stiffness cancellation: {line!r}")
+    return 1.0 - min(1.0, max(0.0, retained))
+
+
+def parse_mazars_history(stderr, expected_fractions, *, elements, parameters,
+                         expected_final_reactions=None):
+    """Strictly parses per-fraction and per-element Mazars diagnostics.
+
+    `expected_fractions` is the ordered sequence of fractions (one `1.0` for a
+    Mazars model without `fractions`, repeated values included), `elements` is
+    the number of T3 mesh cells and `parameters` is `(K0, AT, BT, AC, BC)`.
+    Every fraction requires consecutive secant traces starting at iteration
+    zero, one line per element in 1-based element order, and a summary whose
+    iteration count and accepted residual match the last trace. Each element
+    line must satisfy the irreversible non-decreasing history
+    `kappa = max(previous kappa, eps_eq)`, the branch laws, the `[0, 1]`
+    bounds, the tension/compression weight rules and `damage = 0` whenever
+    `eps_eq = 0` (while `kappa` and the branch values are retained). A zero
+    fraction must be exactly the stress-free state with unchanged history.
+    Missing, extra, reordered, malformed, non-finite, numeric-separator or
+    underflowed tokens, wrong fractions/steps/element ids, inconsistent
+    residual or trace counts, branch or weight violations, decreasing kappa
+    and non-zero damage at zero equivalent strain raise OutputError. When
+    provided, `expected_final_reactions` is `(sum_rx, sum_fy, scale)`
+    recomputed from the final stdout support reactions and the final summary
+    resultants must agree with it.
+    """
+    if isinstance(elements, bool) or not isinstance(elements, int) or elements < 1:
+        raise OutputError(f"Mazars diagnostics require a positive element count, got {elements!r}")
+    try:
+        k0, at, bt, ac, bc = (float(value) for value in parameters)
+    except (TypeError, ValueError):
+        raise OutputError("invalid Mazars parameter tuple") from None
+    if not (math.isfinite(k0) and k0 > 0.0
+            and all(math.isfinite(value) and value >= 0.0
+                    for value in (at, bt, ac, bc))):
+        raise OutputError("invalid Mazars parameters for diagnostics")
+    expected = tuple(float(value) for value in expected_fractions)
+    if not expected:
+        raise OutputError("Mazars diagnostics require at least one fraction")
+    records = []
+    step_index = 0
+    previous_kappa = [0.0] * elements
+    current = None
+
+    def canonical_uint(text, label, line):
+        if not re.fullmatch(r"0|[1-9][0-9]*", text):
+            raise OutputError(f"invalid {label} in Mazars diagnostic: {line!r}")
+        return int(text)
+
+    def check_current(fraction_text, step_text, line):
+        fraction = _number(fraction_text, line)
+        step = canonical_uint(step_text, "step number", line)
+        if fraction != current["fraction"] or step != current["step"]:
+            raise OutputError(
+                f"Mazars diagnostic switches fraction/step inside a step: {line!r}")
+        return fraction, step
+
+    def close(got, want, label, line, rel=_MAZARS_REL):
+        size = max(abs(got), abs(want), 1e-300)
+        if (not math.isfinite(want)
+                or abs(got - want) > rel * size + 1e-12):
+            raise OutputError(
+                f"Mazars {label} {got!r} disagrees with {want!r}: {line!r}")
+
+    for line in stderr.splitlines():
+        if not line.strip():
+            raise OutputError(f"blank line in Mazars diagnostics: {line!r}")
+        if _TIMING_RE.match(line):
+            if current is not None:
+                raise OutputError(f"timing line inside a Mazars step: {line!r}")
+            continue
+        trace_match = _MAZARS_TRACE_RE.match(line)
+        element_match = _MAZARS_ELEMENT_RE.match(line) if trace_match is None else None
+        summary_match = (_MAZARS_SUMMARY_RE.match(line)
+                         if trace_match is None and element_match is None else None)
+        if trace_match is None and element_match is None and summary_match is None:
+            raise OutputError(f"unexpected line in Mazars diagnostics: {line!r}")
+        if trace_match is not None:
+            fraction = _number(trace_match.group(1), line)
+            step = canonical_uint(trace_match.group(2), "step number", line)
+            iteration = canonical_uint(trace_match.group(3), "iteration", line)
+            residual = _number(trace_match.group(4), line)
+            if current is None:
+                if step_index >= len(expected):
+                    raise OutputError(f"unexpected Mazars diagnostic: {line!r}")
+                want = expected[step_index]
+                if fraction != want:
+                    raise OutputError(
+                        f"Mazars diagnostic reports fraction {fraction!r} "
+                        f"instead of {want!r}: {line!r}")
+                if step != step_index + 1:
+                    raise OutputError(
+                        f"Mazars diagnostic reports step {step} instead of "
+                        f"{step_index + 1}: {line!r}")
+                current = {"fraction": fraction, "step": step,
+                           "traces": [], "elements": []}
+            else:
+                check_current(trace_match.group(1), trace_match.group(2), line)
+            if current["elements"]:
+                raise OutputError(
+                    f"Mazars iteration trace after an element line: {line!r}")
+            wanted_iteration = len(current["traces"])
+            if iteration != wanted_iteration:
+                raise OutputError(
+                    f"expected Mazars iteration {wanted_iteration}: {line!r}")
+            if iteration > 100:
+                raise OutputError(f"impossible Mazars iteration count: {line!r}")
+            if residual < 0.0:
+                raise OutputError(f"negative Mazars residual norm: {line!r}")
+            current["traces"].append((iteration, residual))
+            continue
+        if current is None:
+            raise OutputError(
+                f"Mazars diagnostic without an iteration trace: {line!r}")
+        if element_match is not None:
+            fraction, _ = check_current(element_match.group(1),
+                                        element_match.group(2), line)
+            element_id = canonical_uint(element_match.group(3), "element id", line)
+            if element_id != len(current["elements"]) + 1:
+                raise OutputError(
+                    f"Mazars element out of order (expected "
+                    f"{len(current['elements']) + 1}): {line!r}")
+            if element_id > elements:
+                raise OutputError(
+                    f"Mazars diagnostic names element {element_id} outside the mesh: {line!r}")
+            values = [_number(element_match.group(index), line)
+                      for index in range(4, 11)]
+            kappa, damage, eps_eq, alpha_t, alpha_c, d_t, d_c = values
+            if (kappa < 0.0 or eps_eq < 0.0 or damage < 0.0 or damage > 1.0
+                    or not 0.0 <= alpha_t <= 1.0
+                    or not 0.0 <= alpha_c <= 1.0
+                    or not 0.0 <= d_t <= 1.0 or not 0.0 <= d_c <= 1.0):
+                raise OutputError(f"invalid Mazars element bounds: {line!r}")
+            idx = element_id - 1
+            previous = previous_kappa[idx]
+            expected_kappa = max(previous, eps_eq)
+            tolerance = _MAZARS_HISTORY_REL * max(
+                abs(kappa), abs(eps_eq), abs(previous), 1e-300)
+            if kappa < previous - tolerance or abs(kappa - expected_kappa) > tolerance:
+                raise OutputError(
+                    f"Mazars history kappa is not max(previous, eps_eq): {line!r}")
+            if eps_eq == 0.0:
+                if alpha_t != 0.0 or alpha_c != 0.0 or damage != 0.0:
+                    raise OutputError(
+                        f"Mazars weights or damage non-zero at eps_eq = 0: {line!r}")
+            elif abs(alpha_t + alpha_c - 1.0) > _MAZARS_REL:
+                raise OutputError(
+                    f"Mazars weights do not sum to one: {line!r}")
+            expected_dt = _mazars_branch(kappa, k0, at, bt, line)
+            expected_dc = _mazars_branch(kappa, k0, ac, bc, line)
+            close(d_t, expected_dt, "tension branch damage", line)
+            close(d_c, expected_dc, "compression branch damage", line)
+            expected_damage = alpha_t * d_t + alpha_c * d_c
+            expected_damage = min(1.0, max(0.0, expected_damage))
+            close(damage, expected_damage, "combined damage", line)
+            if fraction == 0.0:
+                tol_zero = _MAZARS_HISTORY_REL * max(abs(kappa), abs(previous), 1e-300)
+                if abs(kappa - previous) > tol_zero:
+                    raise OutputError(
+                        f"Mazars zero fraction changed kappa: {line!r}")
+                if eps_eq != 0.0 or damage != 0.0 or alpha_t != 0.0 or alpha_c != 0.0:
+                    raise OutputError(
+                        f"Mazars zero fraction is not stress-free: {line!r}")
+            previous_kappa[idx] = kappa
+            current["elements"].append(MazarsElementRecord(
+                element=idx, kappa=kappa, damage=damage, eps_eq=eps_eq,
+                alpha_t=alpha_t, alpha_c=alpha_c, d_t=d_t, d_c=d_c))
+            continue
+        # summary
+        fraction, _ = check_current(summary_match.group(1),
+                                    summary_match.group(2), line)
+        iterations = canonical_uint(summary_match.group(3), "iteration count", line)
+        residual = _number(summary_match.group(4), line)
+        sum_rx = _number(summary_match.group(5), line)
+        sum_fy = _number(summary_match.group(6), line)
+        if not current["traces"]:
+            raise OutputError(f"Mazars summary without an iteration trace: {line!r}")
+        if len(current["elements"]) != elements:
+            raise OutputError(
+                f"Mazars summary after {len(current['elements'])} element lines "
+                f"instead of {elements}: {line!r}")
+        last_iteration, last_residual = current["traces"][-1]
+        if iterations != last_iteration or iterations > 100:
+            raise OutputError(f"inconsistent Mazars iteration count: {line!r}")
+        if residual < 0.0 or last_residual != residual:
+            raise OutputError(f"inconsistent Mazars accepted residual: {line!r}")
+        if fraction == 0.0:
+            if (iterations != 0 or residual != 0.0
+                    or sum_rx != 0.0 or sum_fy != 0.0):
+                raise OutputError(
+                    f"Mazars zero fraction must report the stress-free state: {line!r}")
+        records.append(MazarsFractionRecord(
+            fraction=fraction, step=step_index + 1, iterations=iterations,
+            accepted_residual_norm=residual, sum_rx_N=sum_rx,
+            sum_fy_N=sum_fy, elements=tuple(current["elements"])))
+        step_index += 1
+        current = None
+
+    if current is not None:
+        raise OutputError("incomplete Mazars diagnostic for the last fraction")
+    if step_index != len(expected):
+        raise OutputError(
+            f"expected {len(expected)} Mazars steps, read {step_index}")
+    if expected_final_reactions is not None and records:
+        want_rx, want_fy, scale = expected_final_reactions
+        size = max(abs(want_rx), abs(want_fy), abs(scale), 1e-300)
+        last = records[-1]
+        if (abs(last.sum_rx_N - want_rx) > _MAZARS_REACTION_REL * size
+                or abs(last.sum_fy_N - want_fy) > _MAZARS_REACTION_REL * size):
+            raise OutputError(
+                "final Mazars reaction resultants disagree with the solved reactions: "
+                f"got ({last.sum_rx_N!r}, {last.sum_fy_N!r}) instead of "
+                f"({want_rx!r}, {want_fy!r})")
     return tuple(records)
 
 

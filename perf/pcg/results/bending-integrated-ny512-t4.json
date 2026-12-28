@@ -41,6 +41,8 @@
       "plane/src/hyperelastic.blood",
       "plane/src/input.blood",
       "plane/src/main.blood",
+      "plane/src/mazars.blood",
+      "plane/src/mazars_tests.blood",
       "plane/src/mechanism.blood",
       "plane/src/model.blood",
       "plane/src/nonlinear.blood",
@@ -48,8 +50,8 @@
       "plane/src/plastic_tests.blood",
       "plane/src/plasticity.blood"
     ],
-    "solver_sources_sha256": "3423eacdea8e61741fb766fba04d4e8bcbcd9443bb7e72c9cf5a8b651daa97e8",
-    "solver_binary_sha256": "960ca2c314bbd6157f44ea483d51d67bf41205b8531c27ee29404d818fa96f0a",
+    "solver_sources_sha256": "10659bcf939f09cddeee4e0a3eb1c5b347799d86144d91ce9860d072f8c8468f",
+    "solver_binary_sha256": "f611dcda375a60c3bfd382f23b71d7af66668cbfd6b2304b8d45c8525dd62924",
     "requested_thread_environment": {
       "CATORY_THREADS": 4,
       "BLOOD_THREADS": 4
@@ -58,14 +60,14 @@
   "repeat": 1,
   "load_average_before_after": [
     [
-      2.2,
-      2.3,
-      2.4
+      4.2,
+      4.3,
+      3.9
     ],
     [
-      6.6,
-      5.2,
-      3.6
+      5.8,
+      5.3,
+      4.4
     ]
   ],
   "levels": [
@@ -96,14 +98,14 @@
       "solver_reported_residual": 1.2770545845049587e-10,
       "identical_output_across_runs": true,
       "wall_s": {
-        "median": 23.7,
-        "min": 23.7,
-        "max": 23.7
+        "median": 23.6,
+        "min": 23.6,
+        "max": 23.6
       },
       "cpu_s": {
-        "median": 86.93,
-        "min": 86.93,
-        "max": 86.93
+        "median": 85.49,
+        "min": 85.49,
+        "max": 85.49
       },
       "peak_rss_MiB": {
         "median": 159.5,
@@ -139,19 +141,19 @@
       "solver_reported_residual": 4.624179538927103e-10,
       "identical_output_across_runs": true,
       "wall_s": {
-        "median": 196.73,
-        "min": 196.73,
-        "max": 196.73
+        "median": 186.07,
+        "min": 186.07,
+        "max": 186.07
       },
       "cpu_s": {
-        "median": 735.29,
-        "min": 735.29,
-        "max": 735.29
+        "median": 707.41,
+        "min": 707.41,
+        "max": 707.41
       },
       "peak_rss_MiB": {
-        "median": 599.5,
-        "min": 599.5,
-        "max": 599.5
+        "median": 599.6,
+        "min": 599.6,
+        "max": 599.6
       },
       "model_bytes": 55084032,
       "order_u": 1.8658840587518872,

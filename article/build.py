@@ -3038,6 +3038,31 @@ les réactions et la dissipation à chaque pas. Les mouvements sont amplifiés
 pour vérifier les équations en petites déformations. Ce cas ne démontre
 pas la convergence pour un ensemble quelconque de contacts.</p></section>
 
+<section id="mazars"><h2>Pourquoi la compression peut endommager le béton</h2>
+<p>Quand on comprime une plaque dans son plan, elle peut épaissir.
+En contraintes planes, la contrainte normale aux faces est nulle mais la
+déformation suivant l’épaisseur peut être positive. Le modèle local de Mazars
+tient compte de cet allongement. Il mesure la norme des déformations principales
+positives et conserve dans chaque triangle le maximum atteint à l’équilibre.</p>
+<p>La traction et la compression ont chacune leur loi d’endommagement.
+Les contraintes élastiques principales déterminent leur poids dans la rigidité
+restante. Au retour à déformation nulle, la convention de calcul donne un
+endommagement instantané nul. Le maximum mémorisé subsiste et détermine
+la pente de recharge à direction constante. Pour suivre l’histoire du matériau,
+il faut donc lire aussi <code>kappa</code>.</p>
+<p>Le fichier <code>plane/examples/mazars_strip.txt</code> impose un cycle de
+traction. Le script <code>python/examples/mazars_strip.py</code> enregistre
+les états successifs par triangle en JSON et les champs finaux en VTU.
+Quand un triangle perd toute rigidité, le solveur vérifie que les appuis
+du maillage restant suffisent encore à déterminer les déplacements libres.
+Dans <code>plane/tests/test_plane.py</code>, un essai complémentaire
+fait tourner les directions principales autour du centre libre d’une plaque.
+La comparaison aux contraintes analytiques vérifie en particulier le cisaillement
+et la compression biaxiale. La résolution par itérations sécantes peut échouer
+au-delà du pic de charge. La localisation dépend du maillage car cette loi
+ne fixe aucune longueur de régularisation. Ces essais ne valident pas encore
+la rupture d’une poutre entaillée.</p></section>
+
 <section id="tetra-hyperelastique"><h2>Grande déformation sur tétraèdres</h2>
 <p>Un tétraèdre soumis à des étirements suivant ses arêtes peut ensuite tourner
 sans emmagasiner davantage d’énergie. Les contraintes et les forces tournent avec

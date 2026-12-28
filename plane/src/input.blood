@@ -39,6 +39,12 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
         element_poisson: Vec.new(),
         element_alpha: Vec.new(),
         has_hyperelastic: false,
+        has_mazars: false,
+        mazars_k0: 0.0,
+        mazars_at: 0.0,
+        mazars_bt: 0.0,
+        mazars_ac: 0.0,
+        mazars_bc: 0.0,
         has_plastic: false,
         plastic_sy: 0.0,
         plastic_hardening: 0.0,
@@ -127,6 +133,25 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
             fem.expect(line, f, 1, "hyperelastic")?
             if model.has_hyperelastic { fail fem.InputError.Line { line, reason: "hyperelastic is given twice" } }
             model.has_hyperelastic = true
+        } else if f[0] == "mazars" {
+            fem.expect(line, f, 6, "mazars K0 AT BT AC BC")?
+            if model.has_mazars { fail fem.InputError.Line { line, reason: "mazars is given twice" } }
+            let k0 = fem.number(line, f[1])?
+            let at = fem.number(line, f[2])?
+            let bt = fem.number(line, f[3])?
+            let ac = fem.number(line, f[4])?
+            let bc = fem.number(line, f[5])?
+            if !(k0 > 0.0) { fail fem.InputError.Line { line, reason: "invalid mazars: K0 must be greater than zero" } }
+            if !(at >= 0.0) { fail fem.InputError.Line { line, reason: "invalid mazars: AT must be non-negative" } }
+            if !(bt >= 0.0) { fail fem.InputError.Line { line, reason: "invalid mazars: BT must be non-negative" } }
+            if !(ac >= 0.0) { fail fem.InputError.Line { line, reason: "invalid mazars: AC must be non-negative" } }
+            if !(bc >= 0.0) { fail fem.InputError.Line { line, reason: "invalid mazars: BC must be non-negative" } }
+            model.mazars_k0 = k0
+            model.mazars_at = at
+            model.mazars_bt = bt
+            model.mazars_ac = ac
+            model.mazars_bc = bc
+            model.has_mazars = true
         } else if f[0] == "plastic" {
             fem.expect(line, f, 3, "plastic sy_Pa H_Pa")?
             if model.has_plastic { fail fem.InputError.Line { line, reason: "plastic is given twice" } }
@@ -220,12 +245,24 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
     if model.has_hyperelastic && model.has_expansion {
         fail fem.InputError.Model { reason: "'hyperelastic' cannot be combined with 'expansion'" }
     }
+    if model.has_mazars && model.has_plastic {
+        fail fem.InputError.Model { reason: "'mazars' cannot be combined with 'plastic'" }
+    }
+    if model.has_mazars && model.has_hyperelastic {
+        fail fem.InputError.Model { reason: "'mazars' cannot be combined with 'hyperelastic'" }
+    }
+    if model.has_mazars && model.has_expansion {
+        fail fem.InputError.Model { reason: "'mazars' cannot be combined with 'expansion'" }
+    }
     if !pending_friction.is_empty() {
         if model.has_hyperelastic {
             fail fem.InputError.Model { reason: "'friction' cannot be combined with 'hyperelastic'" }
         }
         if model.has_plastic {
             fail fem.InputError.Model { reason: "'friction' cannot be combined with 'plastic'" }
+        }
+        if model.has_mazars {
+            fail fem.InputError.Model { reason: "'friction' cannot be combined with 'mazars'" }
         }
         if model.has_expansion {
             fail fem.InputError.Model { reason: "'friction' cannot be combined with 'expansion'" }

@@ -535,8 +535,9 @@ A closed pipe ends the program with SIGPIPE.
   `+z`) and isotropic Euclidean-disk dry friction in `(x, y)`. At most 128
   candidate nodes are accepted; each fraction costs a bounded local active-set
   solve with cap `64 + 6 * nc` and a dense `3 * nc` system, plus `3 * nc` unit
-  condensation solves once and one full solve per fraction (twice if rigid
-  lift-off handling applies). The active-set restart heuristic and fixed cap do
+  condensation solves once. Each fraction requires two global solves, first
+  without contact forces and then with the computed nodal forces, including
+  during rigid lift-off. The active-set restart heuristic and fixed cap do
   not guarantee convergence on every possible configuration; a cap hit fails
   cleanly with status 1 and no stdout. No elastic tangential compliance,
   non-associated softening, pressure or velocity dependence, moving obstacle,

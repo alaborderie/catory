@@ -1,0 +1,135 @@
+namespace plane;
+
+fn mazars_trial(
+    material: MazarsMaterial, previous: MazarsState, strain: [f64; 3],
+) -> MazarsTrial fails { MazarsError } {
+    mazars_scaled_trial(material, previous, strain, 1.0, [0.0, 0.0, 0.0], true)?
+}
+
+fn close_m(got: f64, want: f64, scale: f64, tol: f64) -> bool {
+    std.f64.abs(got - want) <= tol * std.num.max(std.f64.abs(scale), 1.0)
+}
+
+test "mazars uniaxial tension, compression and shear match closed forms" {
+    let e = 1000.0
+    let nu = 0.3
+    let k0 = 1e-4
+    let at = 0.5
+    let bt = 2000.0
+    let ac = 1.34
+    let bc = 2537.0
+    let material = mazars_material(e, nu, k0, at, bt, ac, bc)?
+    let virgin = initial_mazars_state()
+
+    // Tension: eps_eq = exx, alpha_t = 1, D = D_t(kappa).
+    let strain = 3e-4
+    let tension = mazars_trial(material, virgin, [strain, -nu * strain, 0.0])?
+    let step = mazars_validate(material, tension)?
+    let dt = 1.0 - (1.0 - at) * k0 / strain - at * std.f64.exp(-bt * (strain - k0))
+    assert close_m(step.state.kappa, strain, strain, 1e-12)
+    assert close_m(step.alpha_t, 1.0, 1.0, 1e-10)
+    assert step.alpha_c < 1e-10
+    assert close_m(step.damage_t, dt, dt, 1e-12)
+    assert close_m(step.damage, dt, dt, 1e-12)
+    let sxx = (1.0 - dt) * e * strain
+    assert close_m(step.stress[0], sxx, sxx, 1e-11)
+    assert std.f64.abs(step.stress[1]) <= 1e-10 * sxx
+    // Unload without changing kappa: same damage, lower stress.
+    let lower = 1e-4
+    let unload = mazars_trial(material, step.state, [lower, -nu * lower, 0.0])?
+    let unstep = mazars_validate(material, unload)?
+    assert unstep.state.kappa == step.state.kappa
+    assert close_m(unstep.damage, dt, dt, 1e-12)
+    assert close_m(unstep.stress[0], (1.0 - dt) * e * lower, sxx, 1e-10)
+
+    // Compression: lateral positive strains include ezz from plane stress.
+    let axial = 7e-4
+    let eps_eq = std.f64.sqrt(2.0) * nu * axial
+    let compression = mazars_trial(material, virgin, [-axial, nu * axial, 0.0])?
+    let cstep = mazars_validate(material, compression)?
+    let dc = 1.0 - (1.0 - ac) * k0 / eps_eq - ac * std.f64.exp(-bc * (eps_eq - k0))
+    assert close_m(cstep.ezz, nu * axial, nu * axial, 1e-12)
+    assert close_m(cstep.eps_eq, eps_eq, eps_eq, 1e-12)
+    assert cstep.alpha_t < 1e-10
+    assert close_m(cstep.alpha_c, 1.0, 1.0, 1e-10)
+    assert close_m(cstep.damage_c, dc, dc, 1e-12)
+    assert close_m(cstep.stress[0], -(1.0 - dc) * e * axial, (1.0 - dc) * e * axial, 1e-11)
+
+    // Pure shear: weights 1/(1+nu) and nu/(1+nu), beta = 1 blend.
+    let gamma = 4e-4
+    let shear = mazars_trial(material, virgin, [0.0, 0.0, gamma])?
+    let sstep = mazars_validate(material, shear)?
+    let k = gamma / 2.0
+    let dts = 1.0 - (1.0 - at) * k0 / k - at * std.f64.exp(-bt * (k - k0))
+    let dcs = 1.0 - (1.0 - ac) * k0 / k - ac * std.f64.exp(-bc * (k - k0))
+    let expect_d = dts / (1.0 + nu) + dcs * nu / (1.0 + nu)
+    let g = e / (2.0 * (1.0 + nu))
+    let shear_stress = (1.0 - expect_d) * g * gamma
+    assert close_m(sstep.alpha_t, 1.0 / (1.0 + nu), 1.0, 1e-11)
+    assert close_m(sstep.alpha_c, nu / (1.0 + nu), 1.0, 1e-11)
+    assert close_m(sstep.damage, expect_d, expect_d, 1e-11)
+    assert std.f64.abs(sstep.stress[0]) <= 1e-10 * shear_stress
+    assert std.f64.abs(sstep.stress[1]) <= 1e-10 * shear_stress
+    assert close_m(sstep.stress[2], shear_stress, shear_stress, 1e-11)
+}
+
+test "mazars damage stays within physical bounds when A exceeds one" {
+    let k0 = 1e-4
+    // Below threshold: no damage.
+    let material = mazars_material(1000.0, 0.3, k0, 0.5, 2000.0, 2.0, 0.1)?
+    let virgin = initial_mazars_state()
+    let small = mazars_trial(material, virgin, [5e-5, 0.0, 0.0])?
+    assert small.damage == 0.0 && small.damage_c == 0.0
+    // AC = 2, BC = 0.1 makes the classical compression branch negative just
+    // above K0; it is clamped to zero, never negative and never NaN.
+    let near = mazars_trial(material, virgin, [-1.1e-4 / (std.f64.sqrt(2.0) * 0.3), 0.0, 0.0])?
+    assert near.damage_c == 0.0
+    assert near.damage == 0.0
+    // For large kappa with A > 1 the algebraic term exceeds one; clamp it.
+    let large_material = mazars_material(1.0, 0.3, 1.0, 2.0, 1.0, 2.0, 1.0)?
+    let huge = mazars_trial(large_material, initial_mazars_state(), [1e6, 0.0, 0.0])?
+    assert huge.damage_t == 1.0
+    assert huge.damage == 1.0
+    assert huge.stress[0] == 0.0 && huge.stress[1] == 0.0 && huge.stress[2] == 0.0
+    assert std.f64.is_finite(huge.eps_eq) && std.f64.is_finite(huge.ezz)
+    assert std.f64.is_finite(huge.secant.m[0]) && huge.secant.m[0] == 0.0
+    // Candidate validation accepts the clamped state.
+    let huge_step = mazars_validate(large_material, huge)?
+    assert huge_step.damage == 1.0
+}
+
+test "mazars rejects invalid materials, strains and history" {
+    let bad_material = try {
+        let _ = mazars_material(1000.0, 0.3, 0.0, 0.5, 2000.0, 1.34, 2537.0)?
+        false
+    } catch {
+        MazarsError.Material { .. } => true,
+        err => fail err,
+    }
+    assert bad_material
+    let negative_ac = try {
+        let _ = mazars_material(1000.0, 0.3, 1e-4, 0.5, 2000.0, -1.0, 2537.0)?
+        false
+    } catch {
+        MazarsError.Material { .. } => true,
+        err => fail err,
+    }
+    assert negative_ac
+    let material = mazars_material(1000.0, 0.3, 1e-4, 0.5, 2000.0, 1.34, 2537.0)?
+    let bad_history = try {
+        let _ = mazars_trial(material, MazarsState { kappa: -1.0 }, [0.0, 0.0, 0.0])?
+        false
+    } catch {
+        MazarsError.State { .. } => true,
+        err => fail err,
+    }
+    assert bad_history
+    let bad_strain = try {
+        let _ = mazars_trial(material, initial_mazars_state(), [0.0, 0.0, std.f64.NAN])?
+        false
+    } catch {
+        MazarsError.Strain { .. } => true,
+        err => fail err,
+    }
+    assert bad_strain
+}

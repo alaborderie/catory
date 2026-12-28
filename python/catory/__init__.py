@@ -26,7 +26,8 @@ from .mesh import CellGroup, Mesh, box, rectangle
 from .models import PlaneModel, SolidModel, ThermalModel
 from .plastic import PlasticHistory, PlasticMaterial, PlasticState, PlasticStep
 from .results import (FractionRecord, FrictionFractionRecord, FrictionNodeRecord,
-                      HyperelasticFractionRecord, MechanicalResult,
+                      HyperelasticFractionRecord, MazarsElementRecord,
+                      MazarsFractionRecord, MechanicalResult,
                       SolidFractionRecord, SolidFrictionFractionRecord,
                       SolidFrictionNodeRecord, SolidHyperelasticFractionRecord,
                       ThermalResult)
@@ -44,7 +45,8 @@ __all__ = [
     "FiniteStrainElementState", "FiniteStrainHistory", "FiniteStrainNodeState",
     "FiniteStrainStep", "FractionRecord", "FrictionFractionRecord",
     "FrictionNodeRecord", "HyperelasticFractionRecord", "InputRejected",
-    "Material", "MechanicalResult", "Mesh", "ModelError", "OutputError", "PlaneModel",
+    "Material", "MazarsElementRecord", "MazarsFractionRecord",
+    "MechanicalResult", "Mesh", "ModelError", "OutputError", "PlaneModel",
     "PlasticChain", "PlasticHistory", "PlasticMaterial", "PlasticState", "PlasticStep",
     "SolidFractionRecord", "SolidFrictionFractionRecord",
     "SolidFrictionNodeRecord", "SolidHyperelasticFractionRecord", "SolidModel",

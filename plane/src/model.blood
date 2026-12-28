@@ -17,6 +17,10 @@ pub const MAX_FRICTION_NODES: u64 = 128
 /// holds the optional load/displacement fractions, empty when there is none.
 /// `has_hyperelastic` selects the finite-strain plane-stress compressible
 /// neo-Hookean path, incompatible with `plastic` and `expansion`.
+/// `has_mazars` selects the local isotropic Mazars damage path with threshold
+/// `mazars_k0` and branch parameters `mazars_at`, `mazars_bt`, `mazars_ac`,
+/// `mazars_bc`; it is incompatible with `plastic`, `hyperelastic`, `expansion`
+/// and `friction`.
 /// `friction_nodes`, `friction_gaps` and `friction_mus` hold the nodal
 /// unilateral Coulomb contacts against the horizontal plane y = y_node - gap,
 /// normal +y; a node absent from these lists lies outside contact.
@@ -33,6 +37,12 @@ pub struct Model {
     element_poisson: Vec<f64>,
     element_alpha: Vec<f64>,
     has_hyperelastic: bool,
+    has_mazars: bool,
+    mazars_k0: f64,
+    mazars_at: f64,
+    mazars_bt: f64,
+    mazars_ac: f64,
+    mazars_bc: f64,
     has_plastic: bool,
     plastic_sy: f64,
     plastic_hardening: f64,
