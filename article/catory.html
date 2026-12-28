@@ -1023,7 +1023,21 @@ la reproduction de la courbe et de l’animation. Réduire le pas près
 de la chute modifie l’écart entre le travail des réactions et la somme
 des énergies élastique et de fissuration. Les paramètres restent
 illustratifs. Cette éprouvette est réservée au calage et ne fournit
-aucune validation indépendante.</p></section>
+aucune validation indépendante.</p>
+<h3>Que prédit le modèle après calage du pic ?</h3>
+<p>Dans un calcul distinct, le maillage suit les bords du plateau.
+On ajuste le coefficient d’énergie de fissuration sur la seule force
+maximale de <code>Ep134</code>. La force au pic coïncide alors par
+construction, mais l’ouverture calculée à ce pic reste inférieure à la
+moitié de l’ouverture mesurée. Le pic expérimental se situe même au-delà
+de la plage commune des ouvertures utilisée pour comparer les courbes.</p>
+<p>À paramètres inchangés, sur <code>Ep235</code> de même géométrie
+plane, le modèle surestime le maximum de force et sous-estime l’ouverture
+correspondante. Sur la poutre plus grande <code>Ep121</code>, les deux
+solveurs échouent à l’avant-dernier pas de la série complète. Un calcul
+plus court atteint sa force la plus élevée au dernier point. Le pic
+de cette poutre reste donc indéterminé. Ces essais
+ne permettent pas de conclure que le calage est transférable.</p></section>
 
 <section id="tetra-hyperelastique"><h2>Grande déformation sur tétraèdres</h2>
 <p>Un tétraèdre soumis à des étirements suivant ses arêtes peut ensuite tourner

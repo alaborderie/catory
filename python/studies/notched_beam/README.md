@@ -237,3 +237,74 @@ force times travel. The regression records the load drop, tensile pad
 reaction and work gap at 75 µm for bilateral loading. It also checks
 the force and gap at each candidate under unilateral loading.
 Reproducing the gap does not establish energy conservation at the jump.
+
+## Single-peak calibration and transfer checks
+
+This separate experiment fits one scalar to **Ep134 only**. All three
+measured peaks had already been inspected before the specimen roles
+were assigned. These are exploratory checks without blind validation.
+No result from Ep235 or Ep121 enters the fit.
+
+Fix the spectral law, h = 10 mm, ell = 10 mm, eta = 1e-5, E = 37 GPa,
+Poisson ratio 0.21, the aligned 20 mm unilateral platen and 20 uniform
+load fractions. Let s be the raw measured peak force on Ep134 divided
+by its simulated sampled peak with Gc = 100 J/m² and 100 µm travel.
+
+For positive s, multiplying every displacement by s multiplies the
+spectral strains and stresses at fixed damage by s. The elastic energy
+then scales by s². Multiplying Gc by s² gives the same factor for the
+fracture energy. The admissible displacements scale with the platen
+motion, the contact signs are preserved, and the damage constraints
+remain unchanged. Thus a stationary path maps to a stationary path
+with the same damage and forces multiplied by s. This reasoning assumes
+displacement control without other forces. Solver tolerances and branch
+selection can affect the path, so the script solves the fitted model
+again. Scaling the travel keeps corresponding sample points together.
+It does not fit the measured opening.
+
+The reference run gives s = 0.30848634, an effective Gc of 9.51638 J/m²
+and a final travel of 30.84863 µm. This fitted coefficient depends on
+the mesh, the load grid, the boundary conditions and the assumed length.
+It is not an independent measurement of fracture energy.
+
+The fitted Ep134 peak of 1,712.59 N is imposed by the procedure. Its
+predicted opening is 22.99 µm versus 49.70 µm recorded. The common
+opening interval ends at 48.35 µm, before the measured maximum. The
+force RMS discrepancy of 770 N applies only to the common interval.
+On Ep235 the predicted peak of 1,709.18 N exceeds 1,577.41 N by 8.35%.
+The corresponding openings are 22.99 and 35.74 µm. The specimens have
+identical in-plane geometry and almost identical thickness. With this
+homogeneous model the change in thickness scales the reaction but
+cannot account for the observed shift in opening.
+
+The Ep121 direct solve failed at fraction 0.95 when the fixed-damage
+Newton iteration reached its limit. No partial curve was retained.
+PCG also failed at fraction 0.95. Both calculations retained the same
+parameters, load grid and acceptance criteria. The study reports the
+failed control explicitly and exits with status one. A failed control
+has no peak or discrepancy metrics. The control failure does not erase
+completed calculations on other specimens.
+
+Run from the repository root with the original archive. Keep the report
+local. For the second solver on Ep121 add `--pcg-large`.
+
+```sh
+PYTHONPATH=python python3 python/studies/notched_beam/peak_fit.py zenodo.24785838.zip > fit.json
+```
+
+A separate Ep121 run stops at 90% of the fitted travel, with the same
+nominal increment. This deliberately shorter run was chosen after the
+failure. It cannot replace the failed transfer check.
+
+```sh
+PYTHONPATH=python python3 python/studies/notched_beam/bending_path.py \
+  zenodo.24785838.zip ep121-short.json --specimen Ep121 --unilateral --align-pad \
+  --gc 9.51638246386917 --travel 2.7763770989788168e-5 --steps 18 --timeout 900 \
+  --comparison ep121-short-comparison.json
+```
+
+All 18 steps completed. The largest sampled force was 2,445.56 N at the
+last point, where the opening reached 30.14 µm. The measured maximum
+occurs at 58.67 µm. The simulation has no interior maximum on this
+interval, so a peak error cannot be inferred. Its force RMS discrepancy
+of 344 N covers only the overlap of the two opening ranges.
