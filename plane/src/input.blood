@@ -34,6 +34,7 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
         element_young: Vec.new(),
         element_poisson: Vec.new(),
         element_alpha: Vec.new(),
+        has_hyperelastic: false,
         has_plastic: false,
         plastic_sy: 0.0,
         plastic_hardening: 0.0,
@@ -113,6 +114,10 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
             let alpha = fem.number(line, f[2])?
             seen_expansion.insert(element, line)
             expansion_overrides.push(ExpansionOverride { line, element: element - 1, alpha })
+        } else if f[0] == "hyperelastic" {
+            fem.expect(line, f, 1, "hyperelastic")?
+            if model.has_hyperelastic { fail fem.InputError.Line { line, reason: "hyperelastic is given twice" } }
+            model.has_hyperelastic = true
         } else if f[0] == "plastic" {
             fem.expect(line, f, 3, "plastic sy_Pa H_Pa")?
             if model.has_plastic { fail fem.InputError.Line { line, reason: "plastic is given twice" } }
@@ -179,6 +184,12 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
     }
     if !model.has_plastic && !plastic_overrides.is_empty() {
         fail fem.InputError.Model { reason: "'plastic_element' requires a 'plastic' line" }
+    }
+    if model.has_hyperelastic && model.has_plastic {
+        fail fem.InputError.Model { reason: "'hyperelastic' cannot be combined with 'plastic'" }
+    }
+    if model.has_hyperelastic && model.has_expansion {
+        fail fem.InputError.Model { reason: "'hyperelastic' cannot be combined with 'expansion'" }
     }
 
     let elements = model.elements()

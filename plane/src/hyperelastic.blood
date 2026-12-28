@@ -1,0 +1,1939 @@
+namespace plane;
+
+// Finite-strain plane-stress compressible neo-Hookean hyperelasticity on T3,
+// total Lagrangian formulation. The three-dimensional energy per reference
+// volume is
+//   W(F) = mu/2 (F:F - 3) - mu ln J + lambda/2 (ln J)^2,  J = det F > 0.
+// For plane stress the thickness stretch t = F_zz > 0 is eliminated locally
+// from P_zz = mu t + (lambda ln J - mu)/t = 0, i.e.
+//   mu t^2 + lambda ln(J2 t) - mu = 0,
+// J2 = det F2. The resulting in-plane energy is W2(F2) = W(F2, t(F2)).
+// All local trial states are immutable; accepted states are written only after
+// a fraction has converged and every candidate passes validation.
+
+const HYPER_MACHINE_EPS: f64 = 2.220446049250313e-16
+
+/// Newton corrections per load fraction.
+const HYPER_NEWTON_MAX: u64 = 50
+
+/// Target and rounding floor of the free residual, same scales as the
+/// small-strain nonlinear solver.
+const HYPER_TARGET: f64 = 1e-14
+const HYPER_ROUNDING: f64 = 1.5e-13
+
+/// Rounding coefficient used for the per-dof noise scale.
+const HYPER_STRAIN_ROUNDOFF: f64 = 16.0
+
+/// Local thickness-stretch iteration cap and relative tolerance.
+const HYPER_LOCAL_MAX: u64 = 80
+const HYPER_LOCAL_TOL: f64 = 1e-14
+
+/// Validation tolerance for the plane-stress thickness equation and state.
+const HYPER_VALIDATION_TOL: f64 = 1e-8
+
+/// Share of its terms below which a reaction is rounding noise.
+const HYPER_REACTION_NOISE: f64 = 1e-12
+
+@derive(Show)
+pub enum HyperError {
+    Material { reason: str },
+    Deformation { reason: str },
+    Local { reason: str },
+    Range { what: str },
+    Validation { reason: str },
+}
+
+pub fn describe_hyper(error: HyperError) -> str {
+    match error {
+        .Material { reason } => "hyperelastic material: $reason",
+        .Deformation { reason } => "hyperelastic deformation: $reason",
+        .Local { reason } => "hyperelastic local solve: $reason",
+        .Range { what } => "value out of the finite f64 range: $what",
+        .Validation { reason } => "hyperelastic state validation failed: $reason",
+    }
+}
+
+/// Isotropic Lamé parameters of the compressible neo-Hookean model.
+/// `young > 0`, `-1 < poisson < 0.5`, and `lambda + 2 mu > 0`.
+@derive(Copy)
+pub struct HyperMaterial {
+    young: f64,
+    poisson: f64,
+    mu: f64,
+    lambda: f64,
+}
+
+/// Accepted state of one material point: positive thickness stretch, positive
+/// three-dimensional determinant and stored energy per reference volume.
+@derive(Copy)
+pub struct HyperState {
+    thickness: f64,
+    det: f64,
+    energy: fem.Wide,
+    energy_scale: fem.Wide,
+}
+
+/// 4 by 4 consistent tangent in the order of the deformation components
+/// (F11, F12, F21, F22), row-major.
+pub struct HyperMatrix {
+    m: [f64; 16],
+}
+
+/// Local candidate update before validation.
+pub struct HyperTrial {
+    state: HyperState,
+    nominal: [f64; 4],
+    cauchy: [f64; 3],
+    tangent: HyperMatrix,
+    pzz: f64,
+    von_mises: f64,
+}
+
+/// Validated local update.
+pub struct HyperStep {
+    state: HyperState,
+    nominal: [f64; 4],
+    cauchy: [f64; 3],
+    tangent: HyperMatrix,
+    pzz: f64,
+    von_mises: f64,
+}
+
+fn hyper_finite(x: f64) -> bool { std.f64.is_finite(x) }
+
+pub fn hyperelastic_material(young: f64, poisson: f64) -> HyperMaterial fails { HyperError } {
+    if !hyper_finite(young) || !hyper_finite(poisson) {
+        fail HyperError.Material { reason: "E and nu must be finite" }
+    }
+    if !(young > 0.0) { fail HyperError.Material { reason: "E must be greater than zero" } }
+    if !(poisson > -1.0 && poisson < 0.5) {
+        fail HyperError.Material { reason: "nu must satisfy -1 < nu < 0.5" }
+    }
+    let mu = young / (2.0 * (1.0 + poisson))
+    let lambda = young * poisson / ((1.0 + poisson) * (1.0 - 2.0 * poisson))
+    if !hyper_finite(mu) || !(mu > 0.0) || !hyper_finite(lambda) {
+        fail HyperError.Material { reason: "Lamé parameters leave the finite f64 range" }
+    }
+    let longitudinal = 2.0 * mu + lambda
+    if !hyper_finite(longitudinal) || !(longitudinal > 0.0) {
+        fail HyperError.Material { reason: "lambda + 2 mu must be finite and positive" }
+    }
+    HyperMaterial { young, poisson, mu, lambda }
+}
+
+// Near the reference state, evaluate the quadratic remainders directly.
+// For |x| <= 1/8 the omitted logarithm tail after order 24 is below
+// |x|^25 / (25 * (1 - |x|)); the exponential tail is smaller still.
+fn hyper_log_remainder(x: f64, j: f64) -> f64 {
+    if std.f64.abs(x) > 0.125 { return x - std.f64.ln(j) }
+    let power = x * x
+    let sum = 0.0
+    let n = 2.0
+    for _ in 2..25u64 {
+        let next = sum + power / n
+        if next == sum { break }
+        sum = next
+        power = (0.0 - x) * power
+        n = n + 1.0
+    }
+    sum
+}
+
+fn hyper_exp_remainder(x: f64) -> f64 {
+    if std.f64.abs(x) > 0.125 { return std.f64.exp(x) - 1.0 - x }
+    let term = x
+    let sum = 0.0
+    let n = 2.0
+    for _ in 2..25u64 {
+        term = term * (x / n)
+        let next = sum + term
+        if next == sum { break }
+        sum = next
+        n = n + 1.0
+    }
+    sum
+}
+
+fn hyper_expm1(x: f64) -> f64 {
+    if std.f64.abs(x) > 0.125 { return std.f64.exp(x) - 1.0 }
+    x + hyper_exp_remainder(x)
+}
+
+/// h(u) = mu exp(2u) + lambda (ln J2 + u) - mu, with t = exp(u).
+fn thickness_function(material: HyperMaterial, ln_j2: f64, u: f64) -> f64 {
+    material.mu * hyper_expm1(2.0 * u) + material.lambda * (ln_j2 + u)
+}
+
+/// Solves the positive plane-stress thickness equation
+///   mu t^2 + lambda ln(J2 t) - mu = 0
+/// for t > 0 on the stable branch (dPzz/dt > 0). Works in u = ln t so that
+/// extreme thickness stretches stay well conditioned.
+fn solve_log_thickness(material: HyperMaterial, ln_j2: f64, log_error: f64) -> f64 fails { HyperError } {
+    // A common scale leaves both the root and Newton correction invariant.
+    // Avoid losing the residual before dividing by the derivative.
+    let scale_mu = if material.poisson < 0.0 || material.mu < 1e-100 { material.mu } else { 1.0 }
+    let mu = material.mu / scale_mu
+    let lam = if material.poisson < 0.0 {
+        2.0 * material.poisson / (1.0 - 2.0 * material.poisson)
+    } else { material.lambda / scale_mu }
+    if lam == 0.0 { return 0.0 }
+    if ln_j2 == 0.0 { return 0.0 }
+    let turn = if lam < 0.0 {
+        let value = 0.5 * (std.f64.ln(0.0 - lam) - std.f64.ln(2.0 * mu))
+        if !hyper_finite(value) { fail HyperError.Local { reason: "thickness turn point is not finite" } }
+        value
+    } else {
+        0.0
+    }
+    let lo = if lam < 0.0 {
+        // At the minimum exp(2 turn) = -lambda/(2 mu). A negative
+        // rounded minimum alone cannot certify two distinct roots.
+        let h_turn = (0.0 - 0.5 * lam - mu) + lam * (ln_j2 + turn)
+        let magnitude = mu + std.f64.abs(lam) * (0.5 + std.f64.abs(ln_j2) + std.f64.abs(turn))
+        let uncertainty = 32.0 * HYPER_MACHINE_EPS * magnitude + std.f64.abs(lam) * log_error
+        if !hyper_finite(h_turn) || h_turn > uncertainty {
+            fail HyperError.Local { reason: "no stable positive thickness stretch" }
+        }
+        if !(h_turn < 0.0 - uncertainty) {
+            fail HyperError.Local { reason: "unresolved thickness minimum at the turning point" }
+        }
+        turn
+    } else {
+        0.0
+    }
+    let lo = lo
+    let hi = 0.0
+    let bracketed = false
+    if lam < 0.0 {
+        hi = turn + 1.0
+        let reach = 1.0f64
+        for _ in 0..200u64 {
+            let value = mu * hyper_expm1(2.0 * hi) + lam * (ln_j2 + hi)
+            if hyper_finite(value) && value >= 0.0 {
+                bracketed = true
+                break
+            }
+            if !hyper_finite(value) && value > 0.0 {
+                bracketed = true
+                break
+            }
+            reach = reach * 2.0
+            hi = turn + reach
+        }
+    } else if ln_j2 > 0.0 {
+        hi = 0.0
+        lo = 0.0 - 1.0
+        for _ in 0..200u64 {
+            let value = mu * hyper_expm1(2.0 * lo) + lam * (ln_j2 + lo)
+            if hyper_finite(value) && value <= 0.0 { bracketed = true; break }
+            lo = lo * 2.0
+        }
+    } else {
+        lo = 0.0
+        hi = 1.0
+        for _ in 0..200u64 {
+            let value = mu * hyper_expm1(2.0 * hi) + lam * (ln_j2 + hi)
+            if !hyper_finite(value) || value >= 0.0 { bracketed = true; break }
+            hi = hi * 2.0
+        }
+    }
+    if !bracketed { fail HyperError.Local { reason: "cannot bracket positive thickness stretch" } }
+    let u = if lo <= 0.0 && hi >= 0.0 { 0.0 } else { 0.5 * (lo + hi) }
+    for _ in 0..HYPER_LOCAL_MAX {
+        let t = std.f64.exp(u)
+        if !hyper_finite(t) || !(t > 0.0) {
+            fail HyperError.Local { reason: "thickness stretch leaves the finite f64 range" }
+        }
+        let change = mu * hyper_expm1(2.0 * u)
+        let h = change + lam * (ln_j2 + u)
+        let dh = 2.0 * mu * t * t + lam
+        if !hyper_finite(h) || !hyper_finite(dh) {
+            fail HyperError.Local { reason: "thickness equation left the finite f64 range" }
+        }
+        let scale = std.num.max(std.f64.abs(change), std.f64.abs(lam * ln_j2))
+        if !(dh > 0.0) {
+            fail HyperError.Local { reason: "thickness iteration left the stable branch" }
+        }
+        if std.f64.abs(h) <= HYPER_LOCAL_TOL * scale {
+            if lam >= 0.0 { return u }
+            // In u = log(t), absolute root error estimates relative
+            // stretch error. A small residual is inconclusive at a fold.
+            let magnitude = mu + std.f64.abs(change)
+                + std.f64.abs(lam) * (std.f64.abs(ln_j2) + std.f64.abs(u))
+            let uncertainty = 32.0 * HYPER_MACHINE_EPS * magnitude + std.f64.abs(lam) * log_error
+            let budget = 1e-10 * dh
+            if uncertainty >= budget {
+                fail HyperError.Local { reason: "unresolved thickness root near the turning point" }
+            }
+            if std.f64.abs(h) + uncertainty <= budget { return u }
+        }
+        let next = u - h / dh
+        if h < 0.0 { lo = u } else { hi = u }
+        let inside = hyper_finite(next) && next > lo && next < hi
+        u = if inside { next } else { 0.5 * (lo + hi) }
+    }
+    fail HyperError.Local { reason: "thickness iteration did not converge" }
+}
+
+fn hyper_von_mises(stress: [f64; 3]) -> f64 {
+    let xx = stress[0]
+    let yy = stress[1]
+    let xy = stress[2]
+    let scale = std.num.max(std.num.max(std.f64.abs(xx), std.f64.abs(yy)), std.f64.abs(xy))
+    if scale == 0.0 { return 0.0 }
+    let a = xx / scale
+    let b = yy / scale
+    let s = xy / scale
+    scale * std.f64.sqrt(a * a - a * b + b * b + 3.0 * s * s)
+}
+
+fn hyper_square(x: f64) -> fem.Wide {
+    let v = fem.wide(x)
+    v.times(v)
+}
+
+// Both series start with x²/2. For |x| < 1e-100 all later terms
+// are below rounding, but the leading term may need a wider exponent.
+fn energy_remainder(x: f64, remainder: f64) -> fem.Wide {
+    if std.f64.abs(x) < 1e-100 { return hyper_square(x).times(fem.wide(0.5)) }
+    fem.wide(remainder)
+}
+
+// exp(x) - 1 - x - x²/2 for |x| <= 1/8. Factor out x³ before
+// summation to retain its exponent even for extremely small strains.
+fn cubic_remainder(x: f64) -> fem.Wide {
+    let term = 1.0f64 / 6.0
+    let sum = term
+    let n = 4.0
+    for _ in 4..25u64 {
+        term = term * (x / n)
+        let next = sum + term
+        if next == sum { break }
+        sum = next
+        n = n + 1.0
+    }
+    hyper_square(x).times(fem.wide(x)).times(fem.wide(sum))
+}
+
+// x = ln J2, y = 2 ln t. Complete the square in the quadratic
+// energy before applying the moduli. As nu approaches -1, the bulk
+// modulus remains finite while the shear modulus becomes very large.
+fn auxetic_energy(m: HyperMaterial, distortion: fem.Wide, x: f64, y: f64) -> (fem.Wide, fem.Wide) {
+    let half = fem.wide(0.5)
+    let shape = wide_add(half.times(distortion), hyper_square(x - y).over(fem.wide(6.0)))
+    let cx = cubic_remainder(x)
+    let cy = half.times(cubic_remainder(y))
+    let higher = wide_add(cx, cy)
+    let bulk = fem.wide(m.young).over(fem.wide(6.0 * (1.0 - 2.0 * m.poisson)))
+    let volume = bulk.times(hyper_square(x + 0.5 * y))
+    let scale = wide_add(shape, wide_add(wide_abs(cx), wide_abs(cy)))
+    (wide_add(fem.wide(m.mu).times(wide_add(shape, higher)), volume),
+     wide_add(fem.wide(m.mu).times(scale), volume))
+}
+
+// Dekker splitting: 2^27 + 1 separates the high and low parts of a
+// binary64 significand. Scale large operands before the split.
+fn split_high(x: f64) -> f64 {
+    let scale = if std.f64.abs(x) > 1e300 { 268435456.0 } else { 1.0 }
+    let y = x / scale
+    let z = 134217729.0 * y
+    (z - (z - y)) * scale
+}
+
+fn product_error(x: f64, y: f64, product: f64) -> f64 {
+    if x == 0.0 || y == 0.0 { return 0.0 }
+    let xh = split_high(x)
+    let yh = split_high(y)
+    let xl = x - xh
+    let yl = y - yh
+    (((xh * yh - product) + xl * yh) + xh * yl) + xl * yl
+}
+
+// TwoSum expansion. Return the sums before and after the last term,
+// so neither J2 nor J2 - 1 is recovered by subtracting rounded values.
+fn expanded_sums(terms: [f64; 8]) -> (f64, f64) {
+    let parts = [0.0f64; 8]
+    let prefix = 0.0
+    let count = 0u64
+    for k in 0..8u64 {
+        if k == 7 {
+            for i in 0..count { prefix = prefix + parts[i] }
+        }
+        let q = terms[k]
+        let n = 0u64
+        for i in 0..count {
+            let p = parts[i]
+            let sum = q + p
+            let v = sum - q
+            let err = (q - (sum - v)) + (p - v)
+            if err != 0.0 {
+                parts[n] = err
+                n = n + 1
+            }
+            q = sum
+        }
+        parts[n] = q
+        count = n + 1
+    }
+    let result = 0.0
+    for i in 0..count { result = result + parts[i] }
+    (prefix, result)
+}
+
+fn plane_determinants(hx: f64, b: f64, c: f64, hy: f64) -> (f64, f64) {
+    let xy = hx * hy
+    let bc = b * c
+    expanded_sums([hx, hy, xy, 0.0 - bc, product_error(hx, hy, xy),
+                   0.0 - product_error(b, c, bc), 0.0, 1.0])
+}
+
+// Accumulate products without rounding away either a small displacement
+// added to the identity or a small term left after cancellation. Split
+// normalized mantissas so cubic and quartic terms can lie below binary64.
+fn stress_sum(left: [f64; 6], right: [f64; 6]) -> fem.Wide {
+    product_sum(left, right, .None, 0.0)
+}
+
+// Scale the optional row by +1, -1 or +2 without rounding its products.
+// This keeps the identity shift inside the same expansion as the gradient.
+fn product_sum(left: [f64; 6], right: [f64; 6], shift: Option<[f64; 6]>, scale: f64) -> fem.Wide {
+    let a = [0.0f64; 18]
+    let b = [0.0f64; 18]
+    for i in 0..6u64 {
+        a[i] = left[i]
+        b[i] = right[i]
+    }
+    match shift {
+        .None => return expanded_dot(a, b, 6, false),
+        .Some(row) => {
+            for i in 0..6u64 {
+                a[6 + i] = if scale < 0.0 { 0.0 - row[i] } else { row[i] }
+                b[6 + i] = right[i]
+            }
+        },
+    }
+    expanded_dot(a, b, 12, scale == 2.0)
+}
+
+// At most three signed triangle minors, two expansion terms per product.
+fn expanded_dot(left: [f64; 18], right: [f64; 18], terms: u64, double_shift: bool) -> fem.Wide {
+    let parts = [fem.wide(0.0); 36]
+    let count = 0u64
+    for k in 0..terms {
+        if left[k] == 0.0 || right[k] == 0.0 { continue }
+        let x = fem.wide(left[k])
+        if double_shift && k >= 6 { x.exponent = x.exponent + 1 }
+        let y = fem.wide(right[k])
+        let p = x.mantissa * y.mantissa
+        let low = product_error(x.mantissa, y.mantissa, p)
+        for term in [p, low] {
+            if term == 0.0 { continue }
+            let w = fem.wide(term)
+            let q = fem.Wide { mantissa: w.mantissa, exponent: w.exponent + x.exponent + y.exponent }
+            let n = 0u64
+            for i in 0..count {
+                let r = parts[i]
+                let sum = wide_add(q, r)
+                let v = wide_add(sum, wide_neg(q))
+                let err = wide_add(wide_add(q, wide_neg(wide_add(sum, wide_neg(v)))),
+                                   wide_add(r, wide_neg(v)))
+                if err.mantissa != 0.0 {
+                    parts[n] = err
+                    n = n + 1
+                }
+                q = sum
+            }
+            parts[n] = q
+            count = n + 1
+        }
+    }
+    let result = fem.wide(0.0)
+    for i in 0..count { result = wide_add(result, parts[i]) }
+    result
+}
+
+// z = t² - 1. In plane stress (1-2nu)z + 2nu log(J2) + nu log(1+z) = 0.
+// One Newton correction in z recovers the part smaller than one ulp of
+// the local root. Keep the linear terms separate from the log remainders
+// so cancellation of the linear Poisson stress exposes the quadratic term.
+fn thickness_tail(nu: f64, delta: f64, tail: fem.Wide, z: f64) -> fem.Wide {
+    if nu == 0.0 || std.f64.abs(delta) > 0.125 || std.f64.abs(z) > 0.125 {
+        return fem.wide(0.0)
+    }
+    let linear = stress_sum([z, z, delta, 0.0, 0.0, 0.0],
+        [1.0, 0.0 - nu, 2.0 * nu, 0.0, 0.0, 0.0])
+    let planar = energy_remainder(delta, hyper_log_remainder(delta, 1.0 + delta))
+    let normal = energy_remainder(z, hyper_log_remainder(z, 1.0 + z))
+    let log_tail = wide_add(tail.over(fem.wide(1.0 + delta)), wide_neg(planar))
+    let residual = wide_add(linear, wide_add(log_tail.times(fem.wide(2.0 * nu)),
+        normal.times(fem.wide(0.0 - nu))))
+    let derivative = 1.0 - 2.0 * nu + nu / (1.0 + z)
+    wide_neg(residual).over(fem.wide(derivative))
+}
+
+// A well-resolved energy does not bound its derivative. Under auxetic
+// compression the linear and quadratic stresses can cancel. Estimate
+// the roundoff scale of the thickness correction in units of mu/J.
+// Test the tensor norm, not a component that may vanish by symmetry.
+fn check_auxetic_stress(
+    nu: f64, delta: f64, tail: fem.Wide, z: f64, dz: fem.Wide,
+    t: f64, scale: fem.Wide, stress: [f64; 3],
+) fails { HyperError } {
+    if nu >= 0.0 { return }
+    let terms = if std.f64.abs(delta) <= 0.125 && std.f64.abs(z) <= 0.125 {
+        let planar = wide_add(hyper_square(delta), wide_abs(tail))
+        let normal = wide_add(hyper_square(z), wide_abs(dz))
+        wide_add(planar.times(fem.wide(0.0 - nu)), normal)
+    } else {
+        // Away from the series branch the local root itself is binary64.
+        hyper_square(t)
+    }
+    let magnitude = std.num.max(std.f64.abs(stress[2]),
+        std.num.max(std.f64.abs(stress[0]), std.f64.abs(stress[1])))
+    if terms.mantissa != 0.0 && !exceeds(fem.wide(magnitude), terms.times(scale),
+                                         32.0 * HYPER_MACHINE_EPS / 1e-8) {
+        fail HyperError.Local { reason: "unresolved auxetic stress cancellation" }
+    }
+}
+
+fn nominal_component(
+    main: fem.Wide, tail: fem.Wide, gradient: f64, dz: fem.Wide, cofactor_part: f64,
+    diagonal: bool, mu: f64, j2: f64,
+) -> f64 fails { HyperError } {
+    // Restore the low parts of Fij * (J2 - 1) and -cof(F)ij * (t² - 1).
+    let corrected = if diagonal { wide_add(main, wide_add(tail, wide_neg(dz))) } else { main }
+    let reduced = wide_add(corrected, wide_add(tail.times(fem.wide(gradient)),
+        dz.times(fem.wide(cofactor_part))))
+    let value = reduced.times(fem.wide(mu)).over(fem.wide(j2)).value()
+    // Half a subnormal quantum exceeds 1e-8 relative below this bound.
+    if reduced.mantissa != 0.0 && std.f64.abs(value) < 2.5e-316 {
+        fail HyperError.Range { what: "nominal stress underflow" }
+    }
+    value
+}
+
+/// Evaluates the compressible neo-Hookean plane-stress response of one
+/// material point given the displacement gradient F2 - I in row-major order.
+///
+/// At the plane-stress thickness stretch t:
+///   q = lambda ln J - mu,
+///   P2 = mu F2 + q F2^{-T},  J = J2 t,
+///   sigma = (mu F2 F2^T + q I) / J,
+/// and the condensed consistent tangent is
+///   A2_{iJ kL} = mu delta_ik delta_JL
+///                - q (F2^{-T})_{iL} (F2^{-T})_{kJ}
+///                + (lambda - lambda^2 / denom) (F2^{-T})_{iJ} (F2^{-T})_{kL},
+/// with denom = mu t^2 + lambda - q. This is the Schur complement of the
+/// thickness degree of freedom from the full 3D tangent.
+pub fn hyperelastic_trial(
+    material: HyperMaterial, gradient: [f64; 4], geometry: Option<(f64, f64)>,
+) -> HyperTrial fails { HyperError } {
+    // Preserve the displacement gradients before adding the identity.
+    let hx = gradient[0]
+    let hy = gradient[3]
+    let deformation = [1.0 + hx, gradient[1], gradient[2], 1.0 + hy]
+    // Validate the material again: callers may hold an older copy.
+    match hyper_material_check(material) {
+        .Some(reason) => fail HyperError.Material { reason },
+        .None => {},
+    }
+    for value in deformation {
+        if !hyper_finite(value) { fail HyperError.Deformation { reason: "deformation gradient must be finite" } }
+    }
+    let a = deformation[0]
+    let b = deformation[1]
+    let c = deformation[2]
+    let d = deformation[3]
+    let (delta, j2) = plane_determinants(hx, b, c, hy)
+    if !hyper_finite(j2) { fail HyperError.Range { what: "in-plane determinant" } }
+    if !(j2 > 0.0) {
+        fail HyperError.Deformation { reason: "deformation gradient has non-positive determinant J" }
+    }
+    if !hyper_finite(delta) { fail HyperError.Range { what: "in-plane determinant increment" } }
+    // If the linear part cancels, even a quadratic term below binary64
+    // range can control the entire response (a skew displacement gradient).
+    if std.f64.abs(delta) < 2.2250738585072014e-308
+        && ((b != 0.0 && c != 0.0 && std.f64.abs(b * c) < 2.2250738585072014e-308)
+            || (hx != 0.0 && hy != 0.0 && std.f64.abs(hx * hy) < 2.2250738585072014e-308)) {
+        fail HyperError.Range { what: "in-plane determinant increment underflow" }
+    }
+    let near = std.f64.abs(delta) <= 0.125
+    let remainder = hyper_log_remainder(delta, j2)
+    let ln_j2 = if near { delta - remainder } else { std.f64.ln(j2) }
+    if !hyper_finite(ln_j2) { fail HyperError.Range { what: "logarithm of in-plane determinant" } }
+    // A material point has no independent reference geometry. For a T3
+    // compare J2 to the ratio of oriented areas before condensation.
+    let log_error = match geometry {
+        .None => 0.0,
+        .Some(pair) => {
+            let (edge_j2, edge_error) = pair
+            let discrepancy = std.f64.abs(j2 - edge_j2) / std.num.min(j2, edge_j2)
+            let uncertainty = discrepancy + edge_error
+            if !hyper_finite(uncertainty) || uncertainty > 1e-10 {
+                fail HyperError.Deformation { reason: "unresolved in-plane determinant from deformed edges" }
+            }
+            uncertainty
+        },
+    }
+    let u = solve_log_thickness(material, ln_j2, log_error)?
+    let t = std.f64.exp(u)
+    let ln_j = ln_j2 + u
+    let det = j2 * t
+    if !hyper_finite(ln_j) || !hyper_finite(det) || !(det > 0.0) {
+        fail HyperError.Range { what: "three-dimensional determinant" }
+    }
+    let t2 = t * t
+    let inv = [
+        d / j2,
+        (0.0 - c) / j2,
+        (0.0 - b) / j2,
+        a / j2,
+    ]
+    for value in inv { if !hyper_finite(value) { fail HyperError.Range { what: "inverse deformation gradient" } } }
+    // Plane stress gives q = -mu t^2. Expand J2 F - cof(F)
+    // about the identity to avoid cancelling the reference stress.
+    // When t² is small, store t² - 1 as the pair (-1, t²). Subtraction
+    // would otherwise lose the term that controls stress under compression.
+    let thin = t2 < 0.5
+    let dt2 = if thin { 0.0 - 1.0 } else { hyper_expm1(2.0 * u) }
+    let q = 0.0 - material.mu * t2
+    let mu = material.mu
+    if !hyper_finite(dt2) { fail HyperError.Range { what: "thickness increment" } }
+    // Keep 1 and Hii separate in (1 + Hii) * delta and in the
+    // cofactor. For example, P11 can be governed by H11 * delta
+    // alone even when 1 + H11 rounds to exactly one.
+    let tail = stress_sum([hx, hy, hx, b, delta, 0.0],
+        [1.0, 1.0, hy, 0.0 - c, 0.0 - 1.0, 0.0])
+    let dz = if thin { hyper_square(t) } else { thickness_tail(material.poisson, delta, tail, dt2) }
+    let factors = [1.0f64, 1.0, delta, delta, dt2, dt2]
+    let n11 = stress_sum([hx, 0.0 - hy, 1.0, hx, 0.0 - 1.0, 0.0 - hy], factors)
+    let n22 = stress_sum([hy, 0.0 - hx, 1.0, hy, 0.0 - 1.0, 0.0 - hx], factors)
+    let n12 = stress_sum([b, c, b, 0.0, c, 0.0], factors)
+    let n21 = stress_sum([b, c, c, 0.0, b, 0.0], factors)
+    let nominal = [
+        nominal_component(n11, tail, hx, dz, 0.0 - hy, true, mu, j2)?,
+        nominal_component(n12, tail, b, dz, c, false, mu, j2)?,
+        nominal_component(n21, tail, c, dz, b, false, mu, j2)?,
+        nominal_component(n22, tail, hy, dz, 0.0 - hx, true, mu, j2)?,
+    ]
+    for value in nominal {
+        if !hyper_finite(value) { fail HyperError.Range { what: "nominal stress" } }
+    }
+    let p11 = nominal[0]
+    let p12 = nominal[1]
+    let p21 = nominal[2]
+    let p22 = nominal[3]
+    let pzz = thickness_function(material, ln_j2, u) / t
+    if !hyper_finite(pzz) { fail HyperError.Range { what: "normal nominal stress" } }
+    // sigma = mu (F F^T - t² I) / J. Expand F = I + H before
+    // rounding so a small normal stress survives cancellation of shear.
+    let scale = fem.wide(mu).over(fem.wide(det))
+    let sxx = wide_add(wide_neg(dz), stress_sum([hx, hx, b, dt2, 0.0, 0.0],
+        [2.0, hx, b, 0.0 - 1.0, 0.0, 0.0])).times(scale).value()
+    let syy = wide_add(wide_neg(dz), stress_sum([hy, hy, c, dt2, 0.0, 0.0],
+        [2.0, hy, c, 0.0 - 1.0, 0.0, 0.0])).times(scale).value()
+    let sxy = stress_sum([b, c, hx, hy, 0.0, 0.0],
+        [1.0, 1.0, c, b, 0.0, 0.0]).times(scale).value()
+    for value in [sxx, syy, sxy] {
+        if !hyper_finite(value) { fail HyperError.Range { what: "Cauchy stress" } }
+    }
+    check_auxetic_stress(material.poisson, delta, tail, dt2, dz, t, scale, [sxx, syy, sxy])?
+    let von = hyper_von_mises([sxx, syy, sxy])
+    if !hyper_finite(von) { fail HyperError.Range { what: "von Mises stress" } }
+    // F2:F2 - 2 J2 = (a-d)^2 + (b+c)^2.
+    let normal = hx - hy
+    let shear = b + c
+    let thickness_term = hyper_exp_remainder(2.0 * u)
+    if !hyper_finite(normal) || !hyper_finite(shear) || !hyper_finite(remainder)
+        || !hyper_finite(thickness_term) {
+        fail HyperError.Range { what: "stored energy density" }
+    }
+    let half = fem.wide(0.5)
+    let distortion = wide_add(hyper_square(normal), hyper_square(shear))
+    let (energy, energy_scale) = if material.poisson < 0.0 && std.f64.abs(ln_j2) <= 0.125 && std.f64.abs(2.0 * u) <= 0.125 {
+        auxetic_energy(material, distortion, ln_j2, 2.0 * u)
+    } else {
+        let planar = wide_add(half.times(distortion), energy_remainder(delta, remainder))
+        let through = half.times(energy_remainder(2.0 * u, thickness_term))
+        let positive = fem.wide(mu).times(wide_add(planar, through))
+        let volumetric = half.times(fem.wide(material.lambda)).times(hyper_square(ln_j))
+        (wide_add(positive, volumetric), wide_add(positive, wide_abs(volumetric)))
+    }
+    let denom = material.mu * t2 + material.lambda - q
+    if !hyper_finite(denom) || !(denom > 0.0) {
+        fail HyperError.Local { reason: "plane-stress tangent condensation is singular" }
+    }
+    let coefficient = (material.lambda / denom) * (material.mu * t2 - q)
+    if !hyper_finite(coefficient) { fail HyperError.Range { what: "condensed tangent coefficient" } }
+    let entries = [0.0f64; 16]
+    for p in 0..4u64 {
+        let i = p / 2
+        let j = p % 2
+        for r in 0..4u64 {
+            let k = r / 2
+            let l = r % 2
+            let first = if i == k && j == l { material.mu } else { 0.0 }
+            let second = material.mu * t2 * inv[2 * i + l] * inv[2 * k + j]
+            let third = coefficient * inv[p] * inv[r]
+            let value = first + second + third
+            if !hyper_finite(value) { fail HyperError.Range { what: "condensed tangent entry" } }
+            entries[4 * p + r] = value
+        }
+    }
+    let state = HyperState { thickness: t, det, energy, energy_scale }
+    HyperTrial {
+        state,
+        nominal: [p11, p12, p21, p22],
+        cauchy: [sxx, syy, sxy],
+        tangent: HyperMatrix { m: entries },
+        pzz,
+        von_mises: von,
+    }
+}
+
+fn hyper_material_check(m: HyperMaterial) -> Option<str> {
+    if !hyper_finite(m.young) || !hyper_finite(m.poisson) || !hyper_finite(m.mu) || !hyper_finite(m.lambda) {
+        return .Some("Lamé parameters must be finite")
+    }
+    if !(m.young > 0.0) { return .Some("E must be greater than zero") }
+    if !(m.poisson > -1.0 && m.poisson < 0.5) { return .Some("nu must satisfy -1 < nu < 0.5") }
+    if !(m.mu > 0.0) { return .Some("shear modulus must be positive") }
+    if !(2.0 * m.mu + m.lambda > 0.0) { return .Some("lambda + 2 mu must be positive") }
+    .None
+}
+
+/// Independent acceptance check of a local candidate: finite values, positive
+/// thickness stretch and determinant, plane-stress thickness equation residual
+/// within tolerance, and finite tangent. Returns the accepted step or rejects.
+pub fn hyperelastic_validate(material: HyperMaterial, candidate: HyperTrial) -> HyperStep fails { HyperError } {
+    match hyper_material_check(material) {
+        .Some(reason) => fail HyperError.Material { reason },
+        .None => {},
+    }
+    let state = candidate.state
+    if !hyper_finite(state.thickness) || !hyper_finite(state.det) || !hyper_finite(state.energy.mantissa)
+        || !hyper_finite(state.energy_scale.mantissa) || state.energy_scale.mantissa < 0.0 {
+        fail HyperError.Validation { reason: "state contains a non-finite value" }
+    }
+    if !(state.thickness > 0.0) { fail HyperError.Validation { reason: "thickness stretch is not positive" } }
+    if !(state.det > 0.0) { fail HyperError.Validation { reason: "determinant J is not positive" } }
+    for value in candidate.nominal {
+        if !hyper_finite(value) { fail HyperError.Validation { reason: "nominal stress is not finite" } }
+    }
+    for value in candidate.cauchy {
+        if !hyper_finite(value) { fail HyperError.Validation { reason: "Cauchy stress is not finite" } }
+    }
+    if !hyper_finite(candidate.pzz) || !hyper_finite(candidate.von_mises) || !(candidate.von_mises >= 0.0) {
+        fail HyperError.Validation { reason: "local stress diagnostic is invalid" }
+    }
+    for value in candidate.tangent.m {
+        if !hyper_finite(value) { fail HyperError.Validation { reason: "tangent contains a non-finite value" } }
+    }
+    let ln_det = std.f64.ln(state.det)
+    if !hyper_finite(ln_det) { fail HyperError.Validation { reason: "logarithm of J is not finite" } }
+    let linear = material.lambda * ln_det
+    let condition = material.mu * state.thickness * state.thickness + linear - material.mu
+    let scale = std.num.max(std.num.max(material.mu * state.thickness * state.thickness, std.f64.abs(linear)), material.mu)
+    if !hyper_finite(condition) || std.f64.abs(condition) > HYPER_VALIDATION_TOL * scale {
+        fail HyperError.Validation { reason: "plane-stress thickness equation is not satisfied" }
+    }
+    if !hyper_finite(candidate.pzz)
+        || std.f64.abs(candidate.pzz) > HYPER_VALIDATION_TOL * std.num.max(material.mu, std.f64.abs(linear)) {
+        fail HyperError.Validation { reason: "P_zz is not zero within tolerance" }
+    }
+    HyperStep {
+        state,
+        nominal: candidate.nominal,
+        cauchy: candidate.cauchy,
+        tangent: HyperMatrix { m: candidate.tangent.m },
+        pzz: candidate.pzz,
+        von_mises: candidate.von_mises,
+    }
+}
+
+/// Initial accepted state at F2 = I: t = 1, J = 1, W = 0.
+pub fn initial_hyper_state() -> HyperState {
+    HyperState { thickness: 1.0, det: 1.0, energy: fem.wide(0.0), energy_scale: fem.wide(0.0) }
+}
+
+fn hyper_eval_material(
+    material: HyperMaterial, gradient: [f64; 4], element: u64, edge_j2: f64, edge_error: f64,
+) -> HyperTrial fails { HyperEvalError } {
+    let trial = try { hyperelastic_trial(material, gradient, .Some((edge_j2, edge_error)))? } catch {
+        err => fail HyperEvalError.Constitutive { element, reason: describe_hyper(err) },
+    }
+    trial
+}
+
+enum HyperEvalError {
+    Constitutive { element: u64, reason: str },
+    Range { what: str },
+}
+
+fn describe_hyper_eval(error: HyperEvalError) -> str {
+    match error {
+        .Constitutive { element, reason } => {
+            let shown = element + 1
+            "element $shown: $reason"
+        },
+        .Range { what } => "value out of the finite f64 range: $what",
+    }
+}
+
+struct HyperEvaluation {
+    trials: Vec<HyperTrial>,
+    tangents: Vec<HyperMatrix>,
+    residual: Vec<f64>,
+    terms: Vec<f64>,
+    noise: Vec<f64>,
+}
+
+// Signed double area of the three (x,y) pairs. Accumulate all six
+// products and their residuals before rounding, without first rounding
+// edge differences or dividing by the size of the reference triangle.
+fn triangle_minor(x: [f64; 3], y: [f64; 3], shift: Option<[f64; 3]>, scale: f64) -> fem.Wide {
+    let row = [x[0], x[1], x[2], x[0], x[1], x[2]]
+    let other = [y[1], y[2], y[0], 0.0 - y[2], 0.0 - y[0], 0.0 - y[1]]
+    match shift {
+        .Some(r) => return product_sum(row, other, .Some([r[0], r[1], r[2], r[0], r[1], r[2]]), scale),
+        .None => {},
+    }
+    stress_sum(row, other)
+}
+
+// Check the orientation independently of the shape gradients. A collapsed
+// edge can look positive after multiplication by a rounded inverse length.
+// Divide both reference and displacement differences by the same size.
+// The determinant error scale uses magnitudes BEFORE cancellation. Each
+// component has a subtraction, division and addition, followed by two
+// products and one subtraction. Allow 32 epsilons and a subnormal floor.
+fn check_orientation(
+    model: Model, e: u64, size: f64, u: [f64],
+) -> (f64, f64) fails { HyperEvalError } {
+    let first = DIM * model.conn[3 * e]
+    let reference = [0.0f64; 4]
+    let current = [0.0f64; 4]
+    let scale = [0.0f64; 4]
+    for i in 0..4u64 {
+        let node = DIM * model.conn[3 * e + 1 + i / DIM]
+        let axis = i % DIM
+        let r = (model.coords[node + axis] - model.coords[first + axis]) / size
+        // Sum the coordinate and displacement differences before
+        // dividing. Rounding H first can change the sign of the minimum
+        // of the thickness equation even with a positive deformed area.
+        let (_, edge) = expanded_sums([model.coords[node + axis], 0.0 - model.coords[first + axis],
+            u[node + axis], 0.0 - u[first + axis], 0.0, 0.0, 0.0, 0.0])
+        reference[i] = r
+        current[i] = edge / size
+        scale[i] = std.f64.abs(r) + std.f64.abs((u[node + axis] - u[first + axis]) / size)
+    }
+    let initial = reference[0] * reference[3] - reference[1] * reference[2]
+    let area = current[0] * current[3] - current[1] * current[2]
+    let oriented = if initial > 0.0 { area } else { 0.0 - area }
+    let magnitude = scale[0] * scale[3] + scale[1] * scale[2]
+    let bound = 32.0 * HYPER_MACHINE_EPS * magnitude + std.f64.MIN_POSITIVE
+    if !hyper_finite(oriented) || !(oriented > bound) {
+        fail HyperEvalError.Constitutive {
+            element: e, reason: "non-positive determinant J or unresolved deformed edge orientation",
+        }
+    }
+    let original = std.f64.abs(initial)
+    let ratio = oriented / original
+    let before = std.f64.abs(reference[0] * reference[3]) + std.f64.abs(reference[1] * reference[2])
+    let after = std.f64.abs(current[0] * current[3]) + std.f64.abs(current[1] * current[2])
+    let error = 8.0 * HYPER_MACHINE_EPS * (before / original + after / oriented)
+    if !hyper_finite(ratio) || !(ratio > 0.0) {
+        fail HyperEvalError.Range { what: "deformed edge determinant" }
+    }
+    (ratio, error)
+}
+
+fn gradient_ratio(numerator: fem.Wide, area: fem.Wide) -> f64 fails { HyperEvalError } {
+    let value = numerator.over(area).value()
+    if numerator.mantissa != 0.0 && std.f64.abs(value) < std.f64.MIN_POSITIVE {
+        fail HyperEvalError.Range { what: "element displacement gradient underflow" }
+    }
+    value
+}
+
+// Sum three signed areas before division. Swapping the two rows
+// changes the sign, and a zero row suppresses the third minor.
+fn minor_sum(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3],
+             e: [f64; 3], f: [f64; 3]) -> fem.Wide {
+    let left = [0.0f64; 18]
+    let right = [0.0f64; 18]
+    for i in 0..3u64 {
+        let j = (i + 1) % 3
+        let k = (i + 2) % 3
+        left[i] = a[i]
+        left[i + 3] = a[i]
+        right[i] = b[j]
+        right[i + 3] = 0.0 - b[k]
+        left[i + 6] = c[i]
+        left[i + 9] = c[i]
+        right[i + 6] = d[j]
+        right[i + 9] = 0.0 - d[k]
+        left[i + 12] = e[i]
+        left[i + 15] = e[i]
+        right[i + 12] = f[j]
+        right[i + 15] = 0.0 - f[k]
+    }
+    expanded_dot(left, right, 18, false)
+}
+
+fn element_gradient(model: Model, t: Triangle, e: u64, u: [f64]) -> ([f64; 4], f64, f64, [f64; 2], [fem.Wide; 2]) fails { HyperEvalError } {
+    let i = DIM * model.conn[3 * e]
+    let j = DIM * model.conn[3 * e + 1]
+    let k = DIM * model.conn[3 * e + 2]
+    let x = [model.coords[i], model.coords[j], model.coords[k]]
+    let y = [model.coords[i + 1], model.coords[j + 1], model.coords[k + 1]]
+    let ux = [u[i], u[j], u[k]]
+    let uy = [u[i + 1], u[j + 1], u[k + 1]]
+    let (edge_j2, edge_error) = check_orientation(model, e, t.size, u)?
+    // Cramer's rule for the affine displacement on a T3. In particular
+    // a small shear survives cancellation of rigid rotation terms.
+    let area = triangle_minor(x, y, .None, 0.0)
+    if area.mantissa == 0.0 { fail HyperEvalError.Range { what: "reference triangle area" } }
+    let f11 = gradient_ratio(triangle_minor(ux, y, .None, 0.0), area)?
+    let f12 = gradient_ratio(triangle_minor(x, ux, .None, 0.0), area)?
+    let f21 = gradient_ratio(triangle_minor(uy, y, .None, 0.0), area)?
+    let f22 = gradient_ratio(triangle_minor(x, uy, .None, 0.0), area)?
+    for value in [f11, f12, f21, f22] {
+        if !hyper_finite(value) { fail HyperEvalError.Range { what: "element deformation gradient" } }
+    }
+    // Choose the closest multiple of a quarter turn R. Form R^T F - I
+    // inside the minors so a small strain survives the change of frame.
+    let trace = (1.0 + f11) + (1.0 + f22)
+    let skew = f21 - f12
+    let h = [f11, f12, f21, f22]
+    let rotation = [1.0f64, 0.0]
+    if std.f64.abs(skew) > std.f64.abs(trace) {
+        let r = if skew > 0.0 { 1.0 } else { 0.0 - 1.0 }
+        let g11 = gradient_ratio(triangle_minor(uy, y, .Some(x), 0.0 - r), area)?
+        let g12 = gradient_ratio(triangle_minor(uy, x, .Some(y), 1.0), area)?
+        let g21 = gradient_ratio(triangle_minor(ux, y, .Some(x), 1.0), area)?
+        let g22 = gradient_ratio(triangle_minor(ux, x, .Some(y), r), area)?
+        h = [r * g11, 0.0 - r * g12, 0.0 - r * g21, r * g22]
+        rotation = [0.0f64, r]
+    } else if trace < 0.0 {
+        let r11 = gradient_ratio(wide_neg(triangle_minor(ux, y, .Some(x), 2.0)), area)?
+        let r22 = gradient_ratio(triangle_minor(uy, x, .Some(y), 2.0), area)?
+        h = [r11, 0.0 - f12, 0.0 - f21, r22]
+        rotation = [0.0 - 1.0, 0.0]
+    }
+    // Keep the distortion independent of the four rounded quotients.
+    // In particular, nearly equal diagonal increments can round to
+    // the same value even when their difference controls the stress.
+    let zero = [0.0f64; 3]
+    let dn = minor_sum(ux, y, uy, x, zero, zero)
+    let ds = minor_sum(x, ux, uy, y, zero, zero)
+    // Near a rigid motion, even a correctly rounded quotient can lose
+    // all strain. Compare the three strain measures with their values
+    // accumulated directly from the nodal inputs before division.
+    if std.f64.abs(edge_j2 - 1.0) < 0.01 && std.f64.abs(h[1] - h[2]) > 0.0 {
+        let (approx, _) = plane_determinants(h[0], h[1], h[2], h[3])
+        let normal = h[0] - h[3]
+        let shear = h[1] + h[2]
+        let size = std.num.max(std.f64.abs(approx), std.num.max(std.f64.abs(normal), std.f64.abs(shear)))
+        if size < 0.01 * std.f64.abs(h[1] - h[2]) {
+            let delta = gradient_ratio(minor_sum(ux, y, x, uy, ux, uy), area)?
+            let n = gradient_ratio(dn, area)?
+            let s = gradient_ratio(ds, area)?
+            let tol = 8.0 * HYPER_MACHINE_EPS * size
+            if std.f64.abs(delta - approx) > tol
+                || std.f64.abs(rotation[0] * n + rotation[1] * s - normal) > tol
+                || std.f64.abs(rotation[0] * s - rotation[1] * n - shear) > tol {
+                // F = R U. The deviator of U is R^T (n,s)/2 and
+                // (tr U / 2)^2 = J2 + (n^2 + s^2)/4.
+                let length = std.f64.sqrt(trace * trace + skew * skew)
+                let co = trace / length
+                let si = skew / length
+                let a = 0.5 * (co * n + si * s)
+                let b = 0.5 * (co * s - si * n)
+                let inc = delta + 0.25 * (n * n + s * s)
+                let mean = inc / (1.0 + std.f64.sqrt(1.0 + inc))
+                h = [mean + a, b, b, mean - a]
+                rotation = [co, si]
+            }
+        }
+    }
+    (h, edge_j2, edge_error, rotation, [dn.over(area), ds.over(area)])
+}
+
+// With D(M) = (M11-M22, M12+M21), D(cof F) = -D(F).
+// Plane stress therefore gives D(P) = mu (1 + t^3/J) D(F), where
+// J includes the thickness stretch t. Check in the global frame.
+fn check_nominal_distortion(trial: HyperTrial, mu: f64, distortion: [fem.Wide; 2],
+                            e: u64) fails { HyperEvalError } {
+    let t = fem.wide(trial.state.thickness)
+    let ratio = t.times(t).times(t).over(fem.wide(trial.state.det))
+    let scale = fem.wide(mu).times(wide_add(fem.wide(1.0), ratio))
+    let p = trial.nominal
+    let peak = 0.0
+    for value in p { peak = std.num.max(peak, std.f64.abs(value)) }
+    let measured = [wide_add(fem.wide(p[0]), fem.wide(0.0 - p[3])),
+                    wide_add(fem.wide(p[1]), fem.wide(p[2]))]
+    for i in 0..2u64 {
+        let error = wide_add(measured[i], wide_neg(scale.times(distortion[i])))
+        if error.mantissa != 0.0 && (peak == 0.0 || exceeds(wide_abs(error), fem.wide(peak), 1e-8)) {
+            fail HyperEvalError.Constitutive { element: e, reason: "unresolved nominal distortion" }
+        }
+    }
+}
+
+// Use identical products for Newton and for the accepted reactions.
+// The geometric factor alone can be outside binary64 even when the
+// physical force and stiffness are both well resolved.
+fn hyper_corner_force(t: Triangle, corner: u64, p: [f64; 4], geom: fem.Wide)
+    -> (fem.Wide, fem.Wide, fem.Wide, fem.Wide) {
+    let gx = fem.wide(t.gx[corner])
+    let gy = fem.wide(t.gy[corner])
+    let tx = gx.times(fem.wide(p[0])).times(geom)
+    let ty = gy.times(fem.wide(p[1])).times(geom)
+    let ux = gx.times(fem.wide(p[2])).times(geom)
+    let uy = gy.times(fem.wide(p[3])).times(geom)
+    (wide_add(tx, ty), wide_add(ux, uy),
+     wide_add(wide_abs(tx), wide_abs(ty)), wide_add(wide_abs(ux), wide_abs(uy)))
+}
+
+fn hyper_noise_scale(geom: fem.Wide, p_scale: f64, d_inf: f64, gsum: f64,
+                     travel: f64, size: f64) -> fem.Wide {
+    let elastic = fem.wide(d_inf).times(fem.wide(gsum)).times(fem.wide(travel)).over(fem.wide(size))
+    geom.times(fem.wide(HYPER_STRAIN_ROUNDOFF * HYPER_MACHINE_EPS))
+        .times(wide_add(fem.wide(p_scale), elastic))
+}
+
+/// Evaluates trial states, internal forces and free residual at `u` with the
+/// accepted history `states` held fixed. Does not mutate accepted history.
+fn evaluate_hyper(
+    model: Model, triangles: [Triangle], materials: [HyperMaterial], states: [HyperState],
+    u: [f64], external: [f64],
+) -> HyperEvaluation fails { HyperEvalError } {
+    let elements = model.elements()
+    let nodes = model.nodes()
+    let dofs = nodes * DIM
+    let trials: Vec<HyperTrial> = Vec.with_capacity(elements)
+    let tangents: Vec<HyperMatrix> = Vec.with_capacity(elements)
+    let internal: Vec<fem.Wide> = Vec.with_capacity(dofs)
+    let magnitudes: Vec<fem.Wide> = Vec.with_capacity(dofs)
+    for _ in 0..dofs {
+        internal.push(fem.wide(0.0))
+        magnitudes.push(fem.wide(0.0))
+    }
+    let terms: Vec<f64> = fem.zeros(dofs)
+    let noise: Vec<f64> = fem.zeros(dofs)
+    for e in 0..elements {
+        let t = triangles[e]
+        let (gradient, edge_j2, edge_error, rotation, distortion) = element_gradient(model, t, e, u)?
+        let trial = hyper_eval_material(materials[e], gradient, e, edge_j2, edge_error)?
+        let co = rotation[0]
+        let si = rotation[1]
+        if si != 0.0 {
+            // P = R P_local, sigma = R sigma_local R^T. The tangent
+            // rotates on both spatial indices, leaving J and L fixed.
+            let local = trial.nominal
+            let sigma = trial.cauchy
+            let r = [co, 0.0 - si, si, co]
+            let rotated = [0.0f64; 16]
+            for a in 0..4u64 {
+                let x = r[2 * (a / 2)]
+                let y = r[2 * (a / 2) + 1]
+                let i = a % 2
+                trial.nominal[a] = x * local[i] + y * local[i + 2]
+                for b in 0..4u64 {
+                    let u0 = r[2 * (b / 2)]
+                    let u1 = r[2 * (b / 2) + 1]
+                    let j = 4 * i + b % 2
+                    rotated[4 * a + b] = x * u0 * trial.tangent.m[j]
+                        + x * u1 * trial.tangent.m[j + 2]
+                        + y * u0 * trial.tangent.m[j + 8]
+                        + y * u1 * trial.tangent.m[j + 10]
+                }
+            }
+            trial.tangent.m = rotated
+            trial.cauchy = [
+                co * co * sigma[0] + si * si * sigma[1] - 2.0 * co * si * sigma[2],
+                si * si * sigma[0] + co * co * sigma[1] + 2.0 * co * si * sigma[2],
+                co * si * (sigma[0] - sigma[1]) + (co * co - si * si) * sigma[2],
+            ]
+        } else if co < 0.0 {
+            for i in 0..4u64 { trial.nominal[i] = 0.0 - trial.nominal[i] }
+        }
+        check_nominal_distortion(trial, materials[e].mu, distortion, e)?
+        let p = trial.nominal
+        let geom = fem.wide(model.thickness).times(fem.wide(t.area)).times(fem.wide(t.size))
+        let first = model.conn[3 * e]
+        let travel = 0.0
+        for corner in 1..3u64 {
+            let node = model.conn[3 * e + corner]
+            for axis in 0..DIM {
+                let moved = std.f64.abs(u[DIM * node + axis] - u[DIM * first + axis])
+                if !hyper_finite(moved) { fail HyperEvalError.Range { what: "displacement difference" } }
+                travel = std.num.max(travel, moved)
+            }
+        }
+        let gsum = 0.0
+        for corner in 0..3u64 {
+            gsum = gsum + std.f64.abs(t.gx[corner]) + std.f64.abs(t.gy[corner])
+        }
+        let material = materials[e]
+        let d_inf = material.young / (1.0 - material.poisson)
+        if !hyper_finite(d_inf) { fail HyperEvalError.Range { what: "elastic rounding scale" } }
+        let p_scale = std.num.max(
+            std.num.max(std.f64.abs(p[0]), std.f64.abs(p[1])),
+            std.num.max(std.f64.abs(p[2]), std.f64.abs(p[3])),
+        )
+        let floor = hyper_noise_scale(geom, p_scale, d_inf, gsum, travel, t.size)
+        for corner in 0..3u64 {
+            let node = model.conn[3 * e + corner]
+            let (fx, fy, ax, ay) = hyper_corner_force(t, corner, p, geom)
+            let dx = DIM * node
+            let dy = DIM * node + 1
+            internal[dx] = wide_add(internal[dx], fx)
+            internal[dy] = wide_add(internal[dy], fy)
+            magnitudes[dx] = wide_add(magnitudes[dx], ax)
+            magnitudes[dy] = wide_add(magnitudes[dy], ay)
+            let share = std.f64.abs(t.gx[corner]) + std.f64.abs(t.gy[corner])
+            let value = floor.times(fem.wide(share)).value()
+            noise[dx] = noise[dx] + value
+            noise[dy] = noise[dy] + value
+        }
+        tangents.push(HyperMatrix { m: trial.tangent.m })
+        trials.push(move trial)
+    }
+    let residual: Vec<f64> = fem.zeros(dofs)
+    for i in 0..dofs {
+        terms[i] = magnitudes[i].value()
+        if !hyper_finite(internal[i].value()) || !hyper_finite(terms[i]) || !hyper_finite(noise[i]) {
+            fail HyperEvalError.Range { what: "assembled internal force" }
+        }
+        if model.fixed[i] {
+            residual[i] = 0.0
+        } else {
+            let difference = wide_add(fem.wide(external[i]), wide_neg(internal[i]))
+            let value = difference.value()
+            if difference.mantissa != 0.0 && std.f64.abs(value) < std.f64.MIN_POSITIVE {
+                fail HyperEvalError.Range { what: "free residual underflow" }
+            }
+            if !hyper_finite(value) { fail HyperEvalError.Range { what: "free residual" } }
+            residual[i] = value
+        }
+    }
+    HyperEvaluation { trials, tangents, residual, terms, noise }
+}
+
+/// Builds the CSR tangent normalized by E_ref, so physical K = E_ref t * CSR.
+fn assemble_hyper_tangent(model: Model, triangles: [Triangle], tangents: [HyperMatrix]) -> fem.Csr fails { HyperEvalError } {
+    let nodes = model.nodes()
+    let k = fem.pattern(nodes, model.conn.view_of(), 3, DIM)
+    let reference = model.reference_young
+    if !(reference > 0.0) || !hyper_finite(reference) {
+        fail HyperEvalError.Range { what: "reference Young modulus" }
+    }
+    for e in 0..model.elements() {
+        let t = triangles[e]
+        let c = tangents[e]
+        let ce = [0.0f64; 16]
+        for i in 0..16u64 {
+            let value = c.m[i] / reference
+            if !hyper_finite(value) { fail HyperEvalError.Range { what: "element tangent" } }
+            ce[i] = value
+        }
+        for p in 0..3 * DIM {
+            let corner_p = p / DIM
+            let axis_p = p % DIM
+            let bp = if axis_p == 0 {
+                [t.gx[corner_p], t.gy[corner_p], 0.0, 0.0]
+            } else {
+                [0.0f64, 0.0, t.gx[corner_p], t.gy[corner_p]]
+            }
+            let row = DIM * model.conn[3 * e + corner_p] + axis_p
+            for q in 0..3 * DIM {
+                let corner_q = q / DIM
+                let axis_q = q % DIM
+                let bq = if axis_q == 0 {
+                    [t.gx[corner_q], t.gy[corner_q], 0.0, 0.0]
+                } else {
+                    [0.0f64, 0.0, t.gx[corner_q], t.gy[corner_q]]
+                }
+                let column = DIM * model.conn[3 * e + corner_q] + axis_q
+                let sum = 0.0
+                for a in 0..4u64 {
+                    for b in 0..4u64 { sum = sum + bp[a] * ce[4 * a + b] * bq[b] }
+                }
+                let entry = t.area * sum
+                if !hyper_finite(entry) { fail HyperEvalError.Range { what: "tangent entry" } }
+                k.add(row, column, entry)
+            }
+        }
+    }
+    k
+}
+
+/// Connectivity graph with unit entries, independent of tangent values.
+fn hyper_connectivity(model: Model) -> fem.Csr {
+    let nodes = model.nodes()
+    let k = fem.pattern(nodes, model.conn.view_of(), 3, DIM)
+    for e in 0..model.elements() {
+        for p in 0..3 * DIM {
+            let corner_p = p / DIM
+            let axis_p = p % DIM
+            let row = DIM * model.conn[3 * e + corner_p] + axis_p
+            for q in 0..3 * DIM {
+                let corner_q = q / DIM
+                let axis_q = q % DIM
+                let column = DIM * model.conn[3 * e + corner_q] + axis_q
+                k.add(row, column, 1.0)
+            }
+        }
+    }
+    k
+}
+
+fn hyper_judge_free(
+    parts: fem.Components, residual: [f64], reference: [f64], terms: [f64],
+    fixed: [bool], mut comp_ok: Vec<bool>, mut best: Vec<f64>, record: bool,
+) -> (bool, f64, bool) fails { HyperSolveError } {
+    let count = residual.len()
+    let converged = true
+    let improved = false
+    let components = parts.count()
+    for c in 0..components { comp_ok[c] = true }
+    for i in 0..count {
+        if fixed[i] { continue }
+        if !hyper_finite(residual[i]) || !hyper_finite(terms[i]) || !hyper_finite(reference[i]) {
+            fail HyperSolveError { fraction: 0.0, iteration: 0, reason: "non-finite residual" }
+        }
+        let allowed = std.num.max(
+            HYPER_TARGET * std.f64.abs(reference[i]),
+            HYPER_ROUNDING * terms[i],
+        )
+        let magnitude = std.f64.abs(residual[i])
+        let satisfied = magnitude <= allowed
+        if !satisfied {
+            converged = false
+            comp_ok[parts.of(i)] = false
+        }
+        let remaining = if satisfied { 0.0 } else { magnitude }
+        if remaining < best[i] {
+            improved = true
+            if record { best[i] = remaining }
+        }
+    }
+    let size = parts.norms(residual)
+    let around = parts.norms(reference)
+    let worst = 0.0
+    for c in 0..size.len() {
+        if around[c] > 0.0 { worst = std.num.max(worst, size[c] / around[c]) }
+    }
+    (converged, worst, improved)
+}
+
+fn hyper_step_improves(
+    parts: fem.Components, trial: [f64], current: [f64], noise: [f64],
+    comp_ok: [bool], equation_progress: bool, alpha: f64,
+) -> bool fails { HyperSolveError } {
+    let trial_norms = parts.norms(trial)
+    let progress = equation_progress
+    for c in 0..trial_norms.len() {
+        if !hyper_finite(trial_norms[c]) || !hyper_finite(current[c]) || !hyper_finite(noise[c]) {
+            fail HyperSolveError { fraction: 0.0, iteration: 0, reason: "non-finite step norm" }
+        }
+        if comp_ok[c] { continue }
+        if trial_norms[c] < current[c] && trial_norms[c] <= current[c] * (1.0 - 1e-4 * alpha) {
+            progress = true
+        } else if trial_norms[c] > noise[c] {
+            return false
+        }
+    }
+    progress
+}
+
+fn hyper_stalled_at_noise(
+    residual: [f64], reference: [f64], terms: [f64], noise: [f64],
+    external: [f64], fixed: [bool],
+) -> bool fails { HyperSolveError } {
+    let count = residual.len()
+    for i in 0..count {
+        if fixed[i] { continue }
+        if !hyper_finite(residual[i]) || !hyper_finite(terms[i])
+            || !hyper_finite(reference[i]) || !hyper_finite(noise[i]) {
+            fail HyperSolveError { fraction: 0.0, iteration: 0, reason: "non-finite residual" }
+        }
+        let allowed = std.num.max(
+            HYPER_TARGET * std.f64.abs(reference[i]),
+            HYPER_ROUNDING * terms[i],
+        )
+        if !(std.f64.abs(residual[i]) <= allowed) {
+            if external[i] != 0.0 { return false }
+            if !(std.f64.abs(residual[i]) <= noise[i]) { return false }
+        }
+    }
+    true
+}
+
+pub struct HyperSolveError {
+    fraction: f64,
+    iteration: u64,
+    reason: str,
+}
+
+pub fn describe_hyper_solve(error: HyperSolveError) -> str {
+    let fraction = error.fraction
+    let iteration = error.iteration
+    let reason = error.reason
+    "fraction $fraction: iteration $iteration: $reason"
+}
+
+fn hyper_fail_eval(error: HyperEvalError, fraction: f64, iteration: u64) -> HyperSolveError {
+    HyperSolveError { fraction, iteration, reason: describe_hyper_eval(error) }
+}
+
+/// Total stored energy and accepted thickness/determinant ranges over the
+/// elements, used for the per-fraction hyperelastic state diagnostic.
+fn hyper_state_diagnostics(
+    model: Model, triangles: [Triangle], steps: [HyperStep],
+) -> (f64, f64, f64, f64, f64) fails { HyperSolveError } {
+    let total = fem.wide(0.0)
+    let scale = fem.wide(0.0)
+    let min_det = std.f64.INFINITY
+    let max_det = 0.0
+    let min_thickness = std.f64.INFINITY
+    let max_thickness = 0.0
+    for e in 0..model.elements() {
+        let t = triangles[e]
+        let s = steps[e]
+        let size = fem.wide(t.size)
+        let volume = fem.wide(model.thickness).times(fem.wide(t.area)).times(size).times(size)
+        if !(volume.mantissa > 0.0) {
+            fail HyperSolveError { fraction: 0.0, iteration: 0, reason: "element reference volume is not positive" }
+        }
+        total = wide_add(total, volume.times(s.state.energy))
+        scale = wide_add(scale, volume.times(s.state.energy_scale))
+        min_det = std.num.min(min_det, s.state.det)
+        max_det = std.num.max(max_det, s.state.det)
+        min_thickness = std.num.min(min_thickness, s.state.thickness)
+        max_thickness = std.num.max(max_thickness, s.state.thickness)
+    }
+    // Signed auxetic terms can cancel within a point or across elements.
+    // Screen only the reported integral, after Newton convergence. A zero
+    // scale is the unstressed case. Allow 32 eps of termwise roundoff
+    // against a target of 1e-8 relative precision in the integral.
+    if scale.mantissa != 0.0 && !exceeds(total, scale, 32.0 * HYPER_MACHINE_EPS / 1e-8) {
+        fail HyperSolveError { fraction: 0.0, iteration: 0, reason: "unresolved stored energy cancellation" }
+    }
+    let energy = total.value()
+    if !hyper_finite(energy) || (energy == 0.0 && total.mantissa != 0.0) {
+        fail HyperSolveError { fraction: 0.0, iteration: 0, reason: "total stored energy leaves the f64 range" }
+    }
+    (energy, min_det, max_det, min_thickness, max_thickness)
+}
+
+/// Internal nodal forces and their absolute terms from nominal stresses P2
+/// (both shear components distinct), in wide range.
+fn hyper_stress_internal(model: Model, triangles: [Triangle], steps: [HyperStep]) -> (Vec<fem.Wide>, Vec<fem.Wide>) {
+    let nodes = model.nodes()
+    let dofs = nodes * DIM
+    let internal: Vec<fem.Wide> = Vec.new()
+    let terms: Vec<fem.Wide> = Vec.new()
+    for _ in 0..dofs {
+        internal.push(fem.wide(0.0))
+        terms.push(fem.wide(0.0))
+    }
+    for e in 0..model.elements() {
+        let t = triangles[e]
+        let s = steps[e].nominal
+        let geom = fem.wide(model.thickness).times(fem.wide(t.area)).times(fem.wide(t.size))
+        for corner in 0..3u64 {
+            let node = model.conn[3 * e + corner]
+            let (fx, fy, ax, ay) = hyper_corner_force(t, corner, s, geom)
+            let dx = DIM * node
+            let dy = DIM * node + 1
+            internal[dx] = wide_add(internal[dx], fx)
+            internal[dy] = wide_add(internal[dy], fy)
+            terms[dx] = wide_add(terms[dx], ax)
+            terms[dy] = wide_add(terms[dy], ay)
+        }
+    }
+    (internal, terms)
+}
+
+/// Per-dof rounding floor of the nodal internal forces, from the stress and
+/// displacement rounding scale of each element. Used only to size reaction
+/// and resultant tolerances, never to alter forces.
+fn hyper_force_noise(model: Model, triangles: [Triangle], steps: [HyperStep], u: [f64]) -> Vec<f64> {
+    let nodes = model.nodes()
+    let dofs = nodes * DIM
+    let noise: Vec<f64> = fem.zeros(dofs)
+    for e in 0..model.elements() {
+        let t = triangles[e]
+        let step = steps[e]
+        let p = step.nominal
+        let geom = fem.wide(model.thickness).times(fem.wide(t.area)).times(fem.wide(t.size))
+        let first = model.conn[3 * e]
+        let travel = 0.0
+        for corner in 1..3u64 {
+            let node = model.conn[3 * e + corner]
+            for axis in 0..DIM {
+                let moved = std.f64.abs(u[DIM * node + axis] - u[DIM * first + axis])
+                if hyper_finite(moved) { travel = std.num.max(travel, moved) }
+            }
+        }
+        let gsum = 0.0
+        for corner in 0..3u64 {
+            gsum = gsum + std.f64.abs(t.gx[corner]) + std.f64.abs(t.gy[corner])
+        }
+        let d_inf = model.element_young[e] / (1.0 - model.element_poisson[e])
+        let p_scale = std.num.max(
+            std.num.max(std.f64.abs(p[0]), std.f64.abs(p[1])),
+            std.num.max(std.f64.abs(p[2]), std.f64.abs(p[3])),
+        )
+        let floor = hyper_noise_scale(geom, p_scale, d_inf, gsum, travel, t.size)
+        for corner in 0..3u64 {
+            let node = model.conn[3 * e + corner]
+            let share = std.f64.abs(t.gx[corner]) + std.f64.abs(t.gy[corner])
+            let value = floor.times(fem.wide(share)).value()
+            if hyper_finite(value) {
+                noise[DIM * node] = noise[DIM * node] + value
+                noise[DIM * node + 1] = noise[DIM * node + 1] + value
+            }
+        }
+    }
+    noise
+}
+
+/// Reactions and equilibrium from the accepted nominal stresses, external
+/// forces and solver scale. Reactions are the nodal internal forces minus the
+/// applied forces, so they are consistent with the total Lagrangian internal
+/// forces even when P2 is not symmetric. Output Cauchy stresses use the same
+/// accepted steps but are not used for reactions.
+fn hyper_equilibrium(
+    model: Model, triangles: [Triangle], steps: [HyperStep], forces: [f64],
+    k: fem.Csr, u: [f64], factor: fem.Wide, initial: Option<[f64]>,
+) -> (Vec<f64>, Balance) fails { fem.BalanceError } {
+    let nodes = model.nodes()
+    let (internal, terms) = hyper_stress_internal(model, triangles, steps)
+    let floors = hyper_force_noise(model, triangles, steps, u)
+    let free = false
+    for flag in model.fixed { if !flag { free = true } }
+    let reactions: Vec<f64> = Vec.new()
+    let scales: Vec<fem.Wide> = Vec.new()
+    for i in 0..forces.len() {
+        let load = fem.wide(forces[i])
+        let x = wide_add(internal[i], wide_neg(load))
+        let scale = wide_add(terms[i], wide_abs(load))
+        if floors[i] > 0.0 && hyper_finite(floors[i]) {
+            scale = wide_add(scale, fem.wide(fem.resultant_scale(floors[i])))
+        }
+        if free {
+            let magnitude = fem.magnitude(k, u, i)
+            if hyper_finite(magnitude) {
+                let solver_scale = wide_add(
+                    fem.wide(magnitude).times(factor),
+                    fem.wide(std.f64.abs(forces[i])).times(factor),
+                )
+                scale = wide_add(scale, solver_scale)
+            }
+        }
+        if !model.fixed[i] {
+            match initial {
+                .Some(reference) => {
+                    let tolerance = std.num.min(
+                        HYPER_TARGET * std.f64.abs(reference[i]), std.f64.abs(x.value()),
+                    )
+                    scale = wide_add(scale, fem.wide(fem.resultant_scale(tolerance)))
+                },
+                .None => {},
+            }
+        }
+        scales.push(scale)
+        let significant = model.fixed[i] && exceeds(x, scale, HYPER_REACTION_NOISE)
+        let Some(value) = from_wide(x, significant) else { fail fem.BalanceError.Range }
+        reactions.push(value)
+    }
+    // Spatial moment about the origin at the current nodal positions
+    // X + u. For finite strain P F^T is symmetric, so sum (X+u) x f_int
+    // vanishes identically per element when the tangent is consistent,
+    // whereas reference coordinates carry the non-symmetric part of P.
+    let reach = 0.0
+    for i in 0..nodes {
+        let xc = model.coords[DIM * i] + u[DIM * i]
+        let yc = model.coords[DIM * i + 1] + u[DIM * i + 1]
+        if !hyper_finite(xc) || !hyper_finite(yc) {
+            fail fem.BalanceError.Range
+        }
+        reach = std.num.max(reach, std.num.max(std.f64.abs(xc), std.f64.abs(yc)))
+    }
+    let span = if reach > 0.0 { reach } else { 1.0 }
+    let none = fem.Sum {}
+    let fx = none
+    let fy = none
+    let mz = none
+    for i in 0..nodes {
+        let dx = DIM * i
+        let dy = DIM * i + 1
+        let Some(internal_x) = from_wide(internal[dx], false) else { fail fem.BalanceError.Range }
+        let Some(internal_y) = from_wide(internal[dy], false) else { fail fem.BalanceError.Range }
+        let Some(nx) = from_wide(scales[dx], false) else { fail fem.BalanceError.Range }
+        let Some(ny) = from_wide(scales[dy], false) else { fail fem.BalanceError.Range }
+        let px = if model.fixed[dx] { internal_x } else { forces[dx] }
+        let py = if model.fixed[dy] { internal_y } else { forces[dy] }
+        let x = (model.coords[dx] + u[dx]) / span
+        let y = (model.coords[dy] + u[dy]) / span
+        fx = fx.add(px, nx)
+        fy = fy.add(py, ny)
+        mz = mz.add(x * py, std.f64.abs(x) * ny).add(0.0 - y * px, std.f64.abs(y) * nx)
+    }
+    let balance = Balance {
+        fx: fx.close(fem.wide(1.0))?,
+        fy: fy.close(fem.wide(1.0))?,
+        mz: mz.close(fem.wide(span))?,
+    }
+    (reactions, balance)
+}
+
+pub struct HyperNewtonResult {
+    u: Vec<f64>,
+    stresses: Vec<Stress>,
+    reactions: Vec<f64>,
+    balance: Balance,
+    fraction: f64,
+    iterations: u64,
+    residual: f64,
+    factor_bytes: u64,
+    energy: f64,
+}
+
+// A nonzero subnormal product may have only one significant bit.
+// Do not let that rounding error become a prescribed load or motion.
+fn hyper_target(value: f64, fraction: f64, reason: str) -> f64 fails { HyperSolveError } {
+    let scaled = value * fraction
+    if !hyper_finite(scaled) || (value != 0.0 && fraction != 0.0 && std.f64.abs(scaled) < std.f64.MIN_POSITIVE) {
+        fail HyperSolveError { fraction, iteration: 0, reason: reason.clone() }
+    }
+    scaled
+}
+
+// A common translation can make two normal targets round to the same
+// number. Compare each prescribed edge increment with its scaled value
+// before rounding the two endpoints, including partially lost increments.
+fn check_hyper_targets(model: Model, u: [f64], fraction: f64) fails { HyperSolveError } {
+    if fraction == 0.0 || std.f64.abs(fraction) == 1.0 { return }
+    for e in 0..model.elements() {
+        for corner in 0..3u64 {
+            let first = DIM * model.conn[3 * e + corner]
+            let second = DIM * model.conn[3 * e + (corner + 1) % 3]
+            for axis in 0..DIM {
+                let i = first + axis
+                let j = second + axis
+                if !model.fixed[i] || !model.fixed[j] { continue }
+                let a = model.prescribed[i]
+                let b = model.prescribed[j]
+                if a == b { continue }
+                let scale = [fraction, 0.0 - fraction, 0.0 - 1.0, 1.0, 0.0, 0.0]
+                let expected = stress_sum([a, b, 0.0, 0.0, 0.0, 0.0], scale)
+                let error = stress_sum([a, b, u[i], u[j], 0.0, 0.0], scale)
+                if exceeds(wide_abs(error), wide_abs(expected), 1e-10) {
+                    fail HyperSolveError { fraction, iteration: 0,
+                        reason: "element ${e + 1}: unresolved prescribed edge displacement after fraction scaling" }
+                }
+            }
+        }
+    }
+}
+
+// Small relative edge errors can dominate the strain near a rotation.
+// Estimate their effect on P at the converged state using |dP/dF|.
+// Subtract a common rounding offset per axis before taking magnitudes:
+// a uniform translation must not contribute to the gradient.
+fn check_fraction_stress(model: Model, t: Triangle, e: u64, u: [f64],
+                         trial: HyperTrial, fraction: f64, iteration: u64) fails { HyperSolveError } {
+    if fraction == 0.0 || std.f64.abs(fraction) == 1.0 { return }
+    let errors = [fem.wide(0.0); 4]
+    for axis in 0..DIM {
+        let span = fem.wide(0.0)
+        let gx = 0.0
+        let gy = 0.0
+        for corner in 0..3u64 {
+            gx = gx + std.f64.abs(t.gx[corner])
+            gy = gy + std.f64.abs(t.gy[corner])
+            let i = DIM * model.conn[3 * e + corner] + axis
+            let j = DIM * model.conn[3 * e + (corner + 1) % 3] + axis
+            let a = if model.fixed[i] { model.prescribed[i] } else { 0.0 }
+            let b = if model.fixed[j] { model.prescribed[j] } else { 0.0 }
+            if a == b { continue }
+            let ua = if model.fixed[i] { u[i] } else { 0.0 }
+            let ub = if model.fixed[j] { u[j] } else { 0.0 }
+            let diff = stress_sum([a, b, ua, ub, 0.0, 0.0],
+                [fraction, 0.0 - fraction, 0.0 - 1.0, 1.0, 0.0, 0.0])
+            span = wide_add(span, wide_abs(diff))
+        }
+        // Three pairwise distances sum to twice the range. Centering
+        // at its midpoint bounds each nodal error by half that range.
+        let radius = span.times(fem.wide(0.25)).over(fem.wide(t.size))
+        errors[2 * axis] = radius.times(fem.wide(gx))
+        errors[2 * axis + 1] = radius.times(fem.wide(gy))
+    }
+    let peak = 0.0
+    for p in trial.nominal { peak = std.num.max(peak, std.f64.abs(p)) }
+    for row in 0..4u64 {
+        let estimate = fem.wide(0.0)
+        for col in 0..4u64 {
+            let modulus = fem.wide(std.f64.abs(trial.tangent.m[4 * row + col]))
+            estimate = wide_add(estimate, modulus.times(errors[col]))
+        }
+        if estimate.mantissa != 0.0 && (peak == 0.0 || exceeds(estimate, fem.wide(peak), 1e-8)) {
+            fail HyperSolveError { fraction, iteration,
+                reason: "element ${e + 1}: unresolved stress after fraction scaling" }
+        }
+    }
+}
+
+/// Global Newton-Raphson over all fractions for the plane-stress hyperelastic
+/// path. Accepted states are updated only after a fraction converges and every
+/// candidate passes validation. Diagnostics are written to stderr.
+pub fn solve_hyperelastic(
+    model: Model, triangles: [Triangle], method: fem.Method, plan: fem.Plan,
+) -> HyperNewtonResult needs { std.sys.Stdio, std.tasks.Tasks } fails { HyperSolveError } {
+    let nodes = model.nodes()
+    let dofs = nodes * DIM
+    let fraction_count = if model.fractions.is_empty() { 1u64 } else { model.fractions.len() }
+    let first_fraction = if model.fractions.is_empty() { 1.0 } else { model.fractions[0] }
+    let elements = model.elements()
+    let materials: Vec<HyperMaterial> = Vec.with_capacity(elements)
+    for e in 0..elements {
+        let material = try {
+            hyperelastic_material(model.element_young[e], model.element_poisson[e])?
+        } catch {
+            err => fail HyperSolveError {
+                fraction: first_fraction,
+                iteration: 0,
+                reason: "element ${e + 1}: ${describe_hyper(err)}",
+            },
+        }
+        materials.push(material)
+    }
+    let states: Vec<HyperState> = Vec.with_capacity(elements)
+    for _ in 0..elements { states.push(initial_hyper_state()) }
+    let u: Vec<f64> = fem.zeros(dofs)
+    let graph = hyper_connectivity(model)
+    let parts = fem.components(graph, model.fixed.view_of())
+    let stiffness = fem.wide(model.reference_young).times(fem.wide(model.thickness))
+    let prescribed_zero = fem.zeros(dofs)
+    let final_fraction = if model.fractions.is_empty() { 1.0 } else { model.fractions[fraction_count - 1] }
+
+    let iterations_out = 0u64
+    let residual_out = 0.0
+    let factor_bytes = 0u64
+    let energy_out = 0.0
+    let final_u: Vec<f64> = Vec.new()
+    let final_stresses: Vec<Stress> = Vec.new()
+    let final_reactions: Vec<f64> = Vec.new()
+    let final_balance = Balance { fx: 0.0, fy: 0.0, mz: 0.0 }
+
+    for f in 0..fraction_count {
+        let fraction = if model.fractions.is_empty() { 1.0 } else { model.fractions[f] }
+        factor_bytes = 0u64
+        let external: Vec<f64> = fem.zeros(dofs)
+        let zero_target = true
+        for i in 0..dofs {
+            let value = hyper_target(model.force[i], fraction, "applied force leaves the f64 range")?
+            external[i] = value
+            if value != 0.0 { zero_target = false }
+            if model.fixed[i] {
+                let pres = hyper_target(model.prescribed[i], fraction,
+                    "prescribed displacement leaves the f64 range")?
+                u[i] = pres
+                if pres != 0.0 { zero_target = false }
+            }
+        }
+        check_hyper_targets(model, u.view_of(), fraction)?
+        // With zero applied forces and zero prescribed displacements, u = 0
+        // is the stress-free reference state. Snapping avoids chasing a
+        // roundoff displacement when a cycle returns to zero load.
+        if zero_target {
+            for i in 0..dofs { u[i] = 0.0 }
+        }
+        let evaluation = try {
+            evaluate_hyper(model, triangles, materials.view_of(), states.view_of(), u.view_of(), external.view_of())?
+        } catch {
+            err => fail hyper_fail_eval(err, fraction, 0)
+        }
+        let reference: Vec<f64> = fem.zeros(dofs)
+        for i in 0..dofs { reference[i] = evaluation.residual[i] }
+        for i in 0..dofs {
+            if !hyper_finite(reference[i]) {
+                fail HyperSolveError { fraction, iteration: 0, reason: "non-finite initial residual" }
+            }
+        }
+        let evaluation_now = evaluation
+        let iteration = 0u64
+        let best = fem.zeros(dofs)
+        for i in 0..dofs { best[i] = std.f64.abs(reference[i]) }
+        let comp_ok: Vec<bool> = Vec.filled(parts.count(), true)
+        let trial_ok_flags: Vec<bool> = Vec.filled(parts.count(), true)
+
+        for correction in 0..(HYPER_NEWTON_MAX + 1) {
+            iteration = correction
+            let terms = fem.zeros(dofs)
+            for i in 0..dofs {
+                terms[i] = evaluation_now.terms[i] + std.f64.abs(external[i])
+            }
+            let outcome = try {
+                hyper_judge_free(
+                    parts, evaluation_now.residual.view_of(), reference.view_of(), terms.view_of(),
+                    model.fixed.view_of(), mut comp_ok, mut best, true,
+                )?
+            } catch {
+                err => fail HyperSolveError { fraction, iteration, reason: err.reason }
+            }
+            let ok = outcome.0
+            let worst = outcome.1
+            std.sys.Stdio.eprintln("# fraction $fraction: iteration $iteration residual_norm $worst")
+            if ok {
+                break
+            } else {
+                if iteration >= HYPER_NEWTON_MAX {
+                    let relaxed = try {
+                        hyper_stalled_at_noise(
+                            evaluation_now.residual.view_of(), reference.view_of(), terms.view_of(),
+                            evaluation_now.noise.view_of(), external.view_of(), model.fixed.view_of(),
+                        )?
+                    } catch {
+                        err => fail HyperSolveError { fraction, iteration, reason: err.reason }
+                    }
+                    if relaxed {
+                        break
+                    } else {
+                        fail HyperSolveError {
+                            fraction,
+                            iteration,
+                            reason: "Newton did not converge after $HYPER_NEWTON_MAX iterations (residual_norm $worst)",
+                        }
+                    }
+                }
+                let current_norms = parts.norms(evaluation_now.residual.view_of())
+                let noise_norms = parts.norms(evaluation_now.noise.view_of())
+                for c in 0..current_norms.len() {
+                    if !hyper_finite(current_norms[c]) || !hyper_finite(noise_norms[c]) {
+                        fail HyperSolveError { fraction, iteration, reason: "non-finite component norm" }
+                    }
+                }
+                let tangent = try {
+                    assemble_hyper_tangent(model, triangles, evaluation_now.tangents.view_of())?
+                } catch {
+                    err => fail hyper_fail_eval(err, fraction, iteration)
+                }
+                let next_iteration = iteration + 1
+                let solution = try {
+                    fem.solve_planned(
+                        tangent, model.fixed.view_of(), prescribed_zero.view_of(),
+                        evaluation_now.residual.view_of(), stiffness, method, plan,
+                    )?
+                } catch {
+                    err => fail HyperSolveError {
+                        fraction,
+                        iteration: next_iteration,
+                        reason: "tangent solve failed: ${fem.describe_solve(err)}",
+                    },
+                }
+                factor_bytes = solution.factor_bytes
+                let alpha = 1.0
+                let accepted_step = false
+                let tries = 0u64
+                let chosen: Option<HyperEvaluation> = .None
+                let line_reason = "Newton line search failed to reduce the free residual"
+                while !accepted_step && tries < 40 {
+                    let trial_u: Vec<f64> = Vec.with_capacity(dofs)
+                    for i in 0..dofs { trial_u.push(u[i]) }
+                    let finite_step = true
+                    for i in 0..dofs {
+                        if !model.fixed[i] {
+                            let next = u[i] + alpha * solution.u[i]
+                            if !hyper_finite(next) {
+                                finite_step = false
+                                line_reason = "displacement update leaves the f64 range"
+                            } else {
+                                trial_u[i] = next
+                            }
+                        }
+                    }
+                    if finite_step {
+                        let eval_reason = ""
+                        let attempt: Option<HyperEvaluation> = try {
+                            .Some(evaluate_hyper(
+                                model, triangles, materials.view_of(), states.view_of(),
+                                trial_u.view_of(), external.view_of(),
+                            )?)
+                        } catch {
+                            err => { eval_reason = describe_hyper_eval(err); .None }
+                        }
+                        match attempt {
+                            .Some(trial_eval) => {
+                                let trial_terms = fem.zeros(dofs)
+                                for i in 0..dofs {
+                                    trial_terms[i] = trial_eval.terms[i] + std.f64.abs(external[i])
+                                }
+                                let trial_outcome = try {
+                                    hyper_judge_free(
+                                        parts, trial_eval.residual.view_of(), reference.view_of(),
+                                        trial_terms.view_of(), model.fixed.view_of(),
+                                        mut trial_ok_flags, mut best, false,
+                                    )?
+                                } catch {
+                                    err => fail HyperSolveError { fraction, iteration: next_iteration, reason: err.reason }
+                                }
+                                let trial_ok = trial_outcome.0
+                                let step_ok = try {
+                                    hyper_step_improves(
+                                        parts, trial_eval.residual.view_of(), current_norms.view_of(),
+                                        noise_norms.view_of(), comp_ok.view_of(), trial_outcome.2, alpha,
+                                    )?
+                                } catch {
+                                    err => fail HyperSolveError { fraction, iteration: next_iteration, reason: err.reason }
+                                }
+                                if trial_ok || step_ok {
+                                    for i in 0..dofs { u[i] = trial_u[i] }
+                                    chosen = .Some(move trial_eval)
+                                    accepted_step = true
+                                } else {
+                                    alpha = 0.5 * alpha
+                                    tries = tries + 1
+                                }
+                            },
+                            .None => {
+                                if !eval_reason.is_empty() { line_reason = eval_reason.clone() }
+                                alpha = 0.5 * alpha
+                                tries = tries + 1
+                            },
+                        }
+                    } else {
+                        alpha = 0.5 * alpha
+                        tries = tries + 1
+                    }
+                }
+                if !accepted_step {
+                    let relaxed = try {
+                        hyper_stalled_at_noise(
+                            evaluation_now.residual.view_of(), reference.view_of(), terms.view_of(),
+                            evaluation_now.noise.view_of(), external.view_of(), model.fixed.view_of(),
+                        )?
+                    } catch {
+                        err => fail HyperSolveError { fraction, iteration: next_iteration, reason: err.reason }
+                    }
+                    if relaxed {
+                        break
+                    } else {
+                        fail HyperSolveError { fraction, iteration: next_iteration, reason: "$line_reason" }
+                    }
+                }
+                let next_eval = match chosen {
+                    .Some(value) => value,
+                    .None => fail HyperSolveError { fraction, iteration: next_iteration, reason: "$line_reason" },
+                }
+                evaluation_now = next_eval
+            }
+        }
+
+        let converged_evaluation = evaluation_now
+        let steps: Vec<HyperStep> = Vec.with_capacity(elements)
+        for e in 0..elements {
+            check_fraction_stress(model, triangles[e], e, u.view_of(),
+                                  converged_evaluation.trials[e], fraction, iteration)?
+            let step = try { hyperelastic_validate(materials[e], converged_evaluation.trials[e])? } catch {
+                err => fail HyperSolveError {
+                    fraction,
+                    iteration,
+                    reason: "element ${e + 1}: ${describe_hyper(err)}",
+                },
+            }
+            steps.push(move step)
+        }
+        let stresses: Vec<Stress> = Vec.with_capacity(elements)
+        for e in 0..elements {
+            let step = steps[e]
+            states[e] = step.state
+            let cauchy = step.cauchy
+            stresses.push(Stress {
+                xx: cauchy[0], yy: cauchy[1], xy: cauchy[2], von_mises: step.von_mises,
+            })
+        }
+        let terms = fem.zeros(dofs)
+        for i in 0..dofs {
+            terms[i] = converged_evaluation.terms[i] + std.f64.abs(external[i])
+        }
+        let final_outcome = try {
+            hyper_judge_free(
+                parts, converged_evaluation.residual.view_of(), reference.view_of(), terms.view_of(),
+                model.fixed.view_of(), mut comp_ok, mut best, true,
+            )?
+        } catch {
+            err => fail HyperSolveError { fraction, iteration, reason: err.reason }
+        }
+        let accepted = final_outcome.1
+        iterations_out = iteration
+        residual_out = accepted
+        let tangent = try {
+            assemble_hyper_tangent(model, triangles, converged_evaluation.tangents.view_of())?
+        } catch {
+            err => fail hyper_fail_eval(err, fraction, iteration)
+        }
+        let (reactions, balance) = try {
+            hyper_equilibrium(
+                model, triangles, steps.view_of(), external.view_of(),
+                tangent, u.view_of(), stiffness, .Some(reference.view_of()),
+            )?
+        } catch {
+            err => fail HyperSolveError {
+                fraction,
+                iteration,
+                reason: fem.describe_balance(err),
+            },
+        }
+        let sum_rx = try {
+            reaction_resultant(model, reactions.view_of(), 0)?
+        } catch {
+            err => fail HyperSolveError { fraction, iteration, reason: fem.describe_balance(err) },
+        }
+        let sum_fy = try {
+            reaction_resultant(model, reactions.view_of(), 1)?
+        } catch {
+            err => fail HyperSolveError { fraction, iteration, reason: fem.describe_balance(err) },
+        }
+        let diagnostics = try {
+            hyper_state_diagnostics(model, triangles, steps.view_of())?
+        } catch {
+            err => fail HyperSolveError { fraction, iteration, reason: err.reason }
+        }
+        let energy = diagnostics.0
+        let min_det = diagnostics.1
+        let max_det = diagnostics.2
+        let min_thickness = diagnostics.3
+        let max_thickness = diagnostics.4
+        energy_out = energy
+        std.sys.Stdio.eprintln(
+            "# fraction $fraction: newton iterations $iteration accepted_residual_norm $accepted sum_rx_N $sum_rx sum_fy_N $sum_fy",
+        )
+        std.sys.Stdio.eprintln(
+            "# fraction $fraction: hyperelastic energy_J $energy min_J $min_det max_J $max_det min_thickness $min_thickness max_thickness $max_thickness",
+        )
+        if f + 1 == fraction_count {
+            for i in 0..dofs { final_u.push(u[i]) }
+            for s in stresses { final_stresses.push(move s) }
+            for r in reactions { final_reactions.push(r) }
+            final_balance = balance
+        }
+    }
+
+    HyperNewtonResult {
+        u: final_u,
+        stresses: final_stresses,
+        reactions: final_reactions,
+        balance: final_balance,
+        fraction: final_fraction,
+        iterations: iterations_out,
+        residual: residual_out,
+        factor_bytes,
+        energy: energy_out,
+    }
+}

@@ -1,9 +1,11 @@
 # Catory plane
 
 2D linear isotropic elasticity in **plane stress**, 3-node triangles (T3), written in Blood.
-Independent of the 1D bar at the repository root. The sparse matrix, solver, rank test
-and number handling are in `../fem`, shared with `../solid`; `../workspace.blood` links
-the three packages.
+It also provides small-strain plane-stress von Mises plasticity and a finite-strain
+plane-stress compressible neo-Hookean hyperelastic path on the same T3 mesh and sparse
+engine. Independent of the 1D bar at the repository root. The sparse matrix, solver,
+rank test and number handling are in `../fem`, shared with `../solid`; `../workspace.blood`
+links the three packages.
 
 ## Build, test, run
 
@@ -28,6 +30,7 @@ Statements may come in any order. SI units: m, N, Pa.
 | `thickness t` | once, `t > 0` |
 | `material E nu` | once, `E > 0`, `-1 < nu < 0.5`; default for every element |
 | `material_element id E nu` | optional, once per element; overrides `E` and `nu` for the T3 element `id` |
+| `hyperelastic` | optional, once, no arguments; enables the finite-strain plane-stress compressible neo-Hookean path; cannot be combined with `plastic` or `expansion` |
 | `expansion alpha T_ref` | optional, once; `alpha` in 1/K, `T_ref` in the same unit as the temperatures; required by `expansion_element` |
 | `expansion_element id alpha` | optional, once per element; overrides `alpha` for the T3 element `id` |
 | `plastic sy H` | optional, once; enables small-strain plane-stress von Mises plasticity for every element by default, `sy > 0` Pa, `H >= 0` Pa |
@@ -61,6 +64,17 @@ or degC as long as they share the same unit; only differences enter. Without
 `expansion` and `temperature` the model is purely mechanical. Without overrides
 the homogeneous model is unchanged.
 
+With `hyperelastic`, each T3 element uses the finite-strain total-Lagrangian
+compressible neo-Hookean law below, with its own `E` and `nu` (global `material`
+or `material_element`). It is refused together with `plastic` or `expansion`;
+thermal strains and plastic history are outside this increment. `fractions`
+still scales every nodal force and prescribed displacement by `v`; each fraction
+starts from the previous accepted displacement, Newton corrects trial states,
+and accepted states are committed only after convergence and validation. A
+zero-target fraction (all forces and prescribed displacements zero) returns
+exactly to the stress-free reference displacement `u = 0`. Without `fractions`
+the hyperelastic model is solved in one fraction at `v = 1`.
+
 Distributed loads must be converted to nodal forces by the user. For a uniform
 traction on a straight T3 edge, each end node gets `traction * length * t / 2`.
 Numbers must be finite; non-zero values below about 2.23e-308 are rejected.
@@ -85,11 +99,17 @@ nodal force from its constant stress minus the applied nodal force. On an exact
 assembly this equals `K u - f` (where `f` is the applied force plus the equivalent
 thermal nodal force): the support reaction on a fixed dof, the force residual
 (near zero) on a free one. Reactions and resultants therefore do not depend on
-the assembled CSR. Stresses are constant per element and corrected for thermal
-strain, `sigma = D (epsilon(u) - alpha (T - T_ref) I)`; `szz = sxz = syz = 0`.
-`sum_fx`, `sum_fy`, `sum_mz` are the resultants of applied forces and support
-reactions, the moment taken about the origin; the thermal equivalent nodal
-forces are self-equilibrated per element and do not change them.
+the assembled CSR. In the linear, thermal and plastic paths stresses are constant
+per element, corrected for thermal strain, `sigma = D (epsilon(u) - alpha (T - T_ref) I)`,
+with `szz = sxz = syz = 0`. In the `hyperelastic` path the same `element` record
+prints the **plane-stress Cauchy stress** `(sxx, syy, sxy)` and its von Mises
+equivalent; reactions are still computed from the nominal stress `P2` in the
+reference configuration, so they remain the physical nodal forces conjugate to
+the total-Lagrangian displacement. `sum_fx`, `sum_fy`, `sum_mz` are the resultants
+of applied forces and support reactions; for the hyperelastic path the moment is
+taken about the origin in the **current** nodal positions `X + u`, which is the
+spatial moment equilibrium consistent with symmetric Cauchy stress. The thermal
+equivalent nodal forces are self-equilibrated per element and do not change them.
 
 Exit status: 0 solved, 2 input or model rejected, 1 the solve, an equilibrium or range
 check, or the output failed. Nothing is written to stdout on a rejection or a failed
@@ -104,9 +124,13 @@ accepted state:
 # fraction V: iteration K residual_norm R        (nonlinear Newton, each evaluation)
 # fraction V: newton iterations N accepted_residual_norm R sum_rx_N FX sum_fy_N FY
 # fraction V: newton iterations 0 accepted_residual_norm R sum_rx_N FX sum_fy_N FY
+# fraction V: hyperelastic energy_J U min_J Jmin max_J Jmax min_thickness Tmin max_thickness Tmax
 ```
 
-Both summary lines end with the reaction resultants `sum_rx_N` and `sum_fy_N`. They
+The last line is emitted only by the `hyperelastic` path, once per accepted
+fraction: total stored energy `U` in J (reference volume times the per-element
+energy density), and the minimum and maximum three-dimensional determinant `J`
+and thickness stretch `t = F_zz` over the elements. Both summary lines end with the reaction resultants `sum_rx_N` and `sum_fy_N`. They
 sum the corresponding reaction components over the **driven prescribed dofs**: fixed
 dofs whose prescribed value in the model file is non-zero before fraction scaling. The
 reactions are computed like the equilibrium line from element stresses and external
@@ -250,6 +274,259 @@ fraction and Newton iteration.
   `1e-14 * |r_i initial|`, with the same lever arm for moments. Reported
   forces and moments retain the actual imbalance.
 
+### Nonlinear plane-stress hyperelasticity (finite strain)
+
+- **Energy and law** (`src/hyperelastic.blood`). Compressible neo-Hookean
+  hyperelasticity in a total-Lagrangian formulation, written per unit reference
+  volume with Lamé parameters
+  `mu = E / (2 (1 + nu))` and `lambda = E nu / ((1 + nu)(1 - 2 nu))`:
+
+  ```
+  W(F) = mu/2 (F:F - 3) - mu ln J + lambda/2 (ln J)^2,   J = det F > 0
+  P(F) = dW/dF = mu F + (lambda ln J - mu) F^{-T}
+  ```
+
+  `F` is the three-dimensional deformation gradient. The in-plane block is
+  `F2 = I + grad(u)` on each T3 element with reference gradients
+  `dN/dX`; the thickness stretch `t = F_zz > 0` is eliminated locally from the
+  plane-stress condition `P_zz = 0`:
+
+  ```
+  mu t^2 + lambda ln(J2 t) - mu = 0,    J2 = det F2 > 0.
+  ```
+
+  The positive stable root (`dP_zz/dt > 0`) is found in `u = ln t` by a
+  bracketed Newton/bisection iteration capped at 80 steps and `1e-14` relative
+  residual. For `lambda = 0`, `t = 1`; for `lambda < 0` (negative Poisson ratio)
+  the solver divides the equation by `mu` and brackets the stable branch
+  above the turning point `t^2 = -nu/(1-2 nu)`. It rejects both a positive
+  minimum and a minimum whose sign is uncertain at binary64 precision.
+  Near the turning point a small residual alone can hide a large error in
+  the thickness. The solver also requires a positive slope and checks that
+  the absolute residual plus a roundoff estimate (32 machine epsilons
+  times the scale of the terms), divided by the slope in `u`, is at most
+  `1e-10`. This estimate can exclude a valid root close to the minimum.
+  The exact plane-stress energy density is the three-dimensional `W`
+  evaluated at `(F2, t(F2))`, i.e. `W2(F2) = W(F2, t(F2))`; its derivative is
+  the in-plane nominal stress `P2 = mu F2 + q F2^{-T}`, with
+  `q = lambda ln(J2 t) - mu` (at the root `q = -mu t^2`). Every element candidate
+  carries its positive thickness stretch, positive `J = J2 t`, and stored energy
+  density in J/m^3. Non-finite values, `J <= 0`, or a failed thickness solve fail
+  the evaluation; during Newton this rejects the trial and backtracks the line
+  search, and a prescribed state with `J <= 0` fails cleanly with status 1 and
+  an empty stdout.
+  Before forming the displacement gradient, the solver independently
+  checks that the two deformed edges retain the reference orientation.
+  Reference edge components and displacement differences are divided
+  by the same element size. For each resulting component let
+  `s = abs(reference) + abs(displacement difference)`. The signed double
+  area, oriented as in the reference triangle, must exceed
+  `32 eps (s1x s2y + s1y s2x) + min_normal` in these scaled coordinates.
+  This conservative check can reject a nearly collapsed positive element
+  when the sign is uncertain at binary64 precision.
+  The solver also sums the coordinate and displacement differences
+  with compensation before scaling each deformed edge. It compares
+  the resulting area ratio with `det(I + H)`. A relative discrepancy
+  plus estimated area roundoff above `1e-10` rejects the trial, even
+  if both determinants are positive. Below that limit the estimate
+  contributes to the uncertainty of the auxetic thickness minimum
+  and root. This can exclude severely distorted triangles.
+  A stable thickness root only gives a local minimum with respect to
+  thickness. For negative Poisson ratios the volumetric term can make
+  the stored energy negative under biaxial compression. The solver
+  reports this signed value. It does not imply global material stability.
+  For `x = ln J2`, `y = 2 ln t` and both magnitudes at most 1/8, the
+  auxetic calculation combines the quadratic logarithmic terms as
+  `mu (x-y)^2/6 + E (x+y/2)^2/[6 (1-2 nu)]` and evaluates the remaining
+  exponential series from cubic order. This avoids subtracting two
+  large terms as `nu` approaches -1.
+  Even after this rearrangement, signed terms can nearly cancel within
+  one triangle or across materials. At each converged fraction the solver
+  integrates the magnitudes of the separate energy contributions to
+  obtain a scale `S`. For `S > 0` it refuses to report a total `U` when
+  `abs(U) <= (32 eps / 1e-8) S`. This roundoff screen targets eight
+  digits of relative accuracy and is not a rigorous error bound. It can
+  reject a genuine zero from cancellation. An unstressed state with
+  `S = 0` remains valid.
+
+  A resolved energy can still have a poorly resolved derivative. For
+  negative Poisson ratios the solver separately checks the largest
+  absolute Cauchy stress component at each trial point. In the small
+  increment branch it estimates the rounding scale from the squared
+  determinant and thickness increments and their correction terms.
+  Outside that branch it uses `mu t^2 / J`. If the stress magnitude
+  is at most `32 eps / 1e-8` times this nonzero scale, the trial fails
+  with `unresolved auxetic stress cancellation`. This conservative
+  check can reject a nearly stress-free compression. It does not bound
+  the relative error of an individual component near zero.
+
+  For small strains the solver keeps the displacement gradient separately
+  from the identity. With `x = J2 - 1` and `u = ln t`, the energy uses
+  `F2:F2 - 2 J2 = (F11 - F22)^2 + (F12 + F21)^2` and evaluates the
+  remainders `x - ln(1+x)` and `exp(2u) - 1 - 2u` by series near zero.
+  This preserves the quadratic energy even when the shear squared is
+  smaller than the spacing of floating-point numbers at one.
+  For the displacement gradient `H`, the solver computes
+  `J2 - 1 = H11 + H22 + H11 H22 - H12 H21`. It retains the rounding
+  errors of both products by Dekker splitting and accumulates the six
+  terms with TwoSum. This preserves small strains when the rotation
+  is large and the individual terms nearly cancel. The sign check uses
+  the same expansion with the constant one added before rounding to
+  obtain `J2`. Each component of `H` is a ratio of signed triangle
+  determinants. The solver accumulates all six products and their
+  rounding residuals before division. The solver selects the
+  nearest multiple of a quarter turn `R` to `F2` in Frobenius norm.
+  It forms `R^T F2 - I` with the identity shift in the numerators
+  before division. This preserves a small shear even when a diagonal
+  entry of the original displacement gradient rounds to -1. Energy
+  stays invariant. On return to the original frame the solver rotates
+  nominal stress on its spatial index and Cauchy stress and the
+  material tangent on both spatial indices.
+  For near-rigid oblique rotations it also checks the area increment
+  `J2 - 1` and the distortion pair `(F11 - F22, F12 + F21)` using
+  sums of signed minors before division. This check applies when
+  `|J2 - 1| < 0.01` from the edges and all three measures in the
+  quarter-turn frame are smaller than `0.01 |F21 - F12|` there.
+  If a discrepancy exceeds eight machine epsilons times the largest
+  measure, the solver uses the polar decomposition `F2 = R U`.
+  It rotates the distortion pair back by `R^T` and recovers the
+  mean stretch from `(trace(U)/2)^2 = J2 + ((F11-F22)^2 + (F12+F21)^2)/4`,
+  rationalizing the subtraction of one. This avoids assigning strain
+  energy to an exact 3-4-5 rotation on a triangle of side five.
+  Final gradient components still use binary64.
+  For a nonzero fraction and a nonzero prescribed displacement or
+  applied force, the scaled target must be finite and in the normal
+  binary64 range. This conservative check rejects even exactly
+  representable subnormal targets. Zero fractions and zero input
+  components remain valid. For each triangle edge with both endpoints
+  prescribed along the same axis, the solver checks the difference of
+  the two rounded targets against the scaled input difference. It sums
+  the products and their rounding errors together and rejects a relative
+  discrepancy above `1e-10` before Newton. This can exclude large common
+  translations that leave too few significant bits for the edge motion.
+  The edge check only covers prescribed pairs. Before accepting a
+  fraction the solver also estimates the stress error at the converged
+  state. For each axis, it computes the range of the three nodal
+  scaling errors from compensated pairwise differences, assigning
+  zero scaling error to free components. Half that range times the
+  sum of absolute shape gradients bounds the gradient perturbation.
+  The absolute consistent tangent maps this bound to a first-order
+  estimate for each nominal stress component. The solver rejects an
+  estimate above `1e-8` times the largest absolute nominal stress.
+  This conservative local test can reject a nearly rigid motion. It
+  does not estimate errors in the Newton solution itself.
+  A nonzero gradient component below the normal range is also rejected.
+  Products and sums retain a separate binary exponent through integration
+  over the reference volume. A nonzero total that rounds to zero or
+  overflows at conversion to binary64 causes the fraction to fail.
+  The nominal stress calculation keeps a separate exponent across
+  the full range of `J2`, through multiplication by the shear modulus
+  and division by `J2`. For example, with `F11 = F22 = 1`,
+  `F12 = -F21 = s` and `nu = 0`, the nominal shear stress is
+  `mu s^3 / (1 + s^2)` even if the cube alone rounds to zero.
+  The products retain the identity and the displacement gradient as
+  separate terms. The nominal stress also includes the rounding residual
+  of the determinant increment. With `h = s^2 / 2` and `F11 = 1 - h`
+  in the same example, `P11 = -mu h^2 / (1 + h)` even when adding
+  the identity would round `F11` to one.
+  For `z = t^2 - 1` with both `abs(z)` and `abs(J2 - 1)` at most 1/8,
+  the solver refines the stresses with one Newton correction to
+  `(1 - 2 nu) z + 2 nu ln(J2) + nu ln(1 + z) = 0`. It sums the linear
+  terms separately from the quadratic logarithm remainders. This retains
+  the stress when the linear Poisson contribution cancels. The correction
+  is kept separate from the rounded root in both stress measures.
+  When `t^2 < 1/2`, the solver retains `-1` and `t^2` separately in
+  both stress measures. This prevents a very small thickness stretch
+  from disappearing in `t^2 - 1`. The independent check on `P_zz`
+  can still reject extreme thinning because division by `t` amplifies
+  the residual of the thickness equation.
+  Before assembly, the solver checks the plane-stress identity
+  `D(P) = mu (1 + t^3/J) D(F2)` with `D(M) = (M11-M22, M12+M21)`
+  and `J = t J2`. It computes both components of `D(F2)` from sums
+  of nodal minors before division. A discrepancy above `1e-8` times
+  the largest absolute nominal stress rejects the trial. Near
+  `nu = -1`, rounding two almost equal diagonal increments to the same
+  value can otherwise suppress a substantial stress difference.
+  Newton assembly and reaction recovery use the same nominal force
+  products. They keep the binary exponent separate through multiplication
+  by thickness, area, length and shape gradients, nodal accumulation
+  and subtraction of the external load. A nonzero free residual below
+  the normal binary64 range stops the solve before convergence testing.
+  The final stresses, thickness and reported determinant use binary64.
+  The solver rejects a nonzero reduced nominal component
+  whose stress magnitude is below 2.5e-316 Pa (insufficient relative
+  precision), and a subnormal or zero determinant increment when a
+  nonzero quadratic product also enters the subnormal range. Even if
+  the reference volume would amplify the result, these cases produce
+  a range error and no solution.
+- **Cauchy stress and reactions.** The printed element stress is the plane-stress
+  Cauchy stress
+
+  ```
+  sigma = (1/J) P F^T = (mu F2 F2^T + q I) / J,
+  ```
+
+  with `sigma_zz = 0` at the plane-stress root. The solver expands
+  `F2 F2^T - t^2 I` in the displacement gradient and sums the products
+  with their rounding residuals. The von Mises equivalent uses
+  the plane-stress invariant `sqrt(sxx^2 - sxx syy + syy^2 + 3 sxy^2)`. The
+  internal nodal force is the total-Lagrangian virtual work
+  `f_int = integral_Omega P2 : grad(N) dV_ref`, using both off-diagonal nominal
+  components (they are not assumed equal). Reactions, force resultants and the
+  spatial moment about the origin in the current configuration `X + u` are
+  recomputed from the accepted nominal stresses independently of the assembled
+  tangent, with the same wide-range arithmetic and rounding-floor closure test as
+  the other paths. The element reference volume for diagnostics is
+  `thickness * area_ref`.
+- **Consistent condensed tangent.** Differentiating the plane-stress constraint
+  gives `dt/dF2 = -A_{33 kL} / A_{3333}`; the in-plane tangent is the Schur
+  complement of the thickness degree of freedom from the three-dimensional
+  tangent:
+
+  ```
+  A_{iJ kL} = mu delta_ik delta_JL - q (F2^{-T})_{iL} (F2^{-T})_{kJ}
+              + lambda (F2^{-T})_{iJ} (F2^{-T})_{kL}
+  A2_{iJ kL} = A_{iJ kL} - (lambda^2 / (mu t^2 + lambda - q))
+                            (F2^{-T})_{iJ} (F2^{-T})_{kL}
+  ```
+
+  in the component order `(F11, F12, F21, F22)`. It reduces to the plane-stress
+  elastic matrix at `F2 = I, t = 1` and is verified against central finite
+  differences of `P2` (and `P2` against finite differences of `W2`) in the Blood
+  unit tests. The element tangent is assembled into the existing sparse CSR
+  matrix normalized by `E_ref`, scaled by `E_ref t` as in the linear and plastic
+  paths, and solved with the existing PCG/Jacobi, sparse LDLᵀ direct solver and
+  optional CPU threading (`CATORY_THREADS`); assembly remains sequential.
+- **Newton and states.** Each fraction starts from the previous accepted
+  displacement, applies the fraction-scaled forces and prescribed values, and
+  runs bounded Newton-Raphson: at most 50 corrections per fraction, each solved
+  with the consistent tangent, followed by a backtracking line search of at
+  most 40 admissible step lengths. Trial states never mutate the accepted
+  hyperelastic states; every converged candidate is checked by
+  `hyperelastic_validate` (finite state, positive `J` and thickness, `P_zz`
+  and the thickness equation within tolerance, finite tangent) before the
+  accepted states and output stresses are written. The per-dof residual
+  acceptance, component norms, roundoff floors and failure diagnostics follow
+  the same design as the small-strain nonlinear solver. Failures exit 1 with no
+  stdout and name the fraction and Newton iteration; a zero-target fraction
+  returns the reference state `u = 0`, `t = J = 1`, zero stress and zero energy
+  exactly, so a hyperelastic load/unload cycle is reversible. The example
+  `examples/hyperelastic_strip.txt` drives a 1 m by 0.5 m strip to stretch 1.3
+  and back to zero; the tests check it against an independent uniaxial oracle
+  (thickness stretch, nominal and Cauchy stress, reactions and stored energy),
+  a finite rigid rotation, homogeneous and affine shear, finite-difference
+  tangents, small-strain agreement with the linear path, direct/threaded
+  agreement and negative cases.
+
+A large change in prescribed displacements can invert an element before
+the first Newton correction, even when the final configuration is valid.
+For example, stretch a unit square by factors 1.25 and 0.8, then rotate
+it by 1.1 radians. With four corner displacements prescribed and the
+center free, a single step starts with an inverted triangle. Using
+`fractions 0.2 0.4 0.6 0.8 1.0` reaches the solution. For unit thickness,
+`E = 100 MPa` and `nu = 0.25`, the stored energy is 4.05 MJ both before
+and after rotation.
+
 ### Residuals
 
 Four different numbers are called a residual here:
@@ -292,6 +569,19 @@ matters when the right-hand side is only noise (a prescribed rigid motion).
   completely; a partial loss is not detected. Couplings below `1e-12` of its
   local scale are accepted as geometry noise, including nearly aligned
   triangles; this is not a bound on displacement or stress error.
+- Hyperelasticity is plane stress only, isotropic compressible neo-Hookean, with
+  one constant state per T3 element. It is not coupled to thermal expansion,
+  plasticity, damage, contact or dynamics, has no viscosity or path-dependent
+  internal variables, and refuses `J <= 0` or a missing positive stable
+  thickness stretch rather than continuing past a lost configuration. It uses
+  the same `fractions` driver as the linear and plastic paths (no arc-length or
+  automatic load stepping); local Newton is bounded and may fail honestly on a
+  step too large or too distorted. The `hyperelastic` example and validation
+  cover small and moderately large homogeneous gaps, rigid rotations up to the
+  tested angles, shear and cycles; no general buckling, near-incompressible
+  (`nu -> 0.5`) or arbitrarily distorted-mesh accuracy bound is claimed, and
+  the existing mixed-material CSR assembly check still applies before the
+  hyperelastic solve.
 
 ## Validation: pure bending
 
@@ -368,14 +658,13 @@ convergence order.
 
 Measured with `blood build` of the sources listed in `results.json`: `workspace.blood`,
 `fem/` and `plane/src/`, with the direct solver and the parallel PCG merged (SHA-256 of
-paths, lengths and contents `c8a3b8f5e5c067bf...`; executable `b86fc8ba79ef1163...`).
+paths, lengths and contents `eea0a2e5db83e6c1...`; executable `5f0e8060f2504adb...`).
 A test fails when the sources no longer match the recorded hash. Both reports record
 `requested_thread_environment`; this field records the requested settings, not the
-active thread count. The previous record from before the reaction-resultant stderr
-diagnostics is archived as
-[`validation/history/results-71d56cd7.json`](validation/history/results-71d56cd7.json);
-its physical indicators are identical outside environment, load and timings. Full
-data, hardware and versions are in
+active thread count. The previous [six-level study](validation/history/results-c8a3b8f5.json)
+and [combined run](../perf/pcg/results/history/bending-integrated-ny512-t4-c8a3b8f5.json)
+predate the plane hyperelastic solver. The physical indicators are unchanged.
+Full data, hardware and versions are in
 [`validation/results.json`](validation/results.json) and
 [`../perf/pcg/results/bending-integrated-ny512-t4.json`](../perf/pcg/results/bending-integrated-ny512-t4.json).
 All criteria pass.
@@ -410,12 +699,12 @@ from 0.9502 to 0.99995 of the exact value.
 
 | dofs | CG iterations | solver residual | global residual (Python) | wall s, median (min to max) | CPU s | peak MiB |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 306 | 173 | 3.8e-11 | 3.8e-11  | below 0.01 | below 0.01 | 2.6 |
-| 1,122 | 369 | 4.6e-11 | 4.6e-11  | below 0.01 | below 0.01 | 3.0 |
-| 4,290 | 763 | 5.0e-11 | 5.0e-11  | 0.05 (0.05 to 0.05) | 0.05 | 5.1 |
-| 16,770 | 1,545 | 4.9e-11 | 4.9e-11  | 0.42 (0.41 to 0.43) | 0.42 | 13.6 |
-| 66,306 | 3,107 | 5.8e-11 | 5.8e-11  | 4.99 (4.60 to 5.31) | 4.98 | 44.3 |
-| 263,682 | 6,239 | 1.3e-10 | 1.3e-10  | 41.09 (40.02 to 45.21) | 41.03 | 159.1 |
+| 306 | 173 | 3.8e-11 | 3.8e-11 | below 0.01 | below 0.01 | 2.6 |
+| 1,122 | 369 | 4.6e-11 | 4.6e-11 | below 0.01 | below 0.01 | 3.1 |
+| 4,290 | 763 | 5.0e-11 | 5.0e-11 | 0.05 (0.05 to 0.05) | 0.05 | 5.2 |
+| 16,770 | 1,545 | 4.9e-11 | 4.9e-11 | 0.42 (0.42 to 0.42) | 0.41 | 13.8 |
+| 66,306 | 3,107 | 5.8e-11 | 5.8e-11 | 4.01 (4.00 to 4.03) | 4.01 | 44.3 |
+| 263,682 | 6,239 | 1.3e-10 | 1.3e-10 | 34.43 (34.41 to 34.58) | 34.42 | 159.2 |
 
 On the largest mesh the residual is above the `1e-10` target and below the accepted
 `1e-8`. GNU time reports hundredths of a second: "below 0.01" means under its resolution,
@@ -433,14 +722,14 @@ cover the solver process only: reading the model, solving and writing results.
   diagonal mesh family. It says nothing about distorted meshes, singularities, `nu`
   near 0.5, slender parts or mixed-material costs.
 - The machine was shared. Load averages over 1, 5 and 15 minutes were
-  5.8, 6.4, 8.5 before and 10.6, 7.8, 8.7 after the six-level run,
-  and 10.7, 8.9, 8.8 before and 5.1, 7.2, 8.2 after the combined run.
+  2.3, 3.0, 3.4 before and 1.8, 2.5, 3.2 after the six-level run,
+  and 1.7, 2.0, 2.7 before and 4.3, 3.6, 3.2 after the combined run.
   These timings do not establish a speedup.
 - The combined [256 and 512 run](../perf/pcg/results/bending-integrated-ny512-t4.json) requested
   `CATORY_THREADS=4` and `BLOOD_THREADS=4`, one run per mesh. At 263,682 dofs its
   physical indicators agree with the six-level run. At 1,051,650 dofs (1,051,647
   free) it reached a recomputed relative residual of 4.63e-10 in 12,508 iterations,
-  with wall time 192.95 s, CPU time 724.76 s and peak RSS 599.3 MiB. The executable
+  with wall time 185.54 s, CPU time 699.39 s and peak RSS 599.5 MiB. The executable
   and source hashes were the same as in the six-level run at that time. The record
   states requested settings only; it does not establish the active thread count.
 - The earlier [four-thread regression](validation/bending-ny512-t4.json)

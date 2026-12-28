@@ -350,13 +350,13 @@ def intro(d):
         ["Mesures sur Mac (Apple Silicon)", "aucune", "rien n'est mesuré nativement"],
         ["GPU", "aucune", "aucun code, aucune mesure"],
         ["Non-linéaire", "point matériel plastique uniaxial et barre élastoplastique 1D en série avec API Python",
-         "hors plasticité plane ou 3D et assemblages généraux"],
+         "études chiffrées limitées à la barre et au point matériel pour la plasticité"],
         ["Contact unilatéral à deux butées",
          "barre élastique à deux butées rigides sans frottement, cycle de charge et précharge partagée",
          "unidimensionnel, côté positif, géométrie fixe, sans ordre spatial"],
         ["Grandes déformations hyperélastiques",
          "barre hétérogène à trois éléments en série, deux rampes, travail quadratique vérifié",
-         "unidimensionnel réversible, maillage fixe, sans contact ni dynamique"],
+         "étude du travail sur la barre seule, sans contact ni dynamique"],
         ["Endommagement cohésif en mode I",
          "barre élastique à interface fixe bilinéaire, décharges sécantes, dix trajets sur trois maillages",
          "interface fixe, aucune propagation spatiale, stabilité sous déplacement seulement"],
@@ -2995,24 +2995,49 @@ Silicon est une cible, pas un résultat.</p>
 l'effort : au plus grand cube, la résolution prend {d.n("s3d", r + "solve_s", "f0")}&nbsp;s sur
 {d.n("s3d", r + "total_s", "f0")}&nbsp;s, contre {d.n("s3d", r + "assembly_s", "f0")}&nbsp;s d'assemblage.
 Un gain de noyau GPU resterait à démontrer contre les transferts, la précision en double et le
-préconditionneur ; ces données ne permettent pas de l'estimer. En non linéaire, seule la barre
-élastoplastique unidimensionnelle en série dispose de cas de référence ; la plasticité plane ou
-tridimensionnelle et les assemblages généraux restent hors des mesures présentées.</p>
+préconditionneur ; ces données ne permettent pas de l'estimer. Les mesures de performance en élasticité linéaire ne permettent
+pas de prévoir le coût des itérations de Newton en plasticité ou en grandes déformations.</p>
 </section>
 
 <section id="cas-publics"><h2>Cas publics de référence</h2>"""]
     out += public_cases(d)
     out.append("""
+<section id="bande-hyperelastique"><h2>Grande déformation en contraintes planes</h2>
+<p>Dans chaque triangle, le solveur détermine l’étirement positif de l’épaisseur qui annule
+la contrainte normale hors du plan. Il tient compte de la variation de cet étirement dans
+la tangente de Newton. Les réactions proviennent du premier tenseur de Piola-Kirchhoff
+sur la géométrie de référence. Le fichier VTU contient les contraintes de Cauchy dans
+la configuration déformée.</p>
+<p>Le script <code>python/examples/hyperelastic_strip.py</code> impose une extension,
+revient à la longueur initiale puis recharge la bande. Pour une extension homogène avec
+faces latérales libres, les étirements transversal et hors plan sont égaux. Le test
+<code>python/tests/test_hyperelastic_plane.py</code> résout cette équation scalaire
+indépendamment du solveur et compare à chaque étape la réaction, l’énergie stockée,
+le déterminant et l’étirement d’épaisseur. La décharge complète ramène l’énergie à zéro.
+Cette vérification analytique ne mesure ni la convergence spatiale sur un champ hétérogène
+ni l’accord avec une expérience.</p>
+<p>Une rotation rigide ne doit produire ni contrainte ni énergie. Quand les déplacements
+imposés contiennent une grande translation commune, leur arrondi peut masquer la déformation.
+Le solveur vérifie les écarts imposés sur les arêtes et estime leur effet sur les contraintes
+à l’aide de la tangente. Il contrôle aussi la distorsion à partir des déplacements nodaux.
+Il peut refuser un état proche d’un mouvement rigide si la précision est insuffisante.
+Ces contrôles locaux ne bornent pas l’erreur globale de la solution.</p></section>
+
 <section id="limites"><h2>Limites générales</h2>
 <ul>
-<li>Élasticité linéaire et conduction stationnaire, hors barre hyperélastique et contact unidimensionnels décrits ci-dessous ; la plasticité reste limitée au point matériel uniaxial et à la barre 1D ; maillages écrits à la main ou par script, sans mailleur ni import.</li>
+<li>La plasticité de von Mises avec écrouissage isotrope est disponible en petites
+déformations sur triangles en contraintes planes et sur tétraèdres. Les études de plasticité
+chiffrées dans cet article portent sur le point matériel et la barre. Le pilotage Python
+permet aussi d’importer des maillages Gmsh ASCII.</li>
 <li>Couplage thermique stationnaire unidirectionnel limité aux T3 en contraintes planes, avec un ou plusieurs matériaux isotropes par élément et leur propre dilatation α ; rien en 3D, en transitoire ni en retour thermique.</li>
 <li>T3 et T4 rigides en flexion et proches du verrouillage quand ν approche un demi ; aucun estimateur d'erreur.</li>
 <li>Maillages structurés pour les études de convergence ; rien sur les singularités ni les maillages très distordus.</li>
 <li>Assemblage, contraintes et écriture séquentiels ; LDLᵀ monofil.</li>
 <li>Temps sur machine chargée, souvent un seul essai : ni référence de performance, ni loi d'échelle.</li>
 <li>Contact : barre élastique unidimensionnelle en petites déformations, butées rigides unilatérales sans frottement du côté positif seulement ; géométrie fixe et maillages réguliers, sans ordre de convergence spatial, ni plasticité, dynamique, grandes déformations ou pénalité.</li>
-<li>Grandes déformations : barre unidimensionnelle hyperélastique réversible en série à maillage fixe, sans plasticité, endommagement, thermique, dynamique ni contact ; l'ordre mesuré est celui de la quadrature temporelle du travail.</li>
+<li>En grandes déformations, l’ordre de quadrature du travail concerne la barre seule.
+Le modèle néo-hookéen compressible sur triangles en contraintes planes est réversible.
+Il exclut plasticité, endommagement, thermique, dynamique et contact.</li>
 <li>Endommagement cohésif : barre unidimensionnelle en petites déformations avec une seule interface fixe en mode I, loi bilinéaire adoucissante et décharges sécantes ; stabilité sous déplacement seulement avec rejet du snap-back, aucune propagation spatiale, aucun champ d'endommagement réparti, ni plasticité, viscosité, dynamique ou thermique.</li>
 <li>Dynamique : vibration longitudinale du premier mode libre d'une barre homogène sans amortissement ni force extérieure ; rien sur les modes supérieurs ni la réponse forcée.</li>
 <li>La plupart des jeux de résultats proviennent de constructions différentes des sources ; la mesure de flexion 2D sur le moteur intégré utilise les sources publiées.</li>

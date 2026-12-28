@@ -29,6 +29,23 @@ class FractionRecord(NamedTuple):
     sum_fy_N: float
 
 
+class HyperelasticFractionRecord(NamedTuple):
+    """Plane fraction with stored energy in J and dimensionless extrema
+    of the three-dimensional determinant and thickness stretch.
+    """
+
+    fraction: float
+    newton_iterations: int
+    accepted_residual_norm: float
+    sum_rx_N: float
+    sum_fy_N: float
+    energy_J: float
+    min_J: float
+    max_J: float
+    min_thickness: float
+    max_thickness: float
+
+
 @dataclass
 class MechanicalResult:
     """Indexed like the mesh. Vectors have 2 (plane) or 3 (solid) components."""
@@ -36,14 +53,15 @@ class MechanicalResult:
     mesh: Mesh
     displacement: list  # m, per node
     reaction: list  # N, per node: K u - f, the support reaction on fixed components
-    stress: list  # Pa, per cell: (sxx, syy, sxy) or (sxx, syy, szz, sxy, syz, szx)
+    stress: list  # Pa, per cell: (sxx, syy, sxy) or (sxx, syy, szz, sxy, syz, szx);
+    # plane hyperelastic stresses are plane-stress Cauchy stresses
     von_mises: list  # Pa, per cell
     iterations: int
     residual: float  # relative, recomputed by the solver
     equilibrium: dict  # resultant and moment of loads plus reactions, e.g. sum_fx_N
     method: str  # "cg" or "ldlt"
     factor_bytes: int  # storage of the LDLt factor, 0 with "cg"
-    fraction_history: tuple = ()  # FractionRecord per plane load fraction
+    fraction_history: tuple = ()  # One immutable record per plane load fraction
     plastic_strain: list = field(default_factory=list)  # per cell (ep_xx, ep_yy, ep_xy), tensor components
     equivalent_plastic_strain: list = field(default_factory=list)  # per cell p = sqrt(2/3 ep:ep)
 
@@ -101,6 +119,9 @@ _SUMMARY_RE = re.compile(
     r"^# fraction (\S+): newton iterations ([0-9]+) "
     r"accepted_residual_norm (\S+) "
     r"sum_rx_N (\S+) sum_fy_N (\S+)$")
+_HYPERELASTIC_RE = re.compile(
+    r"^# fraction (\S+): hyperelastic energy_J (\S+) min_J (\S+) "
+    r"max_J (\S+) min_thickness (\S+) max_thickness (\S+)$")
 _TIMING_RE = re.compile(
     r"^timing tasks=[0-9]+ parse_ns=[0-9]+ assembly_ns=[0-9]+ supports_ns=[0-9]+ "
     r"solve_ns=[0-9]+ total_ns=[0-9]+$")
@@ -121,24 +142,30 @@ def _number(text, line):
     return value
 
 
-def parse_fraction_history(stderr, expected_fractions, *, plastic):
+def parse_fraction_history(stderr, expected_fractions, *, plastic,
+                           hyperelastic=False, auxetic=False):
     """Strictly parses per-fraction diagnostics from the plane solver stderr.
 
     `expected_fractions` is the ordered sequence of fractions the model asks
-    the solver to report (one `1.0` for a plastic model without `fractions`,
-    empty for a linear model without `fractions`). Every expected summary line
-    must be present, in order, with the reaction resultants; any missing,
-    extra or malformed line raises OutputError instead of inventing data.
+    the solver to report (one `1.0` for a plastic or hyperelastic model without
+    `fractions`, empty for a linear model without `fractions`). Every expected
+    summary line must be present, in order, with the reaction resultants; a
+    hyperelastic model also requires the matching `hyperelastic ...` state line
+    immediately after each summary. Newton traces are required for nonlinear
+    paths, including iteration zero when no correction is needed. Repeated
+    fraction values stay separate records. Any missing, extra, reordered,
+    malformed, non-finite or underflowed value raises OutputError instead of
+    inventing data.
     """
     expected = tuple(float(value) for value in expected_fractions)
+    nonlinear = bool(plastic or hyperelastic)
     records = []
     next_iteration = 0
     last_residual = None
     summary_index = 0
+    pending = None
 
-    def check_fraction(value, line):
-        if not math.isfinite(value):
-            raise OutputError(f"non-finite fraction in diagnostic: {line!r}")
+    def check_current_fraction(value, line):
         if summary_index >= len(expected):
             raise OutputError(f"unexpected fraction diagnostic: {line!r}")
         want = expected[summary_index]
@@ -149,14 +176,45 @@ def parse_fraction_history(stderr, expected_fractions, *, plastic):
     for line in stderr.splitlines():
         if not line.strip():
             raise OutputError(f"blank line in fraction diagnostics: {line!r}")
-        if _TIMING_RE.match(line):
+        if pending is None and _TIMING_RE.match(line):
             continue
-        trace = _ITERATION_RE.match(line)
-        match = trace or _SUMMARY_RE.match(line)
+        hyper = _HYPERELASTIC_RE.match(line)
+        trace = None if hyper else _ITERATION_RE.match(line)
+        summary = None if hyper or trace else _SUMMARY_RE.match(line)
+        match = hyper or trace or summary
         if not match:
             raise OutputError(f"unexpected line in fraction diagnostics: {line!r}")
+        if hyper:
+            if not hyperelastic:
+                raise OutputError(f"unexpected hyperelastic diagnostic: {line!r}")
+            if pending is None:
+                raise OutputError(
+                    f"unexpected hyperelastic diagnostic without a fraction summary: {line!r}")
+            hyper_fraction = _number(match.group(1), line)
+            if hyper_fraction != pending["fraction"]:
+                raise OutputError(
+                    f"hyperelastic diagnostic reports fraction {hyper_fraction!r} "
+                    f"instead of {pending['fraction']!r}: {line!r}")
+            energy, min_j, max_j, min_t, max_t = (
+                _number(match.group(index), line) for index in range(2, 7))
+            # Negative lambda permits signed stored energy on the
+            # stable thickness branch under biaxial compression.
+            if ((energy < 0.0 and not auxetic) or min_j <= 0.0 or max_j <= 0.0
+                    or min_t <= 0.0 or max_t <= 0.0
+                    or min_j > max_j or min_t > max_t):
+                raise OutputError(f"invalid hyperelastic diagnostic: {line!r}")
+            records.append(HyperelasticFractionRecord(
+                **pending, energy_J=energy, min_J=min_j, max_J=max_j,
+                min_thickness=min_t, max_thickness=max_t))
+            pending = None
+            continue
+        if pending is not None:
+            raise OutputError(
+                f"missing hyperelastic diagnostic for fraction {pending['fraction']!r}: {line!r}")
         fraction = _number(match.group(1), line)
-        check_fraction(fraction, line)
+        if not math.isfinite(fraction):
+            raise OutputError(f"non-finite fraction in diagnostic: {line!r}")
+        check_current_fraction(fraction, line)
         try:
             iterations = int(match.group(2))
         except ValueError:
@@ -165,30 +223,39 @@ def parse_fraction_history(stderr, expected_fractions, *, plastic):
         if iterations > 50 or residual < 0.0:
             raise OutputError(f"impossible Newton diagnostic: {line!r}")
         if trace:
-            if not plastic:
+            if not nonlinear:
                 raise OutputError(f"unexpected Newton trace for linear model: {line!r}")
             if iterations != next_iteration:
                 raise OutputError(f"expected iteration {next_iteration}: {line!r}")
             next_iteration += 1
             last_residual = residual
             continue
-        # Linear fractions have only a summary. Newton traces start at
+        # Linear fractions have only a summary. Nonlinear traces start at
         # zero and end at the residual reported in the summary.
-        if plastic and not next_iteration:
-            raise OutputError(f"missing Newton trace for plastic model: {line!r}")
+        if nonlinear and not next_iteration:
+            raise OutputError(f"missing Newton trace for nonlinear model: {line!r}")
         if iterations != max(0, next_iteration - 1):
             raise OutputError(f"inconsistent iteration count: {line!r}")
         if last_residual is not None and last_residual != residual:
             raise OutputError(f"inconsistent accepted residual: {line!r}")
-        records.append(FractionRecord(
-            fraction=fraction, newton_iterations=iterations,
-            accepted_residual_norm=residual,
-            sum_rx_N=_number(match.group(4), line),
-            sum_fy_N=_number(match.group(5), line)))
+        base = {
+            "fraction": fraction,
+            "newton_iterations": iterations,
+            "accepted_residual_norm": residual,
+            "sum_rx_N": _number(match.group(4), line),
+            "sum_fy_N": _number(match.group(5), line),
+        }
+        if hyperelastic:
+            pending = base
+        else:
+            records.append(FractionRecord(**base))
         summary_index += 1
         next_iteration = 0
         last_residual = None
 
+    if pending is not None:
+        raise OutputError(
+            f"missing hyperelastic diagnostic for fraction {pending['fraction']!r}")
     if summary_index != len(expected):
         raise OutputError(
             f"expected {len(expected)} fraction diagnostics, read {summary_index}")

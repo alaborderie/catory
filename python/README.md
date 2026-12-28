@@ -111,7 +111,7 @@ one dimension is refused instead of silently merging the groups.
 
 | Model | Methods |
 | --- | --- |
-| `PlaneModel(mesh, young, poisson, thickness, plastic=None, plastic_elements=None, fractions=None)` (plane **stress**) | `fix(where, ux=, uy=)`, `clamp(where)`, `force(node, fx=, fy=)`, `traction(group, tx=, ty=)`, `assign_material(group, material)`, `thermal_expansion(result, alpha=None, reference, unit="K")`, `plastic_element(cell, (sy, H))`, `assign_plastic(group, (sy, H))` |
+| `PlaneModel(mesh, young, poisson, thickness, plastic=None, plastic_elements=None, fractions=None, hyperelastic=False)` (plane **stress**) | `fix(where, ux=, uy=)`, `clamp(where)`, `force(node, fx=, fy=)`, `traction(group, tx=, ty=)`, `assign_material(group, material)`, `thermal_expansion(result, alpha=None, reference, unit="K")`, `plastic_element(cell, (sy, H))`, `assign_plastic(group, (sy, H))` |
 | `SolidModel(mesh, young, poisson)` | `fix`, `clamp`, `force`, `traction` with `uz=`, `fz=`, `tz=` |
 | `ThermalModel(mesh, conductivity, thickness=None, temperature_unit="K")` | `temperature(where, T)`, `flux(group, q)`, `source(q, cells=None)`, `assign_material(group, material)` |
 
@@ -132,6 +132,14 @@ one dimension is refused instead of silently merging the groups.
   global `plastic` law. `to_text()` emits `plastic`, `plastic_element id sy H`
   and `fractions v1 v2 ...` statements; a linear model without them keeps its
   previous text unchanged.
+- `PlaneModel(..., hyperelastic=True)` selects the finite-strain plane-stress
+  compressible neo-Hookean T3 path of [plane](../plane/README.md). It is an
+  explicit boolean, incompatible with `plastic` (including per-cell overrides)
+  and with `thermal_expansion`; every conflicting setter raises `ModelError`
+  before changing the model. It composes with `assign_material` and cell
+  groups, ordered `fractions` (repeated values included) and the same mesh and
+  load methods. `to_text()` adds the `hyperelastic` statement; linear and
+  plastic model texts are unchanged.
 
 `model.to_text()` returns the model file. `model.solve(binary=None, workdir=None,
 timeout=None, direct=False)` runs it; with `workdir`, `model.txt` and `results.txt`
@@ -233,14 +241,18 @@ of loading and unloading changes the physical problem. Each plastic
 fraction requires a Newton trace beginning at iteration zero, including
 fractions that need no corrections.
 
-A plastic `PlaneModel` solve reports every fraction from the solver's stderr in
-`result.fraction_history` (also `result.fractions`): a tuple of immutable
-`FractionRecord(fraction, newton_iterations, accepted_residual_norm, sum_rx_N,
-sum_fy_N)`. `sum_rx_N` and `sum_fy_N` sum the reactions on the driven prescribed
-dofs (fixed dofs with a non-zero prescribed value before fraction scaling), so a
-force-displacement curve needs one solver run. A linear model without `fractions`
-has an empty history; missing or malformed diagnostics raise `OutputError`
-instead of being filled with zeros.
+Each accepted load fraction appears in the immutable tuple
+`result.fraction_history` (also `result.fractions`). Linear and plastic models
+retain the five-field `FractionRecord(fraction, newton_iterations,
+accepted_residual_norm, sum_rx_N, sum_fy_N)`. Hyperelastic models return
+`HyperelasticFractionRecord` with the same first five fields followed by
+`energy_J`, `min_J`, `max_J`, `min_thickness` and `max_thickness`.
+The reaction sums cover prescribed degrees of freedom with a nonzero target
+before fraction scaling, so one solve gives a force-displacement curve.
+A linear model without `fractions` has an empty
+history; missing, extra, reordered, malformed, non-finite or underflowed
+diagnostics raise `OutputError` instead of being filled with zeros. Repeated
+fraction values keep one record each, in the requested order.
 
 For a plastic model the result also carries, per cell:
 
@@ -266,6 +278,70 @@ PYTHONPATH=python python3 python/examples/plastic_curve.py curve.json strip.vtu
 
 For heat totals read `energy`: a nodal `reaction` carries the rounding of the
 node's summed load (see the [thermal README](../thermal/README.md)).
+
+### Plane finite-strain hyperelastic results
+
+With `hyperelastic=True`, `PlaneModel` runs the plane-stress compressible
+neo-Hookean T3 path of [plane](../plane/README.md) (total Lagrangian, local
+elimination of the thickness stretch, consistent condensed tangent). The Python
+package only writes `hyperelastic`, the material and optional
+`material_element` lines, ordered `fractions` and the mesh/loads, then reads
+the binary's output and diagnostics. The option is refused together with
+`plastic`, `plastic_elements`, `plastic_element`, `assign_plastic` or
+`thermal_expansion`; failed assignments leave the model unchanged.
+
+Each accepted fraction in `result.fraction_history` is a `HyperelasticFractionRecord` with the following fields.
+
+| Field | Source in solver stderr | Meaning |
+| --- | --- | --- |
+| `fraction` | `# fraction V: ...` | fraction value as asked, including repeats |
+| `newton_iterations` | `newton iterations N` | Newton corrections for that fraction (`0` is valid) |
+| `accepted_residual_norm` | `accepted_residual_norm R` | accepted relative residual |
+| `sum_rx_N`, `sum_fy_N` | `sum_rx_N`, `sum_fy_N` | reaction resultants on driven prescribed dofs, N |
+| `energy_J` | `hyperelastic energy_J U` | total stored energy in J |
+| `min_J`, `max_J` | `min_J`, `max_J` | extrema of the 3D determinant J over elements |
+| `min_thickness`, `max_thickness` | `min_thickness`, `max_thickness` | extrema of the thickness stretch F_zz over elements |
+
+The hyperelastic path is nonlinear: every fraction requires a Newton trace from
+iteration zero, including fractions that need no correction (such as a repeated
+zero target), and the matching `# fraction V: hyperelastic ...` state line right
+after its summary. Missing, extra, reordered, duplicated or inconsistent lines,
+wrong fraction values, non-finite numbers, numeric separators and non-zero
+underflow to zero are refused with `OutputError`; zero tokens (`0e-999`) and the
+smallest subnormal are valid output values. A negative stored energy is
+accepted only if at least one element uses a negative Poisson ratio, after
+material overrides. For this law, biaxial compression can give negative
+energy even on the stable thickness branch. If signed energy contributions
+nearly cancel, the solver can reject the fraction with
+`unresolved stored energy cancellation` (see the [plane guide](../plane/README.md)).
+J and thickness must be
+positive, and `min <= max` is checked. The final stdout
+`result.stress` is the plane-stress **Cauchy** stress `(sxx, syy, sxy)` and
+`result.von_mises` its plane-stress invariant; reactions come from the nominal
+stress in the reference configuration. `result.plastic_strain` and
+`result.equivalent_plastic_strain` are empty and no plastic VTU arrays are
+written. `write_vtu` keeps the usual layout: `displacement_m` is the total
+displacement from the reference configuration, `reaction_N` the nodal reaction,
+`stress_Pa` the six-component plane-stress Cauchy tensor
+`(XX, YY, ZZ, XY, YZ, XZ) = (sxx, syy, 0, sxy, 0, 0)`, and `von_mises_Pa` the
+scalar equivalent. Per-element J and thickness are not stored by the solver (it
+reports only per-fraction extrema), so no such cell arrays are invented.
+
+The [strip cycle example](examples/hyperelastic_strip.py) builds the
+1 m x 0.5 m strip of `plane/examples/hyperelastic_strip.txt` (`E = 1000 Pa`,
+`nu = 0.3`, thickness `0.1 m`), drives the right edge to `ux = 0.3 m` through
+fractions `0.5 1.0 0.5 0.0 1.0` in a single `solve()` call, and writes the
+per-fraction JSON curve plus the final loaded VTU:
+
+```sh
+PYTHONPATH=python python3 python/examples/hyperelastic_strip.py curve.json strip.vtu
+```
+
+Limits: plane stress only, one constant T3 state per element, no thermal
+expansion, plasticity, damage, contact or dynamics coupling, no per-element J or
+thickness output, and no automatic load stepping. Large rotations or very large
+steps may need explicit fractions; the plane README documents the solver limits
+and the independently checked isochoric-square and strip-cycle references.
 
 `temperature_unit` is only a label: conduction depends on temperature
 differences, so nothing is converted.

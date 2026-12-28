@@ -1,5 +1,9 @@
 namespace plane;
 
+fn trial_at_f(material: HyperMaterial, f: [f64; 4]) -> HyperTrial fails { HyperError } {
+    hyperelastic_trial(material, [f[0] - 1.0, f[1], f[2], f[3] - 1.0], .None)?
+}
+
 fn close_abs(got: f64, want: f64, scale: f64, tol: f64) -> bool {
     std.f64.abs(got - want) <= tol * std.num.max(std.f64.abs(scale), 1.0)
 }
@@ -178,4 +182,150 @@ test "consistent tangent matches forward differences on five plastic strain incr
             }
         }
     }
+}
+
+test "hyperelastic reference state is stress free and matches plane-stress elasticity tangent" {
+    let E = 1000.0
+    let nu = 0.3
+    let material = hyperelastic_material(E, nu)?
+    let trial = trial_at_f(material, [1.0f64, 0.0, 0.0, 1.0])?
+    let state = trial.state
+    assert state.thickness == 1.0
+    assert state.det == 1.0
+    assert state.energy.value() == 0.0
+    for value in trial.nominal { assert value == 0.0 }
+    for value in trial.cauchy { assert value == 0.0 }
+    assert trial.pzz == 0.0
+    let step = hyperelastic_validate(material, trial)?
+    let a = step.tangent.m
+    let d11 = E / (1.0 - nu * nu)
+    let d12 = nu * d11
+    let shear = E / (2.0 * (1.0 + nu))
+    assert close_abs(a[0], d11, d11, 1e-12)
+    assert close_abs(a[3], d12, d11, 1e-12)
+    assert close_abs(a[12], d12, d11, 1e-12)
+    assert close_abs(a[15], d11, d11, 1e-12)
+    assert close_abs(a[5], shear, shear, 1e-12)
+    assert close_abs(a[6], shear, shear, 1e-12)
+    assert close_abs(a[9], shear, shear, 1e-12)
+    assert close_abs(a[10], shear, shear, 1e-12)
+    for i in [1u64, 2, 4, 7, 8, 11, 13, 14] { assert a[i] == 0.0 }
+}
+
+test "hyperelastic nominal stress is energy derivative and condensed tangent matches finite differences" {
+    let E = 1000.0
+    let material = hyperelastic_material(E, 0.3)?
+    let h = 1e-6
+    let cases = [
+        [1.3f64, 0.2, -0.1, 0.9],
+        [0.8, 0.4, 0.3, 1.1],
+        [1.05, -0.15, 0.25, 0.95],
+        [1.1, 0.0, 0.0, 1.1],
+    ]
+    for deformation in cases {
+        let base = trial_at_f(material, deformation)?
+        let a = base.tangent.m
+        let scale = 0.0
+        for i in 0..16u64 { scale = std.num.max(scale, std.f64.abs(a[i])) }
+        assert scale > 0.0
+        for col in 0..4u64 {
+            let plus = deformation
+            let minus = deformation
+            plus[col] = plus[col] + h
+            minus[col] = minus[col] - h
+            let p = trial_at_f(material, plus)?
+            let m = trial_at_f(material, minus)?
+            let energy_fd = (p.state.energy.value() - m.state.energy.value()) / (2.0 * h)
+            assert std.f64.abs(energy_fd - base.nominal[col])
+                <= 1e-6 * std.num.max(E, std.f64.abs(base.nominal[col]))
+            for row in 0..4u64 {
+                let fd = (p.nominal[row] - m.nominal[row]) / (2.0 * h)
+                let want = a[4 * row + col]
+                assert std.f64.abs(fd - want) <= 1e-5 * scale
+            }
+        }
+    }
+}
+
+test "hyperelastic response is objective under a finite rotation" {
+    let material = hyperelastic_material(1000.0, 0.3)?
+    let a = 1.25
+    let b = 0.3
+    let c = -0.15
+    let d = 0.95
+    let base = trial_at_f(material, [a, b, c, d])?
+    // Rotation [[0.6, -0.8], [0.8, 0.6]] of finite amplitude.
+    let rotated = trial_at_f(material, [
+        0.6 * a - 0.8 * c, 0.6 * b - 0.8 * d,
+        0.8 * a + 0.6 * c, 0.8 * b + 0.6 * d,
+    ])?
+    assert close_abs(rotated.state.energy.value(), base.state.energy.value(), base.state.energy.value(), 1e-11)
+    assert close_abs(rotated.state.det, base.state.det, base.state.det, 1e-12)
+    assert close_abs(rotated.state.thickness, base.state.thickness, base.state.thickness, 1e-12)
+    let p = base.nominal
+    let rp = rotated.nominal
+    let pscale = 0.0
+    for value in p { pscale = std.num.max(pscale, std.f64.abs(value)) }
+    for j in 0..2u64 {
+        let want_x = 0.6 * p[j] - 0.8 * p[2 + j]
+        let want_y = 0.8 * p[j] + 0.6 * p[2 + j]
+        assert close_abs(rp[j], want_x, pscale, 1e-10)
+        assert close_abs(rp[2 + j], want_y, pscale, 1e-10)
+    }
+    let s = base.cauchy
+    let rs = rotated.cauchy
+    let sscale = 0.0
+    for value in s { sscale = std.num.max(sscale, std.f64.abs(value)) }
+    // R sigma R^T with Cauchy Voigt (xx, yy, xy).
+    let sxx_want = 0.36 * s[0] - 0.96 * s[2] + 0.64 * s[1]
+    let syy_want = 0.64 * s[0] + 0.96 * s[2] + 0.36 * s[1]
+    let sxy_want = 0.48 * s[0] - 0.28 * s[2] - 0.48 * s[1]
+    assert close_abs(rs[0], sxx_want, sscale, 1e-10)
+    assert close_abs(rs[1], syy_want, sscale, 1e-10)
+    assert close_abs(rs[2], sxy_want, sscale, 1e-10)
+}
+
+test "hyperelastic rejects non-positive determinant and invalid states" {
+    let material = hyperelastic_material(1000.0, 0.3)?
+    let zero = try {
+        let _ = trial_at_f(material, [1.0f64, 0.0, 0.0, 0.0])?
+        false
+    } catch {
+        HyperError.Deformation { .. } => true,
+        err => fail err,
+    }
+    assert zero
+    let negative = try {
+        let _ = trial_at_f(material, [1.0f64, 0.0, 0.0, 0.0 - 1.0])?
+        false
+    } catch {
+        HyperError.Deformation { .. } => true,
+        err => fail err,
+    }
+    assert negative
+    let bad_material = try {
+        let _ = hyperelastic_material(1000.0, 0.5)?
+        false
+    } catch {
+        HyperError.Material { .. } => true,
+        err => fail err,
+    }
+    assert bad_material
+    let good = trial_at_f(material, [1.2f64, 0.1, -0.05, 0.9])?
+    let invalid = HyperTrial {
+        state: HyperState { thickness: 0.0, det: good.state.det, energy: good.state.energy, energy_scale: good.state.energy_scale },
+        nominal: good.nominal,
+        cauchy: good.cauchy,
+        tangent: good.tangent,
+        pzz: good.pzz,
+        von_mises: good.von_mises,
+    }
+    let rejected = try {
+        let _ = hyperelastic_validate(material, invalid)?
+        false
+    } catch {
+        HyperError.Validation { .. } => true,
+        err => fail err,
+    }
+    assert rejected
 }

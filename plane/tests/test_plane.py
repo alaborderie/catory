@@ -32,7 +32,8 @@ def run(text, options=()):
 
 def model_text(nodes, elements, fixes, forces, e=210e9, nu=0.3, t=0.01,
                expansion=None, temperatures=None, materials=None, alphas=None,
-               plastic=None, plastic_elements=None, fractions=None):
+               plastic=None, plastic_elements=None, fractions=None,
+               hyperelastic=False):
     """`nodes` [(x, y)], `elements` [(i, j, k)], `fixes` and `forces`
     {(node, axis): value}; indices from 0 here, from 1 in the file.
     `expansion` is (alpha, reference), `temperatures` is one value per node.
@@ -40,6 +41,8 @@ def model_text(nodes, elements, fixes, forces, e=210e9, nu=0.3, t=0.01,
     `plastic` is (sy, H), `plastic_elements` maps an element index to
     (sy, H), `fractions` is a sequence of load/displacement fractions."""
     lines = [f"thickness {t!r}", f"material {e!r} {nu!r}"]
+    if hyperelastic:
+        lines.append("hyperelastic")
     if expansion is not None:
         lines.append(f"expansion {expansion[0]!r} {expansion[1]!r}")
     if plastic is not None:
@@ -1296,6 +1299,26 @@ def parse_fraction_diagnostics(stderr):
     return records
 
 
+def parse_hyperelastic_states(stderr):
+    """Final state diagnostics emitted per fraction by the hyperelastic path."""
+    pattern = re.compile(
+        r"^# fraction (?P<f>\S+): hyperelastic energy_J (?P<e>\S+) "
+        r"min_J (?P<minj>\S+) max_J (?P<maxj>\S+) "
+        r"min_thickness (?P<mint>\S+) max_thickness (?P<maxt>\S+)$")
+    records = {}
+    for line in stderr.splitlines():
+        match = pattern.match(line)
+        if match:
+            records[float(match.group("f"))] = {
+                "energy_J": float(match.group("e")),
+                "min_J": float(match.group("minj")),
+                "max_J": float(match.group("maxj")),
+                "min_thickness": float(match.group("mint")),
+                "max_thickness": float(match.group("maxt")),
+            }
+    return records
+
+
 def uniaxial_series(E, nu, sy, H, stresses, length, elastic_only=False):
     """Exact uniaxial plane-stress response under prescribed axial stresses.
 
@@ -2157,6 +2180,1316 @@ fractions 1.0
         self.assertEqual(threaded.stdout, cg.stdout)
         self.assertEqual(threaded.stderr, cg.stderr)
 
+
+
+def neo_hookean_uniaxial(e, nu, lam_x):
+    """Independent homogeneous uniaxial plane-stress oracle for the
+    compressible neo-Hookean law. Returns t=lam_y=lam_z, Pxx, sigma_xx, J, W."""
+    mu = e / (2.0 * (1.0 + nu))
+    lam = e * nu / ((1.0 + nu) * (1.0 - 2.0 * nu))
+
+    def residual(t):
+        return mu * t * t + lam * math.log(lam_x * t * t) - mu
+
+    lo, hi = 1e-8, 10.0
+    while residual(lo) > 0.0:
+        lo *= 0.1
+    while residual(hi) < 0.0:
+        hi *= 2.0
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        if residual(mid) > 0.0:
+            hi = mid
+        else:
+            lo = mid
+    t = 0.5 * (lo + hi)
+    j = lam_x * t * t
+    ln_j = math.log(j)
+    pxx = mu * (lam_x - t * t / lam_x)
+    sxx = mu * (lam_x * lam_x - t * t) / j
+    energy = 0.5 * mu * (lam_x * lam_x + 2.0 * t * t - 3.0) \
+        - mu * ln_j + 0.5 * lam * ln_j * ln_j
+    return t, pxx, sxx, j, energy
+
+
+class Hyperelasticity(Base):
+    E, NU, T = 1000.0, 0.3, 0.1
+
+    def uniaxial_text(self, lam_x=1.3, nx=2, ny=2, width=1.0, height=0.5,
+                      fractions=None):
+        nodes, elements = grid(nx, ny, width, height)
+        left = [j * (nx + 1) for j in range(ny + 1)]
+        right = [j * (nx + 1) + nx for j in range(ny + 1)]
+        fixes = {(n, 0): 0.0 for n in left}
+        fixes[(left[0], 1)] = 0.0
+        displacement = (lam_x - 1.0) * width
+        for n in right:
+            fixes[(n, 0)] = displacement
+        return model_text(nodes, elements, fixes, {}, self.E, self.NU, self.T,
+                          hyperelastic=True, fractions=fractions), \
+            nodes, elements, left, right
+
+    def single_triangle(self, options, *, x=None, y=None, shear=0.0,
+                        young=1e8, nu=0.25, thickness=1.0):
+        fixes = {(0, 0): 0, (0, 1): 0, (1, 1): 0, (2, 0): shear}
+        if x is not None:
+            fixes[1, 0] = x
+        if y is not None:
+            fixes[2, 1] = y
+        loads = {(1, 0): 1.0} if x is None else {}
+        text = model_text([(0, 0), (1, 0), (0, 1)], [(0, 1, 2)], fixes, loads,
+                          young, nu, thickness, hyperelastic=True)
+        result = run(text, options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows, _, info = parse(result.stdout)
+        return rows, parse_hyperelastic_states(result.stderr)[1.0], info
+
+    def test_small_strain_energy_and_free_equations(self):
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options, case="extension"):
+                _, state, _ = self.single_triangle(options, x=8e-9, y=0)
+                # Independent 60-digit plane-stress thickness solve.
+                self.assertAlmostEqual(state["energy_J"], 1.7066666595871605e-9, delta=1e-22)
+            with self.subTest(options=options, case="shear"):
+                rows, state, _ = self.single_triangle(options, x=0, y=0, shear=1e-8)
+                self.assertAlmostEqual(state["energy_J"], 1e-9, delta=1e-22)
+                self.assertAlmostEqual(rows[2][4], 0.2, delta=1e-14)
+            with self.subTest(options=options, case="force"):
+                rows, _, _ = self.single_triangle(options, y=0)
+                self.assertAlmostEqual(rows[1][2], 1.875e-8, delta=1e-15)
+                self.assertAlmostEqual(rows[1][4], 0, delta=1e-13)
+            with self.subTest(options=options, case="free contraction"):
+                rows, _, _ = self.single_triangle(options, x=1e-7)
+                self.assertAlmostEqual(rows[2][3], -2.5e-8, delta=2e-15)
+                self.assertAlmostEqual(rows[2][5], 0, delta=1e-13)
+
+    def test_energy_survives_intermediate_underflow(self):
+        # Simple shear of the unit right triangle: U = E h gamma^2 / 10.
+        # Either gamma^2 or the energy per unit volume may underflow.
+        cases = ((1e180, 1.0, 1e-165, 1e-151),
+                 (1e-307, 1e307, 1e-8, 1e-17),
+                 (1e-300, 1e300, 1e-12, 1e-25),
+                 (1e-180, 1e180, 1e-75, 1e-151))
+        for young, thickness, shear, expected in cases:
+            for options in ((), ("--direct",)):
+                with self.subTest(young=young, options=options):
+                    _, state, _ = self.single_triangle(
+                        options, x=0, y=0, shear=shear, young=young, thickness=thickness)
+                    self.assertAlmostEqual(state["energy_J"] / expected, 1.0, delta=1e-13)
+
+    def test_orientation_before_gradient_normalization(self):
+        # -49 * (1/49) rounds above -1. Cross terms make the
+        # exact signed area either zero or strictly negative.
+        for side in (49, 98, 49 / 128):
+            for shear in (0, side / 49 * 2.0**-22):
+                nodes = [(0, 0), (side, 0), (0, side)]
+                fixes = {(0, 0): 0, (0, 1): 0, (1, 0): -side, (1, 1): shear,
+                         (2, 0): shear, (2, 1): 0}
+                for order in itertools.permutations(range(3)):
+                    text = model_text(nodes, [order], fixes, {}, 1000, 0, 1,
+                                      hyperelastic=True)
+                    for options in ((), ("--direct",)):
+                        with self.subTest(side=side, shear=shear, order=order, options=options):
+                            result = run(text, options)
+                            self.assertEqual(result.returncode, 1, result.stderr)
+                            self.assertEqual(result.stdout, "")
+                            self.assertIn("non-positive determinant", result.stderr)
+
+    def test_oblique_edge_orientation_with_small_positive_control(self):
+        # The deformed edges (3,4) and (6,8+offset) have signed
+        # double area 3*offset. The reference double area is 25.
+        nodes = [(12, -9), (15, -5), (8, -6)]
+        for offset in (0, -2.0**-40, 2.0**-49, 0.125):
+            fixes = {(0, 0): 0, (0, 1): 0, (1, 0): 0, (1, 1): 0,
+                     (2, 0): 10, (2, 1): 5 + offset}
+            for order in itertools.permutations(range(3)):
+                text = model_text(nodes, [order], fixes, {}, 1000, 0, 1,
+                                  hyperelastic=True)
+                with self.subTest(offset=offset, order=order):
+                    result = run(text)
+                    # The small positive offset lies inside the orientation error bound.
+                    if offset == 0.125:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        state = parse_hyperelastic_states(result.stderr)[1.0]
+                        self.assertAlmostEqual(state["min_J"], 3 * offset / 25, delta=1e-14)
+                    else:
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertEqual(result.stdout, "")
+                        self.assertIn("non-positive determinant", result.stderr)
+
+    def test_compensated_determinant_rejects_singular_and_reversed(self):
+        cases = ((6.106226635438361e-16, 0.33333333333333354, 0.46875, -0.84375),
+                 (-0.95, 0.027000000000000024, 1, -0.46))
+        for x, b, c, y in cases:
+            det = (1 + Fraction(x)) * (1 + Fraction(y)) - Fraction(b) * Fraction(c)
+            self.assertLessEqual(det, 0)
+            fixes = {(0, 0): 0, (0, 1): 0, (1, 0): x, (1, 1): c,
+                     (2, 0): b, (2, 1): y}
+            text = model_text([(0, 0), (1, 0), (0, 1)], [(0, 1, 2)],
+                              fixes, {}, 1000, 0, 1, hyperelastic=True)
+            for options in ((), ("--direct",)):
+                with self.subTest(det=det, options=options):
+                    result = run(text, options)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("non-positive determinant", result.stderr)
+
+    def test_tiny_shear_after_quarter_turn(self):
+        # R F has a diagonal entry r*s that disappears if H22 is
+        # first rounded to -1. Both signs admit exact nodal data.
+        mu = 4e29
+        for r, shear in itertools.product((1, -1), (1e-18, -1e-18)):
+            nodes = [(0, 0), (1, 0), (r, 1)]
+            for rotated in (False, True):
+                moves = [(0, 0), (-1, r), (-2*r, r*shear)] if rotated else [
+                    (0, 0), (0, 0), (shear, 0)]
+                fixes = {(i, j): u for i, pair in enumerate(moves)
+                         for j, u in enumerate(pair)}
+                for order in itertools.permutations(range(3)):
+                    text = model_text(nodes, [order], fixes, {}, 1e30, 0.25, 1,
+                                      hyperelastic=True)
+                    for options in ((), ("--direct",)):
+                        with self.subTest(r=r, shear=shear, rotated=rotated,
+                                          order=order, options=options):
+                            result = run(text, options)
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            rows, stress, _ = parse(result.stdout)
+                            state = parse_hyperelastic_states(result.stderr)[1.0]
+                            tau = mu * shear
+                            force = (r if rotated else 1) * tau / 2
+                            self.assertAlmostEqual(state["energy_J"]/(tau*shear/4), 1, delta=1e-13)
+                            self.assertAlmostEqual(stress[0][2]/tau, -1 if rotated else 1, delta=1e-13)
+                            self.assertAlmostEqual(stress[0][int(rotated)]/(tau*shear), 1, delta=1e-13)
+                            self.assertAlmostEqual(rows[2][4+int(rotated)]/force, 1, delta=1e-13)
+
+    def test_oblique_triangle_shear_after_half_turn(self):
+        # Both sets of nodal displacements are exactly related by a half
+        # turn. Neither the area ratio nor the thickness detects shear.
+        for x, height in ((0.75, 0.9), (0.625, 1.1)):
+            nodes = [(0, 0), (1, 0), (x, height)]
+            shift = 2.0**-50
+            shear = -Fraction(shift) / Fraction(height)
+            mu = Fraction(1e30)*2/5
+            energy = float(mu * shear**2 * Fraction(height) / 4)
+            for sign in (1, -1):
+                fixes = {(0, 0): 0, (0, 1): 0, (1, 0): sign-1, (1, 1): 0,
+                         (2, 0): (sign-1)*x - sign*shift, (2, 1): (sign-1)*height}
+                for order in itertools.permutations(range(3)):
+                    text = model_text(nodes, [order], fixes, {}, 1e30, 0.25, 1,
+                                      hyperelastic=True)
+                    for options in ((), ("--direct",)):
+                        with self.subTest(x=x, sign=sign, order=order, options=options):
+                            result = run(text, options)
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            rows, stress, _ = parse(result.stdout)
+                            state = parse_hyperelastic_states(result.stderr)[1.0]
+                            self.assertAlmostEqual(state["energy_J"]/energy, 1, delta=1e-13)
+                            self.assertAlmostEqual(stress[0][2]/float(mu*shear), 1, delta=1e-13)
+                            self.assertAlmostEqual(rows[2][4]/float(sign*mu*shear/2),
+                                                   1, delta=1e-13)
+
+    def test_oblique_triangle_compression_after_half_turn(self):
+        height, shift = 0.9, 2.0**-50
+        nodes = [(0, 0), (1, 0), (0.75, height)]
+        # At this strain the linear limit is accurate to a few ulps.
+        strain = -float(Fraction(shift)/Fraction(height))
+        sigma = 1e30 * strain / (1 - 0.25**2)
+        energy = height * sigma * strain / 4
+        for sign in (1, -1):
+            fixes = {(0, 0): 0, (0, 1): 0, (1, 0): sign-1, (1, 1): 0,
+                     (2, 0): (sign-1)*0.75, (2, 1): (sign-1)*height - sign*shift}
+            for order in itertools.permutations(range(3)):
+                text = model_text(nodes, [order], fixes, {}, 1e30, 0.25, 1,
+                                  hyperelastic=True)
+                for options in ((), ("--direct",)):
+                    with self.subTest(sign=sign, order=order, options=options):
+                        result = run(text, options)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        rows, stress, _ = parse(result.stdout)
+                        state = parse_hyperelastic_states(result.stderr)[1.0]
+                        self.assertAlmostEqual(state["energy_J"]/energy, 1, delta=1e-13)
+                        self.assertAlmostEqual(stress[0][1]/sigma, 1, delta=1e-13)
+                        self.assertAlmostEqual(rows[2][5]/(sign*sigma/2), 1, delta=1e-13)
+
+    def test_rotated_triangle_independent_of_connectivity(self):
+        fixes = {(0, 0): 0, (0, 1): 0, (1, 0): -2, (1, 1): -2e-8,
+                 (2, 0): 2e-8, (2, 1): -2}
+        for order in itertools.permutations(range(3)):
+            text = model_text([(0, 0), (1, 0), (0, 1)], [order],
+                              fixes, {}, 1e30, 0, 1, hyperelastic=True)
+            for options in ((), ("--direct",)):
+                with self.subTest(order=order, options=options):
+                    result = run(text, options)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    rows, stress, _ = parse(result.stdout)
+                    state = parse_hyperelastic_states(result.stderr)[1.0]
+                    self.assertAlmostEqual(state["energy_J"], 0.02, delta=1e-15)
+                    self.assertAlmostEqual(stress[0][2], 0, delta=1e-6)
+                    for i in (0, 1):
+                        self.assertAlmostEqual(stress[0][i], 2e14, delta=2)
+                        self.assertAlmostEqual(rows[i + 1][4 + i], -1e14, delta=1)
+
+    def test_oblique_rotation_preserves_sub_ulp_strain(self):
+        # The 3-4-5 rotation is exact in nodal coordinates, but its
+        # entries cannot be stored exactly after division by the side.
+        nodes = [(0, 0), (5, 0), (0, 5)]
+        for delta in (0, 2.0**-32, 2.0**-48, 2.0**-60, 2.0**-100):
+            for order in itertools.permutations(range(3)):
+                for options in ((), ("--direct",)):
+                    with self.subTest(delta=delta, order=order, options=options):
+                        values = []
+                        for moves in ([(5*delta, 0), (0, 0), (0, 0)],
+                                      [(3*delta, 4*delta), (-2, 4), (-4, -2)]):
+                            fixes = {(i, j): u for i, pair in enumerate(moves)
+                                     for j, u in enumerate(pair)}
+                            text = model_text(nodes, [order], fixes, {}, 1e30, 0.25, 1,
+                                              hyperelastic=True)
+                            result = run(text, options)
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            rows, stress, _ = parse(result.stdout)
+                            state = parse_hyperelastic_states(result.stderr)[1.0]
+                            values.append((state["energy_J"], stress[0], rows))
+                        (energy, initial, ref), (actual, final, rotated) = values
+                        self.assertAlmostEqual(actual, energy, delta=energy*1e-13)
+                        xx, yy, xy, vm = initial
+                        expected = ((9*xx + 16*yy - 24*xy)/25,
+                                    (16*xx + 9*yy + 24*xy)/25,
+                                    (12*(xx-yy) - 7*xy)/25, vm)
+                        for value, want in zip(final, expected):
+                            self.assertAlmostEqual(value, want, delta=vm*1e-13)
+                        for before, after in zip(ref, rotated):
+                            x, y = before[4:6]
+                            tol = math.hypot(x, y)*1e-13
+                            self.assertAlmostEqual(after[4], (3*x-4*y)/5, delta=tol)
+                            self.assertAlmostEqual(after[5], (4*x+3*y)/5, delta=tol)
+
+    def test_objectivity_under_rational_rotation(self):
+        # F = [[a,-b],[b,a]]. The binary64 inputs are related exactly
+        # by a rotation with cosine 3/5 and sine 4/5.
+        pairs = [(-0.010393191864005003, -0.14379974023233855),
+                 (-0.29119612293253216, 0.7054056023693929)]
+        (a, b), (u, v) = [(1 + Fraction(x), Fraction(y)) for x, y in pairs]
+        self.assertEqual((5*u, 5*v), (3*a - 4*b, 4*a + 3*b))
+        # Check each rounded input using its own exact determinant.
+        # Rounding sin and cos can introduce a real strain in the input.
+        for i in range(64):
+            angle = math.tau * (i + 0.125) / 64
+            pairs.append((math.cos(angle) - 1, math.sin(angle)))
+        for x, y in pairs:
+            delta = float((1 + Fraction(x))**2 + Fraction(y)**2 - 1)
+            # nu=0, J=1+delta. Higher terms in delta-log(1+delta)
+            # are negligible at the tested tolerance.
+            energy = 1e30 * delta**2 / 8
+            stress = 5e29 * delta / (1 + delta)
+            fixes = {(0, 0): 0, (0, 1): 0, (1, 0): x, (1, 1): y,
+                     (2, 0): -y, (2, 1): x}
+            text = model_text([(0, 0), (1, 0), (0, 1)], [(0, 1, 2)],
+                              fixes, {}, 1e30, 0, 1, hyperelastic=True)
+            for options in ((), ("--direct",)):
+                with self.subTest(x=x, options=options):
+                    result = run(text, options)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    rows, stresses, _ = parse(result.stdout)
+                    state = parse_hyperelastic_states(result.stderr)[1.0]
+                    self.assertAlmostEqual(state["energy_J"] / energy, 1, delta=1e-14)
+                    for i, component in enumerate((1 + x, y)):
+                        self.assertAlmostEqual(stresses[0][i] / stress, 1, delta=1e-14)
+                        self.assertAlmostEqual(2 * rows[1][4+i] / stress, component, delta=1e-14)
+
+    def test_scaled_compression_cannot_cross_thickness_fold_by_rounding(self):
+        from decimal import Decimal, localcontext
+        nu = -0.017498
+        for side in (59, 118, 59/128):
+            y = -58.999999999892886 * (side/59)
+            with localcontext() as ctx:
+                ctx.prec = 85
+                r = 2*Decimal(nu)/(1-2*Decimal(nu))
+                turn = (-r/2).sqrt()
+                exact = (Decimal(side) + Decimal(y))/Decimal(side)
+                rounded = 1 + Decimal(y/side)
+                self.assertGreater(turn*turn - 1 + r*(exact*turn).ln(), 0)
+                self.assertLess(turn*turn - 1 + r*(rounded*turn).ln(), 0)
+            for order in itertools.permutations(range(3)):
+                fixes = {(i, j): 0 for i in range(3) for j in range(2)}
+                fixes[2, 1] = y
+                text = model_text([(0, 0), (side, 0), (0, side)], [order], fixes,
+                                  {}, 1000, nu, 1, hyperelastic=True)
+                for options in ((), ("--direct",)):
+                    with self.subTest(side=side, order=order, options=options):
+                        result = run(text, options)
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertEqual(result.stdout, "")
+                        self.assertIn("determinant", result.stderr)
+
+    def test_resolved_scaled_compression_above_thickness_fold(self):
+        # The edge displacement and J2=2^-38 are both exactly representable.
+        # The larger stable root satisfies the normalized thickness equation.
+        side, nu = 59, -0.017498
+        j2 = 2.0**-38
+        fixes = {(i, j): 0 for i in range(3) for j in range(2)}
+        fixes[2, 1] = side*(j2 - 1)
+        for order in itertools.permutations(range(3)):
+            text = model_text([(0, 0), (side, 0), (0, side)], [order], fixes,
+                              {}, 1000, nu, 1, hyperelastic=True)
+            for options in ((), ("--direct",)):
+                with self.subTest(order=order, options=options):
+                    result = run(text, options)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    state = parse_hyperelastic_states(result.stderr)[1.0]
+                    t = state["min_thickness"]
+                    self.assertGreater(t*t, -nu/(1-2*nu))
+                    self.assertAlmostEqual(state["min_J"]/t/j2, 1, delta=1e-12)
+                    self.assertAlmostEqual(t*t - 1 + 2*nu/(1-2*nu)*math.log(j2*t),
+                                           0, delta=1e-13)
+
+    def test_auxetic_thickness_turning_point(self):
+        # The normalized equation has a minimum at t²=-nu/(1-2nu).
+        # The first input has no root and the second has two roots
+        # too close to distinguish reliably. Check both sides as well.
+        from decimal import Decimal, localcontext
+        for nu, base in ((-0.17, -0.910082549178253), (-0.5, -0.55373967970314)):
+            for offset in (0, -1e-6, 1e-11, 1e-5):
+                y = base + offset
+                with localcontext() as ctx:
+                    ctx.prec = 85
+                    n, d = Decimal(nu), 1 + Decimal(y)
+                    r = 2*n/(1-2*n)
+                    lo, hi = (-r/2).sqrt(), Decimal(1)
+                    minimum = lo*lo - 1 + r*(d*lo).ln()
+                    self.assertEqual(minimum < 0, offset > 0 or (offset == 0 and nu == -0.5))
+                    if offset == 1e-5:
+                        for _ in range(160):
+                            t = (lo + hi)/2
+                            if t*t - 1 + r*(d*t).ln() < 0:
+                                lo = t
+                            else:
+                                hi = t
+                        mu = 500/(1+n)
+                        reaction = float(mu*(d-t*t/d)/2)
+                        sigma = float(mu*(1-t*t)/(d*t))
+                fixes = {(0, 0): 0, (0, 1): 0, (1, 0): 0, (1, 1): 0,
+                         (2, 0): 0, (2, 1): y}
+                text = model_text([(0, 0), (1, 0), (0, 1)], [(0, 1, 2)], fixes,
+                                  {}, 1000, nu, 1, hyperelastic=True)
+                for options in ((), ("--direct",)):
+                    with self.subTest(nu=nu, offset=offset, options=options):
+                        result = run(text, options)
+                        if offset != 1e-5:
+                            self.assertEqual(result.returncode, 1, result.stderr)
+                            self.assertEqual(result.stdout, "")
+                            expected = {-1e-6: "no stable positive thickness",
+                                        0: "unresolved thickness minimum",
+                                        1e-11: "unresolved thickness root"}
+                            self.assertIn(expected[offset], result.stderr)
+                        else:
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            rows, stresses, _ = parse(result.stdout)
+                            state = parse_hyperelastic_states(result.stderr)[1.0]
+                            self.assertAlmostEqual(state["min_thickness"]/float(t), 1, delta=1e-10)
+                            self.assertAlmostEqual(stresses[0][0]/sigma, 1, delta=1e-9)
+                            self.assertAlmostEqual(rows[2][5]/reaction, 1, delta=1e-9)
+
+    def test_auxetic_stress_resolution_independent_of_energy(self):
+        # At h=-(1+nu)/3 the first two orders of the biaxial
+        # stress nearly cancel although the energy remains resolved.
+        # Nearby compressions retain opposite, well-resolved signs.
+        from decimal import Decimal, localcontext
+        for power in (30, 40, 48, 50, 52, 53):
+            eps = 2.0**-power
+            nu, young = -1 + eps, 2.0**(2*power)
+            for ratio in (0.25, 1/3, 0.4):
+                h = -eps * ratio
+                fixes = {(0, 0): 0, (0, 1): 0, (1, 0): h, (1, 1): 0,
+                         (2, 0): 0, (2, 1): h}
+                text = model_text([(0, 0), (1, 0), (0, 1)], [(0, 1, 2)], fixes,
+                                  {}, young, nu, 1, hyperelastic=True)
+                with localcontext() as ctx:
+                    ctx.prec = 115
+                    a, n = 1 + Decimal(h), Decimal(nu)
+                    mu = Decimal(young)/(2*(1+n))
+                    lam = 2*mu*n/(1-2*n)
+                    t = Decimal(1)
+                    for _ in range(10):
+                        t -= (mu*(t*t-1)+lam*(a*a*t).ln())/(2*mu*t+lam/t)
+                    sigma = float(mu*(a*a-t*t)/(a*a*t))
+                    reaction = float(mu*(a*a-t*t)/(2*a))
+                for options in ((), ("--direct",)):
+                    with self.subTest(power=power, ratio=ratio, options=options):
+                        result = run(text, options)
+                        if ratio == 1/3:
+                            self.assertEqual(result.returncode, 1, result.stderr)
+                            self.assertEqual(result.stdout, "")
+                            self.assertIn("auxetic stress cancellation", result.stderr)
+                        else:
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            rows, stresses, _ = parse(result.stdout)
+                            self.assertAlmostEqual(stresses[0][0]/sigma, 1, delta=1e-11)
+                            self.assertAlmostEqual(rows[1][4]/reaction, 1, delta=1e-11)
+
+    def test_unresolved_auxetic_energy_cancellation(self):
+        # The stable thickness root exists. The quadratic and cubic
+        # energies cancel to within the uncertainty of their evaluation.
+        for power, steps in ((53, 1), (52, 1), (50, 3), (48, 0)):
+            strain = -2.0**(-power-1)
+            for _ in range(steps):
+                strain = math.nextafter(strain, -math.inf)
+            fixes = {(0, 0): 0, (0, 1): 0, (1, 0): strain, (1, 1): 0,
+                     (2, 0): 0, (2, 1): strain}
+            text = model_text([(0, 0), (1, 0), (0, 1)], [(0, 1, 2)], fixes, {},
+                              2.0**(3*power), -1 + 2.0**-power, 1, hyperelastic=True)
+            for options in ((), ("--direct",)):
+                with self.subTest(power=power, options=options):
+                    result = run(text, options)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("stored energy cancellation", result.stderr)
+
+    def test_cancellation_between_signed_element_energies(self):
+        # The first T3 stores -0.98166024827555 J. The second stores
+        # E/10 in unit shear. Check both signs away from cancellation.
+        nodes = [(0, 0), (1, 0), (0, 1), (2, 0), (3, 0), (2, 1)]
+        fixes = {(i, j): 0 for i in range(6) for j in range(2)}
+        fixes[1, 0] = fixes[2, 1] = -0.08
+        fixes[5, 0] = 1
+        for offset in (0, -0.01, 0.01):
+            text = model_text(nodes, [(0, 1, 2), (3, 4, 5)], fixes, {},
+                              1000, -0.9, 1, hyperelastic=True,
+                              materials={1: (9.816602482755465 + 10*offset, 0.25)})
+            for options in ((), ("--direct",)):
+                with self.subTest(offset=offset, options=options):
+                    result = run(text, options)
+                    if offset == 0:
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertEqual(result.stdout, "")
+                        self.assertIn("stored energy cancellation", result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        state = parse_hyperelastic_states(result.stderr)[1.0]
+                        self.assertAlmostEqual(state["energy_J"], offset, delta=1e-11)
+
+    def test_auxetic_distortion_below_diagonal_roundoff(self):
+        # The two triangles are related by a scaled 45 degree rotation.
+        # In the first basis s +/- a rounds to s, losing the entire
+        # normal difference. In the second the shear remains resolved.
+        s = 2.0**-60
+        for sign in (-1, 1):
+            a = sign * 2.0**-114
+            for rotated in (False, True):
+                nodes = ([(0, 0), (1, 1), (-1, 1)] if rotated else
+                         [(0, 0), (1, 0), (0, 1)])
+                moves = [(2*a, 0) if rotated else (a, -a)]
+                moves.extend((s*x, s*y) for x, y in nodes[1:])
+                fixes = {(i, j): value for i, pair in enumerate(moves)
+                         for j, value in enumerate(pair)}
+                for order in itertools.permutations(range(3)):
+                    text = model_text(nodes, [order], fixes, {}, 2.0**60,
+                                      -1 + 2.0**-53, 0.5 if rotated else 1,
+                                      hyperelastic=True)
+                    for options in ((), ("--direct",)):
+                        with self.subTest(sign=sign, rotated=rotated, order=order, options=options):
+                            result = run(text, options)
+                            if not rotated:
+                                self.assertNotEqual(result.returncode, 0)
+                                self.assertEqual(result.stdout, "")
+                                self.assertIn("unresolved nominal distortion", result.stderr)
+                            else:
+                                self.assertEqual(result.returncode, 0, result.stderr)
+                                _, stress, _ = parse(result.stdout)
+                                xx, yy, xy, vm = stress[0]
+                                self.assertAlmostEqual(xx, 0.51171875, delta=1e-13)
+                                self.assertAlmostEqual(yy, xx, delta=1e-13)
+                                self.assertAlmostEqual(xy, -sign * 0.5, delta=1e-13)
+                                self.assertAlmostEqual(vm, math.sqrt(xx*xx + 0.75), delta=1e-13)
+
+    def test_auxetic_energy_near_minus_one(self):
+        from decimal import Decimal, localcontext
+        for exponent in (40, 50, 52, 53):
+            nu = -1 + 2.0**-exponent
+            for strain in (2.0**-60, -2.0**-60, 2.0**-35, -2.0**-35):
+                with localcontext() as ctx:
+                    ctx.prec = 110
+                    n = Decimal(nu)
+                    a = 1 + Decimal(strain)
+                    mu = Decimal(2)**120 / (2*(1+n))
+                    lam = 2*mu*n/(1-2*n)
+                    t = Decimal(1)
+                    for _ in range(10):
+                        log_j = (a*a*t).ln()
+                        t -= (mu*(t*t-1) + lam*log_j)/(2*mu*t + lam/t)
+                    log_j = (a*a*t).ln()
+                    expected = float((mu*(2*a*a+t*t-3-2*log_j) + lam*log_j**2)/4)
+                for options in ((), ("--direct",)):
+                    with self.subTest(nu=nu, strain=strain, options=options):
+                        _, state, _ = self.single_triangle(
+                            options, x=strain, y=strain, young=2.0**120, nu=nu)
+                        self.assertAlmostEqual(state["energy_J"]/expected, 1, delta=1e-11)
+
+    def test_thin_plane_stress_keeps_squared_thickness(self):
+        # nu=1/4 gives lambda=mu. Solve for t from the fixed point
+        # t=exp(1-t²)/J2, contractive for these small thickness stretches.
+        from decimal import Decimal, localcontext
+        for power in (20, 28, 30, 40):
+            with localcontext() as ctx:
+                ctx.prec = 90
+                a = Decimal(2) ** -power
+                d = 1 + Decimal(2) ** (2*power + 1)
+                t = 1 / (a*d)
+                for _ in range(12):
+                    t = (1 - t*t).exp() / (a*d)
+                mu = Decimal('1e20')
+                reaction = float(mu * (a - t*t/a) / 2)
+                stress = float(mu * (a*a - t*t) / (a*d*t))
+            for axis in (0, 1):
+                x, y = 2.0**-power - 1, 2.0**(2*power + 1)
+                if axis:
+                    x, y = y, x
+                fixes = {(0, 0): 0, (0, 1): 0, (1, 0): x, (1, 1): 0,
+                         (2, 0): 0, (2, 1): y}
+                text = model_text([(0, 0), (1, 0), (0, 1)], [(0, 1, 2)], fixes,
+                                  {}, 2.5e20, 0.25, 1, hyperelastic=True)
+                for options in ((), ("--direct",)):
+                    with self.subTest(power=power, axis=axis, options=options):
+                        result = run(text, options)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        rows, stresses, _ = parse(result.stdout)
+                        state = parse_hyperelastic_states(result.stderr)[1.0]
+                        self.assertAlmostEqual(state["min_thickness"]/float(t), 1, delta=1e-12)
+                        self.assertAlmostEqual(rows[1+axis][4+axis]/reaction, 1, delta=1e-12)
+                        self.assertAlmostEqual(stresses[0][axis]/stress, 1, delta=1e-12)
+
+    def test_small_normal_reaction_with_large_transverse_stretch(self):
+        # nu=0 gives P11 = mu*(a-1/a) independently of the other stretch.
+        for axis in (0, 1):
+            for transverse in (1, -0.5, 3):
+                x, y = (1e-20, transverse) if axis == 0 else (transverse, 1e-20)
+                for options in ((), ("--direct",)):
+                    with self.subTest(axis=axis, transverse=transverse, options=options):
+                        rows, _, _ = self.single_triangle(options, x=x, y=y, young=1e20, nu=0)
+                        self.assertAlmostEqual(rows[1+axis][4+axis], 0.5, delta=1e-14)
+
+    def test_thickness_correction_after_linear_poisson_cancellation(self):
+        # nu=1/4, H=diag(-h,4h). The thickness equation gives
+        # t²-1 = -2h + 19h²/3 + O(h³), so sigma11 tends to -16 Pa
+        # with mu=3/h². The same holds with the two axes exchanged.
+        for power in (52, 60, 100, 300):
+            h = 2.0**-power
+            for axis in (0, 1):
+                x, y = (-h, 4*h) if axis == 0 else (4*h, -h)
+                fixes = {(0, 0): 0, (0, 1): 0, (1, 0): x, (1, 1): 0,
+                         (2, 0): 0, (2, 1): y}
+                text = model_text([(0, 0), (1, 0), (0, 1)], [(0, 1, 2)], fixes,
+                                  {}, 7.5 / (h*h), 0.25, 1, hyperelastic=True)
+                for options in ((), ("--direct",)):
+                    with self.subTest(power=power, axis=axis, options=options):
+                        result = run(text, options)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        rows, stresses, _ = parse(result.stdout)
+                        self.assertAlmostEqual(rows[1+axis][4+axis], -8, delta=1e-12)
+                        self.assertAlmostEqual(stresses[0][axis], -16, delta=1e-12)
+
+    def test_quartic_nominal_reaction_and_cauchy_stress(self):
+        # F = [[1-h,s],[-s,1]], h=s²/2. For nu=0, J=1+h and
+        # P11 = -mu*h²/J, sigma11 = mu*h²/J. Swap axes as well.
+        for power in (28, 30, 40, 180):
+            s = 2.0**-power
+            h = s*s / 2
+            young = 2.0**(4*power + 4)
+            for axis in (0, 1):
+                fixes = {(0, 0): 0, (0, 1): 0, (1, 0): 0, (1, 1): -s,
+                         (2, 0): s, (2, 1): 0}
+                fixes[axis + 1, axis] = -h
+                for order in itertools.permutations(range(3)):
+                    text = model_text([(0, 0), (1, 0), (0, 1)], [order], fixes,
+                                      {}, young, 0, 1, hyperelastic=True)
+                    for options in ((), ("--direct",)):
+                        with self.subTest(power=power, axis=axis, order=order, options=options):
+                            result = run(text, options)
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            rows, stress, _ = parse(result.stdout)
+                            self.assertAlmostEqual(rows[axis+1][axis+4], -1, delta=1e-13)
+                            self.assertAlmostEqual(stress[0][axis], 2, delta=1e-13)
+
+    def test_quartic_reaction_retains_determinant_roundoff(self):
+        # The second diagonal increment changes J to 1+2h-h².
+        # Its last term survives in P11 = mu*(-3h²+h³)/J.
+        for power in (28, 30, 40, 180):
+            s = 2.0**-power
+            h = s*s / 2
+            fixes = {(0, 0): 0, (0, 1): 0, (1, 0): -h, (1, 1): -s,
+                     (2, 0): s, (2, 1): h}
+            text = model_text([(0, 0), (1, 0), (0, 1)], [(0, 1, 2)], fixes,
+                              {}, 2.0**(4*power + 4), 0, 1, hyperelastic=True)
+            for options in ((), ("--direct",)):
+                with self.subTest(power=power, options=options):
+                    result = run(text, options)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    rows, stress, _ = parse(result.stdout)
+                    self.assertAlmostEqual(rows[1][4], -3, delta=1e-13)
+                    self.assertAlmostEqual(stress[0][0], 2, delta=1e-13)
+
+    def test_skew_cubic_nominal_reactions_survive_underflow(self):
+        # For F = [[1,s],[-s,1]], nu = 0, J = 1+s², t = 1.
+        # P12 = -P21 = mu*s³/J. Form the oracle before rounding.
+        young, thickness = 1e200, 1e150
+        for shear in (1e-107, 1e-110, -1e-110, 1e-150):
+            s = Fraction(shear)
+            factor = Fraction(young) * Fraction(thickness) / 4
+            reaction = float(factor * s**3 / (1 + s*s))
+            normal = float(factor * s**2 / (1 + s*s))
+            fixes = {(0, 0): 0, (0, 1): 0, (1, 0): 0, (1, 1): -shear,
+                     (2, 0): shear, (2, 1): 0}
+            for order in itertools.permutations(range(3)):
+                text = model_text([(0, 0), (1, 0), (0, 1)], [order], fixes, {},
+                                  young, 0, thickness, hyperelastic=True)
+                for options in ((), ("--direct",)):
+                    with self.subTest(shear=shear, order=order, options=options):
+                        result = run(text, options)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        rows, _, _ = parse(result.stdout)
+                        for value, expected in ((rows[1][5], -reaction), (rows[2][4], reaction),
+                                                (rows[1][4], normal), (rows[2][5], normal)):
+                            self.assertAlmostEqual(value / expected, 1, delta=1e-13)
+
+    def test_skew_gradient_under_superposed_half_turn(self):
+        for sign in (1, -1):
+            for options in ((), ("--direct",)):
+                with self.subTest(sign=sign, options=options):
+                    fixes = {(0, 0): 0, (0, 1): 0, (1, 0): sign - 1,
+                             (1, 1): sign * 2e-8, (2, 0): -sign * 2e-8,
+                             (2, 1): sign - 1}
+                    text = model_text([(0, 0), (1, 0), (0, 1)], [(0, 1, 2)],
+                                      fixes, {}, 1e30, 0, 1, hyperelastic=True)
+                    result = run(text, options)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    rows, stress, _ = parse(result.stdout)
+                    state = parse_hyperelastic_states(result.stderr)[1.0]
+                    self.assertAlmostEqual(state["energy_J"], 0.02, delta=1e-15)
+                    for i in (0, 1):
+                        self.assertAlmostEqual(stress[0][i], 2e14, delta=2)
+                        self.assertAlmostEqual(rows[i + 1][4 + i], sign * 1e14, delta=1)
+
+    def test_skew_gradient_under_superposed_quarter_turns(self):
+        gamma = 2.0 ** -28
+        for sign in (1, -1):
+            fixes = {(0, 0): 0, (0, 1): 0, (1, 0): -1 - sign * gamma,
+                     (1, 1): sign, (2, 0): -sign, (2, 1): -1 - sign * gamma}
+            text = model_text([(0, 0), (1, 0), (0, 1)], [(0, 1, 2)],
+                              fixes, {}, 2.0 ** 100, 0, 1, hyperelastic=True)
+            for options in ((), ("--direct",)):
+                with self.subTest(sign=sign, options=options):
+                    result = run(text, options)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    state = parse_hyperelastic_states(result.stderr)[1.0]
+                    self.assertAlmostEqual(state["energy_J"], 2.0 ** -15, delta=1e-18)
+
+    def test_nonzero_fraction_must_not_erase_load_or_displacement(self):
+        for force in (False, True):
+            fixes = {(i, j): 0 for i in range(3) for j in range(2)}
+            loads = {}
+            if force:
+                del fixes[1, 0]
+                loads[1, 0] = 1e-200
+            else:
+                fixes[1, 0] = 1e-200
+            text = model_text([(0, 0), (1, 0), (0, 1)], [(0, 1, 2)],
+                              fixes, loads, 1, 0, 1, fractions=[1e-200], hyperelastic=True)
+            with self.subTest(force=force):
+                result = run(text, ())
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("leaves the f64 range", result.stderr)
+
+    def test_fraction_scaling_requires_normal_targets(self):
+        # The side and fraction cancel in the exact shear gradient.
+        # At power 537 the target rounds from 1.375 to 1 subnormal quanta.
+        shear = 1.375 * 2.0**-537
+        young = 2.0**500
+        for power in (480, 485, 486, 537):
+            side = 2.0**-power
+            nodes = [(0, 0), (side, 0), (0, side)]
+            for force in (False, True):
+                if force and power <= 485:
+                    continue
+                fixes = {(i, j): 0 for i in range(3) for j in range(2)}
+                loads = {}
+                if force:
+                    del fixes[2, 0]
+                    loads[2, 0] = -shear
+                else:
+                    fixes[2, 0] = shear
+                text = model_text(nodes, [(0, 1, 2)], fixes, loads, young, 0,
+                                  2.0**(2*power-100), fractions=[side], hyperelastic=True)
+                for options in ((), ("--direct",)):
+                    with self.subTest(power=power, force=force, options=options):
+                        result = run(text, options)
+                        if power > 485:
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertEqual(result.stdout, "")
+                            target = "applied force" if force else "prescribed displacement"
+                            self.assertIn(target + " leaves the f64 range", result.stderr)
+                        else:
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            _, stress, _ = parse(result.stdout)
+                            state = parse_hyperelastic_states(result.stderr)[side]
+                            tau = young * shear / 2
+                            self.assertAlmostEqual(stress[0][2]/tau, 1, delta=1e-13)
+                            energy = tau * shear * 2.0**-102
+                            self.assertAlmostEqual(state["energy_J"]/energy, 1, delta=1e-13)
+
+    def test_fraction_preserves_prescribed_edge_differences(self):
+        # A common translation can erase or distort an edge extension
+        # even though each scaled displacement is a normal binary64.
+        step = 2.0**-52
+        for axis, width in itertools.product((0, 1), (1, 2, 8)):
+            side = width * step
+            nodes = [(0, 0), (side, 0), (0, side)]
+            for offset in (0, 1.5 + 2*step):
+                fixes = {(i, j): 0 for i in range(3) for j in range(2)}
+                for i, point in enumerate(nodes):
+                    fixes[i, axis] = offset + point[axis]
+                for order in ((0, 1, 2), (2, 0, 1)):
+                    text = model_text(nodes, [order], fixes, {}, 1000, 0, 1,
+                                      fractions=[1, 0.75], hyperelastic=True)
+                    for options in ((), ("--direct",)):
+                        with self.subTest(axis=axis, width=width, offset=offset,
+                                          order=order, options=options):
+                            result = run(text, options)
+                            states = parse_hyperelastic_states(result.stderr)
+                            self.assertEqual(states[1.0]["min_J"], 2)
+                            if offset and width != 8:
+                                self.assertNotEqual(result.returncode, 0)
+                                self.assertEqual(result.stdout, "")
+                                self.assertNotIn(0.75, states)
+                                self.assertIn("unresolved prescribed edge displacement",
+                                              result.stderr)
+                            else:
+                                self.assertEqual(result.returncode, 0, result.stderr)
+                                self.assertEqual(states[0.75]["min_J"], 1.75)
+                                self.assertGreater(states[0.75]["energy_J"], 0)
+
+    def test_fraction_roundoff_cannot_create_stress_after_translation(self):
+        # The edge errors are below 1e-10 relative, but overwhelm the
+        # quadratic strain of the skew gradient or a rigid rotation.
+        skew = 1 + 2.0**-36
+        cases = [(2.0**60, 2.0**120, 0, 1, 0, skew, 65536),
+                 (15, 210e9, 0.3, 0.01, -8, 16, 699056 + 2.0**-32)]
+        for side, young, nu, thickness, diagonal, off, shift in cases:
+            nodes = [(0, 0), (side, 0), (0, side)]
+            for offset in (0, shift):
+                fixes = {(0, 0): offset, (0, 1): 0, (1, 0): offset + diagonal,
+                         (1, 1): off, (2, 0): offset - off, (2, 1): diagonal}
+                for order in itertools.permutations(range(3)):
+                    text = model_text(nodes, [order], fixes, {}, young, nu, thickness,
+                                      fractions=[0.75], hyperelastic=True)
+                    for options in ((), ("--direct",)):
+                        with self.subTest(side=side, offset=offset, order=order, options=options):
+                            result = run(text, options)
+                            if offset:
+                                self.assertNotEqual(result.returncode, 0)
+                                self.assertEqual(result.stdout, "")
+                                self.assertIn("unresolved stress after fraction scaling", result.stderr)
+                            else:
+                                self.assertEqual(result.returncode, 0, result.stderr)
+                                _, stress, _ = parse(result.stdout)
+                                state = parse_hyperelastic_states(result.stderr)[0.75]
+                                expected = 0 if diagonal else (0.75*skew)**2 / 2
+                                self.assertAlmostEqual(stress[0][3], expected, delta=1e-14)
+                                self.assertAlmostEqual(state["energy_J"], expected**2/2, delta=1e-14)
+
+    def test_reject_underflow_of_prescribed_shear_gradient(self):
+        fixes = {(i, j): 0 for i in range(3) for j in range(2)}
+        fixes[2, 0] = 1e-230
+        text = model_text([(0, 0), (1e100, 0), (0, 1e100)], [(0, 1, 2)],
+                          fixes, {}, 1e200, 0, 1, hyperelastic=True)
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options):
+                result = run(text, options)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("gradient underflow", result.stderr)
+
+    def test_reject_unresolved_local_stress_or_determinant(self):
+        # The reference volume magnifies even a lost local stress. A
+        # skew gradient also has a nonzero quadratic determinant change.
+        cases = ((1e-307, 1e307, 0.25, 0, 1e-17, 0),
+                 (1e-307, 1e307, 0.25, 1e-17, 0, 0),
+                 (1e180, 1e180, 0, 0, 1e-165, -1e-165))
+        for young, thickness, nu, x, b, c in cases:
+            fixes = {(0, 0): 0, (0, 1): 0, (1, 0): x,
+                     (1, 1): c, (2, 0): b, (2, 1): 0}
+            text = model_text([(0, 0), (1, 0), (0, 1)], [(0, 1, 2)],
+                              fixes, {}, young, nu, thickness, hyperelastic=True)
+            for options in ((), ("--direct",)):
+                with self.subTest(x=x, b=b, options=options):
+                    result = run(text, options)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("underflow", result.stderr)
+
+    def test_newton_force_preserves_geometric_scale(self):
+        # The free horizontal forces cancel globally even before Newton.
+        # With E*thickness=1 the lateral and thickness stretches coincide
+        # and solve t² + log(2t²) = 1 for every length scale.
+        for side, young in ((1e-30, 1e300), (1e-20, 1e300), (1e30, 1e-295)):
+            nodes = [(-side, 0), (side, 0), (0, side)]
+            fixes = {(0, 1): 0, (1, 1): 0, (2, 0): 0, (2, 1): side}
+            for options in ((), ("--direct",)):
+                for modulus in (1, young):
+                    with self.subTest(side=side, modulus=modulus, options=options):
+                        text = model_text(nodes, [(0, 1, 2)], fixes, {}, modulus,
+                                          0.25, 1/modulus, hyperelastic=True)
+                        result = run(text, options)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        rows, _, _ = parse(result.stdout)
+                        state = parse_hyperelastic_states(result.stderr)[1.0]
+                        t = state["min_thickness"]
+                        self.assertAlmostEqual(t*t + math.log(2*t*t), 1, delta=1e-10)
+                        for i, sign in enumerate((-1, 1)):
+                            self.assertAlmostEqual(1 + sign*rows[i][2]/side, t, delta=1e-10)
+                            self.assertLess(abs(rows[i][4])/side, 1e-10)
+                        self.assertAlmostEqual(state["energy_J"]/side**2,
+                                               0.36789686019621535, delta=1e-10)
+
+    def test_newton_rejects_unrepresentable_free_residual(self):
+        side = 1e-30
+        nodes = [(-side, 0), (side, 0), (0, side)]
+        fixes = {(0, 1): 0, (1, 1): 0, (2, 0): 0, (2, 1): side}
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options):
+                text = model_text(nodes, [(0, 1, 2)], fixes, {}, 1, 0.25, 1e-295,
+                                  hyperelastic=True)
+                result = run(text, options)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("free residual underflow", result.stderr)
+
+    def test_condensation_preserves_modulus_times_thickness(self):
+        for options in ((), ("--direct",)):
+            for nu, young in ((0.4, 1e-180), (0.25, 1e160)):
+                with self.subTest(options=options, nu=nu, young=young):
+                    ref, state, _ = self.single_triangle(options, x=0.1, young=1, nu=nu)
+                    rows, scaled, _ = self.single_triangle(
+                        options, x=0.1, young=young, nu=nu, thickness=1 / young)
+                    self.assertAlmostEqual(rows[2][3], ref[2][3], delta=1e-14)
+                    self.assertAlmostEqual(rows[1][4], ref[1][4], delta=1e-14)
+                    self.assertAlmostEqual(scaled["energy_J"], state["energy_J"], delta=1e-15)
+
+    def test_rotated_isochoric_stretch_with_free_center(self):
+        # F = R diag(5/4, 4/5, 1), J = 1, mu = 40 MPa. The nominal
+        # forces rotate as vectors, the Cauchy stresses as a tensor.
+        nodes = [(0, 0), (1, 0), (1, 1), (0, 1), (0.5, 0.5)]
+        elements = [(i, (i + 1) % 4, 4) for i in range(4)]
+        for angle in (0.0, 0.3, 1.1, -1.1):
+            c, s = math.cos(angle), math.sin(angle)
+            fixes = {}
+            for i, (x, y) in enumerate(nodes[:4]):
+                fixes[i, 0] = 1.25 * c * x - 0.8 * s * y - x
+                fixes[i, 1] = 1.25 * s * x + 0.8 * c * y - y
+            text = model_text(nodes, elements, fixes, {}, 100e6, 0.25, 1.0,
+                              fractions=[0.2, 0.4, 0.6, 0.8, 1.0], hyperelastic=True)
+            expected = (22.5e6*c*c - 14.4e6*s*s, 22.5e6*s*s - 14.4e6*c*c, 36.9e6*s*c)
+            for options in ((), ("--direct",)):
+                with self.subTest(angle=angle, options=options):
+                    result = run(text, options)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    rows, stresses, _ = parse(result.stdout)
+                    state = parse_hyperelastic_states(result.stderr)[1.0]
+                    self.assertAlmostEqual(state["energy_J"], 4.05e6, delta=1e-6)
+                    for key in ("min_J", "max_J", "min_thickness", "max_thickness"):
+                        self.assertAlmostEqual(state[key], 1.0, delta=1e-12)
+                    for row in stresses:
+                        for value, exact in zip(row[:3], expected):
+                            self.assertAlmostEqual(value, exact, delta=1e-5)
+                    right = sum(c*rows[i][4] + s*rows[i][5] for i in (1, 2))
+                    top = sum(-s*rows[i][4] + c*rows[i][5] for i in (2, 3))
+                    self.assertAlmostEqual(right, 18e6, delta=1e-5)
+                    self.assertAlmostEqual(top, -18e6, delta=1e-5)
+
+    def test_homogeneous_uniaxial_tension_compression_matches_oracle(self):
+        for lam_x, fractions in ((1.3, [0.5, 1.0]), (0.7, [0.5, 1.0])):
+            with self.subTest(lam_x=lam_x):
+                text, nodes, elements, left, right = self.uniaxial_text(
+                    lam_x=lam_x, fractions=fractions)
+                result = run(text)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                out, out_elements, info = parse(result.stdout)
+                diag = parse_fraction_diagnostics(result.stderr)
+                states = parse_hyperelastic_states(result.stderr)
+                area_ref = self.T * 0.5
+                volume_ref = self.T * 1.0 * 0.5
+                for fraction in fractions:
+                    lam = 1.0 + fraction * (lam_x - 1.0)
+                    t, pxx, sxx, j, energy = neo_hookean_uniaxial(
+                        self.E, self.NU, lam)
+                    self.close(diag[fraction]["sum_rx_N"], pxx * area_ref,
+                               abs(pxx * area_ref), 1e-8)
+                    self.assertAlmostEqual(diag[fraction]["sum_fy_N"], 0.0,
+                                           delta=1e-8 * self.E * area_ref)
+                    self.close(states[fraction]["energy_J"], energy * volume_ref,
+                               abs(energy * volume_ref), 1e-8)
+                    self.close(states[fraction]["min_J"], j, j, 1e-8)
+                    self.close(states[fraction]["max_J"], j, j, 1e-8)
+                    self.close(states[fraction]["min_thickness"], t, t, 1e-8)
+                    self.close(states[fraction]["max_thickness"], t, t, 1e-8)
+                t, pxx, sxx, j, energy = neo_hookean_uniaxial(
+                    self.E, self.NU, lam_x)
+                for (x, y), row in zip(nodes, out):
+                    self.close(row[2], (lam_x - 1.0) * x,
+                               abs((lam_x - 1.0) * 1.0), 1e-10)
+                    self.close(row[3], (t - 1.0) * y,
+                               abs((t - 1.0) * 0.5), 1e-10)
+                for row in out_elements:
+                    self.close(row[0], sxx, abs(sxx), 1e-8)
+                    self.close(row[1], 0.0, abs(sxx), 1e-8)
+                    self.close(row[2], 0.0, abs(sxx), 1e-8)
+                    self.close(row[3], abs(sxx), abs(sxx), 1e-8)
+                # Reactions on the two vertical edges balance the nominal force.
+                left_rx = sum(out[n][4] for n in left)
+                right_rx = sum(out[n][4] for n in right)
+                self.close(right_rx, pxx * area_ref, abs(pxx * area_ref), 1e-8)
+                self.close(left_rx, -pxx * area_ref, abs(pxx * area_ref), 1e-8)
+                for value in info["equilibrium"]:
+                    self.close(value, 0.0, abs(pxx * area_ref), 1e-8)
+
+    def test_small_strain_matches_linear_plane_stress(self):
+        strain = 1e-5
+        text_h, nodes, elements, left, right = self.uniaxial_text(
+            lam_x=1.0 + strain, fractions=[1.0])
+        fixes = {(n, 0): 0.0 for n in left}
+        fixes[(left[0], 1)] = 0.0
+        for n in right:
+            fixes[(n, 0)] = strain * 1.0
+        text_l = model_text(nodes, elements, fixes, {}, self.E, self.NU, self.T)
+        hyper = run(text_h)
+        linear = run(text_l)
+        self.assertEqual(hyper.returncode, 0, hyper.stderr)
+        self.assertEqual(linear.returncode, 0, linear.stderr)
+        h_nodes, h_elements, _ = parse(hyper.stdout)
+        l_nodes, l_elements, _ = parse(linear.stdout)
+        for hn, ln in zip(h_nodes, l_nodes):
+            self.close(hn[2], ln[2], strain, 1e-4)
+            self.close(hn[3], ln[3], strain, 1e-4)
+        sigma = self.E * strain
+        for he, le in zip(h_elements, l_elements):
+            self.close(he[0], le[0], sigma, 5e-5)
+            self.close(he[1], le[1], sigma, 5e-5)
+            self.close(he[2], le[2], sigma, 5e-5)
+            self.close(he[0], sigma, sigma, 5e-5)
+
+    def test_cycle_returns_to_reference_and_repeats_intermediate_state(self):
+        fractions = [0.5, 1.0, 0.5, 0.0]
+        text, nodes, elements, left, right = self.uniaxial_text(
+            lam_x=1.3, fractions=fractions)
+        result = run(text)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out, out_elements, info = parse(result.stdout)
+        states = parse_hyperelastic_states(result.stderr)
+        diag = parse_fraction_diagnostics(result.stderr)
+        for row in out:
+            self.assertEqual(row[2], 0.0)
+            self.assertEqual(row[3], 0.0)
+            self.assertEqual(row[4], 0.0)
+            self.assertEqual(row[5], 0.0)
+        for row in out_elements:
+            for value in row:
+                self.assertAlmostEqual(value, 0.0, delta=1e-12)
+        for value in info["equilibrium"]:
+            self.assertAlmostEqual(value, 0.0, delta=1e-12)
+        self.assertEqual(states[0.0]["energy_J"], 0.0)
+        self.assertEqual(states[0.0]["min_J"], 1.0)
+        self.assertEqual(states[0.0]["max_J"], 1.0)
+        self.assertEqual(diag[0.0]["newton"], 0)
+        # Reversible: unloading from 1.0 to 0.5 must reproduce a direct 0.5
+        # solve in displacements, stresses, reactions and stored energy.
+        direct_text, _, _, _, _ = self.uniaxial_text(lam_x=1.3,
+                                                     fractions=[0.5])
+        direct = run(direct_text)
+        self.assertEqual(direct.returncode, 0, direct.stderr)
+        direct_nodes, direct_elements, direct_info = parse(direct.stdout)
+        direct_state = parse_hyperelastic_states(direct.stderr)[0.5]
+        direct_diag = parse_fraction_diagnostics(direct.stderr)[0.5]
+        prefix_text, _, _, _, _ = self.uniaxial_text(lam_x=1.3,
+                                                     fractions=[0.5, 1.0, 0.5])
+        prefix = run(prefix_text)
+        self.assertEqual(prefix.returncode, 0, prefix.stderr)
+        p_nodes, p_elements, p_info = parse(prefix.stdout)
+        for (x, y), a, b in zip(nodes, direct_nodes, p_nodes):
+            self.close(a[2], b[2], 0.15, 1e-8)
+            self.close(a[3], b[3], 0.05, 1e-8)
+            self.close(a[4], b[4], 10.0, 1e-7)
+            self.close(a[5], b[5], 10.0, 1e-7)
+        for a, b in zip(direct_elements, p_elements):
+            scale = max(max(abs(v) for v in a), max(abs(v) for v in b), 1.0)
+            for x, y in zip(a, b):
+                self.close(x, y, scale, 1e-8)
+        for a, b in zip(direct_info["equilibrium"], p_info["equilibrium"]):
+            self.assertAlmostEqual(a, b, delta=1e-7)
+        p_state = parse_hyperelastic_states(prefix.stderr)[0.5]
+        p_diag = parse_fraction_diagnostics(prefix.stderr)[0.5]
+        self.close(p_state["energy_J"], direct_state["energy_J"],
+                   direct_state["energy_J"], 1e-8)
+        self.close(p_diag["sum_rx_N"], direct_diag["sum_rx_N"],
+                   abs(direct_diag["sum_rx_N"]), 1e-8)
+
+    def test_newton_order_and_bounded_iterations(self):
+        text, _, _, _, _ = self.uniaxial_text(lam_x=1.3, fractions=[1.0])
+        result = run(text)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        diag = parse_fraction_diagnostics(result.stderr)[1.0]
+        self.assertGreaterEqual(diag["newton"], 4)
+        self.assertLess(diag["newton"], 50)
+        residuals = [value for index, value in diag["iterations"]
+                     if index >= 1 and value > 1e-15]
+        orders = []
+        for k in range(1, len(residuals) - 1):
+            e0, e1, e2 = residuals[k - 1], residuals[k], residuals[k + 1]
+            if e0 > e1 > e2 > 0.0:
+                orders.append(math.log(e1 / e2) / math.log(e0 / e1))
+        self.assertGreaterEqual(len(orders), 2, residuals)
+        self.assertGreaterEqual(sum(1 for value in orders[:3] if value >= 1.8), 2,
+                                orders)
+
+    def test_example_cycle_runs_and_returns_to_reference(self):
+        result = run((ROOT / "examples" / "hyperelastic_strip.txt").read_text())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out, elements, info = parse(result.stdout)
+        states = parse_hyperelastic_states(result.stderr)
+        self.assertEqual(set(states), {0.5, 1.0, 0.0})
+        self.close(states[1.0]["energy_J"], 1.9736821493299797,
+                   1.9736821493299797, 1e-8)
+        self.close(states[1.0]["min_J"], 1.1051090916445774,
+                   1.1051090916445774, 1e-8)
+        for row in out:
+            self.assertEqual(row[2], 0.0)
+            self.assertEqual(row[3], 0.0)
+        for row in elements:
+            for value in row:
+                self.assertAlmostEqual(value, 0.0, delta=1e-12)
+        for value in info["equilibrium"]:
+            self.assertAlmostEqual(value, 0.0, delta=1e-12)
+
+    def test_rigid_finite_rotation_is_stress_free(self):
+        # Free interior, boundary driven by repeated fractions of a 0.5 rad
+        # rotation: the affine rigid rotation is the exact solution.
+        nx = ny = 3
+        width, height = 1.0, 0.5
+        nodes, elements = grid(nx, ny, width, height)
+        theta = 0.5
+        c, s = math.cos(theta), math.sin(theta)
+        boundary = [n for n, (x, y) in enumerate(nodes)
+                    if x in (0.0, width) or y in (0.0, height)]
+        fixes = {}
+        for n in boundary:
+            x, y = nodes[n]
+            fixes[(n, 0)] = c * x - s * y - x
+            fixes[(n, 1)] = s * x + c * y - y
+        text = model_text(nodes, elements, fixes, {}, self.E, self.NU, self.T,
+                          hyperelastic=True, fractions=[0.25, 0.5, 0.75, 1.0])
+        result = run(text)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out, out_elements, info = parse(result.stdout)
+        for (x, y), row in zip(nodes, out):
+            want_x = c * x - s * y
+            want_y = s * x + c * y
+            self.close(x + row[2], want_x, 1.0, 1e-11)
+            self.close(y + row[3], want_y, 1.0, 1e-11)
+            self.close(row[4], 0.0, self.E * self.T, 1e-10)
+            self.close(row[5], 0.0, self.E * self.T, 1e-10)
+        for row in out_elements:
+            for value in row:
+                self.close(value, 0.0, self.E, 1e-10)
+        for value in info["equilibrium"]:
+            self.close(value, 0.0, self.E * self.T, 1e-10)
+        state = parse_hyperelastic_states(result.stderr)[1.0]
+        self.close(state["energy_J"], 0.0, self.E * self.T * width * height, 1e-9)
+        for key in ("min_J", "max_J", "min_thickness", "max_thickness"):
+            self.close(state[key], 1.0, 1.0, 1e-10)
+
+        # A full 120 degree rotation prescribed on every node leaves the
+        # stress, reactions and stored energy at zero as well.
+        theta = 2.0 * math.pi / 3.0
+        c, s = math.cos(theta), math.sin(theta)
+        all_fixes = {}
+        for n, (x, y) in enumerate(nodes):
+            all_fixes[(n, 0)] = c * x - s * y - x
+            all_fixes[(n, 1)] = s * x + c * y - y
+        text = model_text(nodes, elements, all_fixes, {}, self.E, self.NU,
+                          self.T, hyperelastic=True)
+        result = run(text)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out, out_elements, info = parse(result.stdout)
+        for row in out_elements:
+            for value in row:
+                self.close(value, 0.0, self.E, 1e-8)
+        for value in info["equilibrium"]:
+            self.close(value, 0.0, self.E * self.T, 1e-8)
+        state = parse_hyperelastic_states(result.stderr)[1.0]
+        self.close(state["energy_J"], 0.0, self.E * self.T * width * height, 1e-8)
+        self.close(state["min_J"], 1.0, 1.0, 1e-9)
+        self.close(state["max_J"], 1.0, 1.0, 1e-9)
+
+    def test_cauchy_stress_and_reactions_consistent_for_affine_shear(self):
+        # General affine deformation on the boundary of a 2x2 grid: interior
+        # nodes are free. P2 is non-symmetric, Cauchy stress is symmetric, and
+        # reactions must match nominal stresses reconstructed from Cauchy.
+        nx = ny = 2
+        width, height = 1.0, 1.0
+        nodes, elements = grid(nx, ny, width, height)
+        f11, f12, f21, f22 = 1.1, 0.3, 0.05, 0.95
+        boundary = [n for n, (x, y) in enumerate(nodes)
+                    if x in (0.0, width) or y in (0.0, height)]
+        fixes = {}
+        for n in boundary:
+            x, y = nodes[n]
+            fixes[(n, 0)] = (f11 - 1.0) * x + f12 * y
+            fixes[(n, 1)] = f21 * x + (f22 - 1.0) * y
+        text = model_text(nodes, elements, fixes, {}, self.E, self.NU,
+                          self.T, hyperelastic=True, fractions=[0.5, 1.0])
+        result = run(text)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out, out_elements, info = parse(result.stdout)
+        for (x, y), row in zip(nodes, out):
+            self.close(x + row[2], f11 * x + f12 * y, 1.0, 1e-9)
+            self.close(y + row[3], f21 * x + f22 * y, 1.0, 1e-9)
+        # Independent Cauchy stress and plane-stress thickness from F.
+        mu = self.E / (2.0 * (1.0 + self.NU))
+        lam = self.E * self.NU / ((1.0 + self.NU) * (1.0 - 2.0 * self.NU))
+        j2 = f11 * f22 - f12 * f21
+        lo, hi = 1e-8, 10.0
+
+        def resid(t):
+            return mu * t * t + lam * math.log(j2 * t) - mu
+
+        while resid(lo) > 0.0:
+            lo *= 0.1
+        while resid(hi) < 0.0:
+            hi *= 2.0
+        for _ in range(200):
+            mid = 0.5 * (lo + hi)
+            if resid(mid) > 0.0:
+                hi = mid
+            else:
+                lo = mid
+        tz = 0.5 * (lo + hi)
+        det = j2 * tz
+        # Cauchy stress in plane stress from B = F2 F2^T.
+        b11 = f11 * f11 + f12 * f12
+        b12 = f11 * f21 + f12 * f22
+        b22 = f21 * f21 + f22 * f22
+        sxx = mu * (b11 - tz * tz) / det
+        syy = mu * (b22 - tz * tz) / det
+        sxy = mu * b12 / det
+        for row in out_elements:
+            self.close(row[0], sxx, abs(sxx), 1e-8)
+            self.close(row[1], syy, abs(syy), 1e-8)
+            self.close(row[2], sxy, abs(sxy), 1e-8)
+        # Nominal stress reconstructed from printed Cauchy and F, then nodal
+        # internal forces from the total-Lagrangian element gradient.
+        j2 = f11 * f22 - f12 * f21
+        inv_t = [f22 / j2, -f21 / j2, -f12 / j2, f11 / j2]
+        # P2 = J sigma F2^{-T}, with J = det above.
+        sa = [out_elements[0][0], out_elements[0][2],
+              out_elements[0][2], out_elements[0][1]]
+        p = [0.0] * 4
+        for i in range(2):
+            for col in range(2):
+                value = 0.0
+                for k in range(2):
+                    value += det * sa[2 * i + k] * inv_t[2 * k + col]
+                p[2 * i + col] = value
+        self.assertGreater(abs(p[1] - p[2]), 1e-4 * max(abs(v) for v in p))
+        internal = [[0.0, 0.0] for _ in nodes]
+        for tri in elements:
+            pts = [nodes[n] for n in tri]
+            (x1, y1), (x2, y2), (x3, y3) = pts
+            det2 = (x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1)
+            area = abs(det2) / 2.0
+            grad = [((y2 - y3) / det2, (x3 - x2) / det2),
+                    ((y3 - y1) / det2, (x1 - x3) / det2),
+                    ((y1 - y2) / det2, (x2 - x1) / det2)]
+            for (gx, gy), node in zip(grad, tri):
+                internal[node][0] += self.T * area * (gx * p[0] + gy * p[1])
+                internal[node][1] += self.T * area * (gx * p[2] + gy * p[3])
+        scale = max(abs(v) for row in internal for v in row)
+        for n, row in enumerate(out):
+            for axis in (0, 1):
+                if (n, axis) in fixes:
+                    self.close(row[4 + axis], internal[n][axis], scale, 1e-7)
+                else:
+                    self.close(internal[n][axis], 0.0, scale, 1e-7)
+                    self.close(row[4 + axis], 0.0, scale, 1e-7)
+        for value in info["equilibrium"]:
+            self.close(value, 0.0, scale, 1e-7)
+
+    def test_direct_and_threads_agree_and_rejections(self):
+        text, _, _, _, _ = self.uniaxial_text(lam_x=1.3,
+                                              fractions=[0.5, 1.0])
+        cg = run(text)
+        direct = run(text, ("--direct",))
+        self.assertEqual(cg.returncode, 0, cg.stderr)
+        self.assertEqual(direct.returncode, 0, direct.stderr)
+        cg_nodes, cg_elements, cg_info = parse(cg.stdout)
+        d_nodes, d_elements, d_info = parse(direct.stdout)
+        self.assertGreater(d_info["iterations"], 0)
+        for a, b in zip(cg_nodes, d_nodes):
+            for x, y in zip(a[2:], b[2:]):
+                self.close(x, y, max(abs(x), abs(y), 1.0), 1e-7)
+        for a, b in zip(cg_elements, d_elements):
+            for x, y in zip(a, b):
+                self.close(x, y, max(abs(x), abs(y), 1.0), 1e-7)
+        env = dict(os.environ, CATORY_THREADS="2", CATORY_PARALLEL_MIN="0")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "model.txt"
+            path.write_text(text)
+            threaded = subprocess.run(
+                [str(BINARY), str(path)], capture_output=True, text=True,
+                timeout=120, env=env)
+        self.assertEqual(threaded.returncode, 0, threaded.stderr)
+        self.assertEqual(threaded.stdout, cg.stdout)
+        self.assertEqual(threaded.stderr, cg.stderr)
+
+        nodes = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]
+        elements = [(0, 1, 2)]
+        fixes = {(0, 0): 0.0, (0, 1): 0.0, (1, 1): 0.0}
+        base = model_text(nodes, elements, fixes, {(1, 0): 1.0},
+                          1000.0, 0.3, 0.1)
+        good = base + "hyperelastic\nfractions 0.5 1\n"
+        self.assertEqual(run(good).returncode, 0)
+        bad = [
+            (base + "hyperelastic\nhyperelastic\n", "given twice"),
+            (base + "hyperelastic 1\n", "expected: hyperelastic"),
+            (base + "hyperelastic\nplastic 100 100\n",
+             "cannot be combined with 'plastic'"),
+            (base + "hyperelastic\nexpansion 1e-5 300\n",
+             "cannot be combined with 'expansion'"),
+        ]
+        for text_bad, message in bad:
+            with self.subTest(message=message):
+                result = run(text_bad)
+                self.assertEqual((result.returncode, result.stdout), (2, ""),
+                                 result.stderr)
+                self.assertIn(message, result.stderr)
+
+        # Runtime rejection: inverted and collapsed triangles have J <= 0.
+        def all_fixed_text(u2x, u2y, u3x, u3y):
+            return (
+                "thickness 0.1\nmaterial 1000.0 0.3\nhyperelastic\n"
+                "node 1 0 0\nnode 2 1 0\nnode 3 0 1\n"
+                "element 1 1 2 3\n"
+                "fix 1 x 0\nfix 1 y 0\n"
+                f"fix 2 x {u2x!r}\nfix 2 y {u2y!r}\n"
+                f"fix 3 x {u3x!r}\nfix 3 y {u3y!r}\n")
+        for name, u2x, u2y, u3x, u3y in (
+            ("inverted", -2.0, 0.0, 0.0, 0.0),
+            ("collapsed", 0.0, 0.0, 1.0, -1.0),
+        ):
+            with self.subTest(name=name):
+                result = run(all_fixed_text(u2x, u2y, u3x, u3y))
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("element 1", result.stderr)
+                self.assertIn("non-positive determinant", result.stderr)
+                self.assertIn("fraction 1.0", result.stderr)
 
 
 class ByteIdentity(unittest.TestCase):

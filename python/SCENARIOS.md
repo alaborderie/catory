@@ -54,6 +54,50 @@ nœuds paramétriques ni d'entités périodiques ; un nom partagé par un groupe
 bord et un groupe de cellules est refusé, et un groupe de cellules vide est
 ignoré.
 
+## Grandes déformations planes hyperélastiques
+
+`PlaneModel(..., hyperelastic=True)` sélectionne le chemin T3 néo-hookéen
+compressible en contraintes planes décrit dans [plane](../plane/README.md).
+Il se combine avec les groupes et `assign_material`, mais refuse `plastic`,
+ses surcharges par élément et l'expansion thermique (`ModelError` atomique).
+Un seul calcul peut suivre plusieurs fractions ordonnées, y compris répétées :
+chaque fraction expose dans `fraction_history` ses réactions, son énergie,
+`min_J`, `max_J`, `min_thickness` et `max_thickness`, sans valeur inventée.
+Les traces de Newton commencent à l'itération zéro et les diagnostics
+manquants ou incohérents sont refusés.
+
+```python
+import catory
+
+mesh = catory.rectangle(1.0, 0.5, 2, 2)
+plane = catory.PlaneModel(
+    mesh, young=1000.0, poisson=0.3, thickness=0.1,
+    fractions=(0.5, 1.0, 0.5, 0.0, 1.0), hyperelastic=True)
+plane.fix("xmin", ux=0.0)
+plane.fix(0, uy=0.0)
+plane.fix("xmax", ux=0.3)
+result = plane.solve()
+for record in result.fraction_history:
+    print(record.fraction, record.sum_rx_N, record.energy_J,
+          record.min_J, record.min_thickness)
+result.write_vtu("bande.vtu")
+```
+
+L'[exemple](examples/hyperelastic_strip.py) fait ce cycle en un seul calcul
+et écrit la courbe JSON et le VTU final ; `stress_Pa` porte alors la contrainte
+de Cauchy plane et `displacement_m` le déplacement total depuis la géométrie
+de référence :
+
+```sh
+PYTHONPATH=python python3 python/examples/hyperelastic_strip.py courbe.json bande.vtu
+```
+
+Limites : contraintes planes T3 seulement, sans couplage thermique, plastique,
+endommagement, contact ni dynamique ; les extrêmes de J et d'étirement
+d'épaisseur sont globaux par fraction, pas des champs par élément. Les grands
+pas ou grandes rotations peuvent nécessiter des fractions explicites plus
+fines.
+
 ## Échange ciblé avec un outil de post-traitement
 
 Pour examiner le champ fourni par le calcul thermique, exécuter ce script

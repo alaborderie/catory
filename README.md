@@ -4,8 +4,9 @@
 
 Catory is a finite element solver written in Blood for linear elasticity, steady
 heat conduction, small-strain elastoplasticity, longitudinal vibrations and
-frictionless contact in bars. It also supports finite-strain hyperelastic bars
-and irreversible damage at a prescribed cohesive interface.
+frictionless contact in bars. It supports finite-strain hyperelasticity in bars
+and plane-stress triangles, as well as irreversible damage at a prescribed
+cohesive interface.
 The [scientific article in French](article/catory.html) presents the
 equations, validation results and limitations. Download the HTML and open it locally
 to view its figures and tables offline.
@@ -17,7 +18,7 @@ This repository publishes tested snapshots. There is no tagged release.
 | Program | Model |
 | --- | --- |
 | [bar](#1d-bar) | Uniform elastic bar clamped at one end |
-| [plane](plane/README.md) | Plane stress with linear triangles, optional von Mises elastoplasticity |
+| [plane](plane/README.md) | Plane stress with linear triangles, von Mises plasticity or neo-Hookean hyperelasticity |
 | [solid](solid/README.md) | 3D elasticity with linear tetrahedra, optional von Mises elastoplasticity |
 | [thermal](thermal/README.md) | Steady conduction with triangles or tetrahedra |
 | [plastic](plastic/README.md) | Uniaxial small-strain elastoplastic point with linear isotropic hardening |
@@ -40,6 +41,12 @@ runs a plane-stress loading and unloading cycle and writes the reaction history
 and final plastic strain field. The 3D plastic solver currently takes text input.
 The [plane guide](plane/README.md) and [solid guide](solid/README.md) describe
 the nonlinear checks and limitations.
+
+The [hyperelastic strip](python/examples/hyperelastic_strip.py) stretches a
+plane specimen by 30%, unloads it to the reference state and reloads it.
+One solve writes the reaction and stored energy history to JSON and the
+final displacement and Cauchy stress fields to VTU. This reversible model
+excludes plasticity, thermal expansion and contact.
 
 The plane and solid solvers preserve small forces during cancellation. Earlier
 versions could lose the 1 N remainder when adding 10¹⁶ N, 1 N and −10¹⁶ N at the
@@ -259,6 +266,7 @@ PYTHONPATH=python python3 python/examples/solid_tension.py block.vtu
 PYTHONPATH=python python3 python/examples/thermal_plate.py plate.vtu
 PYTHONPATH=python python3 python/examples/plastic_cycle.py cycle.vtu
 PYTHONPATH=python python3 python/examples/plastic_curve.py curve.json strip.vtu
+PYTHONPATH=python python3 python/examples/hyperelastic_strip.py stretch.json stretch.vtu
 PYTHONPATH=python python3 python/examples/gmsh_plate.py imported.vtu
 ```
 

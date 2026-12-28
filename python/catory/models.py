@@ -52,6 +52,13 @@ def _plastic_law(value, name="plastic"):
     return (sy, hardening)
 
 
+def _boolean(value, name):
+    """Validates an explicit True/False option."""
+    if not isinstance(value, bool):
+        raise ModelError(f"{name} must be True or False, got {value!r}")
+    return value
+
+
 def _fraction_values(values):
     """Validates a non-empty sequence of finite load fractions >= 0."""
     if isinstance(values, (str, bytes, Set)):
@@ -197,12 +204,18 @@ class _Mechanical(_Model):
 
 
 class PlaneModel(_Mechanical):
-    """Plane stress, linear isotropic elasticity on T3. SI units: m, N, Pa."""
+    """Plane stress on T3: linear isotropic elasticity, small-strain von Mises
+    plasticity or finite-strain compressible neo-Hookean hyperelasticity.
+    SI units: m, N, Pa.
+    """
 
     _solver = "plane"
 
     def __init__(self, mesh, young, poisson, thickness, plastic=None,
-                 plastic_elements=None, fractions=None):
+                 plastic_elements=None, fractions=None, hyperelastic=False):
+        flag = _boolean(hyperelastic, "hyperelastic")
+        if flag and (plastic is not None or plastic_elements is not None):
+            raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
         super().__init__(mesh, young, poisson, 2)
         self.thickness = _check.number(thickness, "thickness")
         self._thermal = None
@@ -210,6 +223,7 @@ class PlaneModel(_Mechanical):
         self._plastic = None
         self._plastic_elements = {}
         self._fractions = None
+        self._hyperelastic = flag
         if plastic is not None:
             self._plastic = _plastic_law(plastic, "plastic")
         if plastic_elements is not None:
@@ -218,6 +232,21 @@ class PlaneModel(_Mechanical):
             self._plastic_elements = self._parse_plastic_elements(plastic_elements)
         if fractions is not None:
             self._fractions = _fraction_values(fractions)
+
+    @property
+    def hyperelastic(self):
+        """True when the finite-strain plane-stress neo-Hookean path is selected."""
+        return self._hyperelastic
+
+    @hyperelastic.setter
+    def hyperelastic(self, value):
+        flag = _boolean(value, "hyperelastic")
+        if flag:
+            if self._plastic is not None or self._plastic_elements:
+                raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
+            if self._thermal is not None:
+                raise ModelError("'hyperelastic' cannot be combined with 'expansion'")
+        self._hyperelastic = flag
 
     @property
     def plastic(self):
@@ -231,6 +260,8 @@ class PlaneModel(_Mechanical):
                 raise ModelError("cannot remove the plastic law while plastic_element overrides exist")
             self._plastic = None
         else:
+            if self._hyperelastic:
+                raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
             self._plastic = _plastic_law(value, "plastic")
 
     @property
@@ -276,6 +307,8 @@ class PlaneModel(_Mechanical):
         changing an existing override raises ModelError and leaves the model
         unchanged.
         """
+        if self._hyperelastic:
+            raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
         if self._plastic is None:
             raise ModelError("plastic_element requires a global plastic law")
         index = _check.index(cell, len(self.mesh.cells), "cell")
@@ -289,6 +322,8 @@ class PlaneModel(_Mechanical):
 
     def assign_plastic(self, group, plastic):
         """Assigns the `(sy, H)` plastic override to every cell of a CellGroup."""
+        if self._hyperelastic:
+            raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
         if self._plastic is None:
             raise ModelError("plastic_element requires a global plastic law")
         if not isinstance(group, CellGroup):
@@ -328,6 +363,8 @@ class PlaneModel(_Mechanical):
         temperature field is converted to that unit when needed. Invalid input
         raises ModelError and leaves the model unchanged.
         """
+        if self._hyperelastic:
+            raise ModelError("'hyperelastic' cannot be combined with 'expansion'")
         if not isinstance(result, results.ThermalResult):
             raise ModelError("thermal_expansion needs the result of ThermalModel.solve()")
         if unit not in ("K", "degC"):
@@ -367,12 +404,16 @@ class PlaneModel(_Mechanical):
     def _read(self, output, method, stderr=""):
         if self._fractions is not None:
             expected = self._fractions
-        elif self._plastic is not None:
+        elif self._plastic is not None or self._hyperelastic:
             expected = (1.0,)
         else:
             expected = ()
         history = results.parse_fraction_history(
-            stderr, expected, plastic=self._plastic is not None)
+            stderr, expected, plastic=self._plastic is not None,
+            hyperelastic=self._hyperelastic,
+            auxetic=self._hyperelastic and (
+                (len(self._materials) < len(self.mesh.cells) and self.poisson < 0)
+                or any(m.poisson < 0 for m in self._materials.values())))
         result = results.read_mechanical(
             self._solver, self.mesh, output, method, fraction_history=history)
         if self._plastic is not None:
@@ -445,6 +486,8 @@ class PlaneModel(_Mechanical):
     def _lines(self):
         yield f"thickness {self.thickness!r}"
         yield f"material {self.young!r} {self.poisson!r}"
+        if self._hyperelastic:
+            yield "hyperelastic"
         if self._thermal is not None:
             alpha, reference, _ = self._thermal
             yield f"expansion {alpha!r} {reference!r}"
