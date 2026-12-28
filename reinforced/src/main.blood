@@ -1,6 +1,7 @@
 namespace reinforced;
 
 const USAGE: str = "usage: reinforced MODEL_FILE"
+const BAR_COLUMNS: str = "step u1x_m u1y_m u2x_m u2y_m u3x_m u3y_m strain steel_stress_Pa steel_yield_Pa steel_plastic_strain steel_alpha steel_tangent_Pa steel_dissipation_J_m3 steel_energy_J_m3 steel_regime axial_force_N force1x_N force1y_N force2x_N force2y_N force3x_N force3y_N tangent00 tangent01 tangent02 tangent03 tangent04 tangent05 tangent10 tangent11 tangent12 tangent13 tangent14 tangent15 tangent20 tangent21 tangent22 tangent23 tangent24 tangent25 tangent30 tangent31 tangent32 tangent33 tangent34 tangent35 tangent40 tangent41 tangent42 tangent43 tangent44 tangent45 tangent50 tangent51 tangent52 tangent53 tangent54 tangent55"
 
 fn write_output(material: TieMaterial, steps: Vec<TieStep>, strains: Vec<f64>) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
     let out = std.bytes.Bytes.new()
@@ -26,21 +27,34 @@ fn write_output(material: TieMaterial, steps: Vec<TieStep>, strains: Vec<f64>) -
     std.sys.Stdio.write_out(out.view_of())?
 }
 
-/// Exit status: 0 solved, 2 input rejected, 1 computation or output failed.
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
-    let args = std.os.args()
-    if args.len() != 1 {
-        std.sys.Stdio.eprintln("reinforced: $USAGE")
-        return 2
+fn write_bar_output(steel: SteelMaterial, geometry: BarGeometry, steps: Vec<RebarStep>) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("# reinforced embedded rebar element: T3 barycentric perfect bond, steel only\n")
+    out.push_str("# steel Es_Pa ${steel.E} fy_Pa ${steel.fy} H_Pa ${steel.H}\n")
+    out.push_str("# triangle x1_m ${geometry.x1} y1_m ${geometry.y1} x2_m ${geometry.x2} y2_m ${geometry.y2} x3_m ${geometry.x3} y3_m ${geometry.y3}\n")
+    out.push_str("# bar As_m2 ${geometry.As} length_m ${geometry.length} area_m2 ${geometry.area} b ${geometry.b[0]} ${geometry.b[1]} ${geometry.b[2]} ${geometry.b[3]} ${geometry.b[4]} ${geometry.b[5]}\n")
+    out.push_str("# columns ${BAR_COLUMNS}\n")
+    let index = 0u64
+    for step in steps {
+        index = index + 1
+        let steel_regime = if RebarStep.steel_plastic(step) { "plastic" } else { "elastic" }
+        out.push_str("step $index")
+        for value in step.displacement {
+            out.push_str(" $value")
+        }
+        out.push_str(" ${step.strain} ${step.steel.stress} ${step.steel.yield_value} ${step.steel.state.eps_p} ${step.steel.state.alpha} ${step.steel.tangent_value} ${step.steel.state.dissipation} ${step.steel.energy} $steel_regime ${step.axial_force}")
+        for value in step.forces {
+            out.push_str(" $value")
+        }
+        for value in step.tangent {
+            out.push_str(" $value")
+        }
+        out.push_str("\n")
     }
-    let path = args[0].clone()
-    let text = try { std.sys.Fs.read_text(path)? } catch {
-        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("reinforced: cannot read '$path'"); return 2 },
-        std.Malformed { .. } => { std.sys.Stdio.eprintln("reinforced: '$path' is not UTF-8 text"); return 2 },
-    }
-    let input = try { parse(text)? } catch {
-        e => { std.sys.Stdio.eprintln("reinforced: ${describe_input(e)}"); return 2 },
-    }
+    std.sys.Stdio.write_out(out.view_of())?
+}
+
+fn run_tie(input: TieInput) -> u8 needs { std.sys.Stdio } {
     let state = initial_tie_state()
     let steps: Vec<TieStep> = Vec.new()
     let index = 0u64
@@ -59,4 +73,52 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("reinforced: cannot write results"); return 1 },
     }
     0
+}
+
+fn run_bar(input: BarInput) -> u8 needs { std.sys.Stdio } {
+    if !std.f64.is_finite(input.geometry.x1) || !std.f64.is_finite(input.geometry.y1)
+        || !std.f64.is_finite(input.geometry.x2) || !std.f64.is_finite(input.geometry.y2)
+        || !std.f64.is_finite(input.geometry.x3) || !std.f64.is_finite(input.geometry.y3) {
+        std.sys.Stdio.eprintln("reinforced: rebar geometry: triangle coordinates must be finite")
+        return 1
+    }
+    let state = initial_steel_state()
+    let steps: Vec<RebarStep> = Vec.new()
+    let index = 0u64
+    for displacement in input.displacements {
+        index = index + 1
+        let candidate = try { rebar_trial(input.geometry, input.steel, state, displacement)? } catch {
+            e => { std.sys.Stdio.eprintln("reinforced: step $index: ${describe_rebar(e)}"); return 1 },
+        }
+        let step = try { rebar_validate(input.geometry, input.steel, candidate)? } catch {
+            e => { std.sys.Stdio.eprintln("reinforced: step $index: ${describe_rebar(e)}"); return 1 },
+        }
+        state = RebarStep.updated_state(step)
+        steps.push(step)
+    }
+    try { write_bar_output(input.steel, input.geometry, steps)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("reinforced: cannot write results"); return 1 },
+    }
+    0
+}
+
+/// Exit status: 0 solved, 2 input rejected, 1 computation or output failed.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("reinforced: $USAGE")
+        return 2
+    }
+    let path = args[0].clone()
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("reinforced: cannot read '$path'"); return 2 },
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("reinforced: '$path' is not UTF-8 text"); return 2 },
+    }
+    let input = try { parse(text)? } catch {
+        e => { std.sys.Stdio.eprintln("reinforced: ${describe_input(e)}"); return 2 },
+    }
+    match input {
+        .Tie(tie) => run_tie(tie),
+        .Bar(bar) => run_bar(bar),
+    }
 }

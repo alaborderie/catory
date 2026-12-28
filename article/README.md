@@ -11,9 +11,13 @@ python3 -m unittest discover -s article -v  # chiffres, HTML, mise à jour
 
 Python 3.9+, bibliothèque standard seule. Entrées : la table `SOURCES` de `build.py`. La 3D vient
 de `ladder-797eff4.json`, comparé à la campagne historique `ladder.json`. L'étude spatiale Ep121
-vient de `python/studies/notched_beam/mesh_refinement/results.json` (binaire historique pré-J2) et
-les paliers PCG isolés de `perf/phase5/scale/results/ny384-trial-traced.json` et
-`ny512-trial-traced.json`, distincts du moteur `plane` intégré.
+vient de `python/studies/notched_beam/mesh_refinement/results.json` (binaire historique pré-J2). Les
+paliers PCG isolés séquentiels viennent de `perf/phase5/scale/results/ny384-trial-traced.json`,
+`ny512-trial-traced.json`, `ny768-trial-traced.json` et `ny1024-trial-traced.json`, avec la décision
+`ny1024-pause.json` ; les campagnes du prototype parallèle (limité à `ny<=256`) viennent de
+`perf/phase5/parallel/results/ny128-parallel-traced.json` et `ny256-parallel-traced.json`. Ces deux
+prototypes restent distincts du moteur `plane` intégré. La note sur l'armature T3 vient de
+`reinforced/README.md`, sans validation structurelle.
 
 Après une nouvelle mesure, relancer les trois commandes. Une phrase qui n'est plus soutenue
 par les chiffres arrête la construction (`claim`). Les cas et les niveaux attendus sont listés

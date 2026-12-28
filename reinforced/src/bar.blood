@@ -1,0 +1,407 @@
+namespace reinforced;
+
+// Rectilinear steel reinforcement bar embedded in one 2D T3 triangle.
+// Perfect bond: the displacement at a point X is the linear barycentric
+// interpolation of the three triangle node displacements. For endpoints P, Q
+// with barycentric coordinates lambda(P), lambda(Q) and L = |Q - P|:
+//   eps = ((u(Q) - u(P)) . e) / L = b . u
+//   b_i = (lambda_i(Q) - lambda_i(P)) e / L  (strain derivative, 1/m)
+//   N = As sigma_s(eps),  f_int = N L b,  K = As d sigma_s/d eps L b b^T
+//   U = As L psi_s (the L factor converts strain work N delta eps into
+//   N delta(L eps) = f . delta u and total bar energy As L psi_s).
+// DOF order is [u1x, u1y, u2x, u2y, u3x, u3y]. The steel law is exactly
+// steel.blood (trial/validate); this element contributes steel axial
+// stiffness only and carries no concrete terms.
+
+const BAR_INSIDE_TOL: f64 = 1e-12
+const BAR_MIN_SHAPE: f64 = 1e-10
+const BAR_TOL: f64 = 1e-9
+const BAR_MACHINE_EPS: f64 = 2.220446049250313e-16
+
+@derive(Show)
+pub enum RebarError {
+    Geometry { reason: str },
+    Displacement { reason: str },
+    Component { reason: str },
+    Range { what: str },
+    Validation { reason: str },
+}
+
+pub fn describe_rebar(error: RebarError) -> str {
+    match error {
+        .Geometry { reason } => "rebar geometry: $reason",
+        .Displacement { reason } => "rebar displacement: $reason",
+        .Component { reason } => "$reason",
+        .Range { what } => "value out of the finite f64 range: $what",
+        .Validation { reason } => "rebar state validation failed: $reason",
+    }
+}
+
+fn bar_finite(x: f64) -> bool { std.f64.is_finite(x) }
+
+fn bar_close(a: f64, b: f64, scale: f64) -> bool {
+    if !bar_finite(a) || !bar_finite(b) || !bar_finite(scale) { return false }
+    let diff = std.f64.abs(a - b)
+    let size = std.num.max(std.num.max(std.f64.abs(a), std.f64.abs(b)), std.f64.abs(scale))
+    diff <= BAR_TOL * size
+}
+
+pub struct BarGeometry {
+    As: f64,
+    length: f64,
+    area: f64,
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+    x3: f64,
+    y3: f64,
+    b: [f64; 6],
+    lambda_p: [f64; 3],
+    lambda_q: [f64; 3],
+    direction: [f64; 2],
+}
+
+pub struct RebarTrial {
+    previous: SteelState,
+    displacement: [f64; 6],
+    steel: SteelTrial,
+    strain: f64,
+    axial_force: f64,
+    forces: [f64; 6],
+    tangent: [f64; 36],
+}
+
+pub struct RebarStep {
+    state: SteelState,
+    displacement: [f64; 6],
+    steel: SteelStep,
+    strain: f64,
+    axial_force: f64,
+    forces: [f64; 6],
+    tangent: [f64; 36],
+}
+
+/// Builds the shape vector of a bar from its triangle, endpoints and steel area.
+/// Triangle coordinates are normalized by the longest edge projection so that
+/// determinant and barycentric calculations neither overflow nor underflow.
+pub fn rebar_geometry(
+    steel_area: f64, triangle: [f64; 6], p: [f64; 2], q: [f64; 2],
+) -> BarGeometry fails { RebarError } {
+    if !bar_finite(steel_area) || !(steel_area > 0.0) {
+        fail RebarError.Geometry { reason: "steel area As must be finite and greater than zero" }
+    }
+    for value in triangle {
+        if !bar_finite(value) { fail RebarError.Geometry { reason: "triangle coordinates must be finite" } }
+    }
+    if !bar_finite(p[0]) || !bar_finite(p[1]) || !bar_finite(q[0]) || !bar_finite(q[1]) {
+        fail RebarError.Geometry { reason: "bar endpoints must be finite" }
+    }
+    let x0 = triangle[0]
+    let y0 = triangle[1]
+    let ux_raw = triangle[2] - x0
+    let uy_raw = triangle[3] - y0
+    let vx_raw = triangle[4] - x0
+    let vy_raw = triangle[5] - y0
+    let wx_raw = triangle[4] - triangle[2]
+    let wy_raw = triangle[5] - triangle[3]
+    if !bar_finite(ux_raw) || !bar_finite(uy_raw)
+        || !bar_finite(vx_raw) || !bar_finite(vy_raw)
+        || !bar_finite(wx_raw) || !bar_finite(wy_raw) {
+        fail RebarError.Geometry { reason: "triangle edge differences are not finite" }
+    }
+    let scale = std.num.max(
+        std.num.max(std.f64.abs(ux_raw), std.f64.abs(uy_raw)),
+        std.num.max(
+            std.num.max(std.f64.abs(vx_raw), std.f64.abs(vy_raw)),
+            std.num.max(std.f64.abs(wx_raw), std.f64.abs(wy_raw)),
+        ),
+    )
+    if !(scale >= std.f64.MIN_POSITIVE && bar_finite(scale)) {
+        fail RebarError.Geometry { reason: "triangle has no finite positive extent" }
+    }
+    let ux = ux_raw / scale
+    let uy = uy_raw / scale
+    let vx = vx_raw / scale
+    let vy = vy_raw / scale
+    let det = ux * vy - uy * vx
+    let edge = std.num.max(
+        std.num.max(ux * ux + uy * uy, vx * vx + vy * vy),
+        (vx - ux) * (vx - ux) + (vy - uy) * (vy - uy),
+    )
+    if !bar_finite(det) || !(std.f64.abs(det) > BAR_MIN_SHAPE * edge) {
+        fail RebarError.Geometry { reason: "degenerate triangle (collinear or repeated vertices)" }
+    }
+
+    let px = (p[0] - x0) / scale
+    let py = (p[1] - y0) / scale
+    let qx = (q[0] - x0) / scale
+    let qy = (q[1] - y0) / scale
+    if !bar_finite(px) || !bar_finite(py) || !bar_finite(qx) || !bar_finite(qy) {
+        fail RebarError.Geometry { reason: "normalized bar endpoints are not finite" }
+    }
+    let lp2 = (px * vy - vx * py) / det
+    let lp3 = (ux * py - px * uy) / det
+    let lp1 = 1.0 - lp2 - lp3
+    let lq2 = (qx * vy - vx * qy) / det
+    let lq3 = (ux * qy - qx * uy) / det
+    let lq1 = 1.0 - lq2 - lq3
+    if !bar_finite(lp1) || !bar_finite(lp2) || !bar_finite(lp3)
+        || !bar_finite(lq1) || !bar_finite(lq2) || !bar_finite(lq3) {
+        fail RebarError.Geometry { reason: "barycentric coordinates are not finite" }
+    }
+    if lp1 < 0.0 - BAR_INSIDE_TOL || lp2 < 0.0 - BAR_INSIDE_TOL || lp3 < 0.0 - BAR_INSIDE_TOL
+        || lq1 < 0.0 - BAR_INSIDE_TOL || lq2 < 0.0 - BAR_INSIDE_TOL || lq3 < 0.0 - BAR_INSIDE_TOL {
+        fail RebarError.Geometry { reason: "bar endpoint lies outside the triangle" }
+    }
+
+    let delta_x = q[0] - p[0]
+    let delta_y = q[1] - p[1]
+    if !bar_finite(delta_x) || !bar_finite(delta_y) {
+        fail RebarError.Geometry { reason: "bar endpoint separation is not finite" }
+    }
+    let dx = delta_x / scale
+    let dy = delta_y / scale
+    if !bar_finite(dx) || !bar_finite(dy) {
+        fail RebarError.Geometry { reason: "normalized bar separation is not finite" }
+    }
+    let l_norm = std.f64.sqrt(dx * dx + dy * dy)
+    if !bar_finite(l_norm) || !(l_norm > 0.0) {
+        fail RebarError.Geometry { reason: "bar has zero or non-finite length" }
+    }
+    let length = scale * l_norm
+    if !bar_finite(length) || !(length >= std.f64.MIN_POSITIVE) {
+        fail RebarError.Geometry { reason: "bar length is outside the normal f64 range" }
+    }
+    let ex = dx / l_norm
+    let ey = dy / l_norm
+    if !bar_finite(ex) || !bar_finite(ey) {
+        fail RebarError.Geometry { reason: "bar direction is not finite" }
+    }
+
+    // Difference the barycentric interpolation directly from Q - P instead
+    // of subtracting two nearly equal endpoint coordinates, so short bars
+    // keep their relative shape-vector accuracy.
+    let d2 = (dx * vy - vx * dy) / det
+    let d3 = (ux * dy - dx * uy) / det
+    let d1 = 0.0 - (d2 + d3)
+    if !bar_finite(d2) || !bar_finite(d3) || !bar_finite(d1) {
+        fail RebarError.Geometry { reason: "bar barycentric increments are not finite" }
+    }
+    let c1 = d1 / length
+    let c2 = d2 / length
+    let c3 = d3 / length
+    if !bar_finite(c1) || !bar_finite(c2) || !bar_finite(c3) {
+        fail RebarError.Geometry { reason: "bar shape coefficients are not finite" }
+    }
+    let b = [c1 * ex, c1 * ey, c2 * ex, c2 * ey, c3 * ex, c3 * ey]
+    let b_magnitude = std.num.max(
+        std.num.max(std.f64.abs(b[0]), std.f64.abs(b[1])),
+        std.num.max(
+            std.num.max(std.f64.abs(b[2]), std.f64.abs(b[3])),
+            std.num.max(std.f64.abs(b[4]), std.f64.abs(b[5])),
+        ),
+    )
+    if !bar_finite(b_magnitude) || !(b_magnitude > 0.0) {
+        fail RebarError.Geometry { reason: "bar shape vector vanishes or is not finite" }
+    }
+    let area = std.f64.abs(det) * scale * scale * 0.5
+    if !bar_finite(area) || !(area >= std.f64.MIN_POSITIVE) {
+        fail RebarError.Geometry { reason: "triangle area is outside the normal f64 range" }
+    }
+    BarGeometry {
+        As: steel_area,
+        length,
+        area,
+        x1: triangle[0],
+        y1: triangle[1],
+        x2: triangle[2],
+        y2: triangle[3],
+        x3: triangle[4],
+        y3: triangle[5],
+        b,
+        lambda_p: [lp1, lp2, lp3],
+        lambda_q: [lq1, lq2, lq3],
+        direction: [ex, ey],
+    }
+}
+
+pub fn BarGeometry.steel_area(g: BarGeometry) -> f64 { g.As }
+pub fn BarGeometry.length(g: BarGeometry) -> f64 { g.length }
+pub fn BarGeometry.area(g: BarGeometry) -> f64 { g.area }
+pub fn BarGeometry.shape_vector(g: BarGeometry) -> [f64; 6] { g.b }
+pub fn BarGeometry.barycentric_p(g: BarGeometry) -> [f64; 3] { g.lambda_p }
+pub fn BarGeometry.barycentric_q(g: BarGeometry) -> [f64; 3] { g.lambda_q }
+pub fn BarGeometry.axial_direction(g: BarGeometry) -> [f64; 2] { g.direction }
+
+fn bar_strain(geometry: BarGeometry, displacement: [f64; 6]) -> f64 fails { RebarError } {
+    let terms = [
+        geometry.b[0] * displacement[0],
+        geometry.b[1] * displacement[1],
+        geometry.b[2] * displacement[2],
+        geometry.b[3] * displacement[3],
+        geometry.b[4] * displacement[4],
+        geometry.b[5] * displacement[5],
+    ]
+    let total = 0.0
+    for term in terms {
+        if !bar_finite(term) { fail RebarError.Range { what: "rebar strain term" } }
+        total = total + term
+    }
+    if !bar_finite(total) { fail RebarError.Range { what: "rebar axial strain" } }
+    total
+}
+
+fn bar_forces_tangent(
+    geometry: BarGeometry, stress: f64, tangent: f64,
+) -> ([f64; 6], [f64; 36]) fails { RebarError } {
+    let axial = geometry.As * stress
+    let force_scale = axial * geometry.length
+    if !bar_finite(axial) || !bar_finite(force_scale) {
+        fail RebarError.Range { what: "rebar axial force" }
+    }
+    let forces: [f64; 6] = [
+        force_scale * geometry.b[0], force_scale * geometry.b[1],
+        force_scale * geometry.b[2], force_scale * geometry.b[3],
+        force_scale * geometry.b[4], force_scale * geometry.b[5],
+    ]
+    for value in forces {
+        if !bar_finite(value) { fail RebarError.Range { what: "rebar nodal force" } }
+    }
+    let stiffness = geometry.As * tangent * geometry.length
+    let scaled: [f64; 6] = [
+        stiffness * geometry.b[0], stiffness * geometry.b[1],
+        stiffness * geometry.b[2], stiffness * geometry.b[3],
+        stiffness * geometry.b[4], stiffness * geometry.b[5],
+    ]
+    if !bar_finite(stiffness) { fail RebarError.Range { what: "rebar axial tangent" } }
+    for value in scaled {
+        if !bar_finite(value) { fail RebarError.Range { what: "rebar scaled tangent" } }
+    }
+    let matrix: [f64; 36] = [0.0; 36]
+    let index = 0u64
+    for row in 0..6u64 {
+        for col in 0..6u64 {
+            let pair = geometry.b[row] * geometry.b[col]
+            let value = stiffness * pair
+            if !bar_finite(pair) || !bar_finite(value) {
+                fail RebarError.Range { what: "rebar tangent entry" }
+            }
+            matrix[index] = value
+            index = index + 1
+        }
+    }
+    (forces, matrix)
+}
+
+/// Elastic-plastic steel trial at the bonded bar strain, with nodal forces and
+/// the consistent 6x6 tangent. This is a steel-only contribution.
+pub fn rebar_trial(
+    geometry: BarGeometry, material: SteelMaterial,
+    previous: SteelState, displacement: [f64; 6],
+) -> RebarTrial fails { RebarError } {
+    for value in displacement {
+        if !bar_finite(value) {
+            fail RebarError.Displacement { reason: "all six nodal displacement components must be finite" }
+        }
+    }
+    let strain = bar_strain(geometry, displacement)?
+    let steel = try { steel_trial_total(material, previous, strain)? } catch {
+        e => fail RebarError.Component { reason: describe_steel(e) },
+    }
+    let (forces, tangent) = bar_forces_tangent(geometry, steel.stress, steel.tangent_value)?
+    let axial_force = geometry.As * steel.stress
+    if !bar_finite(axial_force) { fail RebarError.Range { what: "rebar axial force" } }
+    RebarTrial {
+        previous,
+        displacement,
+        steel,
+        strain,
+        axial_force,
+        forces,
+        tangent,
+    }
+}
+
+/// Re-evaluates the steel candidate with steel_validate and checks the bonded
+/// strain, nodal force and tangent identities before accepting the state.
+pub fn rebar_validate(
+    geometry: BarGeometry, material: SteelMaterial, candidate: RebarTrial,
+) -> RebarStep fails { RebarError } {
+    for value in candidate.displacement {
+        if !bar_finite(value) {
+            fail RebarError.Validation { reason: "candidate displacement contains a non-finite value" }
+        }
+    }
+    if !bar_finite(candidate.strain) || !bar_finite(candidate.axial_force) {
+        fail RebarError.Validation { reason: "candidate contains a non-finite value" }
+    }
+    for value in candidate.forces {
+        if !bar_finite(value) { fail RebarError.Validation { reason: "candidate force is not finite" } }
+    }
+    for value in candidate.tangent {
+        if !bar_finite(value) { fail RebarError.Validation { reason: "candidate tangent is not finite" } }
+    }
+    let strain = bar_strain(geometry, candidate.displacement)?
+    let steel = try { steel_validate(material, candidate.steel)? } catch {
+        e => fail RebarError.Component { reason: describe_steel(e) },
+    }
+    let strain_terms = std.f64.abs(geometry.b[0] * candidate.displacement[0])
+        + std.f64.abs(geometry.b[1] * candidate.displacement[1])
+        + std.f64.abs(geometry.b[2] * candidate.displacement[2])
+        + std.f64.abs(geometry.b[3] * candidate.displacement[3])
+        + std.f64.abs(geometry.b[4] * candidate.displacement[4])
+        + std.f64.abs(geometry.b[5] * candidate.displacement[5])
+    let strain_scale = std.num.max(std.f64.abs(strain), strain_terms)
+    if !bar_finite(strain_scale)
+        || !bar_close(candidate.strain, strain, strain_scale)
+        || !bar_close(steel.state.eps, strain, strain_scale) {
+        fail RebarError.Validation { reason: "bonded axial strain does not match barycentric interpolation" }
+    }
+    let (forces, tangent) = bar_forces_tangent(geometry, steel.stress, steel.tangent_value)?
+    let axial_force = geometry.As * steel.stress
+    if !bar_finite(axial_force) { fail RebarError.Range { what: "rebar axial force" } }
+    if !bar_close(candidate.axial_force, axial_force, std.f64.abs(axial_force)) {
+        fail RebarError.Validation { reason: "axial force does not match steel stress times As" }
+    }
+    for i in 0..6u64 {
+        if !bar_close(candidate.forces[i], forces[i], std.f64.abs(forces[i])) {
+            fail RebarError.Validation { reason: "nodal forces do not match axial force times shape vector" }
+        }
+    }
+    for i in 0..36u64 {
+        if !bar_close(candidate.tangent[i], tangent[i], std.f64.abs(tangent[i])) {
+            fail RebarError.Validation { reason: "tangent does not match consistent steel bar tangent" }
+        }
+    }
+    RebarStep {
+        state: steel.state,
+        displacement: candidate.displacement,
+        steel,
+        strain,
+        axial_force,
+        forces,
+        tangent,
+    }
+}
+
+pub fn rebar_update(
+    geometry: BarGeometry, material: SteelMaterial,
+    previous: SteelState, displacement: [f64; 6],
+) -> RebarStep fails { RebarError } {
+    let candidate = rebar_trial(geometry, material, previous, displacement)?
+    rebar_validate(geometry, material, candidate)?
+}
+
+pub fn RebarStep.updated_state(s: RebarStep) -> SteelState { s.state }
+pub fn RebarStep.strain(s: RebarStep) -> f64 { s.strain }
+pub fn RebarStep.axial_force(s: RebarStep) -> f64 { s.axial_force }
+pub fn RebarStep.steel_stress(s: RebarStep) -> f64 { s.steel.stress }
+pub fn RebarStep.steel_yield(s: RebarStep) -> f64 { s.steel.yield_value }
+pub fn RebarStep.steel_plastic_strain(s: RebarStep) -> f64 { s.steel.state.eps_p }
+pub fn RebarStep.steel_alpha(s: RebarStep) -> f64 { s.steel.state.alpha }
+pub fn RebarStep.steel_tangent(s: RebarStep) -> f64 { s.steel.tangent_value }
+pub fn RebarStep.steel_dissipation(s: RebarStep) -> f64 { s.steel.state.dissipation }
+pub fn RebarStep.steel_energy(s: RebarStep) -> f64 { s.steel.energy }
+pub fn RebarStep.steel_plastic(s: RebarStep) -> bool { s.steel.plastic }
+pub fn RebarStep.steel_step_dissipation(s: RebarStep) -> f64 { s.steel.ddiss }

@@ -5,7 +5,7 @@ Every heavy process and every build runs under the exclusive
 /tmp/catory-heavy.lock, with the matrix-free path's own memory preflight
 (host MemAvailable + every cgroup v2 ancestor high/max current, swap excluded),
 a per-process hard RLIMIT_AS address-space guard and a bounded wall deadline.
-Outputs are compact (no nodal table).  This wave computes only ny <= 768; the
+Outputs are compact (no nodal table).  This lot prepares the compute cap at ny <= 1024 without launching ny=1024; the
 ny=1582 command is a dry budget projection that allocates no solver vectors.
 
 Standard library only.  Only perf/phase5/scale/ files are written.
@@ -221,11 +221,16 @@ def execute_guarded(command, folder, name, *, extra_env=None, timeout=120.0,
     The child runs in its own session/process group.  SIGINT/SIGTERM/SIGHUP
     are blocked across the launch window and the first delivered signal is
     converted to HarnessInterrupted while the child is alive; later or mixed
-    signals do not raise again.  Cleanup masks those signals, ignores any
-    further signal throughout the kill/wait/reap phase, and completes before
-    the exception reaches the caller's HeavyLock context, so the lock is never
-    released with a solver still running.  A cleanly waited child is never
-    signalled again, avoiding a killpg on a recycled pid.
+    signals do not raise again.  Cleanup is armed before a timeout is raised and
+    the whole launch/wait/stats path sits under one outer try/finally, so every
+    exit (success, timeout, exception, launch failure or signal) restores the
+    caller's signal mask and handlers and reaps the recorded child process
+    group before returning or propagating.  Even when the direct child exits 0,
+    any descendant left in its recorded session group is killed before the
+    caller can release HeavyLock; unrelated process groups are never signalled.
+    Cleanup masks those signals and absorbs further signals throughout the
+    kill/wait/reap phase, recording the first late signal and propagating it
+    only after cleanup and restoration.
     """
     folder = Path(folder)
     out = folder / f"{name}.out"
@@ -242,7 +247,6 @@ def execute_guarded(command, folder, name, *, extra_env=None, timeout=120.0,
     started = time.monotonic()
     process = None
     pgid = None
-    completed = False
     main_thread = threading.current_thread() is threading.main_thread()
     signals = tuple(
         value for value in (
@@ -259,86 +263,127 @@ def execute_guarded(command, folder, name, *, extra_env=None, timeout=120.0,
 
     def on_signal(signum, _frame):
         nonlocal interrupted_signum
-        if cleanup_active or interrupted_signum is not None:
+        if interrupted_signum is not None:
+            return
+        # Once cleanup is armed or the leader has been reaped, a late signal
+        # must not abort mandatory process-group cleanup.  Record the first
+        # signal, finish reaping, then propagate it after cleanup so no
+        # subsequent launch runs.
+        if cleanup_active:
+            interrupted_signum = signum
+            return
+        if process is not None and process.returncode is not None:
+            interrupted_signum = signum
             return
         interrupted_signum = signum
         raise HarnessInterrupted(signum)
 
+    result = None
+    pending_exception = None
+    cleanup_error = None
     try:
-        if main_thread and has_mask:
-            original_mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
-        if main_thread:
-            for signum in signals:
-                old_handlers[signum] = signal.getsignal(signum)
-                signal.signal(signum, on_signal)
-        with open(out, "wb") as stdout, open(err, "wb") as stderr:
-            def child_setup():
+        try:
+            if main_thread and has_mask:
+                original_mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+            if main_thread:
+                for signum in signals:
+                    old_handlers[signum] = signal.getsignal(signum)
+                    signal.signal(signum, on_signal)
+            with open(out, "wb") as stdout, open(err, "wb") as stderr:
+                def child_setup():
+                    if original_mask is not None:
+                        signal.pthread_sigmask(signal.SIG_SETMASK, original_mask)
+                    limit_process()
+
+                process = subprocess.Popen(
+                    full, stdout=stdout, stderr=stderr, env=clean_environment(extra_env),
+                    preexec_fn=child_setup, start_new_session=True,
+                )
+                pgid = process.pid
                 if original_mask is not None:
                     signal.pthread_sigmask(signal.SIG_SETMASK, original_mask)
-                limit_process()
-
-            process = subprocess.Popen(
-                full, stdout=stdout, stderr=stderr, env=clean_environment(extra_env),
-                preexec_fn=child_setup, start_new_session=True,
-            )
-            pgid = process.pid
-            if original_mask is not None:
-                signal.pthread_sigmask(signal.SIG_SETMASK, original_mask)
+                try:
+                    returncode = process.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    # Arm cleanup before raising: a signal arriving between
+                    # this handler and the finally block must not raise inside
+                    # on_signal and bypass group cleanup or restoration.
+                    cleanup_active = True
+                    raise ScaleError(f"{name} exceeded bounded timeout {timeout}s")
+            elapsed = time.monotonic() - started
+            if returncode != 0:
+                message = read_bounded_diagnostic(err, 2000)
+                raise ScaleError(f"{name} exit {returncode}: {message.strip()}")
+            stats_text, stats_cut = read_bounded(stats, 4096)
+            if stats_cut:
+                raise ScaleError(f"{name} GNU time stats exceeded bound")
+            lines = [line for line in stats_text.splitlines() if line.strip()]
+            if len(lines) != 1:
+                raise ScaleError("GNU time stats must have exactly one line")
+            fields = lines[0].split()
+            if len(fields) != 4:
+                raise ScaleError("GNU time stats must have four fields")
             try:
-                returncode = process.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                raise ScaleError(f"{name} exceeded bounded timeout {timeout}s")
-            completed = True
-        elapsed = time.monotonic() - started
-        if returncode != 0:
-            message = read_bounded_diagnostic(err, 2000)
-            raise ScaleError(f"{name} exit {returncode}: {message.strip()}")
-        stats_text, stats_cut = read_bounded(stats, 4096)
-        if stats_cut:
-            raise ScaleError(f"{name} GNU time stats exceeded bound")
-        lines = [line for line in stats_text.splitlines() if line.strip()]
-        if len(lines) != 1:
-            raise ScaleError("GNU time stats must have exactly one line")
-        fields = lines[0].split()
-        if len(fields) != 4:
-            raise ScaleError("GNU time stats must have four fields")
-        try:
-            wall, user, system = (float(value) for value in fields[:3])
-            rss_kib = int(fields[3])
-        except ValueError as error:
-            raise ScaleError("malformed GNU time stats") from error
-        if not all(math.isfinite(v) and v >= 0 for v in (wall, user, system)) or rss_kib < 0:
-            raise ScaleError("invalid GNU time stats")
-        return {
-            "stdout_path": str(out),
-            "stderr_path": str(err),
-            "wall_s": wall,
-            "user_s": user,
-            "system_s": system,
-            "cpu_s": round(user + system, 2),
-            "peak_rss_kib": rss_kib,
-            "peak_rss_MiB": round(rss_kib / 1024, 1),
-            "guarded_monotonic_s": round(elapsed, 3),
-            "address_space_limit_bytes": address_limit_bytes,
-            "timeout_s": timeout,
-        }
+                wall, user, system = (float(value) for value in fields[:3])
+                rss_kib = int(fields[3])
+            except ValueError as error:
+                raise ScaleError("malformed GNU time stats") from error
+            if not all(math.isfinite(v) and v >= 0 for v in (wall, user, system)) or rss_kib < 0:
+                raise ScaleError("invalid GNU time stats")
+            result = {
+                "stdout_path": str(out),
+                "stderr_path": str(err),
+                "wall_s": wall,
+                "user_s": user,
+                "system_s": system,
+                "cpu_s": round(user + system, 2),
+                "peak_rss_kib": rss_kib,
+                "peak_rss_MiB": round(rss_kib / 1024, 1),
+                "guarded_monotonic_s": round(elapsed, 3),
+                "address_space_limit_bytes": address_limit_bytes,
+                "timeout_s": timeout,
+            }
+        except BaseException as error:
+            cleanup_active = True
+            pending_exception = error
     finally:
         cleanup_active = True
         try:
             if main_thread and has_mask:
-                signal.pthread_sigmask(signal.SIG_BLOCK, signals)
-            if process is not None and not completed:
-                _terminate_process_group(process, pgid)
+                try:
+                    signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+                except (AttributeError, OSError):
+                    pass
+            if process is not None:
+                group = pgid if pgid is not None else process.pid
+                _terminate_process_group(process, group)
+        except BaseException as error:
+            cleanup_error = error
         finally:
             if main_thread:
                 # Unblock while the non-raising handlers are still installed so
-                # pending mixed/extra signals from cleanup are swallowed, then
-                # restore the caller's dispositions.
+                # pending signals from cleanup are recorded, then restore the
+                # caller's dispositions.
                 if original_mask is not None:
-                    signal.pthread_sigmask(signal.SIG_SETMASK, original_mask)
+                    try:
+                        signal.pthread_sigmask(signal.SIG_SETMASK, original_mask)
+                    except (AttributeError, OSError):
+                        pass
                 for signum, handler in old_handlers.items():
-                    signal.signal(signum, handler)
-
+                    try:
+                        signal.signal(signum, handler)
+                    except (ValueError, OSError):
+                        pass
+    if cleanup_error is not None:
+        raise cleanup_error
+    if interrupted_signum is not None:
+        if isinstance(pending_exception, HarnessInterrupted) \
+                and pending_exception.signum == interrupted_signum:
+            raise pending_exception
+        raise HarnessInterrupted(interrupted_signum)
+    if pending_exception is not None:
+        raise pending_exception
+    return result
 
 def parse_scale_output(text, counts, mode):
     lines = [line.rstrip("\n") for line in text.splitlines() if line.strip()]
@@ -714,7 +759,8 @@ def provenance(include_pcg=False):
     generated_sha = sha256_file(GENERATED_SOURCE) if GENERATED_SOURCE.is_file() else None
     files = {}
     for name in ("gen_scale.py", "src/command_tail.blood", "src/package.blood",
-                 "Makefile", "scale_preflight.py", "bench_scale.py", "test_scale.py"):
+                 "Makefile", "scale_preflight.py", "bench_scale.py",
+                 "test_scale.py", "pause_gate.py"):
         path = HERE / name
         files[name] = sha256_file(path) if path.is_file() else None
     blood = os.environ.get("BLOOD", str(Path.home() / ".local/bin/blood"))

@@ -274,9 +274,27 @@ class Article(unittest.TestCase):
                 "mesure historique pré-J2", "h = 8 mm",
                 "perf/phase5/scale/results/ny384-trial-traced.json",
                 "perf/phase5/scale/results/ny512-trial-traced.json",
+                "perf/phase5/scale/results/ny768-trial-traced.json",
+                "perf/phase5/scale/results/ny1024-trial-traced.json",
+                "perf/phase5/scale/results/ny1024-pause.json",
+                "perf/phase5/parallel/results/ny128-parallel-traced.json",
+                "perf/phase5/parallel/results/ny256-parallel-traced.json",
+                "perf/phase5/parallel/README.md",
                 "perf/phase5/scale/README.md",
                 "PCG sans matrice isolé, paliers séquentiels",
-                "prototype PCG sans matrice", "ni accélération, ni loi d'échelle",
+                "Décision de PAUSE avant dix millions de DDL",
+                "Prototype PCG parallèle plafonné",
+                "Trois séries distinctes, sans extrapolation",
+                "prototype PCG sans matrice", "aucune accélération entre",
+                "ni loi d'échelle",
+                "Aucune autorisation automatique",
+                "stagnation", "origine exacte",
+                "entre l'archive", "et le rapport de décision",
+                "gains affichés pour le prototype parallèle sont internes à sa",
+                "compilations préalables",
+                "essais uniques", "un seul essai par configuration",
+                "reinforced/README.md", "contribution acier",
+                "aucune validation structurelle",
                 "plateau d’arrondi", "déformation", "sans dimension",
                 "tangente élastique au plateau",
                 "plane/validation/history/results-12a6dd34.json",
@@ -390,6 +408,28 @@ class Update(unittest.TestCase):
         page = build.render(self.root)
         self.assertIn("123,45</data>", page)
 
+    def test_new_scale_and_parallel_timings_reach_the_page(self):
+        self.edit("ny384", lambda d: d["samples"][0].update(wall_s=123.45))
+        def update_timing(d):
+            cfg = d["configs"]["t16"]
+            ns = 1234567890
+            cfg["timing"]["solve_ns"].update(median=ns, min=ns, max=ns)
+            cfg["samples_detail"][0]["timing"]["solve_ns"] = ns
+            cfg["speedup_vs_t1"]["solve"] = round(
+                d["configs"]["t1"]["timing"]["solve_ns"]["median"] / ns, 4)
+        self.edit("par256", update_timing)
+        page = build.render(self.root)
+        self.assertIn("123,45</data>", page)
+        self.assertIn("1,235</data>", page)
+
+    def test_parallel_speedup_must_match_samples(self):
+        for key in ("par128", "par256"):
+            self.refused(key, lambda d: d["configs"]["t16"]["timing"]["solve_ns"].update(
+                median=10 ** 9))
+            self.refused(key, lambda d: d["configs"]["t16"]["speedup_vs_t1"].update(solve=99))
+            self.refused(key, lambda d: d["configs"]["t16"]["samples_detail"][0]["timing"].update(
+                solve_ns=10 ** 9))
+
     def test_measured_source_fingerprints_are_checked(self):
         build.render(self.root)
         for key, field in (
@@ -468,6 +508,7 @@ class Update(unittest.TestCase):
             lambda d: d.update(passed=False),
             lambda d: d.update(failures=["controle"]),
             lambda d: d.update(kind="campaign"),
+            lambda d: d.update(determinism_stdout_sha_equal=False),
             lambda d: d["environment"].update(blood_threads="2"),
             lambda d: d["environment"].update(kernel="Darwin 25.0 arm64"),
             lambda d: d["case"].update(ny=511),
@@ -479,7 +520,14 @@ class Update(unittest.TestCase):
             lambda d: d["samples"][0].update(iterations=0),
             lambda d: d["samples"][0].update(wall_s=0.0),
             lambda d: d["samples"][0].update(true_relative_residual=1e-9),
+            lambda d: d["samples"][0]["passes"][-1].update(status="restart"),
+            lambda d: d["samples"][0]["passes"][-1].update(total_iterations=1),
+            lambda d: d["samples"][0]["passes"][0].update(
+                best_true_relative_residual=1.0),
+            lambda d: d["passes_last"][0].update(pass_iterations=1),
             lambda d: d["parsed_last"].update(iterations=1),
+            lambda d: d["parsed_last"].update(
+                reported_relative_residual=1.0),
             lambda d: d["validation_last"].update(passed=False),
             lambda d: d["validation_last"].update(failures=["controle"]),
             lambda d: d["validation_last"].update(
@@ -490,13 +538,187 @@ class Update(unittest.TestCase):
             lambda d: d["provenance"].update(scale_binary_sha256="0" * 64),
             lambda d: d["provenance"].update(generated_source_sha256="x"),
         ]
-        for key in ("ny384", "ny512"):
+        for key in ("ny384", "ny512", "ny768", "ny1024"):
             for index, change in enumerate(changes):
                 with self.subTest(key=key, mutation=index):
                     self.refused(key, change)
-        (self.root / build.SOURCES["ny512"][0]).unlink()
-        with self.assertRaisesRegex(SystemExit, "résultat absent"):
-            build.render(self.root)
+        for key in ("ny512", "ny768", "ny1024"):
+            path = self.root / build.SOURCES[key][0]
+            original = path.read_bytes()
+            path.unlink()
+            try:
+                with self.assertRaisesRegex(SystemExit, "résultat absent"):
+                    build.render(self.root)
+            finally:
+                path.write_bytes(original)
+
+    def test_pause_gate_mutations_stop_the_build(self):
+        changes = [
+            lambda d: d.update(schema="other"),
+            lambda d: d.update(kind="other"),
+            lambda d: d.update(candidate_ny=768),
+            lambda d: d.update(baseline_ny=512),
+            lambda d: d.update(decision="GO"),
+            lambda d: d.update(pause_required=False),
+            lambda d: d.update(authorizes_10m=True),
+            lambda d: d.update(automatic_10m_authorization=True),
+            lambda d: d.update(note="autorisation"),
+            lambda d: d["triggers"].pop(),
+            lambda d: d["trigger_labels"].pop(),
+            lambda d: d["criteria"]["report_identity"].update(ok=False),
+            lambda d: d["criteria"]["candidate_schema"].update(issue_count=1),
+            lambda d: d["criteria"]["baseline_schema"].update(issues=["x"]),
+            lambda d: d["criteria"].update(controls_failed=True),
+            lambda d: d["criteria"].update(preflight_refused=True),
+            lambda d: d["criteria"].update(baseline_preflight_present_ok=False),
+            lambda d: d["criteria"]["residual"].update(
+                true_relative_residual=1.0),
+            lambda d: d["criteria"]["residual"].update(
+                excess_over_recursive=1.0),
+            lambda d: d["criteria"]["residual"].update(true_above_limit=True),
+            lambda d: d["criteria"]["passes"].update(statuses=["accept"]),
+            lambda d: d["criteria"]["passes"].update(count=2),
+            lambda d: d["criteria"]["passes"].update(stagnation=False),
+            lambda d: d["criteria"]["passes"].update(non_improving=False),
+            lambda d: d["criteria"]["iterations"].update(value=1),
+            lambda d: d["criteria"]["iterations"].update(triggered=False),
+            lambda d: d["criteria"]["iterations"].update(pause_above=50000),
+            lambda d: d["criteria"]["time"].update(triggered=True),
+            lambda d: d["criteria"]["rss"].update(triggered=True),
+            lambda d: d["criteria"]["reactions"].update(triggered=False),
+            lambda d: d["criteria"]["reactions"]["keys"].pop("rx_top_N"),
+            lambda d: d["criteria"]["reactions"].update(band=0.5),
+            lambda d: d["criteria"]["reactions"]["keys"]["rx_middle_N"].update(
+                ratio_vs_ny768=1.0),
+            lambda d: d["criteria"]["reactions"]["keys"]["ry_middle_N"].update(
+                candidate_normalized=1.0),
+            lambda d: d["criteria"]["reactions"]["keys"]["rx_top_N"].update(
+                allowed_high=0.5),
+            lambda d: d["criteria"]["reactions"]["keys"]["rx_top_N"].update(
+                triggered=False),
+            lambda d: d["inputs"].update(candidate_sha256="0" * 64),
+            lambda d: d["inputs"].update(baseline_bytes=1),
+            lambda d: d["inputs"].update(pause_gate_sha256="x"),
+            lambda d: d["inputs"].update(pause_gate_sha256="a" * 64),
+            lambda d: d["inputs"].update(candidate="other.json"),
+            lambda d: d["pause_thresholds"].update(true_relative_residual_gt=1e-10),
+            lambda d: d["pause_thresholds"].update(true_recursive_excess_gt=1e-10),
+            lambda d: d["pause_thresholds"].update(iterations_gt=50000),
+            lambda d: d["pause_thresholds"].update(time_s_gt=4000.0),
+            lambda d: d["pause_thresholds"].update(peak_rss_kib_gt=300000),
+            lambda d: d["criteria"]["residual"].update(pause_true_residual=1e-10),
+            lambda d: d["criteria"]["residual"].update(pause_excess_residual=1e-10),
+            lambda d: d["criteria"]["time"].update(pause_above_s=4000.0),
+            lambda d: d["criteria"]["rss"].update(pause_above_kib=300000),
+        ]
+        for index, change in enumerate(changes):
+            with self.subTest(mutation=index):
+                self.refused("pause", change)
+        path = self.root / build.SOURCES["pause"][0]
+        original = path.read_bytes()
+        path.unlink()
+        try:
+            with self.assertRaisesRegex(SystemExit, "résultat absent"):
+                build.render(self.root)
+        finally:
+            path.write_bytes(original)
+        gate = self.root / build.SOURCES["pause_gate"][0]
+        gate_original = gate.read_bytes()
+        try:
+            gate.write_bytes(gate_original + b"\n")
+            with self.assertRaisesRegex(SystemExit, "ne soutiennent plus"):
+                build.render(self.root)
+        finally:
+            gate.write_bytes(gate_original)
+
+    def test_parallel_prototype_mutations_stop_the_build(self):
+        changes = [
+            lambda d: d.update(schema="other"),
+            lambda d: d.update(kind="other"),
+            lambda d: d.update(passed=False),
+            lambda d: d.update(failures=["controle"]),
+            lambda d: d["case"].update(ny=129),
+            lambda d: d["case"].update(free_dofs=1),
+            lambda d: d["case"].update(rounds=2),
+            lambda d: d["case"].update(thread_counts=[1, 2, 4, 8]),
+            lambda d: d["case"].update(
+                one_complete_solve_per_process_per_config=False),
+            lambda d: d["case"].update(parallel_min_dofs=1),
+            lambda d: d["case"].update(max_passes=64),
+            lambda d: d["case"].update(max_stagnant_passes=3),
+            lambda d: d["case"].update(tol_witness=1.0),
+            lambda d: d["case"].update(tol_reaction=1.0),
+            lambda d: d["case"].update(tol_energy=1.0),
+            lambda d: d["case"].update(tol_work=1.0),
+            lambda d: d["case"].update(tol_balance=1.0),
+            lambda d: d["case"].update(tol_true_residual_gap=1e-6),
+            lambda d: (
+                d["case"].update(tol_witness=1.0),
+                d["configs"]["t2"]["worst_gaps_vs_reference"].update(
+                    witness_relative=0.5)),
+            lambda d: d["configs"]["t2"]["worst_gaps_vs_reference"].update(
+                witness_relative=0.5),
+            lambda d: d["configs"]["t16"]["timing"]["solve_ns"].update(
+                median=10 ** 12),
+            lambda d: d["environment"].update(kernel="Darwin 25.0 arm64"),
+            lambda d: d["provenance"].update(reference_commit="x"),
+            lambda d: d["provenance"].update(
+                pinned_pcg_source_expected_sha256="0" * 64),
+            lambda d: d["provenance"].update(
+                parallel_binary_sha256="x"),
+            lambda d: d["reference"].update(samples=99),
+            lambda d: d["reference"]["timing"]["solve_ns"].update(median=0),
+            lambda d: d["reference"].update(iterations=0),
+            lambda d: d["reference"].update(
+                true_relative_residual=1e-9),
+            lambda d: d["reference"].update(stdout_sha256_set=["0" * 64]),
+            lambda d: d["configs"].pop("t16"),
+            lambda d: d["configs"]["t2"].update(requested_threads=4),
+            lambda d: d["configs"]["t2"].update(samples=2),
+            lambda d: d["configs"]["t2"].update(parallel_path=False),
+            lambda d: d["configs"]["t2"]["tasks_actual"].update(max=1),
+            lambda d: d["configs"]["t2"]["tasks_actual"].update(apply=99),
+            lambda d: d["configs"]["t2"]["timing"]["solve_ns"].update(
+                median=-1.0),
+            lambda d: d["configs"]["t2"].update(iterations=0),
+            lambda d: d["configs"]["t2"].update(
+                true_relative_residual=1e-9),
+            lambda d: d["configs"]["t2"]["passes_last"][0].update(
+                pass_iterations=1),
+            lambda d: d["configs"]["t2"]["passes_last"][-1].update(
+                status="restart"),
+            lambda d: d["configs"]["t2"].update(
+                stdout_sha256_set=["0" * 64]),
+            lambda d: d["configs"]["t2"]["worst_gaps_vs_reference"].update(
+                witness_relative=1e-8),
+            lambda d: d["configs"]["t1"]["worst_gaps_vs_reference"].update(
+                balance_scaled=1e-12),
+            lambda d: d["configs"]["t16"].update(
+                stdout_sha256_set=["1" * 64]),
+            lambda d: d["determinism"].update(
+                per_config_stdout_sha_equal=False),
+            lambda d: d["determinism"].update(
+                t1_matches_reference_numerically=False),
+            lambda d: d["determinism"].update(
+                parallel_configs_2_16_stdout_sha256="0" * 64),
+            lambda d: d["determinism"].update(
+                reference_stdout_sha256_set=["0" * 64]),
+        ]
+        for key in ("par128", "par256"):
+            for index, change in enumerate(changes):
+                with self.subTest(key=key, mutation=index):
+                    self.refused(key, change)
+        self.refused("par128", lambda d: d["configs"]["t2"]["timing"]["solve_ns"].update(
+            median=10 ** 9))
+        for key in ("par128", "par256"):
+            path = self.root / build.SOURCES[key][0]
+            original = path.read_bytes()
+            path.unlink()
+            try:
+                with self.assertRaisesRegex(SystemExit, "résultat absent"):
+                    build.render(self.root)
+            finally:
+                path.write_bytes(original)
 
     def test_refreshed_records_and_archives_are_rendered(self):
         page = build.render(self.root)

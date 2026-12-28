@@ -577,5 +577,592 @@ class RejectionAndPilotTests(unittest.TestCase):
             pilot._parse_output("garbage\n", concrete, steel, section, (1e-4,))
 
 
+# ---- Embedded steel rebar element in a 2D T3 triangle ---------------------
+
+BAR_VALID_TEXT = """\
+steel 210e9 500e6 2e9
+triangle 0 0 1 0 0 1
+bar 0.0005 0.2 0.2 0.8 0.2
+displacement 0 0 1e-4 0 0 0
+"""
+
+
+def bar_b_ref(triangle, rebar):
+    """Independent barycentric shape vector b in strain = b . u."""
+    x1, y1, x2, y2, x3, y3 = (
+        triangle.x1, triangle.y1, triangle.x2,
+        triangle.y2, triangle.x3, triangle.y3,
+    )
+    det = (x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1)
+
+    def bary(px, py):
+        rx, ry = px - x1, py - y1
+        l2 = (rx * (y3 - y1) - (x3 - x1) * ry) / det
+        l3 = ((x2 - x1) * ry - rx * (y2 - y1)) / det
+        return 1.0 - l2 - l3, l2, l3
+
+    lp = bary(rebar.px, rebar.py)
+    lq = bary(rebar.qx, rebar.qy)
+    dx = rebar.qx - rebar.px
+    dy = rebar.qy - rebar.py
+    length = math.hypot(dx, dy)
+    ex = dx / length
+    ey = dy / length
+    d2 = (dx * (y3 - y1) - (x3 - x1) * dy) / det
+    d3 = ((x2 - x1) * dy - dx * (y2 - y1)) / det
+    d = [-(d2 + d3), d2, d3]
+    b = []
+    for i in range(3):
+        c = d[i] / length
+        b.extend((c * ex, c * ey))
+    return tuple(b), (ex, ey), length, lp, lq
+
+
+def bar_geometry(steel, triangle, rebar, displacement_steps):
+    return pilot.solve_bar(steel, triangle, rebar, displacement_steps,
+                           binary=BINARY)
+
+
+class BarReferenceTests(unittest.TestCase):
+    def setUp(self):
+        self.steel = pilot.Steel(210e9, 500e6, 2e9)
+        self.triangle = pilot.Triangle(0, 0, 2, 0, 0, 1)
+        self.rebar = pilot.Rebar(0.0005, 0.2, 0.1, 1.2, 0.3)
+        self.b, self.e, self.length, _, _ = bar_b_ref(self.triangle, self.rebar)
+
+    def test_translation_and_infinitesimal_rotation_are_objective(self):
+        tx, ty = 1.7e-3, -0.9e-3
+        translation = (tx, ty) * 3
+        result = bar_geometry(
+            self.steel, self.triangle, self.rebar, [translation],
+        )
+        rec = result.steps[0]
+        self.assertLess(abs(rec.strain), 1e-12)
+        self.assertLess(abs(rec.steel_stress),
+                        self.steel.Es * 1e-12)
+        self.assertLess(abs(rec.axial_force),
+                        self.rebar.As * self.steel.Es * 1e-12)
+        self.assertTrue(all(abs(f) <= self.rebar.As * self.steel.Es * 1e-12
+                            for f in rec.forces))
+
+        omega = 1.0e-3
+        pts = ((0, 0), (2, 0), (0, 1))
+        rotation = tuple(c for x, y in pts
+                         for c in (-omega * y, omega * x))
+        result = bar_geometry(
+            self.steel, self.triangle, self.rebar, [rotation],
+        )
+        rec = result.steps[0]
+        self.assertLess(abs(rec.strain), 1e-12)
+        self.assertLess(abs(rec.steel_stress),
+                        self.steel.Es * 1e-12)
+        self.assertLess(abs(rec.axial_force),
+                        self.rebar.As * self.steel.Es * 1e-12)
+
+    def test_aligned_tension_is_equivalent_to_1d_steel(self):
+        triangle = pilot.Triangle(0, 0, 1, 0, 0, 1)
+        rebar = pilot.Rebar(0.0005, 0.2, 0.1, 0.8, 0.1)
+        strain_history = (1e-3, 3e-3, 1e-3)
+        displacements = []
+        for eps in strain_history:
+            displacements.append((0.0, 0.0, eps, 0.0, 0.0, 0.0))
+        bar_result = bar_geometry(
+            self.steel, triangle, rebar, displacements,
+        )
+        concrete = pilot.Concrete(1.0, 1.0, 0.0, 0.0)
+        section = pilot.Section(1.0, rebar.As)
+        tie_result = pilot.solve(
+            concrete, self.steel, section, strain_history, binary=BINARY,
+        )
+        b, _, length, _, _ = bar_b_ref(triangle, rebar)
+        for bar_rec, tie_rec in zip(bar_result.steps, tie_result.steps):
+            self.assertTrue(close(bar_rec.strain, tie_rec.strain,
+                                  abs(tie_rec.strain), 1e-9))
+            self.assertTrue(close(bar_rec.steel_stress, tie_rec.steel_stress,
+                                  self.steel.fy, 1e-9))
+            self.assertTrue(close(bar_rec.axial_force, tie_rec.steel_force,
+                                  abs(tie_rec.steel_force), 1e-9))
+            self.assertTrue(close(bar_rec.steel_tangent, tie_rec.steel_tangent,
+                                  self.steel.Es, 1e-9))
+            self.assertTrue(close(bar_rec.steel_alpha, tie_rec.steel_alpha,
+                                  1.0, 1e-9))
+            self.assertTrue(close(bar_rec.steel_plastic_strain,
+                                  tie_rec.steel_plastic_strain, 1.0, 1e-9))
+            self.assertTrue(close(bar_rec.steel_dissipation,
+                                  tie_rec.steel_dissipation,
+                                  self.steel.fy, 1e-9))
+            self.assertTrue(close(bar_rec.steel_energy, tie_rec.steel_energy,
+                                  abs(tie_rec.steel_energy), 1e-9))
+            for r in range(6):
+                for c in range(6):
+                    ref = (rebar.As * bar_rec.steel_tangent * length
+                           * b[r] * b[c])
+                    self.assertTrue(close(
+                        bar_rec.tangent[6 * r + c], ref,
+                        abs(rebar.As * bar_rec.steel_tangent * length), 1e-9,
+                    ))
+        self.assertEqual([r.steel_regime for r in bar_result.steps],
+                         ["elastic", "plastic", "elastic"])
+
+    def test_length_factor_force_tangent_additivity_and_energy(self):
+        triangle = pilot.Triangle(0, 0, 2, 0, 0, 2)
+        rebar = pilot.Rebar(0.0005, 0, 0, 2, 0)
+        disp = (0.0, 0.0, 2e-3, 0.0, 0.0, 0.0)
+        rec = bar_geometry(self.steel, triangle, rebar, [disp]).steps[0]
+        expected_strain = 1e-3
+        expected_N = rebar.As * self.steel.Es * expected_strain
+        self.assertTrue(close(rec.strain, expected_strain, 1e-3, 1e-12))
+        self.assertTrue(close(rec.axial_force, expected_N, expected_N, 1e-10))
+        self.assertTrue(close(rec.forces[0], -expected_N, expected_N, 1e-10))
+        self.assertTrue(close(rec.forces[2], 105000.0, 105000.0, 1e-10))
+        self.assertTrue(close(rec.forces[4], 0.0, expected_N, 1e-10))
+        expected_K22 = rebar.As * self.steel.Es / 2.0
+        self.assertTrue(close(expected_K22, 5.25e7, 5.25e7, 1e-12))
+        self.assertTrue(close(rec.tangent[14], 5.25e7, 5.25e7, 1e-10))
+        self.assertTrue(close(rec.tangent[0], expected_K22, expected_K22, 1e-10))
+        self.assertTrue(close(rec.tangent[2], -expected_K22, expected_K22, 1e-10))
+
+        # Two half-length segments in the same affine strain field add up
+        # to the whole-bar end force.
+        halves = [
+            bar_geometry(
+                self.steel, triangle,
+                pilot.Rebar(0.0005, x, 0, x + 1, 0), [disp],
+            ).steps[0].forces[2]
+            for x in (0.0, 1.0)
+        ]
+        self.assertTrue(close(halves[0], 52500.0, 52500.0, 1e-10))
+        self.assertTrue(close(halves[1], 52500.0, 52500.0, 1e-10))
+        self.assertTrue(close(sum(halves), rec.forces[2], 105000.0, 1e-10))
+
+        # Virtual work and derivative of the total bar energy As L psi.
+        h = 1e-6
+        low = bar_geometry(
+            self.steel, triangle, rebar,
+            [(0.0, 0.0, 2e-3 - h, 0.0, 0.0, 0.0)],
+        ).steps[0]
+        high = bar_geometry(
+            self.steel, triangle, rebar,
+            [(0.0, 0.0, 2e-3 + h, 0.0, 0.0, 0.0)],
+        ).steps[0]
+        length = 2.0
+        energy_plus = rebar.As * length * high.steel_energy
+        energy_minus = rebar.As * length * low.steel_energy
+        fd_energy = (energy_plus - energy_minus) / (2.0 * h)
+        self.assertTrue(close(fd_energy, rec.forces[2], 105000.0, 1e-5))
+        work = sum(rec.forces[i] * disp[i] for i in range(6))
+        self.assertTrue(close(work, rec.axial_force * rec.strain * length,
+                              abs(work), 1e-10))
+
+    def test_short_bar_accuracy_and_offset_rotation_objectivity(self):
+        from fractions import Fraction as F
+        steel = self.steel
+        tri = (0.13, 0.27, 2.31, 0.41, 0.35, 1.93)
+        for length in (1e-3, 1e-9, 1e-12, 1e-15):
+            rebar = pilot.Rebar(5e-4, 0.8, 0.8,
+                                0.8 + length * 0.6, 0.8 + length * 0.8)
+            geometry = pilot._bar_geometry(pilot.Triangle(*tri), rebar)
+            ft = tuple(F(v) for v in tri)
+            fr = (F(5e-4), F(0.8), F(0.8), F(rebar.qx), F(rebar.qy))
+            x1, y1, x2, y2, x3, y3 = ft
+            dx, dy = fr[3] - fr[1], fr[4] - fr[2]
+            det = (x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1)
+            d2 = (dx * (y3 - y1) - (x3 - x1) * dy) / det
+            d3 = ((x2 - x1) * dy - dx * (y2 - y1)) / det
+            l2 = dx * dx + dy * dy
+            exact_b = [float(c * e / l2)
+                       for c in (-d2 - d3, d2, d3) for e in (dx, dy)]
+            error = max(abs(a - b) / max(abs(b), 1e-300)
+                        for a, b in zip(geometry["b"], exact_b))
+            self.assertLess(error, 1e-12, length)
+
+        # Rigid infinitesimal rotation of a tiny bar and of a triangle far
+        # from the origin gives a vanishing axial strain.
+        omega = 1e-3
+        tiny = pilot.Rebar(5e-4, 0.8, 0.8, 0.8 + 3e-16, 0.8 + 7e-16)
+        triangle = pilot.Triangle(*tri)
+        rot = tuple(c for i in range(3)
+                    for c in (-omega * tri[2 * i + 1],
+                              omega * tri[2 * i]))
+        rec = bar_geometry(steel, triangle, tiny, [rot]).steps[0]
+        self.assertLess(abs(rec.strain), 1e-12)
+        self.assertLess(abs(rec.steel_stress), steel.Es * 1e-12)
+
+        shifted = tuple(v + 1e6 for v in tri)
+        tri_big = pilot.Triangle(*shifted)
+        bar_big = pilot.Rebar(5e-4, 1e6 + 0.5, 1e6 + 0.6,
+                              1e6 + 1.1, 1e6 + 0.9)
+        rec = bar_geometry(steel, tri_big, bar_big, [rot]).steps[0]
+        self.assertLess(abs(rec.strain), 1e-9)
+
+    def test_oblique_bias_and_shear_projection(self):
+        triangle = pilot.Triangle(0, 0, 2, 0, 0, 2)
+        rebar = pilot.Rebar(0.0005, 0.2, 0.2, 1.2, 0.6)
+        b, (ex, ey), _, _, _ = bar_b_ref(triangle, rebar)
+        self.assertGreater(abs(ex - ey), 0.1)  # genuinely oblique
+        eps = 2e-4
+        # Affine uniaxial strain u_x = eps*x: bar strain = eps*ex^2.
+        d_stretch = tuple(c for x, y in ((0, 0), (2, 0), (0, 2))
+                          for c in (eps * x, 0.0))
+        # Affine simple shear u_x = gamma*y: bar strain = gamma*ex*ey.
+        gamma = 3e-4
+        d_shear = tuple(c for x, y in ((0, 0), (2, 0), (0, 2))
+                        for c in (gamma * y, 0.0))
+        result = bar_geometry(
+            self.steel, triangle, rebar, [d_stretch, d_shear],
+        )
+        stretch, shear = result.steps
+        self.assertTrue(close(stretch.strain, eps * ex * ex,
+                              eps, 1e-10))
+        self.assertTrue(close(stretch.strain,
+                              sum(b[i] * d_stretch[i] for i in range(6)),
+                              eps, 1e-10))
+        self.assertTrue(close(stretch.steel_stress,
+                              self.steel.Es * stretch.strain,
+                              self.steel.Es * eps, 1e-10))
+        self.assertTrue(close(shear.strain, gamma * ex * ey,
+                              gamma, 1e-10))
+        self.assertTrue(close(shear.strain,
+                              sum(b[i] * d_shear[i] for i in range(6)),
+                              gamma, 1e-10))
+        self.assertNotEqual(stretch.strain, eps)
+
+    def test_force_and_moment_equilibrium_and_virtual_work(self):
+        triangle = pilot.Triangle(0.3, -0.2, 2.4, 0.1, 0.1, 1.9)
+        rebar = pilot.Rebar(0.0005, 0.5, 0.1, 1.2, 0.7)
+        b, _, length, _, _ = bar_b_ref(triangle, rebar)
+        d_elastic = (1.1e-4, -2.0e-5, -3.5e-5, 0.8e-4, 0.4e-5, 1.6e-4)
+        strain_elastic = sum(b[i] * d_elastic[i] for i in range(6))
+        factor = 5e-3 / strain_elastic
+        d_plastic = tuple(factor * x for x in d_elastic)
+        result = bar_geometry(
+            self.steel, triangle, rebar, [d_elastic, d_plastic],
+        )
+        pts = ((triangle.x1, triangle.y1), (triangle.x2, triangle.y2),
+               (triangle.x3, triangle.y3))
+        for rec, disp in zip(result.steps, (d_elastic, d_plastic)):
+            f = rec.forces
+            self.assertLess(abs(sum(f[0::2])),
+                            max(1.0, abs(rec.axial_force)) * 1e-9)
+            self.assertLess(abs(sum(f[1::2])),
+                            max(1.0, abs(rec.axial_force)) * 1e-9)
+            moment = sum(pts[i][0] * f[2 * i + 1]
+                         - pts[i][1] * f[2 * i]
+                         for i in range(3))
+            self.assertLess(abs(moment),
+                            max(1.0, abs(rec.axial_force)) * 1e-9)
+            shift = (0.7, -1.3)
+            moment_shift = sum((pts[i][0] - shift[0]) * f[2 * i + 1]
+                               - (pts[i][1] - shift[1]) * f[2 * i]
+                               for i in range(3))
+            self.assertLess(abs(moment_shift),
+                            max(1.0, abs(rec.axial_force)) * 1e-9)
+            work = sum(f[i] * disp[i] for i in range(6))
+            energy_work = rec.axial_force * rec.strain * length
+            self.assertTrue(close(work, energy_work,
+                                  abs(energy_work), 1e-8))
+            for r in range(6):
+                for c in range(6):
+                    self.assertEqual(rec.tangent[6 * r + c],
+                                     rec.tangent[6 * c + r])
+            # Rigid translations and rotation lie in the tangent nullspace.
+            for rigid in ((1, 0) * 3, (0, 1) * 3,
+                          (-pts[0][1], pts[0][0],
+                           -pts[1][1], pts[1][0],
+                           -pts[2][1], pts[2][0])):
+                for r in range(6):
+                    ku = sum(rec.tangent[6 * r + c] * rigid[c]
+                             for c in range(6))
+                    self.assertLess(abs(ku),
+                                    max(1e-6, abs(rebar.As * rec.steel_tangent
+                                                  * length
+                                                  * sum(abs(v) for v in b)))
+                                    * 1e-9)
+        self.assertEqual(result.steps[0].steel_regime, "elastic")
+        self.assertEqual(result.steps[1].steel_regime, "plastic")
+
+    def test_consistent_tangent_matches_finite_differences(self):
+        triangle = pilot.Triangle(0, 0, 2, 0, 0, 2)
+        rebar = pilot.Rebar(0.0005, 0.2, 0.2, 1.2, 0.6)
+        b, _, _, _, _ = bar_b_ref(triangle, rebar)
+        bb = sum(v * v for v in b)
+
+        def disp_for_strain(eps):
+            return tuple(eps * v / bb for v in b)
+
+        for prefix, target_strain, expected_regime in (
+            ((), 1e-3, "elastic"),
+            ((disp_for_strain(3e-3),), 6e-3, "plastic"),
+        ):
+            target = disp_for_strain(target_strain)
+            base = bar_geometry(self.steel, triangle, rebar,
+                                list(prefix) + [target])
+            rec = base.steps[-1]
+            self.assertEqual(rec.steel_regime, expected_regime)
+            if expected_regime == "plastic":
+                self.assertTrue(close(
+                    rec.steel_tangent,
+                    self.steel.Es * self.steel.H / (self.steel.Es + self.steel.H),
+                    self.steel.Es, 1e-9,
+                ))
+                self.assertLess(rec.steel_tangent, self.steel.Es)
+            h = 1e-7
+            fd = [0.0] * 36
+            for col in range(6):
+                plus = list(target)
+                minus = list(target)
+                plus[col] += h
+                minus[col] -= h
+                fp = bar_geometry(self.steel, triangle, rebar,
+                                  list(prefix) + [tuple(plus)]).steps[-1].forces
+                fm = bar_geometry(self.steel, triangle, rebar,
+                                  list(prefix) + [tuple(minus)]).steps[-1].forces
+                for row in range(6):
+                    fd[6 * row + col] = (fp[row] - fm[row]) / (2.0 * h)
+            scale = max(abs(v) for v in rec.tangent)
+            for k in range(36):
+                self.assertTrue(close(rec.tangent[k], fd[k], scale, 1e-4),
+                                (prefix, k, rec.tangent[k], fd[k]))
+
+    def test_unloading_preserves_plastic_state_and_reloading_works(self):
+        triangle = pilot.Triangle(0, 0, 2, 0, 0, 2)
+        rebar = pilot.Rebar(0.0005, 0.2, 0.2, 1.2, 0.6)
+        b, _, _, _, _ = bar_b_ref(triangle, rebar)
+        bb = sum(v * v for v in b)
+        strains = (1e-3, 4e-3, 2e-3, 0.0, 3e-3, 5e-3)
+        displacements = [tuple(eps * v / bb for v in b) for eps in strains]
+        result = bar_geometry(self.steel, triangle, rebar, displacements)
+        state = (0.0, 0.0, 0.0)
+        for rec in result.steps:
+            ref = steel_ref(rec.strain, state, self.steel)
+            state = (ref["eps_p"], ref["alpha"], ref["dissipation"])
+            self.assertEqual(rec.steel_regime, ref["regime"])
+            self.assertTrue(close(rec.steel_stress, ref["stress"],
+                                  self.steel.fy, 1e-9))
+            self.assertTrue(close(rec.steel_yield, ref["yield"],
+                                  self.steel.fy, 1e-9))
+            self.assertTrue(close(rec.steel_plastic_strain, ref["eps_p"],
+                                  1.0, 1e-9))
+            self.assertTrue(close(rec.steel_alpha, ref["alpha"],
+                                  1.0, 1e-9))
+            self.assertTrue(close(rec.steel_tangent, ref["tangent"],
+                                  self.steel.Es, 1e-9))
+            self.assertTrue(close(rec.steel_dissipation,
+                                  ref["dissipation"], self.steel.fy, 1e-9))
+            self.assertTrue(close(rec.steel_energy, ref["energy"],
+                                  abs(ref["energy"]), 1e-9))
+        peak, unload, zero, reload_below, plastic = (
+            result.steps[1], result.steps[2], result.steps[3],
+            result.steps[4], result.steps[5],
+        )
+        self.assertEqual(peak.steel_regime, "plastic")
+        self.assertEqual(unload.steel_regime, "elastic")
+        self.assertEqual(zero.steel_regime, "elastic")
+        self.assertEqual(reload_below.steel_regime, "elastic")
+        self.assertEqual(plastic.steel_regime, "plastic")
+        for later in (unload, zero, reload_below):
+            self.assertEqual(later.steel_alpha, peak.steel_alpha)
+            self.assertEqual(later.steel_plastic_strain,
+                             peak.steel_plastic_strain)
+            self.assertEqual(later.steel_dissipation,
+                             peak.steel_dissipation)
+            self.assertTrue(close(later.steel_tangent, self.steel.Es,
+                                  self.steel.Es, 1e-9))
+        self.assertGreater(plastic.steel_alpha, peak.steel_alpha)
+        self.assertLess(unload.steel_stress, peak.steel_stress)
+        self.assertLess(zero.steel_stress, 0.0)
+
+    def test_boundary_endpoints_are_accepted(self):
+        triangle = pilot.Triangle(0, 0, 1, 0, 0, 1)
+        for p, q in (((0, 0), (1, 0)), ((0, 0), (0, 1)),
+                     ((1, 0), (0, 1)), ((0.5, 0), (0, 0.5))):
+            rebar = pilot.Rebar(0.0005, p[0], p[1], q[0], q[1])
+            result = bar_geometry(
+                self.steel, triangle, rebar,
+                [tuple(c for x, y in ((0, 0), (1, 0), (0, 1))
+                       for c in (1e-4 * x, 0.0))],
+            )
+            self.assertEqual(len(result.steps), 1)
+
+
+class BarRejectionAndPilotTests(unittest.TestCase):
+    def assert_rejected(self, text, code=2):
+        proc = run_raw_text(text)
+        self.assertEqual(proc.returncode, code, (text, proc.stdout, proc.stderr))
+        self.assertEqual(proc.stdout, "")
+        self.assertTrue(proc.stderr.startswith("reinforced:"), proc.stderr)
+
+    def test_invalid_geometry_outside_and_malformed_input(self):
+        good = run_raw_text(BAR_VALID_TEXT)
+        self.assertEqual(good.returncode, 0, good.stderr)
+        self.assertEqual(good.stderr, "")
+        replacements = [
+            ("steel", "steel 210e9 500e6 -1\n"),
+            ("steel", "steel nan 500e6 2e9\n"),
+            ("triangle", "triangle 0 0 1 0 2 0\n"),
+            ("triangle", "triangle 0 0 0 0 0 1\n"),
+            ("triangle", "triangle 0 0 1 0 0 nan\n"),
+            ("triangle", "triangle 0 0 1 0 0 inf\n"),
+            ("triangle", "triangle 0 0 1\n"),
+            ("bar", "bar 0 0.2 0.2 0.8 0.2\n"),
+            ("bar", "bar 0.0005 0.2 0.2 0.2 0.2\n"),
+            ("bar", "bar 0.0005 0.2 0.2 1.2 0.2\n"),
+            ("bar", "bar 0.0005 -0.1 0.2 0.8 0.2\n"),
+            ("bar", "bar 0.0005 0.2 nan 0.8 0.2\n"),
+            ("bar", "bar 0.0005 0.2 0.2\n"),
+            ("displacement", "displacement 0 0 nan 0 0 0\n"),
+            ("displacement", "displacement 0 0 inf 0 0 0\n"),
+            ("displacement", "displacement 0 0 1e-4 0 0\n"),
+        ]
+        base = {
+            "steel": "steel 210e9 500e6 2e9\n",
+            "triangle": "triangle 0 0 1 0 0 1\n",
+            "bar": "bar 0.0005 0.2 0.2 0.8 0.2\n",
+            "displacement": "displacement 0 0 1e-4 0 0 0\n",
+        }
+        for key, replacement in replacements:
+            parts = dict(base)
+            parts[key] = replacement
+            self.assert_rejected("".join(parts[k] for k in
+                                         ("steel", "triangle", "bar", "displacement")))
+        self.assert_rejected(BAR_VALID_TEXT + "triangle 0 0 1 0 0 1\n")
+        self.assert_rejected(BAR_VALID_TEXT + "bar 0.0005 0.2 0.2 0.8 0.2\n")
+        self.assert_rejected(BAR_VALID_TEXT + "strain 1e-4\n")
+        self.assert_rejected(
+            "concrete 30e9 1e-4 0.8 12000\n" + BAR_VALID_TEXT,
+        )
+        self.assert_rejected(BAR_VALID_TEXT.replace("steel ", ""))
+        self.assert_rejected(BAR_VALID_TEXT.replace("triangle ", ""))
+        self.assert_rejected(BAR_VALID_TEXT.replace("bar ", ""))
+        self.assert_rejected("steel 210e9 500e6 2e9\ntriangle 0 0 1 0 0 1\nbar 0.0005 0.2 0.2 0.8 0.2\n")
+        self.assert_rejected(BAR_VALID_TEXT + "unknown 1\n")
+        # Finite but overflowing displacement is a computation failure (1).
+        self.assert_rejected(
+            "steel 210e9 500e6 2e9\ntriangle 0 0 1 0 0 1\n"
+            "bar 0.0005 0.2 0.2 0.8 0.2\n"
+            "displacement 0 0 1e308 0 0 0\n",
+            code=1,
+        )
+
+    def test_python_bar_validation_and_formatting(self):
+        steel = pilot.Steel(210e9, 500e6, 2e9)
+        triangle = pilot.Triangle(0, 0, 1, 0, 0, 1)
+        rebar = pilot.Rebar(0.0005, 0.2, 0.2, 0.8, 0.2)
+        with self.assertRaises(ValueError):
+            pilot.Triangle(0, 0, 1, 0, 2, 0)
+        with self.assertRaises(ValueError):
+            pilot.Triangle(0, 0, float("nan"), 0, 0, 1)
+        with self.assertRaises(ValueError):
+            pilot.Rebar(0.0, 0.2, 0.2, 0.8, 0.2)
+        with self.assertRaises(ValueError):
+            pilot.Rebar(0.0005, 0.2, 0.2, float("inf"), 0.2)
+        outside = pilot.Rebar(0.0005, 0.2, 0.2, 1.2, 0.2)
+        with self.assertRaises(ValueError):
+            pilot.format_bar_model(steel, triangle, outside,
+                                   [(0, 0, 1e-4, 0, 0, 0)])
+        with self.assertRaises(ValueError):
+            pilot.format_bar_model(steel, triangle, rebar, [])
+        with self.assertRaises(ValueError):
+            pilot.format_bar_model(steel, triangle, rebar,
+                                   [(0, 0, 1e-4, 0, 0)])
+        with self.assertRaises(ValueError):
+            pilot.solve_bar(steel, triangle, rebar,
+                            [(float("nan"), 0, 0, 0, 0, 0)],
+                            binary=BINARY)
+        text = pilot.format_bar_model(steel, triangle, rebar,
+                                      [(0, 0, 1e-4, 0, 0, 0)])
+        self.assertIn("\ntriangle ", text)
+        self.assertIn("\nbar ", text)
+        self.assertIn("\ndisplacement ", text)
+        self.assertNotIn("concrete", text)
+
+    def _bar_stdout(self, steel, triangle, rebar, steps):
+        with tempfile.TemporaryDirectory() as folder:
+            model = Path(folder) / "bar.txt"
+            model.write_text(pilot.format_bar_model(steel, triangle,
+                                                    rebar, steps))
+            return subprocess.run(
+                [str(BINARY), str(model)], capture_output=True, text=True,
+                timeout=30, check=True,
+            ).stdout
+
+    def test_pilot_bar_rejects_tampered_output(self):
+        steel = pilot.Steel(210e9, 500e6, 2e9)
+        triangle = pilot.Triangle(0, 0, 1, 0, 0, 1)
+        rebar = pilot.Rebar(0.0005, 0.2, 0.2, 0.8, 0.2)
+        steps = ((0, 0, 1e-4, 0, 0, 0),)
+        stdout = self._bar_stdout(steel, triangle, rebar, steps)
+        lines = stdout.splitlines()
+        good = pilot._parse_bar_output(stdout, steel, triangle, rebar, steps)
+        self.assertEqual(len(good), 1)
+        first = next(i for i, line in enumerate(lines)
+                     if line.startswith("step 1 "))
+        fields = lines[first].split()
+        b, _, length, _, _ = bar_b_ref(triangle, rebar)
+        # Tamper an axial force, a tangent entry, a strain and an index.
+        for mutate in (
+            lambda f: f.__setitem__(17, str(float(f[17]) + 1.0)),
+            lambda f: f.__setitem__(24, str(float(f[24]) + 1.0e6)),
+            lambda f: f.__setitem__(8, str(float(f[8]) + 1e-6)),
+            lambda f: f.__setitem__(1, "2"),
+            lambda f: f.__setitem__(16, "bogus"),
+            lambda f: f.__setitem__(16, "plastic"),
+            lambda f: f.__setitem__(11, "0.001"),
+            lambda f: f.pop(),
+        ):
+            tampered = list(lines)
+            fields = lines[first].split()
+            mutate(fields)
+            tampered[first] = " ".join(fields)
+            with self.assertRaises(pilot.PilotError):
+                pilot._parse_bar_output("\n".join(tampered) + "\n",
+                                        steel, triangle, rebar, steps)
+        # Coherent sigma x 1.5 propagation with unchanged strain/eps_p.
+        tampered = list(lines)
+        fields = lines[first].split()
+        stress = float(fields[9]) * 1.5
+        axial = rebar.As * stress
+        fields[9] = repr(stress)
+        fields[15] = repr(0.5 * stress * stress / steel.Es)
+        fields[17] = repr(axial)
+        for i in range(6):
+            fields[18 + i] = repr(axial * length * b[i])
+        tampered[first] = " ".join(fields)
+        with self.assertRaises(pilot.PilotError):
+            pilot._parse_bar_output("\n".join(tampered) + "\n",
+                                    steel, triangle, rebar, steps)
+        # False steel, triangle or bar headers are rejected.
+        for header_index, replacement in (
+            (1, "# steel Es_Pa 1 fy_Pa 2 H_Pa 3"),
+            (2, "# triangle x1_m 9 y1_m 0 x2_m 1 y2_m 0 x3_m 0 y3_m 1"),
+            (3, "# bar As_m2 9 length_m 1 area_m2 1 b 0 0 0 0 0 0"),
+        ):
+            tampered = list(lines)
+            tampered[header_index] = replacement
+            with self.assertRaises(pilot.PilotError):
+                pilot._parse_bar_output("\n".join(tampered) + "\n",
+                                        steel, triangle, rebar, steps)
+        with self.assertRaises(pilot.PilotError):
+            pilot._parse_bar_output("garbage\n", steel, triangle, rebar, steps)
+
+        # A doubled K22 must fail even on a 100 km triangle where the
+        # physical tangent is tiny, preventing absolute-scale tolerance gaps.
+        big_triangle = pilot.Triangle(0, 0, 1e5, 0, 0, 1e5)
+        big_rebar = pilot.Rebar(0.0005, 2e4, 2e4, 8e4, 2e4)
+        big_steps = ((0, 0, 10, 0, 0, 0),)
+        big_out = self._bar_stdout(steel, big_triangle, big_rebar, big_steps)
+        big_lines = big_out.splitlines()
+        self.assertEqual(len(pilot._parse_bar_output(
+            big_out, steel, big_triangle, big_rebar, big_steps)), 1)
+        big_first = next(i for i, line in enumerate(big_lines)
+                         if line.startswith("step 1 "))
+        fields = big_lines[big_first].split()
+        fields[24 + 14] = repr(float(fields[24 + 14]) * 2.0)
+        big_lines[big_first] = " ".join(fields)
+        with self.assertRaises(pilot.PilotError):
+            pilot._parse_bar_output("\n".join(big_lines) + "\n", steel,
+                                    big_triangle, big_rebar, big_steps)
+
+
 if __name__ == "__main__":
     unittest.main()

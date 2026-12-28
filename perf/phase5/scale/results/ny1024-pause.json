@@ -1,0 +1,145 @@
+{
+  "schema": "catory-phase5-scale-pause-v1",
+  "kind": "pause-gate-before-10M",
+  "candidate_ny": 1024,
+  "baseline_ny": 768,
+  "pause_thresholds": {
+    "true_relative_residual_gt": 8e-11,
+    "true_recursive_excess_gt": 5e-11,
+    "passes_gt": 3,
+    "stagnation": true,
+    "iterations_gt": 30000,
+    "time_s_gt": 3200.0,
+    "peak_rss_MiB_gt": 250.0,
+    "peak_rss_kib_gt": 256000,
+    "normalized_reaction_band_vs_ny768": 0.2,
+    "preflight_refused": true,
+    "any_check_failed": true
+  },
+  "criteria": {
+    "report_identity": {
+      "candidate_ny": 1024,
+      "baseline_ny": 768,
+      "expected_candidate_ny": 1024,
+      "expected_baseline_ny": 768,
+      "ok": true
+    },
+    "candidate_schema": {
+      "ok": true,
+      "issue_count": 0,
+      "issues": []
+    },
+    "baseline_schema": {
+      "ok": true,
+      "issue_count": 0,
+      "issues": []
+    },
+    "baseline_passes": {
+      "count": 2,
+      "stagnation": false,
+      "non_improving": false
+    },
+    "controls_failed": false,
+    "baseline_controls_failed": false,
+    "preflight_refused": false,
+    "preflight_present_ok": true,
+    "build_preflight_present_ok": true,
+    "baseline_preflight_present_ok": true,
+    "baseline_build_preflight_present_ok": true,
+    "residual": {
+      "true_relative_residual": 6.528115501203507e-11,
+      "recursive_relative_residual": 4.715651594890798e-11,
+      "excess_over_recursive": 4.5143019430092834e-11,
+      "pause_true_residual": 8e-11,
+      "pause_excess_residual": 5e-11,
+      "true_above_limit": false,
+      "excess_above_limit": false
+    },
+    "passes": {
+      "count": 3,
+      "statuses": [
+        "restart",
+        "restart",
+        "accept"
+      ],
+      "max_allowed": 3,
+      "more_than_3_passes": false,
+      "stagnation": true,
+      "non_improving": true
+    },
+    "iterations": {
+      "value": 41363,
+      "pause_above": 30000,
+      "triggered": true
+    },
+    "time": {
+      "max_wall_solve_or_guarded_s": 2433.119,
+      "guarded_monotonic_s": 2433.119,
+      "pause_above_s": 3200.0,
+      "triggered": false
+    },
+    "rss": {
+      "peak_rss_kib": 165880,
+      "peak_rss_MiB": 162.0,
+      "pause_above_kib": 256000,
+      "pause_above_MiB": 250.0,
+      "triggered": false
+    },
+    "reactions": {
+      "candidate_over_ny_squared": true,
+      "baseline_over_ny_squared": true,
+      "band": 0.2,
+      "triggered": true,
+      "keys": {
+        "rx_middle_N": {
+          "candidate_normalized": -1.36053254778222e-13,
+          "baseline_normalized": 6.940786344684579e-10,
+          "ratio_vs_ny768": -0.00019601994359387659,
+          "allowed_low": 0.8,
+          "allowed_high": 1.2,
+          "triggered": true
+        },
+        "ry_middle_N": {
+          "candidate_normalized": 8.885506578579168e-14,
+          "baseline_normalized": 3.2750756936531923e-10,
+          "ratio_vs_ny768": 0.000271306907373118,
+          "allowed_low": 0.8,
+          "allowed_high": 1.2,
+          "triggered": true
+        },
+        "rx_top_N": {
+          "candidate_normalized": -3.827976347361983e-14,
+          "baseline_normalized": -6.921286915509108e-10,
+          "ratio_vs_ny768": 5.530729175212077e-05,
+          "allowed_low": 0.8,
+          "allowed_high": 1.2,
+          "triggered": true
+        }
+      }
+    }
+  },
+  "pause_required": true,
+  "triggers": [
+    "stagnation",
+    "iterations_above_30000",
+    "normalized_reaction_outside_20pct_vs_ny768"
+  ],
+  "trigger_labels": [
+    "stagnation",
+    "plus de 30 000 it\u00e9rations",
+    "r\u00e9actions normalis\u00e9es /ny\u00b2 hors \u00b120 % vs ny768"
+  ],
+  "decision": "PAUSE",
+  "authorizes_10m": false,
+  "automatic_10m_authorization": false,
+  "note": "Aucune autorisation automatique de l'essai 10M. M\u00eame sans crit\u00e8re de PAUSE d\u00e9clench\u00e9, la d\u00e9cision reste une revue humaine explicite.",
+  "inputs": {
+    "candidate": "results/ny1024-trial-traced.json",
+    "baseline": "results/ny768-trial-traced.json",
+    "candidate_sha256": "a4e8f0c9b4534a2a9f10e4331ba1ba73e212a0ee89b88f38904d6f6dad3d7a10",
+    "baseline_sha256": "34babd3384e551ad55332287c1cd0bc2e08f3a73b5a393ef97cd08f39067af57",
+    "candidate_bytes": 15065,
+    "baseline_bytes": 14454,
+    "pause_gate_sha256": "eea8a931298058804fcbf5baac901d2d3015b4d6afcb52d55670a4c46fcbf7b7"
+  }
+}

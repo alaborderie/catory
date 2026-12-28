@@ -1,6 +1,6 @@
 BLOOD ?= $(HOME)/.local/bin/blood
 
-.PHONY: reinforced check lint test example clean
+.PHONY: reinforced check lint test example example-bar clean
 
 reinforced:
 	@mkdir -p build
@@ -17,6 +17,9 @@ test: reinforced
 
 example: reinforced
 	./build/reinforced examples/cycle.txt
+
+example-bar: reinforced
+	./build/reinforced examples/bar_t3.txt
 
 clean:
 	rm -rf build __pycache__ tests/__pycache__

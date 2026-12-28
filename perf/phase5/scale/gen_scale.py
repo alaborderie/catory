@@ -24,8 +24,8 @@ SPLIT_MARKER = "\nfn command(args: [str]) -> u8 needs { std.sys.Stdio } {"
 
 REPLACEMENTS = (
     ("namespace p5pcg;", "namespace p5scale;"),
-    ("const MAX_NY: u64 = 128", "const MAX_NY: u64 = 768"),
-    ("const MAX_DOFS: u64 = 70000", "const MAX_DOFS: u64 = 2400000"),
+    ("const MAX_NY: u64 = 128", "const MAX_NY: u64 = 1024"),
+    ("const MAX_DOFS: u64 = 70000", "const MAX_DOFS: u64 = 4200450"),
     (
         "const MAX_ITERATIONS: u64 = 1000000",
         "const MAX_ITERATIONS: u64 = 1000000\n"
@@ -41,7 +41,7 @@ REPLACEMENTS = (
     ),
     (
         '"ny \'$text\' must be an even integer in [2, 128]"',
-        '"ny \'$text\' must be an even integer in [2, 768]"',
+        '"ny \'$text\' must be an even integer in [2, 1024]"',
     ),
 )
 

@@ -381,9 +381,9 @@ French.
 | [Offline rendering](ui/bloodshot/README.md) | Stills and film from computed states | Linux x86_64, Vulkan GPU, FFmpeg, network for setup |
 
 The [phase 5 profile](perf/phase5/README.md) times the linear bending case up to
-66,306 degrees of freedom. Four separate prototypes study the matrix-vector
-product or the conjugate gradient on that structured mesh. They are not part of
-the `plane` solver.
+66,306 degrees of freedom. Six separate studies cover the matrix-vector product,
+the conjugate gradient or its stencil prototype on that structured mesh. They are
+not part of the `plane` solver.
 
 | Guide | Content | Main limit |
 | --- | --- | --- |
@@ -391,10 +391,24 @@ the `plane` solver.
 | [Matrix-free PCG](perf/phase5/pcg/README.md) | Jacobi-preconditioned solve on one thread | The bending case only, `ny <= 128` |
 | [Distributed operator](perf/phase5/distributed/README.md) | `Kx` split between local processes with halo exchange | One host, no distributed solve |
 | [Vulkan operator](perf/phase5/gpu/README.md) | FP64 `Kx` on a GPU | Accepts only the PCI id `1002:73bf`; product only |
+| [Isolated stencil scale](perf/phase5/scale/README.md) | Matrix-free stencil PCG, one Blood thread, single sequential trials on the bending case up to `ny = 1024` | 4,200,450 total DOFs and 4,200,447 free at `ny = 1024`; no full nodal oracle or determinism proof; PAUSE before 10 million DOFs; not the integrated engine |
+| [Parallel stencil prototype](perf/phase5/parallel/README.md) | Parallel variant of the same stencil PCG prototype, one to 16 threads | `ny <= 256`; `ny = 256` has one trial per configuration; gains are only within this prototype series; not the `plane` solver; no extrapolation beyond `ny = 256` |
+
+The isolated stencil trials are all sequential one-thread runs; the parallel
+prototype is a separate code path capped at `ny <= 256`. Neither is the
+`plane` solver's sparse PCG, and the `ny = 1024` measurement triggered the explicit
+PAUSE gate before any 10-million-DOF trial. Parallel gains are reported only
+within their own prototype series; no speedup is deduced between the sequential
+trials, the parallel prototype and the integrated engine. The
+[article](article/catory.html) reports the same measurements with their limits.
 
 The [reinforced concrete tie](reinforced/README.md) is a separate uniaxial
-model with perfect bond, Mazars tension damage and an elastoplastic steel. It
-has no experimental validation and is not a beam or structural model.
+model with perfect bond, Mazars tension damage and an elastoplastic steel. The
+same workspace also adds a perfectly bonded straight steel bar contributing to
+one T3 triangle as a steel-only element, with linear isotropic hardening. It
+models no concrete inside that element and has no bond slip, shear, bending,
+experimental or structural validation. It is not a beam, a reinforced-concrete
+solver or a validated structure.
 
 ## Three-dimensional traction at scale
 
@@ -550,7 +564,10 @@ sequential finite element part stays near 90 ms at every thread count. See
   does not cover the model or the sparse matrix. `thermal` has no parallel solve.
 - Million-dof tests cover [2D bending](plane/validation/bending-multi-ny512-t4.json) and
   [3D traction](solid/validation/scale3d/README.md) on a shared Linux machine.
-  Neither test exercises thermal coupling.
+  Neither test exercises thermal coupling. The isolated matrix-free prototype
+  reached 4,200,450 total DOFs, of which 4,200,447 free, at `ny = 1024` on one
+  thread in a single trial and stopped at PAUSE before 10 million DOFs; that
+  prototype is not the integrated `plane` engine.
 
 The points below concern the 1D bar.
 

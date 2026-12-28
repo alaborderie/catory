@@ -119,13 +119,40 @@ SOURCES = {
                      "PYTHONPATH=python python3 -m unittest discover -s "
                      "python/studies/notched_beam/mesh_refinement -p \"test_*.py\" -v"),
     "ny384": ("perf/phase5/scale/results/ny384-trial-traced.json",
+              "compilations préalables : voir perf/phase5/scale/README.md ; "
               "python3 -I perf/phase5/scale/bench_scale.py --ny 384 --repeat 1 "
               "--out perf/phase5/scale/results/ny384-trial-traced-replay.json"),
     "ny512": ("perf/phase5/scale/results/ny512-trial-traced.json",
+              "compilations préalables : voir perf/phase5/scale/README.md ; "
               "python3 -I perf/phase5/scale/bench_scale.py --ny 512 --repeat 1 "
               "--out perf/phase5/scale/results/ny512-trial-traced-replay.json"),
+    "ny768": ("perf/phase5/scale/results/ny768-trial-traced.json",
+              "compilations préalables : voir perf/phase5/scale/README.md ; "
+              "python3 -I perf/phase5/scale/bench_scale.py --ny 768 --repeat 1 "
+              "--out perf/phase5/scale/results/ny768-trial-traced-replay.json"),
+    "ny1024": ("perf/phase5/scale/results/ny1024-trial-traced.json",
+               "compilations préalables : voir perf/phase5/scale/README.md ; "
+               "essai unique sous copie isolée de l'archive feb14e1, non rejoué"),
+    "pause": ("perf/phase5/scale/results/ny1024-pause.json",
+              "cd perf/phase5/scale && python3 -I pause_gate.py --candidate "
+              "results/ny1024-trial-traced.json --baseline results/ny768-trial-traced.json "
+              "--out NEW.json (code 1 attendu ; comparer à results/ny1024-pause.json)"),
+    "pause_gate": ("perf/phase5/scale/pause_gate.py",
+                   "python3 -m unittest discover -s perf/phase5/scale -v"),
     "scale_note": ("perf/phase5/scale/README.md",
                    "python3 -m unittest discover -s perf/phase5/scale -v"),
+    "par128": ("perf/phase5/parallel/results/ny128-parallel-traced.json",
+               "compilations préalables : voir perf/phase5/parallel/README.md ; "
+               "python3 -I perf/phase5/parallel/bench_parallel.py --ny 128 --repeat 3 "
+               "--out perf/phase5/parallel/results/ny128-parallel-traced-replay.json"),
+    "par256": ("perf/phase5/parallel/results/ny256-parallel-traced.json",
+               "compilations préalables : voir perf/phase5/parallel/README.md ; "
+               "python3 -I perf/phase5/parallel/bench_parallel.py --ny 256 --repeat 1 "
+               "--threads 1 2 4 8 16 --out "
+               "perf/phase5/parallel/results/ny256-parallel-traced-replay.json"),
+    "par_note": ("perf/phase5/parallel/README.md",
+                 "python3 -m unittest discover -s perf/phase5/parallel -v"),
+    "reinforced_note": ("reinforced/README.md", "make -C reinforced check lint test"),
     "t256": ("perf/pcg/results/ny256.json",
              "python3 -I perf/pcg/bench.py --ny 256 --rounds 3 --witness $W --out new-ny256.json"),
     "thr": ("perf/pcg/results/threshold.json",
@@ -2671,13 +2698,15 @@ def check_integrated_bending(d):
 
 def check_isolated_scale(d):
     rows = []
-    for key, ny in (("ny384", 384), ("ny512", 512)):
+    for key, ny in (("ny384", 384), ("ny512", 512), ("ny768", 768), ("ny1024", 1024)):
         raw = d.data(key)
         claim(isinstance(raw, dict) and raw.get("schema") == "catory-phase5-scale-v1"
               and raw.get("kind") == "trial",
               f"{key} : rapport d'essai PCG isolé reconnu")
         claim(raw.get("passed") is True and raw.get("failures") == [],
               f"{key} : l'essai PCG isolé réussit sans échec")
+        claim(raw.get("determinism_stdout_sha_equal") is True,
+              f"{key} : contrôle interne de répétition de sortie vrai")
         env = raw.get("environment")
         claim(isinstance(env, dict) and env.get("blood_threads") == "1"
               and env.get("catory_threads") == "1"
@@ -2714,11 +2743,44 @@ def check_isolated_scale(d):
               and type(reported) in (int, float) and math.isfinite(reported)
               and 0 < reported <= 1e-10,
               f"{key} : résidus vrai et récursif sous 1e-10")
-        last = raw.get("parsed_last")
+        passes = sample.get("passes")
+        claim(isinstance(passes, list) and passes and passes == raw.get("passes_last"),
+              f"{key} : trace des passes présente et cohérente")
+        total = 0
+        best = math.inf
+        for index, trace in enumerate(passes):
+            claim(isinstance(trace, dict) and trace.get("index") == index + 1,
+                  f"{key} : numérotation des passes")
+            pass_iterations = trace.get("pass_iterations")
+            claim(type(pass_iterations) is int and pass_iterations > 0,
+                  f"{key} : itérations de passe positives")
+            total += pass_iterations
+            claim(trace.get("total_iterations") == total,
+                  f"{key} : cumul des itérations de passe")
+            for field in ("reported_relative_residual", "true_relative_residual",
+                          "best_true_relative_residual"):
+                value = trace.get(field)
+                claim(type(value) in (int, float) and math.isfinite(value) and value > 0,
+                      f"{key} : {field} de passe positif et fini")
+            best = min(best, trace["true_relative_residual"])
+            claim(trace.get("best_true_relative_residual") == best,
+                  f"{key} : meilleur résidu vrai de passe cohérent")
+            claim(trace.get("status") in ("restart", "accept"),
+                  f"{key} : statut de passe reconnu")
+            expected_status = "accept" if index == len(passes) - 1 else "restart"
+            claim(trace.get("status") == expected_status,
+                  f"{key} : dernière passe acceptée et seules les précédentes relancées")
+        last_pass = passes[-1]
+        claim(total == iterations
+              and last_pass.get("true_relative_residual") == true_residual
+              and last_pass.get("reported_relative_residual") == reported,
+              f"{key} : dernière passe conforme à l'échantillon")
+        parsed = raw.get("parsed_last")
         validation = raw.get("validation_last")
-        claim(isinstance(last, dict) and isinstance(validation, dict)
-              and last.get("iterations") == iterations
-              and last.get("true_relative_residual") == true_residual
+        claim(isinstance(parsed, dict) and isinstance(validation, dict)
+              and parsed.get("iterations") == iterations
+              and parsed.get("true_relative_residual") == true_residual
+              and parsed.get("reported_relative_residual") == reported
               and validation.get("passed") is True and validation.get("failures") == []
               and validation.get("checks", {}).get("witness_matches_analytic") is True,
               f"{key} : résultat analysé et validation indépendante cohérents")
@@ -2743,8 +2805,342 @@ def check_isolated_scale(d):
     return rows
 
 
+def check_pause_gate(d):
+    raw = d.data("pause")
+    candidate = d.data("ny1024")
+    baseline = d.data("ny768")
+    claim(isinstance(raw, dict) and raw.get("schema") == "catory-phase5-scale-pause-v1"
+          and raw.get("kind") == "pause-gate-before-10M",
+          "la décision de PAUSE est un rapport de porte dédié")
+    expected_thresholds = {
+        "true_relative_residual_gt": 8e-11,
+        "true_recursive_excess_gt": 5e-11,
+        "passes_gt": 3,
+        "stagnation": True,
+        "iterations_gt": 30000,
+        "time_s_gt": 3200.0,
+        "peak_rss_MiB_gt": 250.0,
+        "peak_rss_kib_gt": 256000,
+        "normalized_reaction_band_vs_ny768": 0.2,
+        "preflight_refused": True,
+        "any_check_failed": True,
+    }
+    claim(raw.get("pause_thresholds") == expected_thresholds,
+          "les seuils de PAUSE sont figés, temps et résidu compris")
+    claim(raw.get("candidate_ny") == 1024 and raw.get("baseline_ny") == 768,
+          "la porte compare les paliers ny1024 et ny768")
+    claim(raw.get("decision") == "PAUSE" and raw.get("pause_required") is True,
+          "la porte conclut PAUSE")
+    claim(raw.get("authorizes_10m") is False
+          and raw.get("automatic_10m_authorization") is False,
+          "la porte de PAUSE n'autorise jamais automatiquement dix millions de DDL")
+    claim(isinstance(raw.get("note"), str)
+          and "Aucune autorisation automatique" in raw["note"],
+          "la note de porte rappelle l'absence d'autorisation automatique")
+    triggers = raw.get("triggers")
+    labels = raw.get("trigger_labels")
+    claim(triggers == ["stagnation", "iterations_above_30000",
+                       "normalized_reaction_outside_20pct_vs_ny768"]
+          and isinstance(labels, list) and len(labels) == len(triggers)
+          and all(isinstance(label, str) and label for label in labels),
+          "les trois motifs de PAUSE sont présents et décrits")
+    criteria = raw.get("criteria")
+    claim(isinstance(criteria, dict), "les critères de PAUSE sont détaillés")
+    identity = criteria.get("report_identity")
+    claim(isinstance(identity, dict) and identity.get("ok") is True
+          and identity.get("expected_candidate_ny") == 1024
+          and identity.get("expected_baseline_ny") == 768,
+          "l'identité des rapports comparés est confirmée")
+    for name in ("candidate_schema", "baseline_schema"):
+        item = criteria.get(name)
+        claim(isinstance(item, dict) and item.get("ok") is True
+              and item.get("issue_count") == 0 and item.get("issues") == [],
+              f"schéma du rapport {name} valide")
+    for field in ("controls_failed", "baseline_controls_failed", "preflight_refused"):
+        claim(criteria.get(field) is False, f"critère {field} non déclenché")
+    for field in ("preflight_present_ok", "build_preflight_present_ok",
+                  "baseline_preflight_present_ok", "baseline_build_preflight_present_ok"):
+        claim(criteria.get(field) is True, f"critère {field} confirmé")
+    cases = d.data("ny1024")["samples"][0]
+    base = d.data("ny768")["samples"][0]
+    residual = criteria.get("residual")
+    claim(isinstance(residual, dict)
+          and residual.get("true_relative_residual") == cases["true_relative_residual"]
+          and residual.get("recursive_relative_residual") == cases["reported_relative_residual"]
+          and residual.get("pause_true_residual") == 8e-11
+          and residual.get("pause_excess_residual") == 5e-11
+          and residual.get("true_above_limit") is False
+          and residual.get("excess_above_limit") is False,
+          "résidu vrai et excès de PAUSE conformes au rapport ny1024")
+    excess = residual["excess_over_recursive"]
+    recomputed = math.sqrt(max(0.0, residual["true_relative_residual"] ** 2
+                               - residual["recursive_relative_residual"] ** 2))
+    claim(math.isclose(excess, recomputed, rel_tol=1e-12, abs_tol=0.0)
+          and residual["true_relative_residual"] <= 8e-11
+          and excess <= 5e-11,
+          "excès quadratique de PAUSE recalculé sous les seuils figés")
+    passes = criteria.get("passes")
+    statuses = [item["status"] for item in cases["passes"]]
+    claim(isinstance(passes, dict) and passes.get("count") == len(cases["passes"])
+          and passes.get("statuses") == statuses
+          and passes.get("max_allowed") == 3
+          and passes.get("more_than_3_passes") is False
+          and passes.get("stagnation") is True
+          and passes.get("non_improving") is True,
+          "stagnation de PAUSE cohérente avec les passes ny1024")
+    claim(cases["passes"][-2]["true_relative_residual"]
+          > cases["passes"][-2]["best_true_relative_residual"],
+          "la passe non améliorante est attestée par le rapport ny1024")
+    iterations = criteria.get("iterations")
+    claim(isinstance(iterations, dict)
+          and iterations.get("value") == cases["iterations"]
+          and iterations.get("triggered") is True
+          and iterations["value"] > iterations["pause_above"]
+          and iterations["pause_above"] == 30000,
+          "déclenchement par les itérations cohérent avec ny1024")
+    timing = criteria.get("time")
+    claim(isinstance(timing, dict)
+          and timing.get("guarded_monotonic_s") == cases["guarded_monotonic_s"]
+          and timing.get("pause_above_s") == 3200.0
+          and timing.get("triggered") is False
+          and timing["max_wall_solve_or_guarded_s"] <= 3200.0,
+          "critère de temps non déclenché sous le seuil figé")
+    rss = criteria.get("rss")
+    claim(isinstance(rss, dict)
+          and rss.get("peak_rss_kib") == cases["peak_rss_kib"]
+          and rss.get("peak_rss_MiB") == cases["peak_rss_MiB"]
+          and rss.get("pause_above_kib") == 256000
+          and rss.get("pause_above_MiB") == 250.0
+          and rss.get("triggered") is False
+          and rss["peak_rss_kib"] <= 256000,
+          "critère de mémoire non déclenché sous le seuil figé")
+    reactions = criteria.get("reactions")
+    claim(isinstance(reactions, dict) and reactions.get("triggered") is True
+          and reactions.get("band") == 0.2
+          and reactions.get("candidate_over_ny_squared") is True
+          and reactions.get("baseline_over_ny_squared") is True
+          and set(reactions.get("keys", {})) == {"rx_middle_N", "ry_middle_N", "rx_top_N"},
+          "critère des réactions normalisées déclenché")
+    for name, item in reactions["keys"].items():
+        cand_norm = d.get("ny1024", "parsed_last/reaction/" + name) / 1024 ** 2
+        base_norm = d.get("ny768", "parsed_last/reaction/" + name) / 768 ** 2
+        claim(math.isclose(item["candidate_normalized"], cand_norm,
+                           rel_tol=1e-12, abs_tol=0.0)
+              and math.isclose(item["baseline_normalized"], base_norm,
+                               rel_tol=1e-12, abs_tol=0.0)
+              and math.isclose(item["ratio_vs_ny768"],
+                               cand_norm / base_norm, rel_tol=1e-12, abs_tol=0.0)
+              and item["allowed_low"] == 0.8 and item["allowed_high"] == 1.2
+              and item["triggered"] is True
+              and not (item["allowed_low"] <= item["ratio_vs_ny768"] <= item["allowed_high"]),
+              f"réaction normalisée {name} hors bande, cohérente avec les deux rapports")
+    inputs = raw.get("inputs")
+    claim(isinstance(inputs, dict), "la porte enregistre les entrées")
+    for name, key in (("candidate", "ny1024"), ("baseline", "ny768")):
+        path = d.root / SOURCES[key][0]
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        claim(inputs.get(name + "_sha256") == digest
+              and inputs.get(name + "_bytes") == len(path.read_bytes()),
+              f"empreinte et taille du rapport {name} conformes")
+    gate_path = d.root / SOURCES["pause_gate"][0]
+    gate_digest = hashlib.sha256(gate_path.read_bytes()).hexdigest()
+    claim(inputs.get("candidate") == "results/ny1024-trial-traced.json"
+          and inputs.get("baseline") == "results/ny768-trial-traced.json"
+          and inputs.get("pause_gate_sha256") == gate_digest,
+          "entrées conformes et empreinte SHA de pause_gate.py égale au fichier réel")
+    return raw
+
+
+def check_parallel_prototype(d):
+    tables = []
+    for key, ny, rounds in (("par128", 128, 3), ("par256", 256, 1)):
+        raw = d.data(key)
+        claim(isinstance(raw, dict) and raw.get("schema") == "catory-phase5-parallel-v1"
+              and raw.get("kind") in ("ny128-thread-campaign", "ny256-thread-campaign"),
+              f"{key} : campagne du prototype parallèle reconnue")
+        claim(raw.get("passed") is True and raw.get("failures") == [],
+              f"{key} : la campagne parallèle réussit sans échec")
+        case = raw.get("case")
+        nodes = (2 * ny + 1) * (ny + 1)
+        elements = 2 * (2 * ny) * ny
+        dofs = 2 * nodes
+        expected_tolerances = {
+            "max_passes": 16, "max_stagnant_passes": 2,
+            "tol_witness": 1e-10, "tol_reaction": 1e-10, "tol_energy": 1e-10,
+            "tol_work": 1e-10, "tol_balance": 1e-10,
+            "tol_true_residual_gap": 1e-12,
+        }
+        claim(isinstance(case, dict) and case.get("ny") == ny and case.get("nx") == 2 * ny
+              and case.get("nodes") == nodes and case.get("elements") == elements
+              and case.get("dofs") == dofs and case.get("free_dofs") == dofs - 3
+              and case.get("rounds") == rounds
+              and case.get("thread_counts") == [1, 2, 4, 8, 16]
+              and case.get("one_complete_solve_per_process_per_config") is True
+              and case.get("parallel_min_dofs") == 50000
+              and all(case.get(name) == value
+                      for name, value in expected_tolerances.items()),
+              f"{key} : géométrie, tours, configurations et tolérances figées")
+        env = raw.get("environment")
+        claim(isinstance(env, dict) and isinstance(env.get("kernel"), str)
+              and env["kernel"].startswith("Linux "),
+              f"{key} : campagne sous Linux")
+        prov = raw.get("provenance")
+        claim(isinstance(prov, dict) and prov.get("reference_commit") ==
+              "2c2c4fea9c17b8509d685f6e3676f296d11fb8a2",
+              f"{key} : instantané de référence épinglé")
+        for name in ("pinned_pcg_source", "pinned_scale_gen", "pinned_scale_tail",
+                     "pinned_scale_preflight"):
+            value = prov.get(name + "_sha256")
+            expected = prov.get(name + "_expected_sha256")
+            claim(isinstance(value, str) and value == expected
+                  and re.fullmatch("[0-9a-f]{64}", value) is not None
+                  and value != "0" * 64,
+                  f"{key} : empreinte épinglée {name} vérifiée")
+        claim(all(isinstance(prov.get(field), str)
+                  and re.fullmatch("[0-9a-f]{64}", prov[field]) is not None
+                  and prov[field] != "0" * 64
+                  for field in ("scale_generated_source_sha256",
+                                "parallel_generated_source_sha256",
+                                "parallel_binary_sha256", "reference_binary_sha256")),
+              f"{key} : empreintes de sources et binaires valides")
+        reference = raw.get("reference")
+        claim(isinstance(reference, dict) and reference.get("samples") == rounds,
+              f"{key} : référence séquentielle avec le nombre de tours attendu")
+        ref_timing = reference.get("timing")
+        claim(isinstance(ref_timing, dict), f"{key} : temps de référence présents")
+        for field in ("solve_ns", "total_ns", "wall_s", "RSS_MiB"):
+            item = ref_timing.get(field)
+            claim(isinstance(item, dict) and "median" in item
+                  and type(item["median"]) in (int, float)
+                  and math.isfinite(item["median"]) and item["median"] > 0,
+                  f"{key} : référence {field} positive et finie")
+        ref_iterations = reference.get("iterations")
+        ref_true = reference.get("true_relative_residual")
+        claim(type(ref_iterations) is int and ref_iterations > 0
+              and type(ref_true) in (int, float) and 0 < ref_true <= 1e-10,
+              f"{key} : référence convergée")
+        ref_set = reference.get("stdout_sha256_set")
+        claim(isinstance(ref_set, list) and len(ref_set) == 1
+              and re.fullmatch("[0-9a-f]{64}", ref_set[0]) is not None
+              and ref_set[0] != "0" * 64,
+              f"{key} : empreinte de sortie de référence valide")
+        configs = raw.get("configs")
+        claim(isinstance(configs, dict)
+              and set(configs) == {"t1", "t2", "t4", "t8", "t16"},
+              f"{key} : configurations t1 à t16 présentes")
+        gaps = ("witness_relative", "reaction_over_traction", "strain_energy_relative",
+                "external_work_relative", "balance_scaled", "true_residual_abs")
+        limits = (1e-10, 1e-10, 1e-10, 1e-10, 1e-10, 1e-12)
+        rows = []
+        for cfg in ("t1", "t2", "t4", "t8", "t16"):
+            item = configs[cfg]
+            requested = int(cfg[1:])
+            claim(isinstance(item, dict) and item.get("requested_threads") == requested
+                  and item.get("samples") == rounds and item.get("parallel_path") is (requested > 1),
+                  f"{key}/{cfg} : configuration de fils conforme")
+            detail = item.get("samples_detail")
+            claim(isinstance(detail, list) and len(detail) == rounds
+                  and [row.get("round") for row in detail] == list(range(1, rounds + 1))
+                  and all(row.get("requested_threads") == requested for row in detail),
+                  f"{key}/{cfg} : essais détaillés du nombre de tours")
+            tasks = item.get("tasks_actual")
+            claim(isinstance(tasks, dict) and tasks.get("max") == requested
+                  and all(type(tasks.get(field)) is int and 1 <= tasks[field] <= requested
+                          for field in ("apply", "update", "reduce")),
+                  f"{key}/{cfg} : tâches réelles bornées par la demande")
+            timing = item.get("timing")
+            claim(isinstance(timing, dict), f"{key}/{cfg} : temps présents")
+            for field in ("solve_ns", "total_ns", "wall_s", "RSS_MiB"):
+                value = timing.get(field)
+                claim(isinstance(value, dict) and "median" in value
+                      and type(value["median"]) in (int, float)
+                      and math.isfinite(value["median"]) and value["median"] > 0,
+                      f"{key}/{cfg} : {field} médian positif et fini")
+                group = "timing" if field.endswith("_ns") else "cost"
+                name = "peak_rss_MiB" if field == "RSS_MiB" else field
+                samples = [row.get(group, {}).get(name) for row in detail]
+                claim(all(type(x) in (int, float) and math.isfinite(x) and x > 0
+                          for x in samples), f"{key}/{cfg} : {field} détaillé valide")
+                ordered = sorted(samples)
+                claim((value.get("min"), value["median"], value.get("max")) ==
+                      (ordered[0], ordered[rounds // 2], ordered[-1]),
+                      f"{key}/{cfg} : {field} conforme aux essais détaillés")
+            if requested > 1:
+                for label, field in (("solve", "solve_ns"), ("total", "total_ns"), ("wall", "wall_s")):
+                    ratio = configs["t1"]["timing"][field]["median"] / timing[field]["median"]
+                    claim(item.get("speedup_vs_t1", {}).get(label) == round(ratio, 4),
+                          f"{key}/{cfg} : gain {label} conforme aux médianes")
+            iterations = item.get("iterations")
+            true_residual = item.get("true_relative_residual")
+            reported = item.get("reported_relative_residual")
+            claim(type(iterations) is int and iterations > 0
+                  and type(true_residual) in (int, float) and math.isfinite(true_residual)
+                  and 0 < true_residual <= 1e-10
+                  and type(reported) in (int, float) and math.isfinite(reported)
+                  and 0 < reported <= 1e-10,
+                  f"{key}/{cfg} : convergence dans les seuils")
+            passes = item.get("passes_last")
+            claim(isinstance(passes, list) and passes
+                  and sum(p.get("pass_iterations", 0) for p in passes) == iterations
+                  and passes[-1].get("status") == "accept"
+                  and passes[-1].get("true_relative_residual") == true_residual,
+                  f"{key}/{cfg} : trace de passes acceptée cohérente")
+            hashes = item.get("stdout_sha256_set")
+            claim(isinstance(hashes, list) and len(hashes) == 1
+                  and re.fullmatch("[0-9a-f]{64}", hashes[0]) is not None
+                  and hashes[0] != "0" * 64,
+                  f"{key}/{cfg} : une empreinte de sortie unique et valide")
+            worst = item.get("worst_gaps_vs_reference")
+            claim(isinstance(worst, dict), f"{key}/{cfg} : écarts à la référence présents")
+            for field, limit in zip(gaps, limits):
+                value = worst.get(field)
+                claim(type(value) in (int, float) and math.isfinite(value)
+                      and 0 <= value <= limit,
+                      f"{key}/{cfg} : écart {field} sous tolérance")
+            if requested == 1:
+                claim(all(worst[field] == 0 for field in gaps),
+                      f"{key}/{cfg} : le chemin à un fil reproduit exactement la référence")
+            rows.append([
+                d.n(key, f"configs/{cfg}/requested_threads"),
+                d.n(key, f"configs/{cfg}/tasks_actual/max"),
+                d.n(key, f"configs/{cfg}/timing/solve_ns/median", "f3", "ns"),
+                d.n(key, "configs/t1/timing/solve_ns/median", "f2", "ratio",
+                    f"configs/{cfg}/timing/solve_ns/median"),
+                d.n(key, f"configs/{cfg}/timing/RSS_MiB/median", "f1"),
+                d.n(key, f"configs/{cfg}/iterations"),
+                d.n(key, f"configs/{cfg}/true_relative_residual", "s3"),
+            ])
+        if ny == 128:
+            claim(configs["t2"]["timing"]["solve_ns"]["median"]
+                  > configs["t1"]["timing"]["solve_ns"]["median"],
+                  f"{key} : à deux fils la médiane résolution dépasse celle du fil unique")
+        claim(configs["t16"]["timing"]["solve_ns"]["median"]
+              < configs["t1"]["timing"]["solve_ns"]["median"],
+              f"{key} : seize fils plus rapides que le fil unique sur la résolution")
+        determinism = raw.get("determinism")
+        parallel_hash = determinism.get("parallel_configs_2_16_stdout_sha256")
+        claim(isinstance(determinism, dict)
+              and determinism.get("per_config_stdout_sha_equal") is True
+              and determinism.get("parallel_configs_2_16_single_sha") is True
+              and determinism.get("t1_matches_reference_numerically") is True
+              and isinstance(parallel_hash, str)
+              and re.fullmatch("[0-9a-f]{64}", parallel_hash) is not None
+              and parallel_hash != "0" * 64
+              and configs["t2"]["stdout_sha256_set"] == [parallel_hash]
+              and configs["t4"]["stdout_sha256_set"] == [parallel_hash]
+              and configs["t8"]["stdout_sha256_set"] == [parallel_hash]
+              and configs["t16"]["stdout_sha256_set"] == [parallel_hash],
+              f"{key} : déterminisme par configuration et sortie commune deux à seize fils")
+        claim(determinism.get("reference_stdout_sha256_set") == ref_set,
+              f"{key} : empreinte de référence cohérente")
+        tables.append(rows)
+    return tables
+
+
 def scale(d):
     isolated_rows = check_isolated_scale(d)
+    check_pause_gate(d)
+    parallel128_rows, parallel256_rows = check_parallel_prototype(d)
     stages = d.get("s3d", "stages")
     before = d.get("s3dh", "stages")
     last = len(stages) - 1
@@ -2903,21 +3299,81 @@ de tâches, sur une machine partagée, et l'essai historique à huit tâches pr�
 solveur direct. Aucune accélération n'en est extrapolée.</p>
 <h3>PCG sans matrice isolé, paliers séquentiels</h3>
 <p>Un second banc, distinct du moteur <code>plane</code> intégré, mesure un prototype PCG sans matrice
-(stencil) dans <code>perf/phase5/scale/</code>. Ses deux essais sont séquentiels, à un fil
-Blood demandé, et portent sur la même flexion pure T3 avec sortie compacte et cinq témoins
-analytiques, sans oracle nodal complet. Ils réussissent tous leurs contrôles internes.</p>
+(stencil) dans <code>perf/phase5/scale/</code> {d.ref("scale_note")}. Ses quatre essais sont
+séquentiels, à un fil Blood demandé, et portent sur la même flexion pure T3 avec sortie compacte et
+cinq témoins analytiques, sans oracle nodal complet. Ils réussissent tous leurs contrôles internes,
+avec les seuils d'arrêt inchangés ; chaque palier est un essai unique sur machine partagée. Pour le
+palier <code>ny=1024</code>, l'essai provient d'une copie isolée de l'archive <code>feb14e1</code>
+sans historique Git, et aucune répétition ne prouve le déterminisme au-delà du contrôle interne de
+sortie enregistré.</p>
 {table("PCG sans matrice isolé, un essai séquentiel par palier, machine partagée",
        ["ny", "DDL libres", "itérations", "total (s)", "CPU (s)", "pic RSS (Mio)",
         "résidu vrai", "écart témoin max.", "fils Blood"],
-       isolated_rows, d.ref("ny384") + d.ref("ny512") + d.ref("scale_note"))}
-<p>Le palier {d.n("ny512", "case/ny")} du PCG isolé n'est pas comparable terme à terme au palier
-{d.n("m2di", "levels/1/ny")} du moteur intégré mesuré plus haut : le solveur et le code diffèrent
-(stencil sans matrice contre assemblage creux du moteur <code>plane</code>), le premier demande un
-fil Blood et le second en demande quatre (<code>CATORY_THREADS</code> et
-<code>BLOOD_THREADS</code>), les critères d'arrêt, les sorties, la mémoire et la charge machine ne
-sont pas les mêmes, et chaque essai est unique. Les écarts de temps, de mémoire ou de résidu entre
-ces séries ne démontrent donc ni accélération, ni loi d'échelle ; aucun calcul au-delà de
-<code>ny=512</code> ni aucune mesure à dix millions de DDL ne sont revendiqués.</p>
+       isolated_rows, d.ref("ny384") + d.ref("ny512") + d.ref("ny768") + d.ref("ny1024") + d.ref("scale_note"))}
+<p>Le palier <code>ny=1024</code> compte {d.n("ny1024", "case/dofs")} DDL au total, dont
+{d.n("ny1024", "case/free_dofs")} libres, et atteint ce calcul en
+{d.n("ny1024", "samples/0/wall_s", "f2")}&nbsp;s, avec {d.n("ny1024", "samples/0/peak_rss_MiB", "f1")}&nbsp;Mio
+de pic RSS, {d.n("ny1024", "samples/0/iterations")} itérations et un résidu vrai de
+{d.n("ny1024", "samples/0/true_relative_residual", "s3")}. Le contrôle interne et les seuils de
+résidu passent, mais la porte de montée en charge conclut
+{d.s("pause", "decision")} {d.ref("pause")} : les réactions normalisées sont hors bande, les
+itérations dépassent le seuil et une passe non améliorante déclenche la règle de stagnation.</p>
+<h4>Décision de PAUSE avant dix millions de DDL</h4>
+<p>La porte <code>perf/phase5/scale/pause_gate.py</code> compare l'essai <code>ny=1024</code> à la
+référence <code>ny=768</code> sans relancer de solveur. Elle retient trois motifs : la stagnation
+d'une passe non améliorante, plus de {d.n("pause", "criteria/iterations/pause_above")} itérations
+({d.n("pause", "criteria/iterations/value")} mesurées) et des réactions normalisées hors de la bande
+de ±{d.n("pause", "criteria/reactions/band", "f0", "pct")}&nbsp;% par rapport à <code>ny=768</code>.
+Le résidu vrai de {d.n("ny1024", "samples/0/true_relative_residual", "s3")} et son excès de
+{d.n("pause", "criteria/residual/excess_over_recursive", "s3")} restent sous les seuils, de même que
+le temps et la mémoire. Les critères initiaux suffisaient déjà à imposer PAUSE sur les itérations et
+les réactions ; la règle de stagnation par passe non améliorante a été ajoutée entre l'archive
+<code>feb14e1</code> et le rapport de décision. Les réactions exactes étant nulles, l'origine exacte
+de ces valeurs proches de zéro n'est pas établie ; ces rapports ne déduisent aucune dégradation
+physique. La porte n'autorise jamais automatiquement un passage à dix millions de DDL :
+{d.s("pause", "note")} Aucun calcul à dix millions de DDL n'est lancé et la montée reste suspendue.</p>
+<h3>Prototype PCG parallèle plafonné</h3>
+<p>Le dossier <code>perf/phase5/parallel/</code> {d.ref("par_note")} contient une variante
+parallèle du même prototype stencil sans matrice, plafonnée à <code>ny≤256</code> ; ce n'est pas le
+moteur <code>plane</code> intégré. La campagne <code>ny128</code> répète trois tours par
+configuration ; la campagne <code>ny256</code> fait un seul essai par configuration, dans l'ordre
+référence séquentielle puis un, deux, quatre, huit et seize fils. Les deux séries tournent sur la
+même machine partagée à huit cœurs physiques et seize processeurs logiques, avec les mêmes seuils de
+résidu et un résidu vrai recalculé par différences de déplacements T3 avec compensation de
+Neumaier. Les commandes de reprise supposent les compilations préalables décrites dans les guides
+<code>perf/phase5/scale/README.md</code> et <code>perf/phase5/parallel/README.md</code>.</p>
+{table(f"Prototype parallèle {d.n('par128', 'case/ny')}, trois tours par configuration, machine partagée",
+       ["tâches demandées", "tâches réelles max", "résolution médiane (s)", "accélération",
+        "pic RSS (Mio)", "itérations", "résidu vrai"],
+       parallel128_rows, d.ref("par128") + d.ref("par_note"))}
+<p>À {d.n("par128", "case/ny")}, l'accélération médiane à seize fils vaut
+{d.n("par128", "configs/t1/timing/solve_ns/median", "f2", "ratio", "configs/t16/timing/solve_ns/median")}
+par rapport au chemin à un fil ; à deux fils, la médiane est plus lente que le chemin séquentiel.
+Les sorties sont reproductibles bit à bit par configuration, et les configurations de deux à seize
+fils partagent une même empreinte de sortie, légèrement différente de celle du chemin à un fil, qui
+reproduit numériquement la référence séquentielle épinglée.</p>
+{table(f"Prototype parallèle {d.n('par256', 'case/ny')}, un essai par configuration, machine partagée",
+       ["tâches demandées", "tâches réelles max", "résolution (s)", "accélération",
+        "pic RSS (Mio)", "itérations", "résidu vrai"],
+       parallel256_rows, d.ref("par256") + d.ref("par_note"))}
+<p>À {d.n("par256", "case/ny")}, l'unique essai par configuration donne une accélération de
+{d.n("par256", "configs/t1/timing/solve_ns/median", "f2", "ratio", "configs/t16/timing/solve_ns/median")}
+à seize fils sur le temps de résolution, avec un écart témoin maximal de
+{d.n("par256", "configs/t16/worst_gaps_vs_reference/witness_relative", "s2")} par rapport à la
+référence ; les autres écarts restent sous les tolérances du rapport. L'empreinte de sortie est
+unique pour les configurations de deux à seize fils, et le chemin à un fil reproduit exactement la
+référence.</p>
+<h3>Trois séries distinctes, sans extrapolation</h3>
+<p>Les essais uniques monofil du prototype <code>scale</code> (<code>ny=384</code> à
+<code>ny=1024</code>), les campagnes du prototype parallèle (<code>ny=128</code> et
+<code>ny=256</code>) et les mesures du moteur <code>plane</code> intégré ne sont pas comparables
+terme à terme : solveurs et codes différents (stencil sans matrice contre assemblage creux),
+nombre de fils, critères d'arrêt, sorties, mémoire et charge machine distincts. Les essais
+<code>scale</code> sont uniques et séquentiels ; la campagne parallèle ne dépasse pas
+<code>ny=256</code> ; depuis la fusion, le moteur intégré a fait l’objet d’un seul essai partagé par niveau, avec
+la demande de quatre tâches. Les gains affichés pour le prototype parallèle sont internes à sa
+série, avec le même binaire sur la même machine partagée. Ces séries ne démontrent donc aucune accélération entre
+elles, ni loi d'échelle, ni extrapolation à dix millions de DDL.</p>
 </section>""")
     return "".join(out)
 
@@ -3781,6 +4237,7 @@ Le modèle néo-hookéen compressible sur triangles en contraintes planes et sur
 Il exclut plasticité, endommagement, thermique, dynamique et contact.</li>
 <li>Endommagement cohésif : barre unidimensionnelle en petites déformations avec une seule interface fixe en mode I, loi bilinéaire adoucissante et décharges sécantes ; stabilité sous déplacement seulement avec rejet du snap-back, aucune propagation spatiale, aucun champ d'endommagement réparti, ni plasticité, viscosité, dynamique ou thermique.</li>
 <li>Dynamique : vibration longitudinale du premier mode libre d'une barre homogène sans amortissement ni force extérieure ; rien sur les modes supérieurs ni la réponse forcée.</li>
+<li>Sous <code>reinforced/</code> {d.ref("reinforced_note")}, un modèle autonome de tirant uniaxial en béton armé à adhérence parfaite propose aussi une contribution acier unidirectionnelle dans un triangle T3 : une barre par modèle, une seule maille porteuse, acier seul sans le béton de l'élément, ni glissement, effort tranchant, flexion, dynamique ou thermique. Les tests vérifient la cinématique, les équilibres et la loi constitutive de cette contribution ; aucune validation structurelle, expérimentale ou de poutre en béton armé n'est acquise.</li>
 <li>La plupart des jeux de résultats proviennent de constructions différentes des sources ; la mesure de flexion 2D sur le moteur intégré utilise les sources publiées. Les mesures linéaires rejouées après le correctif J2 sont distinguées de leurs archives pré-J2 et des études <code>Ep121</code> historiques, antérieures à ce correctif.</li>
 </ul>
 </section>""")
@@ -3821,6 +4278,12 @@ def reproduce(d):
         ("spatial", "protocol/historical_binary_sha256"),
         ("ny384", "provenance/scale_binary_sha256"),
         ("ny512", "provenance/scale_binary_sha256"),
+        ("ny768", "provenance/scale_binary_sha256"),
+        ("ny1024", "provenance/scale_binary_sha256"),
+        ("par128", "provenance/parallel_binary_sha256"),
+        ("par256", "provenance/parallel_binary_sha256"),
+        ("par128", "provenance/reference_binary_sha256"),
+        ("par256", "provenance/reference_binary_sha256"),
         ("t256", "environment/solver_sources_sha256"), ("thr", "environment/solver_sources_sha256"),
         ("port", "versions/sources_sha256"), ("bar", "meta/binary_sha256"),
         ("plastic", "provenance/point_sources_sha256"),
@@ -3847,7 +4310,13 @@ def reproduce(d):
                      ("cohesive", "binary_sha256"): "binaire cohésif",
                      ("spatial", "protocol/historical_binary_sha256"): "binaire historique pré-J2",
                      ("ny384", "provenance/scale_binary_sha256"): "binaire PCG isolé",
-                     ("ny512", "provenance/scale_binary_sha256"): "binaire PCG isolé"}
+                     ("ny512", "provenance/scale_binary_sha256"): "binaire PCG isolé",
+                     ("ny768", "provenance/scale_binary_sha256"): "binaire PCG isolé",
+                     ("ny1024", "provenance/scale_binary_sha256"): "binaire PCG isolé",
+                     ("par128", "provenance/parallel_binary_sha256"): "binaire prototype parallèle",
+                     ("par256", "provenance/parallel_binary_sha256"): "binaire prototype parallèle",
+                     ("par128", "provenance/reference_binary_sha256"): "binaire référence séquentielle",
+                     ("par256", "provenance/reference_binary_sha256"): "binaire référence séquentielle"}
     rows = [[f"<code>{esc(SOURCES[k][0])}</code>",
              labels_by_key.get((k, p), labels.get(p, p)),
              f'<code><data value="{esc(d.get(k, p))}" data-s="{k}" data-p="{p}" data-op="str">'

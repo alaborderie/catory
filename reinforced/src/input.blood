@@ -1,8 +1,19 @@
 namespace reinforced;
 
-pub struct Input {
+pub struct TieInput {
     material: TieMaterial,
     strains: Vec<f64>,
+}
+
+pub struct BarInput {
+    steel: SteelMaterial,
+    geometry: BarGeometry,
+    displacements: Vec<[f64; 6]>,
+}
+
+pub enum Input {
+    Tie(TieInput)
+    Bar(BarInput)
 }
 
 pub enum InputError {
@@ -50,11 +61,17 @@ fn expect(line: u64, f: [str], count: u64, usage: str) -> () fails { InputError 
     if f.len() != count { fail InputError.Line { line, reason: "expected: $usage" } }
 }
 
-/// Reads:
+/// Reads either the existing uniaxial tie:
 ///   concrete Ec_Pa K0 AT BT
 ///   steel Es_Pa fy_Pa H_Pa
 ///   section Ac_m2 As_m2
 ///   strain eps_total
+/// or the embedded T3 steel rebar element:
+///   steel Es_Pa fy_Pa H_Pa
+///   triangle x1 y1 x2 y2 x3 y3
+///   bar As_m2 px py qx qy
+///   displacement u1x u1y u2x u2y u3x u3y
+/// The two model families may not be mixed.
 pub fn parse(text: str) -> Input fails { InputError } {
     let has_concrete = false
     let has_steel = false
@@ -67,14 +84,28 @@ pub fn parse(text: str) -> Input fails { InputError } {
     let fy = 0.0
     let hs = 0.0
     let ac = 0.0
-    let ass = 0.0
+    let ass_bar = 0.0
     let strains: Vec<f64> = Vec.new()
+    let has_triangle = false
+    let has_bar = false
+    let triangle: [f64; 6] = [0.0; 6]
+    let p: [f64; 2] = [0.0; 2]
+    let q: [f64; 2] = [0.0; 2]
+    let displacements: Vec<[f64; 6]> = Vec.new()
     let line: u64 = 0
     for raw in text.split("\n") {
         line = line + 1
         let parts = fields(raw)
         if parts.is_empty() { continue }
         let f = parts.view_of()
+        let is_2d_keyword = f[0] == "triangle" || f[0] == "bar" || f[0] == "displacement"
+        let is_1d_keyword = f[0] == "concrete" || f[0] == "section" || f[0] == "strain"
+        if is_2d_keyword && (has_concrete || has_section || !strains.is_empty()) {
+            fail InputError.Line { line, reason: "cannot mix uniaxial tie and 2D rebar model statements" }
+        }
+        if is_1d_keyword && (has_triangle || has_bar || !displacements.is_empty()) {
+            fail InputError.Line { line, reason: "cannot mix uniaxial tie and 2D rebar model statements" }
+        }
         if f[0] == "concrete" {
             expect(line, f, 5, "concrete Ec_Pa K0 AT BT")?
             if has_concrete { fail InputError.Line { line, reason: "concrete is given twice" } }
@@ -100,17 +131,54 @@ pub fn parse(text: str) -> Input fails { InputError } {
             expect(line, f, 3, "section Ac_m2 As_m2")?
             if has_section { fail InputError.Line { line, reason: "section is given twice" } }
             ac = number(line, f[1])?
-            ass = number(line, f[2])?
+            ass_bar = number(line, f[2])?
             if !(ac > 0.0) { fail InputError.Line { line, reason: "invalid section: Ac must be greater than zero" } }
-            if !(ass > 0.0) { fail InputError.Line { line, reason: "invalid section: As must be greater than zero" } }
+            if !(ass_bar > 0.0) { fail InputError.Line { line, reason: "invalid section: As must be greater than zero" } }
             has_section = true
         } else if f[0] == "strain" {
             expect(line, f, 2, "strain eps_total")?
             strains.push(number(line, f[1])?)
+        } else if f[0] == "triangle" {
+            expect(line, f, 7, "triangle x1 y1 x2 y2 x3 y3")?
+            if has_triangle { fail InputError.Line { line, reason: "triangle is given twice" } }
+            for i in 0..6u64 {
+                triangle[i] = number(line, f[i + 1])?
+            }
+            has_triangle = true
+        } else if f[0] == "bar" {
+            expect(line, f, 6, "bar As_m2 px py qx qy")?
+            if has_bar { fail InputError.Line { line, reason: "bar is given twice" } }
+            ass_bar = number(line, f[1])?
+            if !(ass_bar > 0.0) { fail InputError.Line { line, reason: "invalid bar: As must be greater than zero" } }
+            p[0] = number(line, f[2])?
+            p[1] = number(line, f[3])?
+            q[0] = number(line, f[4])?
+            q[1] = number(line, f[5])?
+            has_bar = true
+        } else if f[0] == "displacement" {
+            expect(line, f, 7, "displacement u1x u1y u2x u2y u3x u3y")?
+            let values: [f64; 6] = [0.0; 6]
+            for i in 0..6u64 {
+                values[i] = number(line, f[i + 1])?
+            }
+            displacements.push(values)
         } else {
             let word = f[0].clone()
             fail InputError.Line { line, reason: "unknown keyword '$word'" }
         }
+    }
+    if has_triangle || has_bar || !displacements.is_empty() {
+        if !has_steel { fail InputError.Model { reason: "missing 'steel' line" } }
+        if !has_triangle { fail InputError.Model { reason: "missing 'triangle' line" } }
+        if !has_bar { fail InputError.Model { reason: "missing 'bar' line" } }
+        if displacements.is_empty() { fail InputError.Model { reason: "no 'displacement' step" } }
+        let steel = try { steel_material(es, fy, hs)? } catch {
+            e => fail InputError.Model { reason: describe_steel(e) },
+        }
+        let geometry = try { rebar_geometry(ass_bar, triangle, p, q)? } catch {
+            e => fail InputError.Model { reason: describe_rebar(e) },
+        }
+        return Input.Bar(BarInput { steel, geometry, displacements })
     }
     if !has_concrete { fail InputError.Model { reason: "missing 'concrete' line" } }
     if !has_steel { fail InputError.Model { reason: "missing 'steel' line" } }
@@ -122,8 +190,8 @@ pub fn parse(text: str) -> Input fails { InputError } {
     let steel = try { steel_material(es, fy, hs)? } catch {
         e => fail InputError.Model { reason: describe_steel(e) },
     }
-    let material = try { tie_material(concrete, steel, ac, ass)? } catch {
+    let material = try { tie_material(concrete, steel, ac, ass_bar)? } catch {
         e => fail InputError.Model { reason: describe_tie(e) },
     }
-    Input { material, strains }
+    Input.Tie(TieInput { material, strains })
 }

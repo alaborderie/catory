@@ -1,0 +1,11 @@
+# Embedded steel rebar in one 2D T3 triangle, SI units: m, m^2, Pa, N.
+# Triangle (0,0), (2,0), (0,2); oblique bar from (0.2,0.2) to (1.2,0.6).
+# Steel only contribution: As = 5e-4 m^2, Es = 210 GPa, fy = 500 MPa, H = 2 GPa.
+steel 210e9 500e6 2e9
+triangle 0 0 2 0 0 2
+bar 0.0005 0.2 0.2 1.2 0.6
+# elastic, plastic loading along the bar, elastic unloading, reloading
+displacement -1e-4 -5e-5 3e-3 0 -1e-4 1e-4
+displacement -2e-4 -1e-4 6e-3 0 -2e-4 2e-4
+displacement -1e-4 -5e-5 3e-3 0 -1e-4 1e-4
+displacement -1.5e-4 -7.5e-5 4.5e-3 0 -1.5e-4 1.5e-4

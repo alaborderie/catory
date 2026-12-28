@@ -15,8 +15,9 @@ from typing import Iterable, Sequence
 
 __all__ = [
     "Concrete", "Steel", "Section", "StepRecord", "Result",
+    "Triangle", "Rebar", "BarStepRecord", "BarResult",
     "InputRejected", "SolveFailed", "PilotError",
-    "format_model", "solve",
+    "format_model", "solve", "format_bar_model", "solve_bar",
 ]
 
 
@@ -341,3 +342,489 @@ def solve(
         raise PilotError(f"unexpected stderr on success: {proc.stderr!r}")
     records = _parse_output(proc.stdout, concrete, steel, section, strain_tuple)
     return Result(concrete=concrete, steel=steel, section=section, steps=records)
+
+
+# ---- Embedded rectilinear steel rebar element in a 2D T3 triangle ----------
+
+_BAR_INSIDE_TOL = 1e-12
+_BAR_MIN_SHAPE = 1e-10
+_MIN_NORMAL = 2.2250738585072014e-308
+
+
+@dataclass(frozen=True)
+class Triangle:
+    """2D T3 triangle coordinates in metres, counter- or clockwise."""
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+    x3: float
+    y3: float
+
+    def __post_init__(self) -> None:
+        for name in ("x1", "y1", "x2", "y2", "x3", "y3"):
+            object.__setattr__(self, name, _finite(getattr(self, name), name))
+        _triangle_check(self)
+
+
+@dataclass(frozen=True)
+class Rebar:
+    """Rectilinear steel bar: area As in m^2, endpoints P and Q in metres."""
+    As: float
+    px: float
+    py: float
+    qx: float
+    qy: float
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "As", _finite(self.As, "As"))
+        for name in ("px", "py", "qx", "qy"):
+            object.__setattr__(self, name, _finite(getattr(self, name), name))
+        if not self.As > 0.0:
+            raise ValueError("As must be greater than zero")
+
+
+@dataclass(frozen=True)
+class BarStepRecord:
+    step: int
+    displacement: tuple[float, ...]
+    strain: float
+    steel_stress: float
+    steel_yield: float
+    steel_plastic_strain: float
+    steel_alpha: float
+    steel_tangent: float
+    steel_dissipation: float
+    steel_energy: float
+    steel_regime: str
+    axial_force: float
+    forces: tuple[float, ...]
+    tangent: tuple[float, ...]
+
+
+@dataclass(frozen=True)
+class BarResult:
+    steel: Steel
+    triangle: Triangle
+    rebar: Rebar
+    steps: tuple[BarStepRecord, ...]
+
+
+def _triangle_normalized(triangle: Triangle):
+    x0, y0 = triangle.x1, triangle.y1
+    raw = (
+        triangle.x2 - x0, triangle.y2 - y0,
+        triangle.x3 - x0, triangle.y3 - y0,
+        triangle.x3 - triangle.x2, triangle.y3 - triangle.y2,
+    )
+    if not all(math.isfinite(v) for v in raw):
+        raise ValueError("triangle edge differences must be finite")
+    scale = max(abs(v) for v in raw)
+    if not math.isfinite(scale) or not scale >= _MIN_NORMAL:
+        raise ValueError("triangle has no finite positive extent")
+    ux, uy, vx, vy = (v / scale for v in raw[:4])
+    det = ux * vy - uy * vx
+    edge = max(
+        ux * ux + uy * uy,
+        vx * vx + vy * vy,
+        (vx - ux) ** 2 + (vy - uy) ** 2,
+    )
+    if not math.isfinite(det) or not abs(det) > _BAR_MIN_SHAPE * edge:
+        raise ValueError("degenerate triangle (collinear or repeated vertices)")
+    return x0, y0, scale, ux, uy, vx, vy, det
+
+
+def _triangle_check(triangle: Triangle) -> None:
+    _triangle_normalized(triangle)
+
+
+def _bar_geometry(triangle: Triangle, rebar: Rebar):
+    x0, y0, scale, ux, uy, vx, vy, det = _triangle_normalized(triangle)
+
+    def bary(px: float, py: float):
+        rx = (px - x0) / scale
+        ry = (py - y0) / scale
+        if not (math.isfinite(rx) and math.isfinite(ry)):
+            raise ValueError("normalized bar endpoint is not finite")
+        l2 = (rx * vy - vx * ry) / det
+        l3 = (ux * ry - rx * uy) / det
+        l1 = 1.0 - l2 - l3
+        if not all(math.isfinite(v) for v in (l1, l2, l3)):
+            raise ValueError("barycentric coordinates are not finite")
+        if min(l1, l2, l3) < -_BAR_INSIDE_TOL:
+            raise ValueError("bar endpoint lies outside the triangle")
+        return rx, ry, l1, l2, l3
+
+    px, py, lp1, lp2, lp3 = bary(rebar.px, rebar.py)
+    qx, qy, lq1, lq2, lq3 = bary(rebar.qx, rebar.qy)
+    delta_x = rebar.qx - rebar.px
+    delta_y = rebar.qy - rebar.py
+    if not (math.isfinite(delta_x) and math.isfinite(delta_y)):
+        raise ValueError("bar endpoint separation is not finite")
+    dx = delta_x / scale
+    dy = delta_y / scale
+    if not (math.isfinite(dx) and math.isfinite(dy)):
+        raise ValueError("normalized bar separation is not finite")
+    l_norm = math.sqrt(dx * dx + dy * dy)
+    if not math.isfinite(l_norm) or not l_norm > 0.0:
+        raise ValueError("bar has zero or non-finite length")
+    length = scale * l_norm
+    if not math.isfinite(length) or not length >= _MIN_NORMAL:
+        raise ValueError("bar length is outside the normal f64 range")
+    ex = dx / l_norm
+    ey = dy / l_norm
+    if not (math.isfinite(ex) and math.isfinite(ey)):
+        raise ValueError("bar direction is not finite")
+    # Difference barycentric interpolation directly from Q - P so short
+    # bars do not lose relative accuracy by subtracting endpoint lambdas.
+    d2 = (dx * vy - vx * dy) / det
+    d3 = (ux * dy - dx * uy) / det
+    d1 = -(d2 + d3)
+    if not all(math.isfinite(v) for v in (d1, d2, d3)):
+        raise ValueError("bar barycentric increments are not finite")
+    c1, c2, c3 = d1 / length, d2 / length, d3 / length
+    if not all(math.isfinite(c) for c in (c1, c2, c3)):
+        raise ValueError("bar shape coefficients are not finite")
+    b = (c1 * ex, c1 * ey, c2 * ex, c2 * ey, c3 * ex, c3 * ey)
+    if not all(math.isfinite(v) for v in b) or not max(abs(v) for v in b) > 0.0:
+        raise ValueError("bar shape vector vanishes or is not finite")
+    area = abs(det) * scale * scale * 0.5
+    if not math.isfinite(area) or not area >= _MIN_NORMAL:
+        raise ValueError("triangle area is outside the normal f64 range")
+    return {
+        "b": b, "length": length, "area": area,
+        "lambda_p": (lp1, lp2, lp3), "lambda_q": (lq1, lq2, lq3),
+        "direction": (ex, ey),
+    }
+
+
+def _bar_displacements(displacements) -> tuple[tuple[float, ...], ...]:
+    out = []
+    for step in displacements:
+        try:
+            values = list(step)
+        except TypeError as exc:
+            raise ValueError("each displacement step must contain 6 values") from exc
+        if len(values) != 6:
+            raise ValueError("each displacement step must contain 6 values")
+        out.append(tuple(_finite(x, "displacement") for x in values))
+    if not out:
+        raise ValueError("at least one displacement step is required")
+    return tuple(out)
+
+
+def format_bar_model(
+    steel: Steel, triangle: Triangle, rebar: Rebar,
+    displacements: Sequence[Sequence[float]],
+) -> str:
+    """Format an embedded steel rebar T3 model without the 1D tie fields."""
+    if not isinstance(steel, Steel):
+        raise ValueError("steel must be a Steel instance")
+    if not isinstance(triangle, Triangle):
+        raise ValueError("triangle must be a Triangle instance")
+    if not isinstance(rebar, Rebar):
+        raise ValueError("rebar must be a Rebar instance")
+    _bar_geometry(triangle, rebar)
+    values = _bar_displacements(displacements)
+    lines = [
+        "# reinforced embedded rebar T3 model",
+        "steel " + " ".join(_format_number(x) for x in
+                            (steel.Es, steel.fy, steel.H)),
+        "triangle " + " ".join(_format_number(x) for x in
+                               (triangle.x1, triangle.y1, triangle.x2,
+                                triangle.y2, triangle.x3, triangle.y3)),
+        "bar " + " ".join(_format_number(x) for x in
+                          (rebar.As, rebar.px, rebar.py, rebar.qx, rebar.qy)),
+    ]
+    lines.extend("displacement " + " ".join(_format_number(x) for x in step)
+                 for step in values)
+    return "\n".join(lines) + "\n"
+
+
+_STEEL_ROUNDOFF = 4.0 * 2.0 ** -52
+
+
+def _steel_parallel(steel: Steel) -> float:
+    if steel.H == 0.0:
+        return 0.0
+    if steel.H > steel.Es:
+        return steel.Es / (1.0 + steel.Es / steel.H)
+    return steel.H / (1.0 + steel.H / steel.Es)
+
+
+def _steel_multiplier(excess: float, steel: Steel) -> float:
+    if steel.Es >= steel.H:
+        return (excess / steel.Es) / (1.0 + steel.H / steel.Es)
+    return (excess / steel.H) / (1.0 + steel.Es / steel.H)
+
+
+def _steel_ref_step(steel: Steel, state, strain: float):
+    """Independent replay of the uniaxial steel law from the previous state."""
+    eps_p, alpha, diss = state
+    trial = steel.Es * (strain - eps_p)
+    yield_old = steel.fy + steel.H * alpha
+    roundoff = _STEEL_ROUNDOFF * max(
+        steel.Es * (abs(strain) + abs(eps_p)), yield_old,
+    )
+    excess = abs(trial) - yield_old
+    if excess <= roundoff:
+        stress = trial
+        if excess > 0.0:
+            stress = math.copysign(yield_old, trial)
+        energy = 0.5 * stress * stress / steel.Es + 0.5 * steel.H * alpha * alpha
+        return {
+            "state": state, "stress": stress, "yield": yield_old,
+            "eps_p": eps_p, "alpha": alpha, "dissipation": diss,
+            "ddiss": 0.0, "tangent": steel.Es, "regime": "elastic",
+            "energy": energy,
+        }
+    multiplier = _steel_multiplier(excess, steel)
+    if not (multiplier > 0.0) or not math.isfinite(multiplier):
+        raise PilotError("invalid steel plastic multiplier in replay")
+    sign = 1.0 if trial > 0.0 else -1.0
+    alpha_new = alpha + multiplier
+    eps_p_new = eps_p + sign * multiplier
+    if not alpha_new > alpha:
+        bound = _STEEL_ROUNDOFF * max(
+            alpha, abs(eps_p), yield_old / steel.Es,
+        )
+        if not (multiplier <= bound):
+            raise PilotError("steel rounding plateau exceeds replay bound")
+        stress = math.copysign(yield_old, trial)
+        energy = 0.5 * stress * stress / steel.Es + 0.5 * steel.H * alpha * alpha
+        return {
+            "state": state, "stress": stress, "yield": yield_old,
+            "eps_p": eps_p, "alpha": alpha, "dissipation": diss,
+            "ddiss": 0.0, "tangent": steel.Es, "regime": "elastic",
+            "energy": energy,
+        }
+    yield_new = steel.fy + steel.H * alpha_new
+    stress = sign * yield_new
+    ddiss = steel.fy * multiplier
+    dissipation = diss + ddiss
+    energy = (0.5 * stress * stress / steel.Es
+              + 0.5 * steel.H * alpha_new * alpha_new)
+    return {
+        "state": (eps_p_new, alpha_new, dissipation), "stress": stress,
+        "yield": yield_new, "eps_p": eps_p_new, "alpha": alpha_new,
+        "dissipation": dissipation, "ddiss": ddiss,
+        "tangent": _steel_parallel(steel), "regime": "plastic",
+        "energy": energy,
+    }
+
+
+def _check_header_value(text: str, name: str, want: float) -> None:
+    got = _num(text, name)
+    if not _close(got, want, max(abs(want), 1e-300), 1e-12):
+        raise PilotError(f"{name} header does not match the model")
+
+
+def _check_bar_headers(headers, steel: Steel, triangle: Triangle,
+                       rebar: Rebar, geometry) -> None:
+    steel_tokens = headers[1].split()
+    if (len(steel_tokens) != 8
+            or steel_tokens[:3] != ["#", "steel", "Es_Pa"]
+            or steel_tokens[4] != "fy_Pa" or steel_tokens[6] != "H_Pa"):
+        raise PilotError("malformed steel header")
+    _check_header_value(steel_tokens[3], "steel Es_Pa", steel.Es)
+    _check_header_value(steel_tokens[5], "steel fy_Pa", steel.fy)
+    _check_header_value(steel_tokens[7], "steel H_Pa", steel.H)
+
+    tri_tokens = headers[2].split()
+    tri_labels = ("x1_m", "y1_m", "x2_m", "y2_m", "x3_m", "y3_m")
+    tri_values = (triangle.x1, triangle.y1, triangle.x2,
+                  triangle.y2, triangle.x3, triangle.y3)
+    if len(tri_tokens) != 14 or tri_tokens[:2] != ["#", "triangle"]:
+        raise PilotError("malformed triangle header")
+    for i, (label, value) in enumerate(zip(tri_labels, tri_values)):
+        if tri_tokens[2 + 2 * i] != label:
+            raise PilotError("malformed triangle header")
+        _check_header_value(tri_tokens[3 + 2 * i], f"triangle {label}", value)
+
+    bar_tokens = headers[3].split()
+    if (len(bar_tokens) != 15
+            or bar_tokens[:3] != ["#", "bar", "As_m2"]
+            or bar_tokens[4] != "length_m" or bar_tokens[6] != "area_m2"
+            or bar_tokens[8] != "b"):
+        raise PilotError("malformed bar header")
+    _check_header_value(bar_tokens[3], "bar As_m2", rebar.As)
+    _check_header_value(bar_tokens[5], "bar length_m", geometry["length"])
+    _check_header_value(bar_tokens[7], "bar area_m2", geometry["area"])
+    for i in range(6):
+        _check_header_value(bar_tokens[9 + i], f"bar b{i}", geometry["b"][i])
+
+
+_BAR_COLUMNS = (
+    "step", "u1x_m", "u1y_m", "u2x_m", "u2y_m", "u3x_m", "u3y_m",
+    "strain", "steel_stress_Pa", "steel_yield_Pa", "steel_plastic_strain",
+    "steel_alpha", "steel_tangent_Pa", "steel_dissipation_J_m3",
+    "steel_energy_J_m3", "steel_regime", "axial_force_N",
+    "force1x_N", "force1y_N", "force2x_N", "force2y_N", "force3x_N", "force3y_N",
+) + tuple(f"tangent{r}{c}" for r in range(6) for c in range(6))
+
+
+def _parse_bar_output(
+    stdout: str, steel: Steel, triangle: Triangle, rebar: Rebar,
+    displacements: tuple[tuple[float, ...], ...],
+) -> tuple[BarStepRecord, ...]:
+    geometry = _bar_geometry(triangle, rebar)
+    b = geometry["b"]
+    lines = stdout.splitlines()
+    headers = [line for line in lines if line.startswith("#")]
+    data = [line for line in lines if not line.startswith("#")]
+    if len(headers) != 5:
+        raise PilotError(f"expected 5 header lines, got {len(headers)}")
+    if not headers[0].startswith("# reinforced embedded rebar element"):
+        raise PilotError("missing embedded rebar identity header")
+    if not headers[1].startswith("# steel Es_Pa "):
+        raise PilotError("missing steel header")
+    if not headers[2].startswith("# triangle x1_m "):
+        raise PilotError("missing triangle header")
+    if not headers[3].startswith("# bar As_m2 "):
+        raise PilotError("missing bar header")
+    _check_bar_headers(headers, steel, triangle, rebar, geometry)
+    length = geometry["length"]
+    columns = headers[4].split()
+    if columns[:2] != ["#", "columns"] or tuple(columns[2:]) != _BAR_COLUMNS:
+        raise PilotError("unexpected column header")
+    if len(data) != len(displacements):
+        raise PilotError(f"expected {len(displacements)} steps, got {len(data)}")
+    records: list[BarStepRecord] = []
+    steel_state = (0.0, 0.0, 0.0)
+    for expected_index, (line, target) in enumerate(zip(data, displacements), 1):
+        fields = line.split()
+        if len(fields) != 60:
+            raise PilotError(f"step {expected_index}: expected 60 fields, got {len(fields)}")
+        if fields[0] != "step":
+            raise PilotError(f"step {expected_index}: missing step keyword")
+        try:
+            index = int(fields[1])
+        except ValueError as exc:
+            raise PilotError(f"step {expected_index}: invalid index") from exc
+        if index != expected_index:
+            raise PilotError(f"step {expected_index}: index is {index}")
+        displacement = tuple(_num(fields[2 + i], "displacement") for i in range(6))
+        for i, (got, want) in enumerate(zip(displacement, target)):
+            if got != want:
+                raise PilotError(f"step {index}: displacement {i} differs from target")
+        strain = _num(fields[8], "strain")
+        s_stress = _num(fields[9], "steel_stress")
+        s_yield = _num(fields[10], "steel_yield")
+        s_eps_p = _num(fields[11], "steel_plastic_strain")
+        s_alpha = _num(fields[12], "steel_alpha")
+        s_tangent = _num(fields[13], "steel_tangent")
+        s_diss = _num(fields[14], "steel_dissipation")
+        s_energy = _num(fields[15], "steel_energy")
+        s_regime = fields[16]
+        axial = _num(fields[17], "axial_force")
+        forces = tuple(_num(fields[18 + i], "force") for i in range(6))
+        tangent = tuple(_num(fields[24 + i], "tangent") for i in range(36))
+        if s_regime not in _STEEL_REGIMES:
+            raise PilotError(f"step {index}: invalid steel regime {s_regime!r}")
+        strain_terms = [b[i] * displacement[i] for i in range(6)]
+        strain_ref = sum(strain_terms)
+        strain_scale = max(abs(strain_ref),
+                           sum(abs(v) for v in strain_terms))
+        if abs(strain - strain_ref) > 1e-9 * strain_scale + 1e-300:
+            raise PilotError(f"step {index}: strain does not match barycentric interpolation")
+        ref = _steel_ref_step(steel, steel_state, strain)
+        if s_regime != ref["regime"]:
+            raise PilotError(f"step {index}: steel regime does not match constitutive replay")
+        if not _close(s_stress, ref["stress"], abs(ref["stress"]), 1e-8):
+            raise PilotError(f"step {index}: steel stress does not satisfy E(eps-eps_p) and return mapping")
+        if not _close(s_yield, ref["yield"], abs(ref["yield"]), 1e-8):
+            raise PilotError(f"step {index}: steel yield does not follow hardening history")
+        if not _close(s_eps_p, ref["eps_p"],
+                      max(abs(ref["eps_p"]), abs(strain)), 1e-8):
+            raise PilotError(f"step {index}: steel plastic strain does not satisfy history")
+        if not _close(s_alpha, ref["alpha"],
+                      max(abs(ref["alpha"]), abs(ref["eps_p"]), abs(strain)), 1e-8):
+            raise PilotError(f"step {index}: steel accumulated plastic strain does not satisfy history")
+        if not _close(s_diss, ref["dissipation"], abs(ref["dissipation"]), 1e-8):
+            raise PilotError(f"step {index}: steel dissipation does not satisfy history")
+        if not _close(s_tangent, ref["tangent"], abs(ref["tangent"]), 1e-8):
+            raise PilotError(f"step {index}: steel tangent does not match active branch")
+        if not _close(s_energy, ref["energy"], abs(ref["energy"]), 1e-8):
+            raise PilotError(f"step {index}: steel energy mismatch")
+        # Independent elastic stress check sigma = E (eps - eps_p).
+        elastic_stress = steel.Es * (strain - s_eps_p)
+        if abs(s_stress - elastic_stress) > (
+                1e-8 * max(abs(s_stress), abs(elastic_stress))
+                + _STEEL_ROUNDOFF
+                * max(steel.Es * (abs(strain) + abs(s_eps_p)), s_yield)):
+            raise PilotError(f"step {index}: steel stress does not equal E(eps-eps_p)")
+        axial_ref = rebar.As * s_stress
+        if not _close(axial, axial_ref, abs(axial_ref)):
+            raise PilotError(f"step {index}: axial force does not match As times stress")
+        for i in range(6):
+            ref_force = axial_ref * length * b[i]
+            if not _close(forces[i], ref_force, abs(ref_force)):
+                raise PilotError(f"step {index}: nodal force {i} does not match N L b")
+        stiffness = rebar.As * s_tangent * length
+        for r in range(6):
+            for c in range(6):
+                ref_tangent = stiffness * (b[r] * b[c])
+                if not _close(tangent[6 * r + c], ref_tangent,
+                              abs(ref_tangent)):
+                    raise PilotError(
+                        f"step {index}: tangent entry ({r},{c}) mismatch"
+                    )
+        steel_state = ref["state"]
+        records.append(BarStepRecord(
+            step=index, displacement=displacement, strain=strain,
+            steel_stress=s_stress, steel_yield=s_yield,
+            steel_plastic_strain=s_eps_p, steel_alpha=s_alpha,
+            steel_tangent=s_tangent, steel_dissipation=s_diss,
+            steel_energy=s_energy, steel_regime=s_regime,
+            axial_force=axial, forces=forces, tangent=tangent,
+        ))
+    return tuple(records)
+
+
+def solve_bar(
+    steel: Steel, triangle: Triangle, rebar: Rebar,
+    displacements: Sequence[Sequence[float]], *,
+    binary: str | Path | None = None, timeout: float = 30.0,
+) -> BarResult:
+    """Run one displacement history through the embedded steel rebar element."""
+    if not isinstance(steel, Steel):
+        raise ValueError("steel must be a Steel instance")
+    if not isinstance(triangle, Triangle):
+        raise ValueError("triangle must be a Triangle instance")
+    if not isinstance(rebar, Rebar):
+        raise ValueError("rebar must be a Rebar instance")
+    displacement_tuple = _bar_displacements(displacements)
+    text = format_bar_model(steel, triangle, rebar, displacement_tuple)
+    if binary is None:
+        binary = Path(__file__).resolve().parent / "build" / "reinforced"
+    binary = Path(binary)
+    if not binary.is_file():
+        raise PilotError(f"reinforced binary not found: {binary}")
+    if not math.isfinite(timeout) or timeout <= 0.0:
+        raise ValueError("timeout must be positive and finite")
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", suffix=".txt", delete=True,
+        ) as handle:
+            handle.write(text)
+            handle.flush()
+            proc = subprocess.run(
+                [str(binary), handle.name],
+                capture_output=True, text=True, timeout=timeout,
+                check=False,
+            )
+    except subprocess.TimeoutExpired as exc:
+        raise SolveFailed("reinforced executable timed out") from exc
+    if proc.returncode == 2:
+        raise InputRejected(proc.stderr.strip() or "input rejected")
+    if proc.returncode != 0:
+        raise SolveFailed(
+            f"exit status {proc.returncode}: {proc.stderr.strip()}"
+        )
+    if proc.stderr:
+        raise PilotError(f"unexpected stderr on success: {proc.stderr!r}")
+    records = _parse_bar_output(
+        proc.stdout, steel, triangle, rebar, displacement_tuple,
+    )
+    return BarResult(steel=steel, triangle=triangle, rebar=rebar,
+                     steps=records)
