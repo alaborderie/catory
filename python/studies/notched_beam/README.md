@@ -131,8 +131,8 @@ reached 8.22% of that sum. The imposed pad displacement can pull
 upwards on parts of the beam. The sum of those tensile reactions reached
 1,454 N at the last step. This boundary condition cannot represent a
 roller losing contact. These discrepancies preclude a claim of
-validated fracture. Loading contact, step sensitivity and mesh
-convergence remain open.
+validated fracture. The unilateral variant below tests the effect of allowing lift.
+The sensitivity studies below do not establish convergence.
 
 Repeating the default path with `--pcg` changed the force by less than
 9e-13 in relative terms and the nodal damage by less than 9e-13 in
@@ -140,6 +140,86 @@ absolute terms across all steps. Agreement between solvers does not
 resolve the physical discrepancies above. A coarser exploratory run
 (h = 20 mm, ten steps to 100 µm) failed the mechanical convergence
 check at 50 µm. No partial history was accepted from that run.
+
+### Unilateral loading
+
+Repeat the run with a frictionless flat platen on the same five
+candidate nodes. The bottom supports and all material parameters stay
+unchanged.
+
+```sh
+PYTHONPATH=python python3 "$study/bending_path.py" zenodo.24785838.zip platen.json \
+  --unilateral --html platen.html --comparison platen-comparison.json
+```
+
+The simulation JSON lists zero-based `platen_nodes`. Each step reports
+`pad_gap_m` and `pad_compression_N` in the same order. The animation displays the number
+of closed contacts and the largest gap at every step. No node carries
+tension. The five nodes remain in contact through 70 µm. At 75 µm the
+three interior nodes lift clear and the two edges transmit 2,271 N in
+total. At 100 µm the maximum gap reaches 1.067 µm and the force is
+1,188 N. This is a fixed set of possible contact nodes on a flat face.
+It does not model a rolling cylinder.
+
+The sampled peak is unchanged because it precedes lift. The work gap
+at 75 µm is still 8.24% of the stored elastic plus fracture energy.
+Releasing the pad resolves the tensile reactions but leaves both the
+peak discrepancy and the energy jump unexplained.
+
+### Step sensitivity near the jump
+
+With the default mesh and `--unilateral`, add intermediate fractions to
+the same increasing load history. For example, use the following command
+to insert 67.5, 70.5, 71, 72, 73 and 74 µm.
+
+```sh
+PYTHONPATH=python python3 "$study/bending_path.py" zenodo.24785838.zip refined.json \
+  --unilateral --extra-fractions .675 .705 .71 .72 .73 .74
+```
+
+The gap below is the trapezoidal work minus elastic and fracture energy,
+divided by their sum at 75 µm. Each run starts from zero damage.
+
+| Extra fractions | Sampled peak (N) | Travel at peak (µm) | Force at 75 µm (N) | Gap at 75 µm |
+| --- | ---: | ---: | ---: | ---: |
+| None | 5,604 | 65 | 2,271 | 8.24% |
+| .675, .71, .72, .73, .74 | 5,626 | 67.5 | 2,272 | 5.73% |
+| Same plus .705 | 5,626 | 67.5 | 2,272 | 5.40% |
+
+The last run drops from 5,486 N at 70 µm to 2,430 N at 70.5 µm.
+Adding every tenth of a micrometre from 70.1 to 70.9 µm to the second
+run failed at 70.4 µm after 500 alternations. That run produced no
+accepted history. The jump and the remaining work gap prevent a claim
+of convergence with respect to the load increment.
+
+### Mesh sensitivity at a fixed platen width
+
+Selecting existing nodes within a nominal width changes the actual
+span as the mesh changes. Use `--align-pad` to place columns exactly
+at both platen edges. The width must be at least the notch width and
+at most the beam length. Keep the 20 equal increments and the 10 mm
+internal length. The following runs use a 20 mm span between outer
+candidates, different from the 15.78 mm span above.
+
+```sh
+for h in .02 .015 .0125 .01 .008; do
+  PYTHONPATH=python python3 "$study/bending_path.py" zenodo.24785838.zip "aligned-$h.json" \
+    --unilateral --align-pad --h "$h" --timeout 600
+done
+```
+
+| h (mm) | Triangles | Candidates | Sampled peak (N) | Travel at peak (µm) | Force at 100 µm (N) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 20 | 464 | 5 | 6,952 | 70 | 1,668 |
+| 15 | 700 | 5 | 6,455 | 70 | 1,077 |
+| 12.5 | 1,080 | 7 | 5,885 | 65 | 1,261 |
+| 10 | 1,760 | 7 | 5,552 | 65 | 1,160 |
+| 8 | 2,340 | 7 | 5,434 | 65 | 990 |
+
+From 10 to 8 mm the sampled peak drops by about 2.1%, while the
+last force falls by about 15%. That last force varies nonmonotonically
+across the five meshes. The post-peak path remains mesh sensitive.
+No convergence rate or calibrated fracture energy follows from these runs.
 
 ### Slow numerical regression
 
@@ -150,9 +230,10 @@ the experimental archive. Allow several minutes for this separate test.
 PYTHONPATH=python python3 python/studies/notched_beam/check_transition.py
 ```
 
-This replays all 20 increments using the dimensions above. It checks
+This replays all 20 increments for both loading conditions using the dimensions above. It checks
 irreversibility and vertical balance, integrates the fracture energy
 from the nodal fields, and checks elastic energy against half the
 force times travel. The regression records the load drop, tensile pad
-reaction and work gap at 75 µm to catch changes in the numerical path.
+reaction and work gap at 75 µm for bilateral loading. It also checks
+the force and gap at each candidate under unilateral loading.
 Reproducing the gap does not establish energy conservation at the jump.

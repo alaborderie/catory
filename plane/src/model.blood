@@ -21,6 +21,9 @@ pub const MAX_FRICTION_NODES: u64 = 128
 /// `mazars_k0` and branch parameters `mazars_at`, `mazars_bt`, `mazars_ac`,
 /// `mazars_bc`; it is incompatible with `plastic`, `hyperelastic`, `expansion`
 /// and `friction`.
+/// `at2_platen_nodes` and `at2_platen_uy` hold the spectral AT2 frictionless
+/// upper-bound platen conditions in parallel: for each zero-based node, the
+/// actual vertical displacement must not exceed its signed displacement `uy`.
 /// `friction_nodes`, `friction_gaps` and `friction_mus` hold the nodal
 /// unilateral Coulomb contacts against the horizontal plane y = y_node - gap,
 /// normal +y; a node absent from these lists lies outside contact.
@@ -43,6 +46,8 @@ pub struct Model {
     at2_length: f64,
     at2_eta: f64,
     at2_initial: Vec<f64>,
+    at2_platen_nodes: Vec<u64>,
+    at2_platen_uy: Vec<f64>,
     has_mazars: bool,
     mazars_k0: f64,
     mazars_at: f64,

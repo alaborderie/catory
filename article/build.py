@@ -3084,7 +3084,26 @@ indépendante sur les triangles. Le guide <code>plane/AT2.md</code> décrit
 ces contrôles et celui du profil d’une fissure droite. La loi isotrope
 dégrade aussi les zones comprimées et conserve une rigidité résiduelle
 dans la fissure. Ces limites comptent en flexion, notamment sous les appuis.
-La confrontation à une expérience de rupture reste à faire.</p></section>
+La variante spectrale ne dégrade que la part positive de l’énergie
+de déformation en contraintes planes.</p>
+<h3>Que se passe-t-il sous le plateau de chargement ?</h3>
+<p>Dans l’étude de flexion trois points de la poutre entaillée <code>Ep134</code>,
+imposer le même déplacement à tous les nœuds du plateau finit par tirer
+sur le béton au centre. Un plateau rigide sans frottement peut seulement
+pousser. Le calcul unilatéral laisse donc les nœuds centraux se décoller
+pendant la chute de charge. Seuls les bords transmettent alors l’effort.</p>
+<p>Le décollement se produit après le maximum de force. Il ne corrige
+donc pas la surestimation du pic observée par comparaison avec les
+mesures de Grégoire, Rojas-Solano et Pijaudier-Cabot
+(<span class="ref">DOI 10.1002/nag.2180, données 10.5281/zenodo.24785838</span>).
+La comparaison porte sur la force et l’ouverture de l’entaille.
+La course du plateau est une autre grandeur.</p>
+<p>Le guide <code>python/studies/notched_beam/README.md</code> décrit
+la reproduction de la courbe et de l’animation. Réduire le pas près
+de la chute modifie l’écart entre le travail des réactions et la somme
+des énergies élastique et de fissuration. Les paramètres restent
+illustratifs. Cette éprouvette est réservée au calage et ne fournit
+aucune validation indépendante.</p></section>
 
 <section id="tetra-hyperelastique"><h2>Grande déformation sur tétraèdres</h2>
 <p>Un tétraèdre soumis à des étirements suivant ses arêtes peut ensuite tourner

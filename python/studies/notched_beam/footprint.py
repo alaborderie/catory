@@ -13,7 +13,8 @@ TRAVEL = 1e-5
 
 
 def probe(geometry, h, width, *, binary=None, direct=True, spectral=False,
-          travel=TRAVEL, fractions=FRACTIONS, at2=AT2, fields=False, timeout=30):
+          travel=TRAVEL, fractions=FRACTIONS, at2=AT2, fields=False, timeout=30,
+          unilateral=False, align_pad=False):
     """Solve a complete increasing path. Keep fields only for visualization."""
     fractions = tuple(fractions)
     if not math.isfinite(travel) or travel <= 0:
@@ -24,14 +25,20 @@ def probe(geometry, h, width, *, binary=None, direct=True, spectral=False,
     if not 0 <= width <= geometry["length"]:
         raise ValueError("loading width must lie within the beam")
     model, left, right, _, (a, b) = beam(geometry, h, at2=at2, fractions=fractions,
-                                           spectral=spectral)
+                                           spectral=spectral,
+                                           platen_width=width if align_pad else None)
     points = model.mesh.points
     pad = [i for i, (x, y) in enumerate(points)
            if y == geometry["height"] and abs(x) <= width / 2]
     crown = [i for i, (x, y) in enumerate(points)
              if y == geometry["notch_depth"] and abs(x) <= geometry["notch_width"] / 2]
+    if unilateral and not spectral:
+        raise ValueError("unilateral loading requires spectral AT2")
     for i in pad:
-        model.fix(i, uy=-travel)
+        if unilateral:
+            model.at2_platen(i, uy=-travel)
+        else:
+            model.fix(i, uy=-travel)
     result = model.solve(binary=binary, direct=direct, timeout=timeout)
     history = []
     work = last_force = last_travel = 0.
@@ -52,6 +59,10 @@ def probe(geometry, h, width, *, binary=None, direct=True, spectral=False,
             support_damage=max(nodes[left].damage, nodes[right].damage),
             work_trapezoid_J=work, elastic_J=step.elastic_energy_J,
             fracture_J=step.fracture_energy_J))
+        if unilateral:
+            history[-1].update(
+                pad_gap_m=[-current - nodes[i].uy_m for i in pad],
+                pad_compression_N=[-nodes[i].ry_N for i in pad])
         if fields:
             history[-1].update(damage=[node.damage for node in nodes],
                                alternations=step.alternations,
@@ -59,6 +70,8 @@ def probe(geometry, h, width, *, binary=None, direct=True, spectral=False,
                                damage_residual=step.damage_residual)
     case = dict(requested_width_m=width, driven_nodes=len(pad),
                 driven_span_m=2 * max(abs(points[i][0]) for i in pad), history=history)
+    if unilateral:
+        case["platen_nodes"] = pad
     if fields:
         case.update(points=points, cells=model.mesh.cells)
     return case

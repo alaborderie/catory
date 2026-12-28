@@ -344,6 +344,12 @@ fn at2_spectral_loads(
             )?
         }
     }
+    for j in 0..model.at2_platen_nodes.len() {
+        let i = DIM * model.at2_platen_nodes[j] + 1
+        prescribed[i] = at2_spectral_physical_product(
+            model.at2_platen_uy[j], fraction, "scaled platen displacement",
+        )?
+    }
     (external, prescribed)
 }
 
@@ -481,6 +487,8 @@ fn at2_spectral_element_energy(
 }
 
 struct At2SpectralEvaluation {
+    provisional: bool,
+    tensile_dof: u64,
     stresses: Vec<Stress>,
     positive: Vec<f64>,
     negative: Vec<f64>,
@@ -506,7 +514,7 @@ fn at2_spectral_nudge(value: f64, direction: f64) -> f64 {
 }
 
 fn at2_spectral_evaluate(
-    model: Model, triangles: [Triangle], mean_g: [f64], u: [f64], external: [f64],
+    model: Model, triangles: [Triangle], mean_g: [f64], u: [f64], external: [f64], fixed: [bool],
 ) -> At2SpectralEvaluation fails { At2SpectralError } {
     let nodes = model.nodes()
     let elements = model.elements()
@@ -579,12 +587,12 @@ fn at2_spectral_evaluate(
             let dy = dx + 1
             let gx = fem.wide(std.f64.abs(t.gx[j]))
             let gy = fem.wide(std.f64.abs(t.gy[j]))
-            if !model.fixed[dx] {
+            if !fixed[dx] {
                 let x = fem.wide(std.f64.abs(u[dx])).over(fem.wide(t.size))
                 motion[0] = wide_add(motion[0], gx.times(x))
                 motion[2] = wide_add(motion[2], gy.times(x))
             }
-            if !model.fixed[dy] {
+            if !fixed[dy] {
                 let y = fem.wide(std.f64.abs(u[dy])).over(fem.wide(t.size))
                 motion[1] = wide_add(motion[1], gy.times(y))
                 motion[2] = wide_add(motion[2], gx.times(y))
@@ -637,6 +645,16 @@ fn at2_spectral_evaluate(
         }
     }
     let residual = fem.zeros(dofs)
+    // Before internal is reused as scratch, check the sign in wide
+    // arithmetic. No external y load is allowed on a platen candidate.
+    let tensile_dof = dofs
+    for node in model.at2_platen_nodes {
+        let i = DIM * node + 1
+        if fixed[i] && internal[i].mantissa > 0.0 {
+            tensile_dof = i
+            break
+        }
+    }
     let probe = fem.zeros(dofs)
     let force_residual = 0.0
     let needed = false
@@ -644,7 +662,7 @@ fn at2_spectral_evaluate(
     let worst = 0.0
     let residual_sum = 0.0
     for i in 0..dofs {
-        if model.fixed[i] { continue }
+        if fixed[i] { continue }
         let load = fem.wide(external[i])
         let diff = wide_add(load, wide_neg(internal[i]))
         if diff.mantissa == 0.0 { continue }
@@ -740,6 +758,8 @@ fn at2_spectral_evaluate(
         worst = std.num.min(worst, force_residual)
     }
     At2SpectralEvaluation {
+        provisional: false,
+        tensile_dof,
         stresses,
         positive,
         negative,
@@ -838,7 +858,7 @@ fn at2_spectral_mechanics(
     model: Model, triangles: [Triangle], mean_g: [f64], external: [f64],
     prescribed: [f64], method: fem.Method, plan: fem.Plan,
     initial_u: [f64], stiffness_factor: fem.Wide, fraction: f64,
-    outer_iteration: u64,
+    outer_iteration: u64, fixed: [bool],
 ) -> At2SpectralMechanics needs { std.tasks.Tasks } fails { At2SpectralError } {
     let nodes = model.nodes()
     let dofs = nodes * DIM
@@ -849,7 +869,7 @@ fn at2_spectral_mechanics(
     }
     let u: Vec<f64> = Vec.with_capacity(dofs)
     for i in 0..dofs {
-        if model.fixed[i] {
+        if fixed[i] {
             u.push(prescribed[i])
         } else {
             u.push(initial_u[i])
@@ -859,7 +879,7 @@ fn at2_spectral_mechanics(
     // motion fraction has the unique stress-free solution u = 0.
     let zero_target = true
     for i in 0..dofs {
-        if external[i] != 0.0 || (model.fixed[i] && prescribed[i] != 0.0) {
+        if external[i] != 0.0 || (fixed[i] && prescribed[i] != 0.0) {
             zero_target = false
         }
     }
@@ -870,7 +890,7 @@ fn at2_spectral_mechanics(
     let linear_iterations = 0u64
     let factor_bytes = 0u64
     let eval = at2_spectral_evaluate(
-        model, triangles, mean_g, u.view_of(), external,
+        model, triangles, mean_g, u.view_of(), external, fixed,
     )?
     for newton in 0..(AT2_SPECTRAL_MAX_NEWTON + 1) {
         if eval.worst <= AT2_SPECTRAL_NEWTON_TOL && !eval.needs_correction_check {
@@ -898,7 +918,7 @@ fn at2_spectral_mechanics(
         )?
         let solution = try {
             fem.solve_planned(
-                k, model.fixed.view_of(), zero.view_of(), eval.residual.view_of(),
+                k, fixed, zero.view_of(), eval.residual.view_of(),
                 stiffness_factor, method, plan,
             )?
         } catch {
@@ -918,7 +938,7 @@ fn at2_spectral_mechanics(
         let adjacent = true
         let peak_force = 0.0
         for i in 0..dofs {
-            if model.fixed[i] { continue }
+            if fixed[i] { continue }
             peak_force = std.num.max(peak_force, std.f64.abs(eval.residual[i]))
             let next = u[i] + solution.u[i]
             if next != u[i] {
@@ -942,7 +962,7 @@ fn at2_spectral_mechanics(
                     }
                 }
                 let neighbor = at2_spectral_evaluate(
-                    model, triangles, mean_g, trial.view_of(), external,
+                    model, triangles, mean_g, trial.view_of(), external, fixed,
                 )?
                 if neighbor.worst < eval.worst || (neighbor.worst == eval.worst
                     && neighbor.residual_sum < eval.residual_sum) {
@@ -963,7 +983,7 @@ fn at2_spectral_mechanics(
                 let resultant = fem.wide(0.0)
                 for j in 0..nodes {
                     let i = DIM * j + axis
-                    if !model.fixed[i] {
+                    if !fixed[i] {
                         resultant = wide_add(resultant, fem.wide(eval.residual[i]))
                     }
                 }
@@ -971,7 +991,7 @@ fn at2_spectral_mechanics(
                 let spacing = 0.0
                 for j in 0..nodes {
                     let i = DIM * j + axis
-                    if model.fixed[i] { continue }
+                    if fixed[i] { continue }
                     let neighbor = at2_spectral_nudge(u[i], resultant.mantissa)
                     spacing = std.num.max(spacing, std.f64.abs(neighbor - u[i]))
                 }
@@ -981,15 +1001,15 @@ fn at2_spectral_mechanics(
                 for i in 0..dofs { trial[i] = u[i] }
                 for j in 0..nodes {
                     let i = DIM * j + axis
-                    if !model.fixed[i] { trial[i] = u[i] + step }
+                    if !fixed[i] { trial[i] = u[i] + step }
                 }
                 let shifted = at2_spectral_evaluate(
-                    model, triangles, mean_g, trial.view_of(), external,
+                    model, triangles, mean_g, trial.view_of(), external, fixed,
                 )?
                 let remaining = fem.wide(0.0)
                 for j in 0..nodes {
                     let i = DIM * j + axis
-                    if !model.fixed[i] {
+                    if !fixed[i] {
                         remaining = wide_add(remaining, fem.wide(shifted.residual[i]))
                     }
                 }
@@ -1014,7 +1034,7 @@ fn at2_spectral_mechanics(
             let trial: Vec<f64> = Vec.with_capacity(dofs)
             let finite = true
             for i in 0..dofs {
-                if model.fixed[i] {
+                if fixed[i] {
                     trial.push(prescribed[i])
                 } else {
                     let next = u[i] + alpha * solution.u[i]
@@ -1033,7 +1053,7 @@ fn at2_spectral_mechanics(
             if finite {
                 let attempt: Option<At2SpectralEvaluation> = try {
                     .Some(at2_spectral_evaluate(
-                        model, triangles, mean_g, trial.view_of(), external,
+                        model, triangles, mean_g, trial.view_of(), external, fixed,
                     )?)
                 } catch {
                     e => {
@@ -1053,6 +1073,19 @@ fn at2_spectral_mechanics(
                             && eval.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
                             && trial_eval.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
                             && trial_eval.worst <= AT2_SPECTRAL_NEWTON_TOL {
+                            return At2SpectralMechanics {
+                                u, eval, linear_iterations, factor_bytes,
+                            }
+                        }
+                        // A moving active set may still change at the
+                        // next damage iterate. Allow two accurate full-step
+                        // endpoints to advance this trial only. Acceptance
+                        // below still requires unrelaxed force balance.
+                        if !model.at2_platen_nodes.is_empty() && limited
+                            && tries == 0 && !rounded && newton >= 6
+                            && trial_eval.worst <= AT2_SPECTRAL_NEWTON_TOL
+                            && !eval.unresolved_load && !trial_eval.unresolved_load {
+                            eval.provisional = true
                             return At2SpectralMechanics {
                                 u, eval, linear_iterations, factor_bytes,
                             }
@@ -1254,6 +1287,47 @@ fn at2_spectral_verify_damage(
     worst
 }
 
+// A closed upper stop imposes uy = prescribed and can only push down.
+// At frozen damage, restore feasibility before releasing a tensile stop.
+// Pivot one row at a time in input order. Cycles fail without advancing
+// damage or committing any fraction.
+fn at2_platen_mechanics(
+    model: Model, triangles: [Triangle], mean_g: [f64], external: [f64],
+    prescribed: [f64], method: fem.Method, plan: fem.Plan,
+    mut guess: Vec<f64>, stiffness_factor: fem.Wide, fraction: f64,
+    iteration: u64, mut fixed: Vec<bool>,
+) -> At2SpectralMechanics needs { std.tasks.Tasks } fails { At2SpectralError } {
+    let dofs = fixed.len()
+    let count = 0u64
+    let peak = 0u64
+    for _ in 0..(4 * model.at2_platen_nodes.len() + 1) {
+        let state = at2_spectral_mechanics(
+            model, triangles, mean_g, external, prescribed, method, plan,
+            guess.view_of(), stiffness_factor, fraction, iteration, fixed.view_of(),
+        )?
+        count = count + state.linear_iterations
+        if peak < state.factor_bytes { peak = state.factor_bytes }
+        let pivot = state.eval.tensile_dof
+        for node in model.at2_platen_nodes {
+            let i = DIM * node + 1
+            if !fixed[i] && state.u[i] > prescribed[i] {
+                pivot = i
+                break
+            }
+        }
+        if pivot == dofs {
+            state.linear_iterations = count
+            state.factor_bytes = peak
+            return state
+        }
+        fixed[pivot] = !fixed[pivot]
+        for i in 0..dofs { guess[i] = state.u[i] }
+    }
+    fail At2SpectralError.Equilibrium {
+        fraction, iteration, reason: "platen active set did not stabilize",
+    }
+}
+
 /// Solve the small-strain spectral AT2 phase-field model by alternating
 /// fixed-damage semismooth Newton mechanics and the existing scalar damage
 /// solver over all load fractions of `model` (or one fraction 1 when
@@ -1281,6 +1355,22 @@ pub fn solve_at2_spectral(
     let accepted_mean_g = at2_spectral_mean_g(
         model, triangles, eta, accepted.view_of(),
     )?
+    let fixed: Vec<bool> = Vec.with_capacity(dofs)
+    for flag in model.fixed { fixed.push(flag) }
+    if model.at2_platen_uy.len() != model.at2_platen_nodes.len() {
+        fail At2SpectralError.Sizes { reason: "platen arrays must match" }
+    }
+    for j in 0..model.at2_platen_nodes.len() {
+        let node = model.at2_platen_nodes[j]
+        if node >= nodes || !at2_spectral_finite(model.at2_platen_uy[j]) {
+            fail At2SpectralError.Model { reason: "invalid platen candidate" }
+        }
+        let i = DIM * node + 1
+        if fixed[i] || model.force[i] != 0.0 {
+            fail At2SpectralError.Model { reason: "conflicting platen candidate" }
+        }
+        fixed[i] = true
+    }
     let accepted_u = fem.zeros(dofs)
 
     let fraction_count = if model.fractions.is_empty() { 1u64 } else { model.fractions.len() }
@@ -1336,10 +1426,10 @@ pub fn solve_at2_spectral(
         let step_damage_residual = 0.0
 
         for iteration in 1..(AT2_SPECTRAL_MAX_ITERATIONS + 1) {
-            let mechanics = at2_spectral_mechanics(
+            let mechanics = at2_platen_mechanics(
                 model, triangles, current_mean_g.view_of(), external.view_of(),
                 prescribed.view_of(), method, plan,
-                u_guess.view_of(), stiffness_factor, fraction, iteration,
+                mut u_guess, stiffness_factor, fraction, iteration, mut fixed,
             )?
             let parameters = at2_spectral_parameters(
                 model, mechanics.eval.positive.view_of(), fracture, length, eta,
@@ -1373,7 +1463,7 @@ pub fn solve_at2_spectral(
             if delta <= AT2_SPECTRAL_FIELD_TOL {
                 let final_eval = at2_spectral_evaluate(
                     model, triangles, damage_result.mean_g.view_of(),
-                    mechanics.u.view_of(), external.view_of(),
+                    mechanics.u.view_of(), external.view_of(), fixed.view_of(),
                 )?
                 let mechanical_residual = final_eval.worst
                 last_mechanical_residual = mechanical_residual
@@ -1381,11 +1471,12 @@ pub fn solve_at2_spectral(
                 // Recheck after a damage update if roundoff matters.
                 let checked = true
                 if final_eval.force_residual > AT2_SPECTRAL_MECHANICAL_TOL {
+                    if mechanics.eval.provisional { checked = false }
                     for e in 0..elements {
                         if current_mean_g[e] != damage_result.mean_g[e] { checked = false }
                     }
                 }
-                if checked && mechanical_residual <= AT2_SPECTRAL_MECHANICAL_TOL {
+                if checked && final_eval.tensile_dof == dofs && mechanical_residual <= AT2_SPECTRAL_MECHANICAL_TOL {
                     // A zero resultant does not exclude equal and opposite
                     // nodal defects. Never spend the displacement roundoff
                     // budget on an entire applied force.
@@ -1413,16 +1504,23 @@ pub fn solve_at2_spectral(
                         final_eval.tangents.view_of(),
                     )?
                     let (reactions, balance) = try {
-                        equilibrium_final(
+                        equilibrium_constrained(
                             model, triangles, final_eval.stresses.view_of(),
                             external.view_of(), k_final,
                             mechanics.u.view_of(), stiffness_factor,
-                            .None,
+                            .None, fixed.view_of(),
                         )?
                     } catch {
                         err => fail At2SpectralError.Equilibrium {
                             fraction, iteration, reason: fem.describe_balance(err),
                         },
+                    }
+                    // Free rows normally report their numerical defect.
+                    // An open platen has exactly zero contact force. Its
+                    // free equation has already passed both residual checks.
+                    for node in model.at2_platen_nodes {
+                        let i = DIM * node + 1
+                        if !fixed[i] { reactions[i] = 0.0 }
                     }
                     let elastic_energy = at2_spectral_checked(
                         final_eval.elastic_energy, "AT2 spectral elastic energy",

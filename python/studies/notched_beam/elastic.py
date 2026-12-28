@@ -9,12 +9,12 @@ import catory
 from mesh_writer import write_mesh
 
 
-def beam(geometry, h, *, at2=None, fractions=None, spectral=False):
+def beam(geometry, h, *, at2=None, fractions=None, spectral=False, platen_width=None):
     dims = dict(geometry)
     thickness = dims.pop("thickness")
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "beam.msh"
-        write_mesh(path, h=h, **dims)
+        write_mesh(path, h=h, platen_width=platen_width, **dims)
         mesh, _ = catory.read_gmsh(path)
     index = {p: i for i, p in enumerate(mesh.points)}
     half = dims["span"] / 2

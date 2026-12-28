@@ -57,22 +57,50 @@ class Transition(unittest.TestCase):
 
         before, after = rows[13:15]
         self.assertAlmostEqual(before["force_N"], 5486.32, delta=1.)
-        self.assertAlmostEqual(after["force_N"], 2289.22, delta=1.)
+        expected = 2289.22 if case["bilateral_loading"] else 2271.13
+        self.assertAlmostEqual(after["force_N"], expected, delta=1.)
         self.assertLess(max(before["damage"]), .62)
         self.assertGreater(after["crown_damage"], .99)
         self.assertGreater(after["cmod_m"] - before["cmod_m"], 20e-6)
-        # Reproduce the known limitations of this bilateral loading path.
-        self.assertAlmostEqual(after["tensile_pad_N"], 500., delta=1.)
         stored = after["elastic_J"] + after["fracture_J"]
-        self.assertAlmostEqual(after["work_gap_J"] / stored, .082214, delta=.0001)
+        if case["bilateral_loading"]:
+            self.assertAlmostEqual(after["tensile_pad_N"], 500., delta=1.)
+            self.assertAlmostEqual(after["work_gap_J"] / stored, .082214, delta=.0001)
+            return
+        self.assertAlmostEqual(after["work_gap_J"] / stored, .082393, delta=.0001)
+        self.assertEqual(len(case["platen_nodes"]), 5)
+        for k, row in enumerate(rows):
+            self.assertEqual(row["tensile_pad_N"], 0.)
+            pressures = row["pad_compression_N"]
+            gaps = row["pad_gap_m"]
+            self.assertEqual(len(pressures), 5)
+            self.assertEqual(len(gaps), 5)
+            self.assertAlmostEqual(math.fsum(pressures), row["force_N"], delta=1e-10)
+            for i, (force, gap) in enumerate(zip(pressures, gaps)):
+                if k < 14 or i in (0, 4):
+                    self.assertGreater(force, 0.)
+                    self.assertEqual(gap, 0.)
+                else:
+                    self.assertEqual(force, 0.)
+                    self.assertGreater(gap, 0.)
+        self.assertAlmostEqual(rows[-1]["force_N"], 1188.15, delta=1.)
+        self.assertAlmostEqual(max(rows[-1]["pad_gap_m"]), 1.067e-6, delta=1e-9)
 
     def test_load_drop(self):
+        self.run_path(False)
+
+    def test_platen_lift(self):
+        self.run_path(True)
+
+    def run_path(self, unilateral):
         record = dict(specimen="Ep134", geometry_m=GEOMETRY, role="calibration",
                       source="geometry only")
         for direct in (True, False):
             with self.subTest(direct=direct):
                 case = simulate(record, h=.01, width=.02, travel=100e-6, steps=20,
-                                gc=100., binary=None, direct=direct, timeout=300.)
+                                gc=100., binary=None, direct=direct, timeout=300.,
+                                unilateral=unilateral)
+                self.assertEqual(case["bilateral_loading"], not unilateral)
                 self.check_path(case)
 
 

@@ -55,9 +55,10 @@ At 10 µm of imposed travel, the spectral model places the highest damage
 at the notch crown for all three loading widths. An extended run to
 100 µm exports an offline damage animation and compares force against
 crack mouth opening displacement. With illustrative parameters, the
-sampled maximum force is 3.27 times the measured maximum. The work
-gap and tensile reactions under the loading pad limit interpretation
-of the load drop. Fracture remains unvalidated.
+sampled maximum force is 3.27 times the measured maximum. With `--unilateral`,
+the centre of the loading pad can lift clear of the beam. This removes
+tensile reactions after the peak. The peak discrepancy, work gap and
+mesh sensitivity remain. Fracture remains unvalidated.
 
 The [Mazars strip](python/examples/mazars_strip.py) loads, unloads and
 reloads a plane-stress mesh. Its JSON history records the maximum equivalent

@@ -8,6 +8,7 @@ import math
 import re
 import sys
 import xml.etree.ElementTree as ET
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from decimal import Context, Decimal, localcontext
 from typing import NamedTuple
@@ -1258,7 +1259,7 @@ def _at2_close(got, want, label, line, rel=_AT2_REL, scale=0.0, abs_tol=0.0):
 
 def parse_at2_output(output, expected_fractions, *, mesh, gc, length, eta,
                      thickness, materials, fixed=None, cracks=(), forces=None,
-                     spectral=False):
+                     spectral=False, platens=None):
     """Strictly parses the AT2 history prefix and returns `(history, mechanics)`.
 
     The Blood AT2 path writes `at2_step`, `at2_node` and `at2_element` records
@@ -1270,8 +1271,13 @@ def parse_at2_output(output, expected_fractions, *, mesh, gc, length, eta,
     and independent energy oracles from the mesh, material, displacement and
     damage. With `spectral=True`, the energy and stress oracles use the 2D
     plane-stress spectral split (`g psi+ + psi-` and `g sigma+ + sigma-`) and
-    each material must satisfy `0 <= nu < 0.5`. The remaining stdout from
-    `# catory plane:` onward is returned for strict mechanical parsing.
+    each material must satisfy `0 <= nu < 0.5`. `platens` maps 0-based nodes
+    to their signed upper-stop displacement `uy`; each candidate must be on
+    the spectral path, have no permanent y fix and no y nodal force, and at
+    every fraction satisfy the exact complementary conditions `uy_actual <=
+    fraction * uy`, `ry <= 0` and `ry == 0` when `uy_actual < fraction * uy`,
+    in addition to the reconstructed nodal force check. The remaining stdout
+    from `# catory plane:` onward is returned for strict mechanical parsing.
     """
     if not isinstance(spectral, bool):
         raise OutputError(f"invalid AT2 spectral flag: {spectral!r}")
@@ -1326,6 +1332,53 @@ def parse_at2_output(output, expected_fractions, *, mesh, gc, length, eta,
             raise OutputError(f"invalid AT2 crack node for diagnostics: {node!r}")
         crack_set.add(node)
     prescribed = dict(fixed or {})
+    platen_map = {}
+    if platens is not None:
+        if isinstance(platens, Mapping):
+            platen_items = list(platens.items())
+        else:
+            if isinstance(platens, (str, bytes, set)):
+                raise OutputError(
+                    "AT2 platens must map 0-based nodes to signed uy values")
+            try:
+                platen_items = list(platens)
+            except TypeError:
+                raise OutputError(
+                    "AT2 platens must map 0-based nodes to signed uy values") from None
+        for entry in platen_items:
+            if isinstance(entry, (str, bytes, set)):
+                raise OutputError(
+                    f"invalid AT2 platen entry for diagnostics: {entry!r}")
+            try:
+                node, raw = entry
+            except (TypeError, ValueError):
+                raise OutputError(
+                    f"invalid AT2 platen entry for diagnostics: {entry!r}") from None
+            if (isinstance(node, bool) or not isinstance(node, int)
+                    or not 0 <= node < node_count):
+                raise OutputError(
+                    f"invalid AT2 platen node for diagnostics: {node!r}")
+            if node in platen_map:
+                raise OutputError(
+                    f"repeated AT2 platen node for diagnostics: {node!r}")
+            try:
+                if isinstance(raw, (str, bytes, bool)):
+                    raise TypeError
+                value = float(raw)
+            except (TypeError, ValueError, OverflowError):
+                raise OutputError(
+                    f"invalid AT2 platen uy for diagnostics: {raw!r}") from None
+            if not math.isfinite(value):
+                raise OutputError(
+                    f"invalid AT2 platen uy for diagnostics: {raw!r}")
+            platen_map[node] = value
+    if platen_map:
+        if not spectral:
+            raise OutputError("AT2 platen requires spectral AT2 diagnostics")
+        for node in sorted(platen_map):
+            if (node, 1) in prescribed:
+                raise OutputError(
+                    f"AT2 platen node {node + 1} cannot have a permanent y fix")
     records = []
     previous_damage = [1.0 if node in crack_set else 0.0 for node in range(node_count)]
     position = 0
@@ -1337,6 +1390,11 @@ def parse_at2_output(output, expected_fractions, *, mesh, gc, length, eta,
         return int(text)
 
     loads = forces or {}
+    if platen_map:
+        for node in sorted(platen_map):
+            if (node, 1) in loads:
+                raise OutputError(
+                    f"AT2 platen node {node + 1} cannot have a y nodal force")
 
     def take(what):
         nonlocal position
@@ -1345,6 +1403,25 @@ def parse_at2_output(output, expected_fractions, *, mesh, gc, length, eta,
         line = lines[position]
         position += 1
         return line
+
+    # The mechanical state may carry the optional dofs summary. The free count
+    # excludes permanent fixes only; unilateral platen candidates remain free.
+    dofs_seen = False
+    for state_line in mechanics.splitlines():
+        fields = state_line.split()
+        if fields[:2] != ["#", "dofs"]:
+            continue
+        if dofs_seen or len(fields) != 6 or fields[2] != "total" or fields[4] != "free":
+            raise OutputError(f"malformed AT2 dofs line: {state_line!r}")
+        total_dofs = canonical_uint(fields[3], "total dofs", state_line)
+        free_dofs = canonical_uint(fields[5], "free dofs", state_line)
+        expected_total = 2 * node_count
+        permanent = len(prescribed)
+        if total_dofs != expected_total or free_dofs != expected_total - permanent:
+            raise OutputError(
+                f"AT2 dofs free count {free_dofs} disagrees with permanent fixes "
+                f"({permanent} fixed of {expected_total}): {state_line!r}")
+        dofs_seen = True
 
     incident = None
     for step, want_fraction in enumerate(expected, 1):
@@ -1361,6 +1438,16 @@ def parse_at2_output(output, expected_fractions, *, mesh, gc, length, eta,
             raise OutputError(
                 f"AT2 step reports fraction {fraction!r} instead of "
                 f"{want_fraction!r}: {line!r}")
+        platen_targets = {}
+        for node, raw_target in platen_map.items():
+            target = raw_target if fraction == 1.0 else raw_target * fraction
+            if (not math.isfinite(target)
+                    or (raw_target != 0.0 and fraction != 0.0
+                        and abs(target) < sys.float_info.min)):
+                raise OutputError(
+                    f"step {step} platen target for node {node + 1} is outside "
+                    f"the normal floating-point range: {line!r}")
+            platen_targets[node] = target
         alternations = canonical_uint(fields[3], "alternation count", line)
         linear_iterations = canonical_uint(fields[4], "linear iteration count", line)
         sweeps = canonical_uint(fields[5], "sweep count", line)
@@ -1414,6 +1501,20 @@ def parse_at2_output(output, expected_fractions, *, mesh, gc, length, eta,
                     want = raw if fraction == 1.0 else raw * fraction
                     _at2_close(value, want, f"prescribed displacement at node "
                                f"{node + 1} axis {'xy'[axis]}", line, rel=_AT2_KIN_REL)
+            if node in platen_targets:
+                target = platen_targets[node]
+                if uy > target:
+                    raise OutputError(
+                        f"step {step} platen node {node + 1} exceeds upper stop: "
+                        f"uy {uy!r} > {target!r}: {line!r}")
+                if ry > 0.0:
+                    raise OutputError(
+                        f"step {step} platen node {node + 1} has positive reaction "
+                        f"ry {ry!r}: {line!r}")
+                if uy < target and ry != 0.0:
+                    raise OutputError(
+                        f"step {step} separated platen node {node + 1} has nonzero "
+                        f"reaction ry {ry!r}: {line!r}")
             node_records.append(At2NodeRecord(
                 node=node, damage=damage_value, ux_m=ux, uy_m=uy,
                 rx_N=rx, ry_N=ry))
@@ -1546,7 +1647,8 @@ def parse_at2_output(output, expected_fractions, *, mesh, gc, length, eta,
                 except (OverflowError, ValueError) as exc:
                     raise OutputError("AT2 nodal force outside floating-point range") from exc
                 force_tol += rounding[node][axis]
-                if (node, axis) not in prescribed:
+                platen_y = axis == 1 and node in platen_targets and record.uy_m == platen_targets[node]
+                if (node, axis) not in prescribed and not platen_y:
                     # Opposing spectral branches can balance to within the
                     # mechanical solve tolerance rather than machine epsilon.
                     # Keep the independent reaction reconstruction stricter.
@@ -1630,7 +1732,7 @@ def parse_at2_output(output, expected_fractions, *, mesh, gc, length, eta,
     return tuple(records), mechanics
 
 
-def verify_at2_final(result, final, mesh, materials, spectral=False):
+def verify_at2_final(result, final, mesh, materials, spectral=False, *, platens=()):
     """Checks the final AT2 records against the solved mechanical stdout state."""
     if not isinstance(spectral, bool):
         raise OutputError(f"invalid AT2 spectral flag: {spectral!r}")
@@ -1644,6 +1746,11 @@ def verify_at2_final(result, final, mesh, materials, spectral=False):
     if len(final.nodes) != node_count or len(final.elements) != cell_count:
         raise OutputError("AT2 final record dimensions do not match the mesh")
     for node, record in enumerate(final.nodes):
+        # Both records serialize the same state. One ulp can change an
+        # active constraint into penetration or a loaded open gap.
+        if node in platens and (result.displacement[node][1] != record.uy_m
+                                or result.reaction[node][1] != record.ry_N):
+            raise OutputError(f"final platen node {node + 1} disagrees with AT2 history")
         for got, want, label in (
                 (result.displacement[node][0], record.ux_m, "ux_m"),
                 (result.displacement[node][1], record.uy_m, "uy_m"),

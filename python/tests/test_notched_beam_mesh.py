@@ -154,6 +154,17 @@ class MeshCase(unittest.TestCase):
 
 
 class ValidMesh(MeshCase):
+    def test_platen_edges_stay_fixed_under_refinement(self):
+        for h in (.02, .015, .0125, .01):
+            values = self.params(h=h, notch_width=.002, platen_width=.02)
+            mesh, _ = self.read(**values)
+            self.check_geometry(mesh, values)
+            for x in (-.01, .01):
+                self.assertIn((x, values["height"]), mesh.points)
+        for width in (.01, .51, math.nan, True):
+            with self.assertRaises(ValueError):
+                self.read(platen_width=width)
+
     def test_gmsh22_roundtrip_and_groups(self):
         path = self.write()
         text = path.read_bytes().decode("ascii")
@@ -332,6 +343,31 @@ class Footprint(unittest.TestCase):
                            ("h", 0.), ("timeout", math.inf), ("travel", math.nan)):
             with self.assertRaises(ValueError):
                 simulate(record, **{**args, key: value})
+
+    def test_closed_platen_matches_prescription_and_added_steps(self):
+        geometry = dict(length=.35, height=.101, span=.25, thickness=.0502,
+                        notch_width=.002, notch_depth=.0507)
+        record = dict(specimen="synthetic", role="test", source="synthetic",
+                      geometry_m=geometry)
+        args = dict(h=.02, width=.02, travel=1e-5, steps=2, gc=100.,
+                    binary=None, direct=True, timeout=30)
+        case = simulate(record, **args, unilateral=True, extra_fractions=(.75, .5, .25))
+        self.assertFalse(case["bilateral_loading"])
+        self.assertEqual(case["peak_sample"], 4)
+        self.assertTrue(case["peak_at_boundary"])
+        baseline = simulate(record, **{**args, "steps": 4})
+        count = len(case["platen_nodes"])
+        self.assertGreater(count, 0)
+        for row, expected in zip(case["history"], baseline["history"], strict=True):
+            self.assertEqual(row["pad_gap_m"], [0.] * count)
+            self.assertTrue(all(f > 0 for f in row["pad_compression_N"]))
+            self.assertAlmostEqual(row["force_N"], expected["force_N"], delta=1e-7)
+            self.assertEqual(row["travel_m"], expected["travel_m"])
+        for f in (0., 1., math.nan, math.inf, -.1):
+            with self.assertRaises(ValueError):
+                simulate(record, **args, extra_fractions=(f,))
+        with self.assertRaisesRegex(ValueError, "spectral"):
+            probe(geometry, .02, .02, unilateral=True)
 
     def test_spectral_peak_at_notch_with_point_loading(self):
         geometry = dict(length=0.35, height=0.101, span=0.25, thickness=0.0502,

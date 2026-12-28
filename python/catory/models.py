@@ -5,7 +5,7 @@ Python indices are 0-based; the text files and solver messages count from 1.
 
 import math
 import operator
-from collections.abc import Set
+from collections.abc import Mapping, Set
 
 from . import _check, engine, results
 from .errors import ModelError, OutputError
@@ -221,6 +221,9 @@ class _Mechanical(_Model):
     def _check_fix(self, nodes, axes):
         """Hook for model-specific fixed-dof restrictions."""
 
+    def _check_load(self, entries):
+        """Hook for model-specific restrictions on nodal load entries."""
+
     def fix(self, where, ux=None, uy=None, uz=None):
         """Prescribes displacement components (m) on a group or nodes."""
         values = self._components((ux, uy, uz), "u")
@@ -237,8 +240,9 @@ class _Mechanical(_Model):
     def force(self, node, fx=None, fy=None, fz=None):
         """Adds a force (N) on one node. Forces on the same node add up."""
         node = _check.index(node, len(self.mesh.points), "node")
-        self._loads += [("force", node, a, v)
-                        for a, v in self._components((fx, fy, fz), "f")]
+        components = self._components((fx, fy, fz), "f")
+        self._check_load([(node, axis, value) for axis, value in components])
+        self._loads += [("force", node, a, v) for a, v in components]
 
     def traction(self, group, tx=None, ty=None, tz=None):
         """Uniform traction (Pa, global axes) on a boundary group.
@@ -256,7 +260,8 @@ class _Mechanical(_Model):
             if tuple(sorted(facet)) not in exterior:
                 raise ModelError(f"group {group!r}: facet {facet} is not on the boundary")
         load = ("traction", group, tuple(facets), values)
-        self._nodal_forces(load)  # refuses a force that is not finite
+        entries = self._nodal_forces(load)  # refuses a force that is not finite
+        self._check_load(entries)
         self._loads.append(load)
 
     def _nodal_forces(self, load):
@@ -295,7 +300,7 @@ class PlaneModel(_Mechanical):
     def __init__(self, mesh, young, poisson, thickness, plastic=None,
                  plastic_elements=None, fractions=None, hyperelastic=False,
                  frictions=None, mazars=None, at2=None, at2_cracks=None, *,
-                 at2_spectral=False):
+                 at2_spectral=False, at2_platens=None):
         flag = _boolean(hyperelastic, "hyperelastic")
         spectral = _boolean(at2_spectral, "at2_spectral")
         if flag and (plastic is not None or plastic_elements is not None):
@@ -331,6 +336,7 @@ class PlaneModel(_Mechanical):
         self._at2 = at2_law
         self._at2_spectral = False
         self._at2_cracks = set()
+        self._at2_platens = {}
         if spectral:
             self._check_at2_spectral_materials()
             self._at2_spectral = True
@@ -349,6 +355,29 @@ class PlaneModel(_Mechanical):
             self._at2_cracks = set(nodes)
         if fractions is not None:
             self._fractions = _fraction_values(fractions)
+        if at2_platens is not None:
+            if isinstance(at2_platens, Mapping):
+                entries = list(at2_platens.items())
+            else:
+                if isinstance(at2_platens, (str, bytes, Set)):
+                    raise ModelError(
+                        "at2_platens must map nodes to signed uy values")
+                try:
+                    entries = list(at2_platens)
+                except TypeError:
+                    raise ModelError(
+                        "at2_platens must map nodes to signed uy values, "
+                        f"got {at2_platens!r}") from None
+            for entry in entries:
+                if isinstance(entry, (str, bytes, Set)):
+                    raise ModelError(
+                        f"at2_platens entries must be (node, uy) pairs, got {entry!r}")
+                try:
+                    node, value = entry
+                except (TypeError, ValueError):
+                    raise ModelError(
+                        f"at2_platens entries must be (node, uy) pairs, got {entry!r}") from None
+                self.at2_platen(node, value)
 
     @property
     def hyperelastic(self):
@@ -424,6 +453,9 @@ class PlaneModel(_Mechanical):
     @at2.setter
     def at2(self, value):
         if value is None:
+            if self._at2_platens:
+                raise ModelError(
+                    "cannot remove at2 while at2_platen nodes exist")
             if self._at2_cracks:
                 raise ModelError(
                     "cannot remove at2 while at2_crack nodes exist")
@@ -474,6 +506,9 @@ class PlaneModel(_Mechanical):
     @at2_spectral.setter
     def at2_spectral(self, value):
         flag = _boolean(value, "at2_spectral")
+        if not flag and self._at2_platens:
+            raise ModelError(
+                "cannot disable at2_spectral while at2_platen nodes exist")
         if flag:
             if self._at2 is None:
                 raise ModelError("at2_spectral requires at2")
@@ -572,6 +607,47 @@ class PlaneModel(_Mechanical):
     crack = at2_crack
 
     @property
+    def at2_platens(self):
+        """Mapping of 0-based candidate node to signed upper-stop uy (m)."""
+        return dict(self._at2_platens)
+
+    @property
+    def at2_platen_nodes(self):
+        """Sorted 0-based nodes of the unilateral upper-stop candidates."""
+        return tuple(sorted(self._at2_platens))
+
+    def at2_platen(self, node, uy):
+        """Adds a unilateral upper-stop candidate `node` with signed `uy` (m).
+
+        The candidate is only available on the spectral AT2 path. `node` is
+        a 0-based mesh node, not repeated, without a permanent y fix or a y
+        nodal force (traction contributions included); x remains unrestricted.
+        Returns the model for fluent chaining. Invalid input raises ModelError
+        and leaves the model unchanged.
+        """
+        if self._at2 is None or not self._at2_spectral:
+            raise ModelError("at2_platen requires at2_spectral")
+        node = _check.index(node, len(self.mesh.points), "node")
+        value = _check.number(uy, "uy")
+        if node in self._at2_platens:
+            raise ModelError(f"repeated at2_platen node {node}")
+        if (node, 1) in self._fixed:
+            raise ModelError(
+                f"at2_platen node {node} cannot have a 'fix' on y")
+        if any(n == node and axis == 1 for load in self._loads
+               for n, axis, _ in self._nodal_forces(load)):
+            raise ModelError(
+                f"at2_platen node {node} cannot have a y force")
+        self._at2_platens[node] = value
+        return self
+
+    def _check_load(self, entries):
+        if self._at2_platens:
+            for node, axis, _ in entries:
+                if axis == 1 and node in self._at2_platens:
+                    raise ModelError(f"at2_platen node {node} cannot have a y force")
+
+    @property
     def fractions(self):
         """Tuple of load fractions, or None for a single full-load solve."""
         return self._fractions
@@ -666,6 +742,11 @@ class PlaneModel(_Mechanical):
                 if node in self._frictions:
                     raise ModelError(
                         f"friction node {node} cannot have a 'fix' on x or y")
+        if self._at2_platens and 1 in axes:
+            for node in nodes:
+                if node in self._at2_platens:
+                    raise ModelError(
+                        f"at2_platen node {node} cannot have a 'fix' on y")
 
     def friction(self, where, gap=None, mu=None, *, gap_m=None):
         """Declares nodal unilateral Coulomb contact on nodes selected by `where`.
@@ -859,7 +940,7 @@ class PlaneModel(_Mechanical):
                 thickness=self.thickness, materials=tuple(materials),
                 fixed=self._fixed, cracks=tuple(sorted(self._at2_cracks)),
                 forces={key: math.fsum(values) for key, values in loads.items()},
-                spectral=self._at2_spectral)
+                spectral=self._at2_spectral, platens=self._at2_platens)
             result = results.read_mechanical(
                 self._solver, self.mesh, mechanics, method)
             final = history[-1]
@@ -871,7 +952,7 @@ class PlaneModel(_Mechanical):
                     f"instead of ({result.iterations!r}, {result.residual!r})")
             results.verify_at2_final(
                 result, final, self.mesh, materials,
-                spectral=self._at2_spectral)
+                spectral=self._at2_spectral, platens=self._at2_platens)
             result.fraction_history = history
             result.damage = [node.damage for node in final.nodes]
             result.mean_g = [element.mean_g for element in final.elements]
@@ -960,6 +1041,7 @@ class PlaneModel(_Mechanical):
         for (node, axis), values in raw.items():
             scaled[node][axis] = math.fsum(values) * final.fraction
         fixed = set(self._fixed)
+        fixed.update((node, 1) for node in self._at2_platens)
         force_x = [0.0] * nodes
         force_y = [0.0] * nodes
         force_terms = [0.0] * nodes
@@ -1078,6 +1160,8 @@ class PlaneModel(_Mechanical):
             yield keyword + " " + " ".join(repr(value) for value in self._at2)
             for node in sorted(self._at2_cracks):
                 yield f"at2_crack {node + 1}"
+            for node in sorted(self._at2_platens):
+                yield f"at2_platen {node + 1} {self._at2_platens[node]!r}"
         if self._plastic is not None:
             sy, hardening = self._plastic
             yield f"plastic {sy!r} {hardening!r}"

@@ -39,6 +39,7 @@ Statements may come in any order. SI units: m, N, Pa.
 | `plastic_element id sy H` | optional, once per element; overrides `sy` and `H` for the T3 element `id`; requires a `plastic` line |
 | `at2 Gc ell eta` | [Isotropic AT2 fracture](AT2.md), Gc > 0 in J/m², ell > 0 in m, 0 < eta < 1 |
 | `at2_spectral Gc ell eta` | [Spectral AT2 fracture](AT2.md), same parameters as `at2`, requires 0 ≤ ν < 0.5 in every element. Choose one AT2 law. |
+| `at2_platen NODE UY` | [Frictionless upper stop](AT2.md#unilateral-loading) for spectral AT2. At fraction f, vertical displacement ≤ f UY (m). |
 | `at2_crack NODE` | optional fully damaged seed, once per node, requires either AT2 law |
 | `mazars K0 AT BT AC BC` | optional, once; enables local plane-stress Mazars damage for every element, `K0 > 0`, `AT, BT, AC, BC >= 0`; `AC` may exceed 1; cannot be combined with `plastic`, `hyperelastic`, `expansion` or `friction` |
 | `friction NODE GAP_M MU` | optional, once per node; nodal unilateral Coulomb contact against the horizontal rigid plane at `y = y_node - GAP_M`, `GAP_M >= 0`, `MU >= 0`; enables the friction contact path |
@@ -951,12 +952,12 @@ convergence order.
 
 Measured with `blood build` of the sources listed in `results.json`: `workspace.blood`,
 `fem/` and `plane/src/`, with the direct solver and the parallel PCG merged (SHA-256 of
-paths, lengths and contents `6145395c9c07a1ec...`; executable `987dde485ee9954b...`).
+paths, lengths and contents `7192d8b46245eaf1...`; executable `4384e3fd6d284709...`).
 A test fails when the sources no longer match the recorded hash. Both reports record
 `requested_thread_environment`; this field records the requested settings, not the
-active thread count. The previous [six-level study](validation/history/results-8830433f.json)
-and [combined run](../perf/pcg/results/history/bending-integrated-ny512-t4-8830433f.json)
-predate the extended notched beam study. The physical indicators are unchanged.
+active thread count. The previous [six-level study](validation/history/results-6145395c.json)
+and [combined run](../perf/pcg/results/history/bending-integrated-ny512-t4-6145395c.json)
+predate the unilateral loading study. The physical indicators are unchanged.
 Full data, hardware and versions are in
 [`validation/results.json`](validation/results.json) and
 [`../perf/pcg/results/bending-integrated-ny512-t4.json`](../perf/pcg/results/bending-integrated-ny512-t4.json).
@@ -992,12 +993,12 @@ from 0.9502 to 0.99995 of the exact value.
 
 | dofs | CG iterations | solver residual | global residual (Python) | wall s, median (min to max) | CPU s | peak MiB |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 306 | 173 | 3.8e-11 | 3.8e-11 | below 0.01 | below 0.01 | 3.2 |
+| 306 | 173 | 3.8e-11 | 3.8e-11 | below 0.01 | below 0.01 | 3.1 |
 | 1,122 | 369 | 4.6e-11 | 4.6e-11 | below 0.01 | below 0.01 | 3.6 |
 | 4,290 | 763 | 5.0e-11 | 5.0e-11 | 0.05 (0.05 to 0.05) | 0.05 | 5.6 |
-| 16,770 | 1,545 | 4.9e-11 | 4.9e-11 | 0.42 (0.42 to 0.42) | 0.41 | 14.1 |
-| 66,306 | 3,107 | 5.8e-11 | 5.8e-11 | 3.91 (3.90 to 3.93) | 3.90 | 44.7 |
-| 263,682 | 6,239 | 1.3e-10 | 1.3e-10 | 35.17 (34.71 to 35.42) | 35.15 | 159.5 |
+| 16,770 | 1,545 | 4.9e-11 | 4.9e-11 | 0.42 (0.42 to 0.42) | 0.41 | 13.9 |
+| 66,306 | 3,107 | 5.8e-11 | 5.8e-11 | 4.08 (4.01 to 4.12) | 4.07 | 44.7 |
+| 263,682 | 6,239 | 1.3e-10 | 1.3e-10 | 35.48 (35.20 to 35.93) | 35.46 | 159.5 |
 
 On the largest mesh the residual is above the `1e-10` target and below the accepted
 `1e-8`. GNU time reports hundredths of a second: "below 0.01" means under its resolution,
@@ -1015,14 +1016,14 @@ cover the solver process only: reading the model, solving and writing results.
   diagonal mesh family. It says nothing about distorted meshes, singularities, `nu`
   near 0.5, slender parts or mixed-material costs.
 - The machine was shared. Load averages over 1, 5 and 15 minutes were
-  1.4, 3.2, 4.3 before and 2.8, 3.1, 4.1 after the six-level run,
-  and 5.1, 3.9, 4.1 before and 5.2, 5.4, 4.8 after the combined run.
+  2.2, 2.4, 3.3 before and 3.4, 2.8, 3.3 after the six-level run,
+  and 5.4, 4.2, 3.7 before and 4.6, 5.3, 4.4 after the combined run.
   These timings do not establish a speedup.
 - The combined [256 and 512 run](../perf/pcg/results/bending-integrated-ny512-t4.json) requested
   `CATORY_THREADS=4` and `BLOOD_THREADS=4`, one run per mesh. At 263,682 dofs its
   physical indicators agree with the six-level run. At 1,051,650 dofs (1,051,647
   free) it reached a recomputed relative residual of 4.63e-10 in 12,508 iterations,
-  with wall time 192.72 s, CPU time 719.20 s and peak RSS 599.7 MiB. The executable
+  with wall time 203.89 s, CPU time 747.96 s and peak RSS 599.7 MiB. The executable
   and source hashes were the same as in the six-level run at that time. The record
   states requested settings only; it does not establish the active thread count.
 - The earlier [four-thread regression](validation/bending-ny512-t4.json)

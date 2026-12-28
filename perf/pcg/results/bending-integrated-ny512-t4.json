@@ -60,8 +60,8 @@
       "plane/src/plastic_tests.blood",
       "plane/src/plasticity.blood"
     ],
-    "solver_sources_sha256": "6145395c9c07a1ec014c388eb8ce0e3ea602e43805511a8e018b0a7ab3521e56",
-    "solver_binary_sha256": "987dde485ee9954b40ec8b0c263e210d3cce377e2360b618fd092f1c47b367d8",
+    "solver_sources_sha256": "7192d8b46245eaf1472a5477cfcc1f22353d6d2a8c4e37845175048fea7e2c13",
+    "solver_binary_sha256": "4384e3fd6d284709acc95258c0b073b1a10bc3528ffac291b27b2269ddbb8fb0",
     "requested_thread_environment": {
       "CATORY_THREADS": 4,
       "BLOOD_THREADS": 4
@@ -70,14 +70,14 @@
   "repeat": 1,
   "load_average_before_after": [
     [
-      5.1,
-      3.9,
-      4.1
+      5.4,
+      4.2,
+      3.7
     ],
     [
-      5.2,
-      5.4,
-      4.8
+      4.6,
+      5.3,
+      4.4
     ]
   ],
   "levels": [
@@ -108,19 +108,19 @@
       "solver_reported_residual": 1.2770545845049587e-10,
       "identical_output_across_runs": true,
       "wall_s": {
-        "median": 26.79,
-        "min": 26.79,
-        "max": 26.79
+        "median": 26.27,
+        "min": 26.27,
+        "max": 26.27
       },
       "cpu_s": {
-        "median": 92.32,
-        "min": 92.32,
-        "max": 92.32
+        "median": 93.81,
+        "min": 93.81,
+        "max": 93.81
       },
       "peak_rss_MiB": {
-        "median": 159.8,
-        "min": 159.8,
-        "max": 159.8
+        "median": 159.7,
+        "min": 159.7,
+        "max": 159.7
       },
       "model_bytes": 12851314
     },
@@ -151,14 +151,14 @@
       "solver_reported_residual": 4.624179538927103e-10,
       "identical_output_across_runs": true,
       "wall_s": {
-        "median": 192.72,
-        "min": 192.72,
-        "max": 192.72
+        "median": 203.89,
+        "min": 203.89,
+        "max": 203.89
       },
       "cpu_s": {
-        "median": 719.2,
-        "min": 719.2,
-        "max": 719.2
+        "median": 747.96,
+        "min": 747.96,
+        "max": 747.96
       },
       "peak_rss_MiB": {
         "median": 599.7,

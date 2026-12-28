@@ -108,6 +108,40 @@ the coupled correction must have been checked at the same degradation.
 
 The same records are emitted for both laws.
 
+## Unilateral loading
+
+For `at2_spectral`, add one `at2_platen NODE UY` per candidate. UY is a
+signed displacement in metres. A flat platen moving down 0.1 mm at full
+load uses UY = -0.0001 on each initially touching top node. At fraction f
+the admissible gap is `f UY - uy >= 0`. The vertical reaction is
+nonpositive and must vanish across a positive gap. There is no tangential
+constraint from the platen. The nodes must have no other y displacement or
+y force. Permanent supports must prevent rigid motion even if all stops
+open. The free count in the header excludes only permanent prescriptions.
+
+The active set starts closed and carries over between alternations and
+fractions. For frozen damage, the solver closes the first penetrating
+node or, if feasible, releases the first tensile node in input order.
+Each change triggers another equilibrium solve. Failure to stabilize in
+4 N + 1 solves for N candidates aborts the history. After updating damage
+the solver checks the reaction signs again before accepting the fraction.
+Open stops report zero y reaction after the free residual check.
+
+Intermediate alternations can encounter a rounding limit in a weakly
+loaded equation. After six Newton corrections with platen candidates,
+a full correction that changes a displacement may supply a provisional
+iterate if both endpoints meet the 1e-11 Newton target with the directional
+rounding checks and neither loses an applied nodal load. This lets the
+damage iteration proceed without committing a fraction. If the mechanical
+iterate was provisional, the updated state must meet the 1e-10 force
+bound **without** the displacement allowance before acceptance. The
+damage and contact checks apply unchanged.
+
+The candidate list and normals stay fixed. This approximation does not
+track a rolling cylinder, sliding across element boundaries or contact
+between crack faces. The [triangle checks](tests/test_at2_platen_mechanics.py)
+exercise lift and recontact as damage reduces transverse contraction.
+
 ## Solution and output
 
 Each fraction scales applied forces and prescribed displacements.

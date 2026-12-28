@@ -134,10 +134,20 @@ pub fn equilibrium_final(
     model: Model, triangles: [Triangle], stresses: [Stress], forces: [f64],
     k: fem.Csr, u: [f64], factor: fem.Wide, initial: Option<[f64]>,
 ) -> (Vec<f64>, Balance) fails { fem.BalanceError } {
+    equilibrium_constrained(
+        model, triangles, stresses, forces, k, u, factor, initial, model.fixed.view_of(),
+    )?
+}
+
+/// The active platen contacts are additional supports for this state only.
+fn equilibrium_constrained(
+    model: Model, triangles: [Triangle], stresses: [Stress], forces: [f64],
+    k: fem.Csr, u: [f64], factor: fem.Wide, initial: Option<[f64]>, fixed: [bool],
+) -> (Vec<f64>, Balance) fails { fem.BalanceError } {
     let nodes = model.nodes()
     let (internal, terms) = stress_internal(model, triangles, stresses)
     let free = false
-    for flag in model.fixed { if !flag { free = true } }
+    for flag in fixed { if !flag { free = true } }
     let reactions: Vec<f64> = Vec.new()
     let scales: Vec<fem.Wide> = Vec.new()
     for i in 0..forces.len() {
@@ -157,7 +167,7 @@ pub fn equilibrium_final(
         // On unloading, |K||u| can vanish while a free equation still
         // carries its accepted Newton residual. Include its own initial
         // force tolerance in the closure check, never in the reaction.
-        if !model.fixed[i] {
+        if !fixed[i] {
             match initial {
                 .Some(reference) => {
                     let tolerance = std.num.min(
@@ -169,7 +179,7 @@ pub fn equilibrium_final(
             }
         }
         scales.push(scale)
-        let significant = model.fixed[i] && exceeds(x, scale, REACTION_NOISE)
+        let significant = fixed[i] && exceeds(x, scale, REACTION_NOISE)
         let Some(value) = from_wide(x, significant) else { fail fem.BalanceError.Range }
         reactions.push(value)
     }
@@ -186,8 +196,8 @@ pub fn equilibrium_final(
         let Some(internal_y) = from_wide(internal[dy], false) else { fail fem.BalanceError.Range }
         let Some(nx) = from_wide(scales[dx], false) else { fail fem.BalanceError.Range }
         let Some(ny) = from_wide(scales[dy], false) else { fail fem.BalanceError.Range }
-        let px = if model.fixed[dx] { internal_x } else { forces[dx] }
-        let py = if model.fixed[dy] { internal_y } else { forces[dy] }
+        let px = if fixed[dx] { internal_x } else { forces[dx] }
+        let py = if fixed[dy] { internal_y } else { forces[dy] }
         let x = model.coords[dx] / reach
         let y = model.coords[dy] / reach
         fx = fx.add(px, nx)

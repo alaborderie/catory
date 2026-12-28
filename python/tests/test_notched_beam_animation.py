@@ -69,6 +69,24 @@ def extract_payload(document):
 
 
 class RenderDocument(unittest.TestCase):
+    def test_optional_platen_readout(self):
+        rows = history()
+        for row in rows:
+            row["pad_gap_m"] = [0., 0.]
+        rows[-1]["pad_gap_m"][0] = 1.25e-6
+        document = animation.render(POINTS, CELLS, rows)
+        self.assertIn("2/2 · 0.000 µm", document)
+        last = json.loads(extract_payload(document))["history"][-1]
+        self.assertEqual(last["pad_closed"], 1)
+        self.assertEqual(last["max_gap_um"], 1.25)
+        for gaps in ([], [0.], [0., -1.], [0., float("nan")]):
+            rows[-1]["pad_gap_m"] = gaps
+            with self.assertRaises(ValueError):
+                animation.render(POINTS, CELLS, rows)
+        del rows[-1]["pad_gap_m"]
+        with self.assertRaises(ValueError):
+            animation.render(POINTS, CELLS, rows)
+
     def test_renders_standalone_english_html(self):
         document = animation.render(POINTS, CELLS, history())
         self.assertIsInstance(document, str)

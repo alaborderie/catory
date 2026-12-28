@@ -11,17 +11,23 @@ from extract import SPECIMENS, extract
 from footprint import AT2, probe
 
 
-def simulate(record, *, h, width, travel, steps, gc, binary, direct, timeout):
+def simulate(record, *, h, width, travel, steps, gc, binary, direct, timeout,
+             unilateral=False, extra_fractions=(), align_pad=False):
     if not isinstance(steps, int) or isinstance(steps, bool) or steps < 1:
         raise ValueError("steps must be a positive integer")
     if not all(math.isfinite(x) and x > 0 for x in (h, travel, gc, timeout)):
         raise ValueError("h, travel, Gc and timeout must be finite and positive")
+    extra_fractions = tuple(extra_fractions)
+    if any(not 0 < f < 1 for f in extra_fractions):
+        raise ValueError("additional fractions must lie strictly between zero and one")
+    fractions = sorted(set(extra_fractions).union(i / steps for i in range(1, steps + 1)))
     at2 = (gc, *AT2[1:])
     case = probe(record["geometry_m"], h, width, binary=binary, direct=direct,
-                 spectral=True, fields=True, travel=travel, at2=at2,
-                 fractions=tuple(i / steps for i in range(1, steps + 1)), timeout=timeout)
+                 spectral=True, fields=True, unilateral=unilateral, align_pad=align_pad,
+                 travel=travel, at2=at2,
+                 fractions=fractions, timeout=timeout)
     history = case["history"]
-    peak = max(range(steps), key=lambda k: history[k]["force_N"])
+    peak = max(range(len(history)), key=lambda k: history[k]["force_N"])
     for row in history:
         row["force_imbalance_N"] = math.fsum((row["left_N"], row["right_N"], -row["force_N"]))
         row["work_gap_J"] = math.fsum((row["work_trapezoid_J"], -row["elastic_J"],
@@ -29,8 +35,8 @@ def simulate(record, *, h, width, travel, steps, gc, binary, direct, timeout):
     case.update(specimen=record["specimen"], role=record["role"], source=record["source"],
                 geometry_m=record["geometry_m"], h_m=h, spectral=True, at2=at2,
                 method="direct" if direct else "pcg", peak_sample=peak + 1,
-                peak_at_boundary=peak in (0, steps - 1),
-                bilateral_loading=True, illustrative=True)
+                peak_at_boundary=peak in (0, len(history) - 1),
+                bilateral_loading=not unilateral, illustrative=True)
     return case
 
 
@@ -42,12 +48,18 @@ def main():
     parser.add_argument("--comparison", type=Path, help="local force-CMOD comparison JSON")
     parser.add_argument("--specimen", choices=SPECIMENS, default="Ep134")
     parser.add_argument("--binary")
+    parser.add_argument("--unilateral", action="store_true",
+                        help="allow nodes to detach from the frictionless loading platen")
+    parser.add_argument("--align-pad", action="store_true",
+                        help="place mesh columns at both loading edges")
     parser.add_argument("--pcg", action="store_true")
     parser.add_argument("--timeout", type=float, default=240.)
     parser.add_argument("--h", type=float, default=.01, help="mesh size in m")
     parser.add_argument("--width", type=float, default=.02, help="requested loading width in m")
     parser.add_argument("--travel", type=float, default=100e-6, help="final travel in m")
     parser.add_argument("--steps", type=int, default=20)
+    parser.add_argument("--extra-fractions", type=float, nargs="+", default=(),
+                        help="additional load fractions between zero and one")
     parser.add_argument("--gc", type=float, default=AT2[0], help="fracture energy in J/m²")
     args = parser.parse_args()
     paths = [p.resolve() for p in (args.archive, args.output, args.html, args.comparison) if p is not None]
@@ -55,7 +67,9 @@ def main():
         parser.error("archive and output paths must be distinct")
     record = extract(args.archive, args.specimen)
     case = simulate(record, h=args.h, width=args.width, travel=args.travel, steps=args.steps,
-                    gc=args.gc, binary=args.binary, direct=not args.pcg, timeout=args.timeout)
+                    gc=args.gc, binary=args.binary, direct=not args.pcg, timeout=args.timeout,
+                    unilateral=args.unilateral, extra_fractions=args.extra_fractions,
+                    align_pad=args.align_pad)
     args.output.write_text(json.dumps(case, allow_nan=False) + "\n", encoding="utf-8")
     if args.comparison:
         comparison = compare(record, case["history"])

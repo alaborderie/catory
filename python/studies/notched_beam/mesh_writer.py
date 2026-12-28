@@ -102,7 +102,8 @@ def _format_number(value):
     return repr(value)
 
 
-def write_mesh(path, *, length, height, span, notch_width, notch_depth, h):
+def write_mesh(path, *, length, height, span, notch_width, notch_depth, h,
+               platen_width=None):
     """Write the notched beam mesh to ``path`` as ASCII Gmsh 2.2.
 
     ``length``, ``height``, ``span``, ``notch_width``, ``notch_depth`` and
@@ -112,7 +113,8 @@ def write_mesh(path, *, length, height, span, notch_width, notch_depth, h):
     outside the opening: ``notch_width < span <= length``.  The two supports
     are the bottom nodes at ``x = -span/2`` and ``x = +span/2``; the top
     loading node is at ``x = 0``, ``y = height``.  ``h`` bounds every triangle
-    edge.  Raises ``ValueError`` for invalid input or if the requested mesh
+    edge. Optional platen_width places columns at both platen edges.
+    Raises ``ValueError`` for invalid input or if the requested mesh
     would exceed the built-in size limit.
     """
     length = _positive(length, "length")
@@ -148,7 +150,13 @@ def write_mesh(path, *, length, height, span, notch_width, notch_depth, h):
     # The tiny margin keeps rounded coordinates strictly below h.
     target = (h / math.sqrt(2.0)) * (1.0 - 1e-12)
     positive_landmarks = []
-    for value in sorted((half_width, half_span, half_length)):
+    landmarks = [half_width, half_span, half_length]
+    if platen_width is not None:
+        edge = _positive(platen_width, "platen_width") / 2
+        if not half_width <= edge <= half_length:
+            raise ValueError("platen_width must lie between notch_width and length")
+        landmarks.append(edge)
+    for value in sorted(landmarks):
         if not positive_landmarks or value != positive_landmarks[-1]:
             positive_landmarks.append(value)
     x_counts = _segment_counts([0.0] + positive_landmarks, target)

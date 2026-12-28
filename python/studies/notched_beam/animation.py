@@ -134,6 +134,16 @@ def _parse_history(history, point_count):
                     f"history[{i}].damage[{j}]={parsed} must lie in [0, 1]")
             damage.append(parsed)
         frame["damage"] = damage
+        if "pad_gap_m" in record:
+            gaps = [_finite_real(x, "platen gap")
+                    for x in _sequence(record["pad_gap_m"], "pad_gap_m")]
+            if not gaps or min(gaps) < 0 or len(gaps) > point_count:
+                raise ValueError("invalid platen gaps")
+            frame["pad_count"] = len(gaps)
+            frame["pad_closed"] = gaps.count(0.)
+            frame["max_gap_um"] = _finite_real(max(gaps) * 1e6, "maximum gap")
+        if result and result[0].get("pad_count") != frame.get("pad_count"):
+            raise ValueError("inconsistent platen candidate count")
         result.append(frame)
     return result
 
@@ -198,6 +208,10 @@ def render(points, cells, history):
     count = len(parsed_history)
     replacements = {
         "__DATA__": data_json,
+        "__PLATEN__": (
+            '<div><dt>Platen contact · max gap</dt><dd id="indPlaten">'
+            f'{first["pad_closed"]}/{first["pad_count"]} · {first["max_gap_um"]:.3f} µm'
+            '</dd></div>' if "pad_count" in first else ""),
         "__LEGEND__": _gradient_css(),
         "__COUNT__": str(count),
         "__LAST__": str(count - 1),
@@ -434,6 +448,7 @@ button.primary:hover { background: #2e3a47; }
 <div><dt>Fracture energy (J)</dt><dd id="indFracture">__FRACTURE__</dd></div>
 <div><dt>Trapezoidal work (J)</dt><dd id="indWork">__WORK__</dd></div>
 <div><dt>Maximum nodal damage</dt><dd id="indMaxDamage">__MAXD__</dd></div>
+__PLATEN__
 </dl>
 </section>
 </main>
@@ -794,6 +809,11 @@ button.primary:hover { background: #2e3a47; }
       if (frame.damage[i] > worst) worst = frame.damage[i];
     }
     outputs.maxDamage.textContent = formatNumber(worst, 4);
+    if (frame.pad_count) {
+      document.getElementById("indPlaten").textContent =
+        frame.pad_closed + "/" + frame.pad_count + " · " +
+        formatNumber(frame.max_gap_um, 3) + " µm";
+    }
   }
 
   function drawAll() {

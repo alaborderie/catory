@@ -707,6 +707,28 @@ class SpectralEndToEnd(Close):
     the older isotropic solver, which rejects the `at2_spectral` keyword.
     """
 
+    def test_platen_release_and_recontact_in_one_history(self):
+        mesh = catory.Mesh([(0., 0.), (1., 0.), (0., 1.)], [(0, 1, 2)])
+        model = catory.PlaneModel(mesh, 120., .25, 1., at2=(.1, 1., .01),
+                                  at2_spectral=True, fractions=(.1, 1., 0., .5))
+        model.fix(0, ux=0., uy=0.)
+        model.fix(1, ux=.05, uy=0.)
+        model.fix(2, ux=0.)
+        model.at2_platen(2, uy=-.0075)
+        for direct in (False, True):
+            with self.subTest(direct=direct):
+                result = model.solve(direct=direct)
+                first, peak, unloaded, last = (step.nodes[2] for step in result.fraction_history)
+                self.assertLess(first.uy_m, -.00075)
+                self.assertEqual(first.ry_N, 0.)
+                self.assertEqual(peak.uy_m, -.0075)
+                self.assertLess(peak.ry_N, 0.)
+                self.assertEqual(unloaded.ry_N, 0.)
+                self.assertEqual(last.damage, peak.damage)
+                self.assertEqual(last.uy_m, -.00375)
+                self.assertAlmostEqual(last.ry_N, .5 * peak.ry_N, delta=1e-10)
+                self.assertEqual(result.reaction[2][1], last.ry_N)
+
     def test_tensile_increment_survives_rigid_translation(self):
         mesh = catory.Mesh([(0., 0.), (1., 0.), (0., 1.)], [(0, 1, 2)])
         cases = [(offset, 2.**-40) for offset in (0., 2.**-7, -2.**-7)]

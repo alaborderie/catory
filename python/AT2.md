@@ -120,6 +120,18 @@ mesh. Material assignments, Gmsh groups and `fix`/`clamp`/`force`/`traction`
 compose exactly as on the other plane paths. Linear and other model texts are
 unchanged when AT2 is inactive.
 
+## Frictionless upper stops
+
+On a spectral AT2 model, `model.at2_platen(node, uy=-0.0001)` sets an
+upper bound on the vertical displacement at a zero-based node. Repeat
+on the initially touching nodes to prescribe a downward platen travel of
+0.1 mm at fraction one. At each fraction f the bound is `f * uy`. Check
+`uy_m` and `ry_N` in each history record for the displacement and signed
+reaction. A separated node carries zero pressure. A closed node can
+transmit compression only. Keep the y component free of other constraints
+and loads and provide permanent supports independently of the platen.
+See the [active-set algorithm](../plane/AT2.md#unilateral-loading).
+
 ## Immutable history and records
 
 `solve()` returns a `MechanicalResult`. For an AT2 model the stdout fields are
@@ -295,9 +307,9 @@ irreversibility and energy against the homogeneous comparison state.
 Limits: small-strain plane stress on T3 with one continuous nodal damage field
 and degradation `eta + (1 - eta)(1 - d)^2`. The default isotropic path has no
 tension/compression split; the optional spectral path splits only the reduced
-2D plane-stress energy, not a 3D spectral reduction. There is no unilateral
+2D plane-stress energy, not a 3D spectral reduction. There is no crack-face
 contact closure, regularization beyond the AT2 length, plasticity, thermal
-expansion, contact, friction, finite strain or dynamics coupling. The
+expansion, friction, finite strain or dynamics coupling. The
 alternating minimisation is strictly bounded (500 alternations, 100000
 Gauss-Seidel sweeps, `1e-9` accepted residuals) and may fail explicitly on
 difficult meshes or conditioning. Only explicit `fractions` are solved, with
