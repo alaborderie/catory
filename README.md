@@ -4,8 +4,9 @@
 
 Catory is a finite element solver written in Blood for linear elasticity, steady
 heat conduction, small-strain elastoplasticity, longitudinal vibrations and
-frictionless contact in bars. It supports finite-strain hyperelasticity in bars
-and plane-stress triangles, as well as irreversible damage at a prescribed
+frictionless contact in bars. It also handles nodal Coulomb contact in 2D,
+finite-strain hyperelasticity in bars and plane-stress triangles, and
+irreversible damage at a prescribed
 cohesive interface.
 The [scientific article in French](article/catory.html) presents the
 equations, validation results and limitations. Download the HTML and open it locally
@@ -18,7 +19,7 @@ This repository publishes tested snapshots. There is no tagged release.
 | Program | Model |
 | --- | --- |
 | [bar](#1d-bar) | Uniform elastic bar clamped at one end |
-| [plane](plane/README.md) | Plane stress with linear triangles, von Mises plasticity or neo-Hookean hyperelasticity |
+| [plane](plane/README.md) | Plane stress with linear triangles, von Mises plasticity, neo-Hookean hyperelasticity or dry friction |
 | [solid](solid/README.md) | 3D elasticity with linear tetrahedra, optional von Mises elastoplasticity |
 | [thermal](thermal/README.md) | Steady conduction with triangles or tetrahedra |
 | [plastic](plastic/README.md) | Uniaxial small-strain elastoplastic point with linear isotropic hardening |
@@ -41,6 +42,13 @@ runs a plane-stress loading and unloading cycle and writes the reaction history
 and final plastic strain field. The 3D plastic solver currently takes text input.
 The [plane guide](plane/README.md) and [solid guide](solid/README.md) describe
 the nonlinear checks and limitations.
+
+The [friction cycle](python/examples/friction_cycle.py) follows a node
+through opening, sliding, sticking and reversal against a rigid horizontal
+plane. The JSON history separates contact forces from support reactions.
+The VTU file shows the final unloaded state. This path uses small-strain
+elastic triangles and requires supports that stabilize the structure
+even when every contact is open.
 
 The [hyperelastic strip](python/examples/hyperelastic_strip.py) stretches a
 plane specimen by 30%, unloads it to the reference state and reloads it.
@@ -266,6 +274,7 @@ PYTHONPATH=python python3 python/examples/solid_tension.py block.vtu
 PYTHONPATH=python python3 python/examples/thermal_plate.py plate.vtu
 PYTHONPATH=python python3 python/examples/plastic_cycle.py cycle.vtu
 PYTHONPATH=python python3 python/examples/plastic_curve.py curve.json strip.vtu
+PYTHONPATH=python python3 python/examples/friction_cycle.py friction.json friction.vtu
 PYTHONPATH=python python3 python/examples/hyperelastic_strip.py stretch.json stretch.vtu
 PYTHONPATH=python python3 python/examples/gmsh_plate.py imported.vtu
 ```

@@ -1,9 +1,10 @@
 # Catory plane
 
 2D linear isotropic elasticity in **plane stress**, 3-node triangles (T3), written in Blood.
-It also provides small-strain plane-stress von Mises plasticity and a finite-strain
-plane-stress compressible neo-Hookean hyperelastic path on the same T3 mesh and sparse
-engine. Independent of the 1D bar at the repository root. The sparse matrix, solver,
+It also provides small-strain plane-stress von Mises plasticity, a finite-strain
+plane-stress compressible neo-Hookean hyperelastic path, and a small-strain
+nodal unilateral Coulomb friction contact path against a horizontal rigid plane
+on the same T3 mesh and sparse engine. Independent of the 1D bar at the repository root. The sparse matrix, solver,
 rank test and number handling are in `../fem`, shared with `../solid`; `../workspace.blood`
 links the three packages.
 
@@ -35,6 +36,7 @@ Statements may come in any order. SI units: m, N, Pa.
 | `expansion_element id alpha` | optional, once per element; overrides `alpha` for the T3 element `id` |
 | `plastic sy H` | optional, once; enables small-strain plane-stress von Mises plasticity for every element by default, `sy > 0` Pa, `H >= 0` Pa |
 | `plastic_element id sy H` | optional, once per element; overrides `sy` and `H` for the T3 element `id`; requires a `plastic` line |
+| `friction NODE GAP_M MU` | optional, once per node; nodal unilateral Coulomb contact against the horizontal rigid plane at `y = y_node - GAP_M`, `GAP_M >= 0`, `MU >= 0`; enables the friction contact path |
 | `fractions v1 v2 ...` | optional, once; solve the load history at the load/displacement fractions `v_k`, each finite and `>= 0` |
 | `node id x y` | ids are 1, 2, 3, ... in file order |
 | `element id n1 n2 n3` | ids are 1, 2, 3, ... in file order; either orientation |
@@ -75,6 +77,25 @@ zero-target fraction (all forces and prescribed displacements zero) returns
 exactly to the stress-free reference displacement `u = 0`. Without `fractions`
 the hyperelastic model is solved in one fraction at `v = 1`.
 
+With `friction`, the model is small-strain plane-stress elasticity on T3 with
+one or more nodal candidate contacts. Each `friction NODE GAP_M MU` names a
+1-based node, its initial normal clearance `GAP_M` in metres and its Coulomb
+coefficient `MU`. The immutable horizontal rigid plane has normal `+y`; the
+non-penetration condition at node `i` is `uy_i >= -GAP_M`, the contact plane
+lies at `y = y_node - GAP_M`, and the contact reaction on the body is the pair
+`(T, N)` with `N >= 0` in `+y` and tangential effort `T` along `x` satisfying
+`|T| <= MU N`. If all friction nodes share one horizontal plane at `y = 0`,
+set `GAP_M = y_node`. The friction path is refused together with `hyperelastic`,
+`plastic` or `expansion`; a friction node may not also carry a `fix` on either
+dof, at most 128 friction nodes are accepted, and the structure must still be
+restrained independently of the contacts by the ordinary `fix` statements
+(the existing support rank check runs before contact). Without `fractions`
+there is one friction solve at fraction 1; with `fractions` every nodal force
+and prescribed displacement is scaled by `v`, temperatures are unavailable,
+and each fraction starts from the previously accepted tangential position and
+contact status. Contact state is committed only after the fraction is solved,
+validated and equilibrium-checked.
+
 Distributed loads must be converted to nodal forces by the user. For a uniform
 traction on a straight T3 edge, each end node gets `traction * length * t / 2`.
 Numbers must be finite; non-zero values below about 2.23e-308 are rejected.
@@ -99,9 +120,9 @@ nodal force from its constant stress minus the applied nodal force. On an exact
 assembly this equals `K u - f` (where `f` is the applied force plus the equivalent
 thermal nodal force): the support reaction on a fixed dof, the force residual
 (near zero) on a free one. Reactions and resultants therefore do not depend on
-the assembled CSR. In the linear, thermal and plastic paths stresses are constant
+the assembled CSR. In the linear, thermal, plastic and friction paths stresses are constant
 per element, corrected for thermal strain, `sigma = D (epsilon(u) - alpha (T - T_ref) I)`,
-with `szz = sxz = syz = 0`. In the `hyperelastic` path the same `element` record
+with `szz = sxz = syz = 0` (the friction path has no thermal strain). In the `hyperelastic` path the same `element` record
 prints the **plane-stress Cauchy stress** `(sxx, syy, sxy)` and its von Mises
 equivalent; reactions are still computed from the nominal stress `P2` in the
 reference configuration, so they remain the physical nodal forces conjugate to
@@ -127,10 +148,11 @@ accepted state:
 # fraction V: hyperelastic energy_J U min_J Jmin max_J Jmax min_thickness Tmin max_thickness Tmax
 ```
 
-The last line is emitted only by the `hyperelastic` path, once per accepted
-fraction: total stored energy `U` in J (reference volume times the per-element
-energy density), and the minimum and maximum three-dimensional determinant `J`
-and thickness stretch `t = F_zz` over the elements. Both summary lines end with the reaction resultants `sum_rx_N` and `sum_fy_N`. They
+The `hyperelastic` energy line is emitted only by the hyperelastic path, once
+per accepted fraction: total stored energy `U` in J (reference volume times the
+per-element energy density), and the minimum and maximum three-dimensional
+determinant `J` and thickness stretch `t = F_zz` over the elements. Both summary
+lines end with the reaction resultants `sum_rx_N` and `sum_fy_N`. They
 sum the corresponding reaction components over the **driven prescribed dofs**: fixed
 dofs whose prescribed value in the model file is non-zero before fraction scaling. The
 reactions are computed like the equilibrium line from element stresses and external
@@ -147,6 +169,33 @@ the last direct correction (0 for CG or an uncorrected fraction). A linear model
 without `fractions` prints nothing on stderr, as before. A nonlinear or
 fractioned solve failure exits 1 with no stdout and a diagnostic naming the
 fraction and Newton iteration.
+
+With `friction`, per-step diagnostics go to stderr in an additional parseable
+format; the integer `STEP` is 1-based in the `fractions` sequence and
+disambiguates repeated fraction values:
+
+```
+# fraction V: friction step STEP node ID status open|stick|slip_pos|slip_neg normal_N N tangential_N T clearance_M C slip_M S dissipation_J D clearance_tol_M C_TOL
+# fraction V: contact step STEP active_set_iterations K accepted_residual_norm R sum_rx_N FX sum_fy_N FY
+# fraction V: friction step STEP active A open O stick S slip P dissipation_J D cumulative_dissipation_J CD max_penetration_M P max_slip_M L
+```
+
+`normal_N` is the normal contact reaction `N >= 0` on the body in `+y`,
+`tangential_N` is the signed tangential effort `T` in `+x`, `clearance_M` is
+`GAP_M + uy`, `slip_M` is the signed tangential increment `ux - ux_previous`
+(`0` when open or sticking), and `dissipation_J` is `-T * slip_M` (`0` when
+open or sticking). The local acceptance tolerance `clearance_tol_M` bounds
+penetration for open nodes and absolute clearance for active nodes at each
+fraction. The status labels are `open` (`N = T = 0`), `stick`
+(`clearance = 0`, `slip_M = 0`, `|T| <= MU N`), `slip_pos` (positive signed
+slip with `T = -MU N`), and `slip_neg` (negative signed slip with `T = +MU N`).
+The summary counts split the active contacts into stick and slip and report
+the non-decreasing cumulative dissipation. For friction the `# solver` line
+reports the final fraction's active-set iteration count and accepted residual
+norm (the larger of the final linear residual and normalized contact-condition
+residuals); contact forces are external nodal loads in the final equilibrium
+and balance checks, so free contact nodes print near-zero `rx, ry` and the
+contact `(T, N)` values live in the diagnostics above.
 
 ## Method
 
@@ -527,6 +576,94 @@ center free, a single step starts with an inverted triangle. Using
 `E = 100 MPa` and `nu = 0.25`, the stored energy is 4.05 MJ both before
 and after rotation.
 
+### Nodal unilateral Coulomb friction (small strain)
+
+- **Model and signs** (`src/contact.blood`). Each declared node is a candidate
+  contact against the fixed horizontal plane `y = y_node - GAP_M`, with normal
+  `+y`. The non-penetration condition is `g = GAP_M + uy >= 0`, the normal
+  reaction is `N >= 0`, and complementarity is `N g = 0`. Tangential Coulomb
+  friction is incremental per accepted fraction: with `dx = ux - ux_prev` the
+  contact state is open (`T = 0`), sticking (`dx = 0`, `|T| <= MU N`) or sliding
+  in the signed direction `sign(dx)` with `T = -MU N sign(dx)`. The incremental
+  friction dissipation `-T dx` is non-negative. A sticking node retains
+  its previous tangential reference exactly, so roundoff in the solved
+  displacement cannot accumulate during unloading. Sliding and open nodes
+  update `ux_prev` to the accepted displacement so reclosure starts from
+  the latest open position. At fraction zero, all loads and prescribed
+  motions vanish. With nonnegative initial gaps the undeformed solution
+  is admissible. The active set starts open, including at zero clearance,
+  and the usual equilibrium and contact checks still apply. The cumulative
+  dissipation is retained. A decreasing fraction can reverse the signed
+  slip and flip the friction direction. No elastic tangential compliance,
+  non-associated softening, velocity, temperature or normal/tangential
+  coupling beyond the structural flexibility is added.
+- **Condensation and local active set.** The linear T3 stiffness is condensed
+  onto the `2 * nc` contact dofs by solving the existing `fem` PCG or sparse
+  LDLt system once for each unit contact force; each fraction also solves its
+  base elastic response with the fraction-scaled user loads and prescribed
+  values. The local coupled contact problem is solved in contact-force
+  unknowns `(T_i, N_i)` by a dense row-scaled partial-pivot solve: open nodes
+  impose `T_i = N_i = 0`, stuck nodes impose `ux_i = ux_prev_i` and
+  `uy_i = -GAP_M`, and sliding nodes impose `uy_i = -GAP_M` together with
+  `T_i = -MU sign(dx) N_i`. Active statuses are updated until all
+  non-penetration, `N >= 0`, Coulomb cone, sticking and signed-slip conditions
+  hold. A feasible free response starts with all nodes open. For zero
+  force on free dofs and supports prescribing a common translation that respects
+  every gap, both linear solutions use that exact translation to avoid
+  roundoff at lift-off. If statuses still change after 12 solves, a single
+  restart predicts open nodes and slip directions from the free displacement
+  and the last accepted tangential positions. This heuristic does not
+  guarantee convergence. The active-set cap is `64 + 4 * nc` equality solves per fraction; a
+  singular local system, non-finite value or cap hit fails cleanly with exit 1
+  and names the fraction and active-set iteration, without stdout.
+- **Validation and final solve.** After the local active set converges, the
+  full structure is solved again with the accepted contact forces added to the
+  external nodal forces. The full displacement field, element stresses,
+  reactions, force resultants and moment are then checked with the ordinary
+  equilibrium code. An independent `contact_validate` pass verifies
+  non-penetration, non-negative normal reaction, the Coulomb cone, incremental
+  slip sign, non-negative per-node and total dissipation, finite state and
+  complementarity in the solved displacement field. Only after all checks pass
+  does the fraction commit `ux_prev` and status history and print its
+  diagnostics; a failure leaves stdout empty.
+- **Scope and limits.** Small-strain isotropic plane-stress scaling only (the
+  ordinary `material`/`material_element` E and nu are used); the contact plane
+  is fixed, rigid, frictionless-normal or Coulomb-dry, with a single contact
+  condition per node and constant initial gap per declaration. It is not
+  coupled to finite strain, hyperelasticity, plasticity, thermal expansion,
+  damage, dynamics, pressure-dependent friction, contact of element edges,
+  self-contact or 3D. The existing support rank check is applied before
+  contact, so contacts do not replace the need for `fix` statements to remove
+  rigid motions, and a friction node's x or y dof cannot be fixed. Condensation
+  costs `2 * nc` linear solves once plus fraction solves and a dense local
+  solve; `nc <= 128` is an explicit input bound. Contact conditions and
+  diagnostics are checked with relative tolerances `1e-9` (active decisions)
+  and `1e-8` (validation). Each candidate has separate normal and tangential
+  displacement scales. The normal scale includes the gap and the magnitudes
+  of the free and corrected vertical displacements. The tangential scale
+  uses the previous, free and corrected horizontal displacements.
+  To account for cancellation in the global solves, define
+  `S_i(u) = max(|u_i|, sum_j |K_ij u_j| / K_ii)` for the stiffness
+  row of each contact direction. The displacement tolerance has a
+  floor of `B_i + sum_j R_i(v_j) |F_j|`, where `v_j` is the response
+  to a unit contact force and `F_j` is the corresponding force component.
+  Each solve contributes `R_i(u) = max(64 eps, r) S_i(u)`, with binary64
+  machine epsilon `eps` and that solve's recomputed relative residual `r`.
+  During active decisions `B_i` uses the free solution's estimate.
+  Validation takes the larger estimate of the free and corrected solutions.
+  This accounts for cancellation and iterative solver error near symmetry.
+  It cannot guarantee displacement accuracy on ill-conditioned systems.
+  The cone
+  tolerance scales with the magnitude of the tangential force. Negative
+  normal reactions and nonzero open forces fail validation. Nearly
+  degenerate geometries and extreme scales may still cause refusal or
+  loss of precision. Only
+  explicit `fractions` drive history; there is no automatic stepping, and a
+  single fraction cannot represent a load path inside that step.
+  The tests exercise opening, sticking, signed sliding, unloading and
+  reversal with both solvers. See `examples/friction_slide.txt` for a
+  prescribed-displacement reversal cycle.
+
 ### Residuals
 
 Four different numbers are called a residual here:
@@ -563,8 +700,9 @@ matters when the right-hand side is only noise (a prescribed rigid motion).
 - Plasticity is plane stress only, small strain, von Mises with linear
   isotropic hardening (`sy > 0`, `H >= 0`; no softening). One constant state is
   stored per T3 element. Load history is driven only by explicit `fractions`;
-  there is no arc-length or automatic load stepping. Prescribed-interface
-  thinking (contact, cracks, coupling to another mesh) stays out of scope here.
+  there is no arc-length or automatic load stepping. General interface
+  thinking beyond the nodal horizontal-plane friction path above (cracks,
+  edge contact, coupling to another mesh) stays out of scope here.
 - The mixed-material swallowed-term check only refuses a term that disappears
   completely; a partial loss is not detected. Couplings below `1e-12` of its
   local scale are accepted as geometry noise, including nearly aligned
@@ -658,12 +796,12 @@ convergence order.
 
 Measured with `blood build` of the sources listed in `results.json`: `workspace.blood`,
 `fem/` and `plane/src/`, with the direct solver and the parallel PCG merged (SHA-256 of
-paths, lengths and contents `eea0a2e5db83e6c1...`; executable `5f0e8060f2504adb...`).
+paths, lengths and contents `3423eacdea8e6174...`; executable `960ca2c314bbd615...`).
 A test fails when the sources no longer match the recorded hash. Both reports record
 `requested_thread_environment`; this field records the requested settings, not the
-active thread count. The previous [six-level study](validation/history/results-c8a3b8f5.json)
-and [combined run](../perf/pcg/results/history/bending-integrated-ny512-t4-c8a3b8f5.json)
-predate the plane hyperelastic solver. The physical indicators are unchanged.
+active thread count. The previous [six-level study](validation/history/results-eea0a2e5.json)
+and [combined run](../perf/pcg/results/history/bending-integrated-ny512-t4-eea0a2e5.json)
+predate the plane friction solver. The physical indicators are unchanged.
 Full data, hardware and versions are in
 [`validation/results.json`](validation/results.json) and
 [`../perf/pcg/results/bending-integrated-ny512-t4.json`](../perf/pcg/results/bending-integrated-ny512-t4.json).
@@ -699,12 +837,12 @@ from 0.9502 to 0.99995 of the exact value.
 
 | dofs | CG iterations | solver residual | global residual (Python) | wall s, median (min to max) | CPU s | peak MiB |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 306 | 173 | 3.8e-11 | 3.8e-11 | below 0.01 | below 0.01 | 2.6 |
-| 1,122 | 369 | 4.6e-11 | 4.6e-11 | below 0.01 | below 0.01 | 3.1 |
+| 306 | 173 | 3.8e-11 | 3.8e-11 | below 0.01 | below 0.01 | 2.7 |
+| 1,122 | 369 | 4.6e-11 | 4.6e-11 | below 0.01 | below 0.01 | 3.2 |
 | 4,290 | 763 | 5.0e-11 | 5.0e-11 | 0.05 (0.05 to 0.05) | 0.05 | 5.2 |
-| 16,770 | 1,545 | 4.9e-11 | 4.9e-11 | 0.42 (0.42 to 0.42) | 0.41 | 13.8 |
-| 66,306 | 3,107 | 5.8e-11 | 5.8e-11 | 4.01 (4.00 to 4.03) | 4.01 | 44.3 |
-| 263,682 | 6,239 | 1.3e-10 | 1.3e-10 | 34.43 (34.41 to 34.58) | 34.42 | 159.2 |
+| 16,770 | 1,545 | 4.9e-11 | 4.9e-11 | 0.42 (0.42 to 0.43) | 0.42 | 13.7 |
+| 66,306 | 3,107 | 5.8e-11 | 5.8e-11 | 3.97 (3.84 to 4.01) | 3.97 | 44.5 |
+| 263,682 | 6,239 | 1.3e-10 | 1.3e-10 | 35.39 (35.10 to 35.90) | 35.38 | 159.3 |
 
 On the largest mesh the residual is above the `1e-10` target and below the accepted
 `1e-8`. GNU time reports hundredths of a second: "below 0.01" means under its resolution,
@@ -722,14 +860,14 @@ cover the solver process only: reading the model, solving and writing results.
   diagonal mesh family. It says nothing about distorted meshes, singularities, `nu`
   near 0.5, slender parts or mixed-material costs.
 - The machine was shared. Load averages over 1, 5 and 15 minutes were
-  2.3, 3.0, 3.4 before and 1.8, 2.5, 3.2 after the six-level run,
-  and 1.7, 2.0, 2.7 before and 4.3, 3.6, 3.2 after the combined run.
+  1.8, 1.6, 2.3 before and 2.6, 2.0, 2.3 after the six-level run,
+  and 2.2, 2.3, 2.4 before and 6.6, 5.2, 3.6 after the combined run.
   These timings do not establish a speedup.
 - The combined [256 and 512 run](../perf/pcg/results/bending-integrated-ny512-t4.json) requested
   `CATORY_THREADS=4` and `BLOOD_THREADS=4`, one run per mesh. At 263,682 dofs its
   physical indicators agree with the six-level run. At 1,051,650 dofs (1,051,647
   free) it reached a recomputed relative residual of 4.63e-10 in 12,508 iterations,
-  with wall time 185.54 s, CPU time 699.39 s and peak RSS 599.5 MiB. The executable
+  with wall time 196.73 s, CPU time 735.29 s and peak RSS 599.5 MiB. The executable
   and source hashes were the same as in the six-level run at that time. The record
   states requested settings only; it does not establish the active thread count.
 - The earlier [four-thread regression](validation/bending-ny512-t4.json)

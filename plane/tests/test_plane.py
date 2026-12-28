@@ -33,7 +33,7 @@ def run(text, options=()):
 def model_text(nodes, elements, fixes, forces, e=210e9, nu=0.3, t=0.01,
                expansion=None, temperatures=None, materials=None, alphas=None,
                plastic=None, plastic_elements=None, fractions=None,
-               hyperelastic=False):
+               hyperelastic=False, frictions=None):
     """`nodes` [(x, y)], `elements` [(i, j, k)], `fixes` and `forces`
     {(node, axis): value}; indices from 0 here, from 1 in the file.
     `expansion` is (alpha, reference), `temperatures` is one value per node.
@@ -55,6 +55,8 @@ def model_text(nodes, elements, fixes, forces, e=210e9, nu=0.3, t=0.01,
               for i, value in (alphas or {}).items()]
     lines += [f"plastic_element {i + 1} {value[0]!r} {value[1]!r}"
               for i, value in (plastic_elements or {}).items()]
+    lines += [f"friction {n + 1} {gap!r} {mu!r}"
+              for n, (gap, mu) in (frictions or {}).items()]
     if temperatures is not None:
         lines += [f"temperature {i + 1} {value!r}" for i, value in enumerate(temperatures)]
     lines += [f"fix {n + 1} {'xy'[a]} {v!r}" for (n, a), v in fixes.items()]
@@ -1315,6 +1317,71 @@ def parse_hyperelastic_states(stderr):
                 "max_J": float(match.group("maxj")),
                 "min_thickness": float(match.group("mint")),
                 "max_thickness": float(match.group("maxt")),
+            }
+    return records
+
+
+def parse_friction_diagnostics(stderr):
+    """Per-step contact diagnostics keyed by 1-based step index."""
+    records = {}
+    summary_pattern = re.compile(
+        r"^# fraction (?P<f>\S+): contact step (?P<step>\d+) "
+        r"active_set_iterations (?P<iters>\d+) "
+        r"accepted_residual_norm (?P<res>\S+) "
+        r"sum_rx_N (?P<rx>\S+) sum_fy_N (?P<fy>\S+)$")
+    friction_pattern = re.compile(
+        r"^# fraction (?P<f>\S+): friction step (?P<step>\d+) "
+        r"active (?P<active>\d+) open (?P<open>\d+) stick (?P<stick>\d+) "
+        r"slip (?P<slipcount>\d+) dissipation_J (?P<diss>\S+) "
+        r"cumulative_dissipation_J (?P<cum>\S+) "
+        r"max_penetration_M (?P<pen>\S+) max_slip_M (?P<maxslip>\S+)$")
+    node_pattern = re.compile(
+        r"^# fraction (?P<f>\S+): friction step (?P<step>\d+) "
+        r"node (?P<node>\d+) status (?P<status>\S+) "
+        r"normal_N (?P<n>\S+) tangential_N (?P<t>\S+) "
+        r"clearance_M (?P<clearance>\S+) slip_M (?P<slip>\S+) "
+        r"dissipation_J (?P<diss>\S+) clearance_tol_M (\S+)$")
+    for line in stderr.splitlines():
+        match = summary_pattern.match(line)
+        if match:
+            step = int(match.group("step"))
+            item = records.setdefault(step, {
+                "fraction": float(match.group("f")), "nodes": {}})
+            item.update({
+                "iterations": int(match.group("iters")),
+                "residual": float(match.group("res")),
+                "sum_rx_N": float(match.group("rx")),
+                "sum_fy_N": float(match.group("fy")),
+            })
+            continue
+        match = friction_pattern.match(line)
+        if match:
+            step = int(match.group("step"))
+            item = records.setdefault(step, {
+                "fraction": float(match.group("f")), "nodes": {}})
+            item.update({
+                "active": int(match.group("active")),
+                "open": int(match.group("open")),
+                "stick": int(match.group("stick")),
+                "slip_count": int(match.group("slipcount")),
+                "dissipation_J": float(match.group("diss")),
+                "cumulative_dissipation_J": float(match.group("cum")),
+                "max_penetration_M": float(match.group("pen")),
+                "max_slip_M": float(match.group("maxslip")),
+            })
+            continue
+        match = node_pattern.match(line)
+        if match:
+            step = int(match.group("step"))
+            item = records.setdefault(step, {
+                "fraction": float(match.group("f")), "nodes": {}})
+            item["nodes"][int(match.group("node"))] = {
+                "status": match.group("status"),
+                "normal_N": float(match.group("n")),
+                "tangential_N": float(match.group("t")),
+                "clearance_M": float(match.group("clearance")),
+                "slip_M": float(match.group("slip")),
+                "dissipation_J": float(match.group("diss")),
             }
     return records
 
@@ -3490,6 +3557,534 @@ class Hyperelasticity(Base):
                 self.assertIn("element 1", result.stderr)
                 self.assertIn("non-positive determinant", result.stderr)
                 self.assertIn("fraction 1.0", result.stderr)
+
+
+class FrictionContact(Base):
+    """Nodal unilateral Coulomb contact against a horizontal rigid plane."""
+    E, NU, T = 1000.0, 0.3, 0.1
+    TRI_NODES = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]
+    TRI_ELEMENTS = [(0, 1, 2)]
+
+    def triangle_text(self, forces, mu=0.5, gap=0.0, fractions=None,
+                      frictions=None, fixes=None):
+        if fixes is None:
+            fixes = {(1, 0): 0.0, (1, 1): 0.0, (2, 0): 0.0, (2, 1): 0.0}
+        if frictions is None:
+            frictions = {0: (gap, mu)}
+        return model_text(self.TRI_NODES, self.TRI_ELEMENTS, fixes, forces,
+                          self.E, self.NU, self.T, fractions=fractions,
+                          frictions=frictions)
+
+    def solve_friction(self, text, options=()):
+        result = run(text, options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out, elements, info = parse(result.stdout)
+        diag = parse_friction_diagnostics(result.stderr)
+        return out, elements, info, diag, result
+
+    def triangle_stiffness(self):
+        def force(u):
+            return internal_forces(self.TRI_NODES, self.TRI_ELEMENTS, u,
+                                   self.E, self.NU, self.T)
+        c1 = force([1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        c2 = force([0.0, 1.0, 0.0, 0.0, 0.0, 0.0])
+        return c1[0], c1[1], c2[0], c2[1]
+
+    def test_diagonal_contact_reversal_and_dissipation(self):
+        # The free vertex has grad N = (0,-1), so K = diag(250,500).
+        # T is the force needed to hold x at its last value, projected
+        # onto the current Coulomb interval.
+        fractions = [0.125, 0.25, 0.5, 1, 0.75, 0.5, 0.375, 0]
+        text = model_text([(0, 0), (0, 1), (1, 1)], [(0, 2, 1)],
+                          {(i, j): 0 for i in (1, 2) for j in (0, 1)},
+                          {(0, 0): 200, (0, 1): -400}, 1000, 0, 1,
+                          fractions=fractions, frictions={0: (0.2, 0.25)})
+        for options in ((), ("--direct",)):
+            _, _, _, diag, _ = self.solve_friction(text, options)
+            last = work = Fraction(0)
+            for k, value in enumerate(fractions, 1):
+                f = Fraction(value)
+                n = max(Fraction(0), 400*f - 100)
+                t = max(-n/4, min(n/4, 250*last - 200*f))
+                x = (200*f+t)/250
+                work -= t*(x-last)
+                row = diag[k]["nodes"][1]
+                self.assertAlmostEqual(row["normal_N"], float(n), delta=1e-10)
+                self.assertAlmostEqual(row["tangential_N"], float(t), delta=1e-10)
+                self.assertAlmostEqual(row["slip_M"], float(x-last) if n else 0, delta=1e-12)
+                self.assertAlmostEqual(diag[k]["cumulative_dissipation_J"], float(work), delta=1e-10)
+                last = x
+            self.assertEqual(work, Fraction(155, 8))
+
+    def test_stick_on_symmetric_patch(self):
+        # Reflection cancels the horizontal terms in both global solves
+        # and the condensed normal-to-tangential flexibility.
+        nodes = [(0, 0), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)]
+        elements = [(1, 0, 3), (0, 4, 3), (0, 2, 5), (0, 5, 4)]
+        for scale in (1, 2.0**-20):
+            fixes = {(i, j): -0.01*scale if j else 0
+                     for i in (3, 4, 5) for j in (0, 1)}
+            text = model_text(nodes, elements, fixes, {}, 1000, 0.3, 1,
+                              frictions={0: (0, 0.4)})
+            for options in ((), ("--direct",)):
+                with self.subTest(scale=scale, options=options):
+                    out, _, _, diag, _ = self.solve_friction(text, options)
+                    row = diag[1]["nodes"][1]
+                    self.assertEqual(row["status"], "stick")
+                    self.assertAlmostEqual(row["normal_N"]/scale, 2455/182, delta=1e-11)
+                    self.assertLess(abs(row["tangential_N"]), 1e-12*scale)
+                    self.assertLess(math.hypot(*out[0][2:4]), 1e-15*scale)
+                    self.assertEqual(row["dissipation_J"], 0)
+                    self.assertLessEqual(diag[1]["residual"], 1e-8)
+
+    @staticmethod
+    def symmetric_contact_patch(w, h):
+        stride = 2*w + 1
+        nodes = [(x, y) for y in range(h+1) for x in range(-w, w+1)]
+        elements = []
+        for y in range(h):
+            for x in range(2*w):
+                a = y*stride + x
+                b, c, d = a+1, a+stride+1, a+stride
+                elements.extend([(a, b, d), (b, c, d)] if x < w else
+                                [(a, b, c), (a, c, d)])
+        fixes = {(i, j): -0.01 if j else 0
+                 for i in range(h*stride, len(nodes)) for j in (0, 1)}
+        return nodes, elements, fixes
+
+    def test_sticking_patch_unloads_and_reloads_without_drift(self):
+        for w, h, mu in ((4, 1, 0.6), (1, 2, 1.5), (10, 4, 1)):
+            nodes, elements, fixes = self.symmetric_contact_patch(w, h)
+            for gap in (0, 0.001):
+                text = model_text(nodes, elements, fixes, {}, 1000, 0.3, 1,
+                                  fractions=[1, 0, 1],
+                                  frictions={i: (gap, mu) for i in range(2*w+1)})
+                for options in ((), ("--direct",)):
+                    with self.subTest(w=w, h=h, gap=gap, options=options):
+                        _, _, _, diag, _ = self.solve_friction(text, options)
+                        self.assertEqual(diag[3]["cumulative_dissipation_J"], 0)
+                        for i in range(1, 2*w+2):
+                            first, unloaded, last = (diag[k]["nodes"][i] for k in (1, 2, 3))
+                            self.assertEqual(first["status"], "stick")
+                            self.assertEqual(last["status"], "stick")
+                            self.assertEqual(unloaded["normal_N"], 0)
+                            self.assertEqual(unloaded["tangential_N"], 0)
+                            self.assertEqual(unloaded["clearance_M"], gap)
+                            if gap:
+                                self.assertEqual(unloaded["status"], "open")
+                            for key in ("normal_N", "tangential_N"):
+                                self.assertAlmostEqual(first[key], last[key], delta=1e-10)
+
+    def test_partial_unloading_reverses_slip_or_releases_pressure(self):
+        for w, gap, middle in ((2, 0, 0.01), (4, 0.005, 0.5)):
+            nodes, elements, fixes = self.symmetric_contact_patch(w, 1)
+            for key in fixes:
+                if key[1] == 0:
+                    fixes[key] = 0.002
+            text = model_text(nodes, elements, fixes, {}, 1000, 0.3, 1,
+                              fractions=[1, middle],
+                              frictions={i: (gap, 0.1) for i in range(2*w+1)})
+            for options in ((), ("--direct",)):
+                with self.subTest(w=w, options=options):
+                    _, _, _, diag, _ = self.solve_friction(text, options)
+                    rows = diag[2]["nodes"]
+                    if gap:
+                        self.assertEqual(diag[2]["open"], len(rows))
+                        self.assertEqual(diag[2]["cumulative_dissipation_J"],
+                                         diag[1]["cumulative_dissipation_J"])
+                        # A force on a prescribed dof changes only its reaction.
+                        loaded = text + "\nforce 10 y -1\n"
+                        _, _, _, supported, _ = self.solve_friction(loaded, options)
+                        self.assertEqual(supported[2]["nodes"], rows)
+                        self.assertAlmostEqual(supported[2]["sum_fy_N"], 0.5)
+                        self.assertEqual(supported[2]["dissipation_J"], 0)
+                    else:
+                        self.assertEqual([row["status"] for row in rows.values()],
+                                         ["slip_pos"]*2 + ["slip_neg"]*3)
+                        for row in rows.values():
+                            self.assertTrue(0.041 < row["normal_N"] < 0.120)
+
+    def test_partial_slip_unloads_to_force_free_state(self):
+        for w, h, middle in ((4, 1, 0.25), (10, 4, 0.5)):
+            nodes, elements, fixes = self.symmetric_contact_patch(w, h)
+            for key in fixes:
+                if key[1] == 0:
+                    fixes[key] = 0.002
+            text = model_text(nodes, elements, fixes, {}, 1000, 0.3, 1,
+                              fractions=[1, middle, 0, 1],
+                              frictions={i: (0, 0.1) for i in range(2*w+1)})
+            for options in ((), ("--direct",)):
+                with self.subTest(w=w, options=options):
+                    _, _, _, diag, _ = self.solve_friction(text, options)
+                    self.assertGreater(diag[2]["slip_count"], 0)
+                    self.assertGreater(diag[2]["stick"], 0)
+                    self.assertEqual(diag[3]["open"], 2*w+1)
+                    self.assertEqual(diag[3]["cumulative_dissipation_J"],
+                                     diag[2]["cumulative_dissipation_J"])
+                    for i, row in diag[3]["nodes"].items():
+                        for key in ("normal_N", "tangential_N", "slip_M",
+                                    "clearance_M", "dissipation_J"):
+                            self.assertEqual(row[key], 0)
+                        self.assertEqual(diag[4]["nodes"][i], diag[1]["nodes"][i])
+
+    def test_symmetric_contact_with_iterative_solve_error(self):
+        for w, h in ((1, 1), (2, 2), (3, 3), (4, 4), (5, 5),
+                     (6, 3), (8, 2), (2, 6), (1, 8), (10, 4)):
+            nodes, elements, fixes = self.symmetric_contact_patch(w, h)
+            text = model_text(nodes, elements, fixes, {}, 1000, 0.3, 1,
+                              frictions={w: (0, 0.4)})
+            normal = None
+            for options in (("--direct",), ()):
+                with self.subTest(w=w, h=h, options=options):
+                    out, _, _, diag, _ = self.solve_friction(text, options)
+                    row = diag[1]["nodes"][w+1]
+                    self.assertEqual(row["status"], "stick")
+                    self.assertEqual(row["dissipation_J"], 0)
+                    self.assertLess(math.hypot(*out[w][2:4]), 1e-10)
+                    self.assertLess(abs(row["tangential_N"]), 1e-8)
+                    self.assertLessEqual(diag[1]["residual"], 1e-8)
+                    if normal is None:
+                        normal = row["normal_N"]
+                        self.assertGreater(normal, 0)
+                    self.assertAlmostEqual(row["normal_N"]/normal, 1, delta=1e-8)
+                    if (w, h) == (3, 3):
+                        self.assertAlmostEqual(row["normal_N"], 6.814673047600569, delta=1e-8)
+
+    def test_stick_with_cancelling_horizontal_flexibility(self):
+        # The free x response vanishes at Fx/Fy = 5/11. Neither
+        # individual contribution to the horizontal correction vanishes.
+        for fx in (-5, -5.000000001, -4.999999999):
+            text = model_text([(0, 0), (0, 1), (1, 0)], [(0, 2, 1)],
+                              {(i, j): 0 for i in (1, 2) for j in (0, 1)},
+                              {(0, 0): fx, (0, 1): -11}, 1000, 0.25, 1,
+                              frictions={0: (0, 0.6)})
+            for options in ((), ("--direct",)):
+                with self.subTest(fx=fx, options=options):
+                    out, _, _, diag, _ = self.solve_friction(text, options)
+                    row = diag[1]["nodes"][1]
+                    self.assertEqual(row["status"], "stick")
+                    self.assertAlmostEqual(row["normal_N"], 11, delta=1e-12)
+                    self.assertAlmostEqual(row["tangential_N"], -fx, delta=1e-12)
+                    self.assertEqual(row["dissipation_J"], 0)
+                    self.assertLess(math.hypot(*out[0][2:4]), 1e-15)
+                    self.assertLessEqual(diag[1]["residual"], 1e-8)
+
+    def test_contact_scales_are_local_to_node_and_direction(self):
+        for fx, fy, far_gap in ((1, -1e-11, 0), (1e-11, -1, 0), (0, -1, 1e9)):
+            nodes = [(0, 0), (0, 1), (1, 1), (2, 0), (2, 1), (3, 1)]
+            text = model_text(nodes, [(0, 2, 1), (3, 5, 4)],
+                              {(i, j): 0 for i in (1, 2, 4, 5) for j in (0, 1)},
+                              {(0, 0): fx, (0, 1): fy}, 1000, 0, 1,
+                              frictions={0: (0, 0), 3: (far_gap, 0)})
+            for options in ((), ("--direct",)):
+                with self.subTest(fx=fx, fy=fy, far_gap=far_gap, options=options):
+                    out, _, _, diag, _ = self.solve_friction(text, options)
+                    row = diag[1]["nodes"][1]
+                    self.assertAlmostEqual(row["normal_N"]/(-fy), 1, delta=1e-10)
+                    self.assertEqual(row["tangential_N"], 0)
+                    self.assertAlmostEqual(out[0][2], fx/250, delta=abs(fx)*1e-12)
+                    self.assertAlmostEqual(out[0][3], 0, delta=abs(fy)*1e-12)
+
+    def test_analytic_stick_slip_and_mu_zero_both_solvers(self):
+        kxx, kyx, kxy, kyy = self.triangle_stiffness()
+        det = kxx * kyy - kxy * kyx
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options, case="stick"):
+                text = self.triangle_text({(0, 0): 5.0, (0, 1): -10.0}, mu=0.6)
+                out, _, info, diag, _ = self.solve_friction(text, options)
+                self.close(out[0][2], 0.0, 1e-8)
+                self.close(out[0][3], 0.0, 1e-8)
+                self.close(out[0][4], 0.0, 10.0)
+                self.close(out[0][5], 0.0, 10.0)
+                node = diag[1]["nodes"][1]
+                self.assertEqual(node["status"], "stick")
+                self.close(node["normal_N"], 10.0, 10.0, 1e-8)
+                self.close(node["tangential_N"], -5.0, 10.0, 1e-8)
+                self.assertAlmostEqual(node["slip_M"], 0.0, delta=1e-12)
+                self.assertAlmostEqual(node["dissipation_J"], 0.0, delta=1e-12)
+                self.assertEqual((diag[1]["active"], diag[1]["stick"],
+                                  diag[1]["slip_count"], diag[1]["open"]),
+                                 (1, 1, 0, 0))
+                self.assertLessEqual(info["residual"], 1e-8)
+                for value in info["equilibrium"]:
+                    self.close(value, 0.0, 10.0, 1e-8)
+
+            for sign in (1.0, -1.0):
+                with self.subTest(options=options, sign=sign):
+                    fx, fy, mu = sign * 10.0, -10.0, 0.5
+                    if sign > 0.0:
+                        ux = (fx + mu * fy) / (kxx + mu * kyx)
+                    else:
+                        ux = (fx - mu * fy) / (kxx - mu * kyx)
+                    normal = kyx * ux - fy
+                    tangential = -mu * normal * sign
+                    text = self.triangle_text({(0, 0): fx, (0, 1): fy}, mu=mu)
+                    out, _, info, diag, _ = self.solve_friction(text, options)
+                    self.close(out[0][2], ux, abs(ux), 1e-8)
+                    self.close(out[0][3], 0.0, abs(ux), 1e-8)
+                    node = diag[1]["nodes"][1]
+                    self.assertEqual(node["status"],
+                                     "slip_pos" if sign > 0.0 else "slip_neg")
+                    self.close(node["normal_N"], normal, abs(normal), 1e-8)
+                    self.close(node["tangential_N"], tangential, abs(tangential), 1e-8)
+                    self.assertGreater(node["normal_N"], 0.0)
+                    self.assertLessEqual(abs(node["tangential_N"]),
+                                         mu * node["normal_N"] * (1 + 1e-8) + 1e-12)
+                    self.close(node["slip_M"], ux, abs(ux), 1e-8)
+                    self.assertGreater(node["slip_M"] * sign, 0.0)
+                    dissipation = -node["tangential_N"] * node["slip_M"]
+                    self.close(node["dissipation_J"], dissipation, dissipation, 1e-8)
+                    self.close(diag[1]["dissipation_J"], dissipation,
+                               dissipation, 1e-8)
+                    self.close(diag[1]["cumulative_dissipation_J"], dissipation,
+                               dissipation, 1e-8)
+                    self.assertEqual(diag[1]["slip_count"], 1)
+                    self.assertAlmostEqual(node["clearance_M"], 0.0, delta=1e-10)
+                    self.assertLessEqual(diag[1]["max_penetration_M"], 1e-8 * abs(ux))
+                    self.close(diag[1]["max_slip_M"], abs(ux), abs(ux), 1e-8)
+                    self.assertLessEqual(info["residual"], 1e-8)
+                    for value in info["equilibrium"]:
+                        self.close(value, 0.0, abs(fx) + abs(fy), 1e-8)
+
+            with self.subTest(options=options, case="mu_zero"):
+                fx, fy, mu = 10.0, -10.0, 0.0
+                ux = fx / kxx
+                normal = kyx * ux - fy
+                text = self.triangle_text({(0, 0): fx, (0, 1): fy}, mu=mu)
+                out, _, _, diag, _ = self.solve_friction(text, options)
+                self.close(out[0][2], ux, ux, 1e-8)
+                self.close(out[0][3], 0.0, ux, 1e-8)
+                node = diag[1]["nodes"][1]
+                self.assertAlmostEqual(node["tangential_N"], 0.0, delta=1e-10)
+                self.close(node["normal_N"], normal, abs(normal), 1e-8)
+                self.assertAlmostEqual(node["dissipation_J"], 0.0, delta=1e-12)
+                self.assertAlmostEqual(diag[1]["cumulative_dissipation_J"], 0.0,
+                                       delta=1e-12)
+                self.assertEqual(node["status"], "slip_pos")
+                self.assertLessEqual(abs(node["tangential_N"]),
+                                     mu * node["normal_N"] + 1e-10)
+
+    def test_opening_contact_and_reopening_with_fractions(self):
+        kxx, kyx, kxy, kyy = self.triangle_stiffness()
+        det = kxx * kyy - kxy * kyx
+        gap, mu = 0.2, 0.5
+        fx, fy = 10.0, -10.0
+        fractions = [0.2, 1.0, 0.2]
+        text = self.triangle_text({(0, 0): fx, (0, 1): fy}, mu=mu, gap=gap,
+                                  fractions=fractions)
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options):
+                out, _, info, diag, _ = self.solve_friction(text, options)
+                self.assertEqual(set(diag), {1, 2, 3})
+                for step, ratio in ((1, 0.2), (3, 0.2)):
+                    ux = (kyy * fx * ratio - kxy * fy * ratio) / det
+                    uy = (-kyx * fx * ratio + kxx * fy * ratio) / det
+                    self.assertGreater(gap + uy, 0.0)
+                    node = diag[step]["nodes"][1]
+                    self.assertEqual(node["status"], "open")
+                    self.assertAlmostEqual(node["normal_N"], 0.0, delta=1e-12)
+                    self.assertAlmostEqual(node["tangential_N"], 0.0, delta=1e-12)
+                    self.assertAlmostEqual(node["clearance_M"], gap + uy,
+                                           delta=1e-9)
+                    self.assertAlmostEqual(node["slip_M"], 0.0, delta=1e-12)
+                    self.assertEqual(diag[step]["open"], 1)
+                    self.assertEqual(diag[step]["active"], 0)
+                    self.assertAlmostEqual(diag[step]["dissipation_J"], 0.0,
+                                           delta=1e-12)
+                closed = diag[2]["nodes"][1]
+                self.assertIn(closed["status"], ("stick", "slip_pos"))
+                self.assertGreater(closed["normal_N"], 0.0)
+                self.assertAlmostEqual(closed["clearance_M"], 0.0, delta=1e-10)
+                self.assertEqual(diag[2]["active"], 1)
+                self.assertGreater(diag[2]["dissipation_J"], 0.0)
+                self.assertGreater(diag[2]["cumulative_dissipation_J"], 0.0)
+                self.assertEqual(diag[3]["cumulative_dissipation_J"],
+                                 diag[2]["cumulative_dissipation_J"])
+                # Step 3 was open after step 2, so the free elastic displacement
+                # returns to the same base solution.
+                self.close(out[0][2], (kyy * fx * 0.2 - kxy * fy * 0.2) / det,
+                           abs(out[0][2]), 1e-8)
+                self.close(out[0][3], (-kyx * fx * 0.2
+                                       + kxx * fy * 0.2) / det,
+                           abs(gap), 1e-8)
+                for value in info["equilibrium"]:
+                    self.close(value, 0.0, 20.0, 1e-8)
+
+    def test_reversal_signed_slip_and_cumulative_dissipation(self):
+        def force(u):
+            return internal_forces(self.TRI_NODES, self.TRI_ELEMENTS, u,
+                                   self.E, self.NU, self.T)
+        a, b = force([1.0, 0.0, 0.0, 0.0, 0.0, 0.0])[:2]
+        gx, gy = force([0.0, 0.0, 1.0, 0.0, 0.0, 0.0])[:2]
+        mu = 0.1
+        fixes = {(1, 0): -0.1, (1, 1): 0.0, (2, 0): 0.0, (2, 1): 0.0}
+        text = self.triangle_text({(0, 1): -10.0}, mu=mu, gap=0.0,
+                                  fractions=[1.0, 2.0, 1.0], fixes=fixes)
+        expected_ux = []
+        previous = 0.0
+        cumulative = 0.0
+        for fraction, mode in ((1.0, "neg"), (2.0, "neg"), (1.0, "pos")):
+            up = -0.1 * fraction
+            fy = -10.0 * fraction
+            if mode == "neg":
+                ux = (mu * (gy * up - fy) - gx * up) / (a - mu * b)
+                normal = b * ux + gy * up - fy
+                tangential = mu * normal
+                expected_status = "slip_neg"
+            else:
+                ux = (-mu * (gy * up - fy) - gx * up) / (a + mu * b)
+                normal = b * ux + gy * up - fy
+                tangential = -mu * normal
+                expected_status = "slip_pos"
+            increment = ux - previous
+            dissip = -tangential * increment
+            cumulative += dissip
+            expected_ux.append((ux, normal, tangential, increment, dissip,
+                                expected_status, cumulative))
+            previous = ux
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options):
+                out, _, info, diag, _ = self.solve_friction(text, options)
+                self.assertEqual(len(diag), 3)
+                for step, expected in enumerate(expected_ux, start=1):
+                    ux, normal, tangential, increment, dissip, status, cum = expected
+                    self.assertEqual(diag[step]["fraction"],
+                                     (1.0, 2.0, 1.0)[step - 1])
+                    node = diag[step]["nodes"][1]
+                    self.assertEqual(node["status"], status)
+                    self.close(node["normal_N"], normal, abs(normal), 1e-8)
+                    self.close(node["tangential_N"], tangential,
+                               abs(tangential), 1e-8)
+                    self.close(node["slip_M"], increment, abs(increment), 1e-8)
+                    self.assertLessEqual(node["slip_M"] * tangential, 1e-18)
+                    self.assertGreaterEqual(node["dissipation_J"], 0.0)
+                    self.close(node["dissipation_J"], dissip, dissip, 1e-8)
+                    self.close(diag[step]["dissipation_J"], dissip, dissip, 1e-8)
+                    self.close(diag[step]["cumulative_dissipation_J"], cum,
+                               cum, 1e-8)
+                    self.assertLessEqual(abs(node["tangential_N"]),
+                                         mu * node["normal_N"] * (1 + 1e-8) + 1e-12)
+                self.assertLess(diag[1]["nodes"][1]["slip_M"], 0.0)
+                self.assertGreater(diag[3]["nodes"][1]["slip_M"], 0.0)
+                self.assertAlmostEqual(out[0][2], expected_ux[-1][0], delta=1e-9)
+                self.assertAlmostEqual(out[0][3], 0.0, delta=1e-10)
+                for value in info["equilibrium"]:
+                    self.close(value, 0.0, 20.0, 1e-8)
+
+    def test_multiple_candidate_nodes_and_partial_open(self):
+        nodes = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+        elements = [(0, 1, 2), (0, 2, 3)]
+        fixes = {(2, 0): 0.0, (2, 1): 0.0, (3, 0): 0.0, (3, 1): 0.0}
+        forces = {(0, 0): 5.0, (0, 1): -10.0, (1, 0): -2.0, (1, 1): -4.0}
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options, case="stick_and_slip"):
+                text = model_text(nodes, elements, fixes, forces, self.E, self.NU,
+                                  self.T, frictions={0: (0.0, 0.3),
+                                                     1: (0.0, 0.3)})
+                out, _, info, diag, _ = self.solve_friction(text, options)
+                node1 = diag[1]["nodes"][1]
+                node2 = diag[1]["nodes"][2]
+                self.assertEqual(node1["status"], "slip_pos")
+                self.assertEqual(node2["status"], "stick")
+                self.assertGreater(node1["normal_N"], 0.0)
+                self.assertGreater(node1["slip_M"], 0.0)
+                self.close(node1["tangential_N"],
+                           -0.3 * node1["normal_N"], 1.0, 1e-8)
+                self.assertGreater(node2["normal_N"], 0.0)
+                self.assertLessEqual(abs(node2["tangential_N"]),
+                                     0.3 * node2["normal_N"] * (1 + 1e-8) + 1e-12)
+                self.assertAlmostEqual(node2["slip_M"], 0.0, delta=1e-12)
+                self.assertEqual(diag[1]["active"], 2)
+                self.assertEqual(diag[1]["stick"], 1)
+                self.assertEqual(diag[1]["slip_count"], 1)
+                self.assertGreater(diag[1]["dissipation_J"], 0.0)
+                for n in (1, 2):
+                    self.assertAlmostEqual(diag[1]["nodes"][n]["clearance_M"],
+                                           0.0, delta=1e-10)
+                for value in info["equilibrium"]:
+                    self.close(value, 0.0, 21.0, 1e-8)
+
+            with self.subTest(options=options, case="one_open"):
+                text = model_text(nodes, elements, fixes, forces, self.E, self.NU,
+                                  self.T, frictions={0: (0.0, 0.3),
+                                                     1: (1.0, 0.3)})
+                out, _, info, diag, _ = self.solve_friction(text, options)
+                closed = diag[1]["nodes"][1]
+                opened = diag[1]["nodes"][2]
+                self.assertEqual(opened["status"], "open")
+                self.assertAlmostEqual(opened["normal_N"], 0.0, delta=1e-12)
+                self.assertAlmostEqual(opened["tangential_N"], 0.0, delta=1e-12)
+                self.assertGreater(opened["clearance_M"], 0.0)
+                self.assertEqual(diag[1]["active"], 1)
+                self.assertEqual(diag[1]["open"], 1)
+                self.assertIn(closed["status"], ("stick", "slip_pos"))
+                self.assertGreater(closed["normal_N"], 0.0)
+                self.assertAlmostEqual(closed["clearance_M"], 0.0, delta=1e-10)
+                self.assertLessEqual(abs(closed["tangential_N"]),
+                                     0.3 * closed["normal_N"] * (1 + 1e-8) + 1e-12)
+                for value in info["equilibrium"]:
+                    self.close(value, 0.0, 21.0, 1e-8)
+
+    def test_invalid_friction_inputs_are_refused(self):
+        base = self.triangle_text({(0, 1): -1.0}, mu=0.5)
+        good = run(base)
+        self.assertEqual(good.returncode, 0, good.stderr)
+        friction_line = "friction 1 0.0 0.5"
+        self.assertIn(friction_line, base)
+        cases = [
+            (base.replace(friction_line,
+                          friction_line + "\nfriction 1 0.1 0.2"),
+             "given twice"),
+            (base.replace(friction_line, "friction 1 -0.1 0.5"),
+             "gap must be non-negative"),
+            (base.replace(friction_line, "friction 1 0.0 -0.5"),
+             "mu must be non-negative"),
+            (base.replace(friction_line, "friction 1 0 0.5 0.1"),
+             "expected: friction NODE GAP_M MU"),
+            (base.replace(friction_line, "friction x 0 0.5"),
+             "not a positive integer"),
+            (base.replace(friction_line, "friction 9 0 0.5"),
+             "node 9 does not exist"),
+            (base.replace(friction_line, "friction 1 nan 0.5"),
+             "not finite"),
+            (base + "hyperelastic\n",
+             "cannot be combined with 'hyperelastic'"),
+            (base + "plastic 100 10\n",
+             "cannot be combined with 'plastic'"),
+            (base + "expansion 1e-5 0\n"
+                   "temperature 1 0\ntemperature 2 0\ntemperature 3 0\n",
+             "cannot be combined with 'expansion'"),
+        ]
+        fixed_text = model_text(
+            self.TRI_NODES, self.TRI_ELEMENTS,
+            {(0, 0): 0.0, (1, 0): 0.0, (1, 1): 0.0, (2, 0): 0.0, (2, 1): 0.0},
+            {(0, 1): -1.0}, self.E, self.NU, self.T,
+            frictions={0: (0.0, 0.5)})
+        cases.append((fixed_text, "friction node 1 cannot have a 'fix'"))
+        many = self.triangle_text({(0, 1): -1.0}, mu=0.5, frictions={})
+        many = many.replace("friction 1 0.0 0.5\n", "")
+        many += "".join(f"friction {i} 0 0.5\n" for i in range(1, 130))
+        cases.append((many, "more than 128 friction nodes"))
+        for text, message in cases:
+            with self.subTest(message=message):
+                result = run(text)
+                self.assertEqual((result.returncode, result.stdout), (2, ""),
+                                 result.stderr)
+                self.assertIn(message, result.stderr)
+
+    def test_friction_example_reversal_runs(self):
+        result = run((ROOT / "examples" / "friction_slide.txt").read_text())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out, _, info, diag, _ = self.solve_friction(
+            (ROOT / "examples" / "friction_slide.txt").read_text())
+        self.assertEqual(len(diag), 3)
+        self.assertLess(diag[1]["nodes"][1]["slip_M"], 0.0)
+        self.assertGreater(diag[3]["nodes"][1]["slip_M"], 0.0)
+        self.assertGreaterEqual(diag[3]["cumulative_dissipation_J"],
+                                diag[1]["cumulative_dissipation_J"])
+        self.assertAlmostEqual(out[0][2], -0.08565371024734984, delta=1e-8)
+        for value in info["equilibrium"]:
+            self.close(value, 0.0, 20.0, 1e-8)
 
 
 class ByteIdentity(unittest.TestCase):

@@ -15,6 +15,10 @@ struct ExpansionOverride { line: u64, element: u64, alpha: f64 }
 @derive(Copy)
 struct PlasticOverride { line: u64, element: u64, sy: f64, hardening: f64 }
 
+/// A `friction` statement, resolved once the mesh and loads are known.
+@derive(Copy)
+struct FrictionSpec { line: u64, node: u64, gap: f64, mu: f64 }
+
 fn axis(line: u64, text: str) -> u64 fails { fem.InputError } {
     if text == "x" { return 0 }
     if text == "y" { return 1 }
@@ -40,6 +44,9 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
         plastic_hardening: 0.0,
         element_sy: Vec.new(),
         element_hardening: Vec.new(),
+        friction_nodes: Vec.new(),
+        friction_gaps: Vec.new(),
+        friction_mus: Vec.new(),
         fractions: Vec.new(),
         temperature: Vec.new(),
         coords: Vec.new(),
@@ -55,9 +62,11 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
     let material_overrides: Vec<MaterialOverride> = Vec.new()
     let expansion_overrides: Vec<ExpansionOverride> = Vec.new()
     let plastic_overrides: Vec<PlasticOverride> = Vec.new()
+    let pending_friction: Vec<FrictionSpec> = Vec.new()
     let seen_material: Map<u64, u64> = Map.new()
     let seen_expansion: Map<u64, u64> = Map.new()
     let seen_plastic: Map<u64, u64> = Map.new()
+    let seen_friction: Map<u64, u64> = Map.new()
     let has_thickness = false
     let has_material = false
     let has_fractions = false
@@ -139,6 +148,26 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
             if !(hardening >= 0.0) { fail fem.InputError.Line { line, reason: "invalid plastic: H must be non-negative" } }
             seen_plastic.insert(element, line)
             plastic_overrides.push(PlasticOverride { line, element: element - 1, sy, hardening })
+        } else if f[0] == "friction" {
+            fem.expect(line, f, 4, "friction NODE GAP_M MU")?
+            let node = fem.id(line, f[1])?
+            let before = seen_friction.lookup(node) ?? 0u64
+            if before != 0 {
+                fail fem.InputError.Line { line, reason: "the friction condition of node $node is given twice (first on line $before)" }
+            }
+            let gap = fem.number(line, f[2])?
+            let mu = fem.number(line, f[3])?
+            if !(gap >= 0.0) {
+                fail fem.InputError.Line { line, reason: "invalid friction: gap must be non-negative" }
+            }
+            if !(mu >= 0.0) {
+                fail fem.InputError.Line { line, reason: "invalid friction: mu must be non-negative" }
+            }
+            if pending_friction.len() >= MAX_FRICTION_NODES {
+                fail fem.InputError.Line { line, reason: "more than $MAX_FRICTION_NODES friction nodes" }
+            }
+            seen_friction.insert(node, line)
+            pending_friction.push(FrictionSpec { line, node: node - 1, gap, mu })
         } else if f[0] == "fractions" {
             if has_fractions { fail fem.InputError.Line { line, reason: "fractions is given twice" } }
             if f.len() < 2 { fail fem.InputError.Line { line, reason: "expected: fractions v1 v2 ..." } }
@@ -190,6 +219,17 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
     }
     if model.has_hyperelastic && model.has_expansion {
         fail fem.InputError.Model { reason: "'hyperelastic' cannot be combined with 'expansion'" }
+    }
+    if !pending_friction.is_empty() {
+        if model.has_hyperelastic {
+            fail fem.InputError.Model { reason: "'friction' cannot be combined with 'hyperelastic'" }
+        }
+        if model.has_plastic {
+            fail fem.InputError.Model { reason: "'friction' cannot be combined with 'plastic'" }
+        }
+        if model.has_expansion {
+            fail fem.InputError.Model { reason: "'friction' cannot be combined with 'expansion'" }
+        }
     }
 
     let elements = model.elements()
@@ -248,5 +288,20 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
         }
     }
     fem.apply_loads(nodes, DIM, fixes, forces, mut model.fixed, mut model.prescribed, mut model.force)?
+    for spec in pending_friction {
+        let node = spec.node
+        if node >= nodes {
+            let shown = node + 1
+            fail fem.InputError.Line { line: spec.line, reason: "node $shown does not exist" }
+        }
+        let dof = DIM * node
+        if model.fixed[dof] || model.fixed[dof + 1] {
+            let shown = node + 1
+            fail fem.InputError.Line { line: spec.line, reason: "friction node $shown cannot have a 'fix' on x or y" }
+        }
+        model.friction_nodes.push(node)
+        model.friction_gaps.push(spec.gap)
+        model.friction_mus.push(spec.mu)
+    }
     model
 }

@@ -8,8 +8,8 @@
     "logical_cpus": 16,
     "memory_total": "31719044 kB",
     "physical_cores": 8,
-    "plane_binary_sha256": "5f0e8060f2504adb78691cca4ff6444731f3d058de6e2330a4e02159671fe9da",
-    "plane_sources_sha256": "eea0a2e5db83e6c17e2222270d6a22c909e76cbcd82d9f2e6e4623018449c243",
+    "plane_binary_sha256": "960ca2c314bbd6157f44ea483d51d67bf41205b8531c27ee29404d818fa96f0a",
+    "plane_sources_sha256": "3423eacdea8e61741fb766fba04d4e8bcbcd9443bb7e72c9cf5a8b651daa97e8",
     "python": "3.15.3",
     "solver_sources": [
       "workspace.blood",
@@ -25,6 +25,7 @@
       "fem/sparse.blood",
       "fem/text.blood",
       "fem/wide.blood",
+      "plane/src/contact.blood",
       "plane/src/coupling.blood",
       "plane/src/element.blood",
       "plane/src/equilibrium.blood",
@@ -48,7 +49,7 @@
       "thermal/src/sum.blood",
       "thermal/src/systems.blood"
     ],
-    "solver_sources_sha256": "b4cc318a9d5467fca8e4079a7b3dda13b56d23ae81c221e4802bd4da51982765",
+    "solver_sources_sha256": "170c21f8f1d9dcc0c71fa274e26b531f4546fda781d9ae29fe0c3865c321fd22",
     "thermal_binary_sha256": "75552b5d1cc3bb9457ee667228888dfc1e7b638da23f39e226632ff993cb8dd8",
     "thermal_sources_sha256": "f70d0585c09d3810003b562095c0c07ac9285cfa07398c4fd0233dc680d9aa7f"
   },

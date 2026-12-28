@@ -1,0 +1,875 @@
+namespace plane;
+
+// First 2D small-strain elastic contact path: unilateral nodal Coulomb friction
+// against a fixed horizontal rigid plane with normal +y. Each `friction` line
+// declares a candidate node with initial normal clearance gap and coefficient
+// mu. The plane lies at y = y_node - gap; non-penetration is gap + uy >= 0,
+// normal reaction N >= 0, and incremental dry friction acts on ux.
+//
+// The elastic structure is condensed onto the contact dofs with the existing
+// fem PCG or LDLt engine. Each load fraction solves the coupled local contact
+// problem by an active set on per-node states open, stick, slip positive or
+// slip negative, then re-solves the full structure with the accepted contact
+// forces and validates the complete candidate before committing any history.
+
+const CONTACT_ACTIVE_BASE: u64 = 64
+const CONTACT_ACTIVE_PER_NODE: u64 = 4
+const CONTACT_TOL: f64 = 1e-9
+const CONTACT_VALIDATE_TOL: f64 = 1e-8
+const CONTACT_DENSE_PIVOT: f64 = 1e-13
+
+const CONTACT_OPEN: u8 = 0
+const CONTACT_STICK: u8 = 1
+const CONTACT_SLIP_POS: u8 = 2
+const CONTACT_SLIP_NEG: u8 = 3
+
+pub struct ContactError {
+    fraction: f64,
+    iteration: u64,
+    reason: str,
+}
+
+pub fn describe_contact_solve(error: ContactError) -> str {
+    let fraction = error.fraction
+    let iteration = error.iteration
+    let reason = error.reason
+    "fraction $fraction: contact active-set iteration $iteration: $reason"
+}
+
+struct ContactLocal {
+    force: Vec<f64>,
+    status: Vec<u8>,
+    iterations: u64,
+}
+
+struct ContactChecked {
+    status: Vec<u8>,
+    slips: Vec<f64>,
+    dissipations: Vec<f64>,
+    clearances: Vec<f64>,
+    clearance_tolerances: Vec<f64>,
+    total_dissipation: f64,
+    max_penetration: f64,
+    max_slip: f64,
+    residual: f64,
+}
+
+pub struct ContactResult {
+    u: Vec<f64>,
+    stresses: Vec<Stress>,
+    reactions: Vec<f64>,
+    balance: Balance,
+    iterations: u64,
+    residual: f64,
+    factor_bytes: u64,
+}
+
+fn contact_status_name(status: u8) -> str {
+    if status == CONTACT_OPEN { return "open" }
+    if status == CONTACT_STICK { return "stick" }
+    if status == CONTACT_SLIP_POS { return "slip_pos" }
+    "slip_neg"
+}
+
+fn contact_norm(value: f64, scale: f64) -> f64 {
+    let size = std.f64.abs(value)
+    if scale > 0.0 {
+        size / scale
+    } else if size == 0.0 {
+        0.0
+    } else {
+        std.f64.INFINITY
+    }
+}
+
+/// Dense Gaussian elimination with row normalization and partial pivoting.
+/// The local contact system has mixed displacement and force rows, so each
+/// row is first divided by its largest coefficient. None when singular,
+/// non-finite or below the pivot floor.
+fn contact_dense_solve(mut a: Vec<f64>, mut b: Vec<f64>, n: u64) -> Option<Vec<f64>> {
+    for row in 0..n {
+        let scale = 0.0
+        for col in 0..n {
+            let value = std.f64.abs(a[row * n + col])
+            if !std.f64.is_finite(value) { return .None }
+            scale = std.num.max(scale, value)
+        }
+        if !(scale > 0.0) || !std.f64.is_finite(scale) { return .None }
+        for col in 0..n { a[row * n + col] = a[row * n + col] / scale }
+        let rhs = b[row] / scale
+        if !std.f64.is_finite(rhs) { return .None }
+        b[row] = rhs
+    }
+    for col in 0..n {
+        let pivot = col
+        let best = std.f64.abs(a[col * n + col])
+        for row in col + 1..n {
+            let value = std.f64.abs(a[row * n + col])
+            if value > best {
+                pivot = row
+                best = value
+            }
+        }
+        if !(best > CONTACT_DENSE_PIVOT) || !std.f64.is_finite(best) { return .None }
+        if pivot != col {
+            for k in 0..n {
+                let tmp = a[col * n + k]
+                a[col * n + k] = a[pivot * n + k]
+                a[pivot * n + k] = tmp
+            }
+            let tmp_b = b[col]
+            b[col] = b[pivot]
+            b[pivot] = tmp_b
+        }
+        let diagonal = a[col * n + col]
+        if !std.f64.is_finite(diagonal) || !(diagonal != 0.0) { return .None }
+        for row in col + 1..n {
+            let factor = a[row * n + col] / diagonal
+            a[row * n + col] = 0.0
+            if factor != 0.0 {
+                for k in col + 1..n {
+                    let next = a[row * n + k] - factor * a[col * n + k]
+                    if !std.f64.is_finite(next) { return .None }
+                    a[row * n + k] = next
+                }
+                let next_b = b[row] - factor * b[col]
+                if !std.f64.is_finite(next_b) { return .None }
+                b[row] = next_b
+            }
+        }
+    }
+    let x: Vec<f64> = Vec.with_capacity(n)
+    for _ in 0..n { x.push(0.0) }
+    for back in 0..n {
+        let i = n - 1 - back
+        let sum = b[i]
+        for j in i + 1..n { sum = sum - a[i * n + j] * x[j] }
+        let value = sum / a[i * n + i]
+        if !std.f64.is_finite(value) { return .None }
+        x[i] = value
+    }
+    .Some(x)
+}
+
+/// Builds and solves the equality local problem for the current statuses.
+/// Unknowns are contact forces (T_i, N_i), two per node in contact order.
+/// Returns the force vector or None when the equality system is singular.
+fn contact_equality_solve(
+    m: u64, flex: [f64], u0: [f64], gaps: [f64], mus: [f64], x_prev: [f64],
+    status: [u8],
+) -> Option<Vec<f64>> {
+    let count = 2 * m
+    let a = fem.zeros(count * count)
+    let b = fem.zeros(count)
+    for i in 0..m {
+        let row = 2 * i
+        let st = status[i]
+        if st == CONTACT_OPEN {
+            a[row * count + row] = 1.0
+            a[(row + 1) * count + row + 1] = 1.0
+        } else if st == CONTACT_STICK {
+            for j in 0..count { a[row * count + j] = flex[row * count + j] }
+            b[row] = x_prev[i] - u0[row]
+            for j in 0..count { a[(row + 1) * count + j] = flex[(row + 1) * count + j] }
+            b[row + 1] = 0.0 - gaps[i] - u0[row + 1]
+        } else {
+            let sign = if st == CONTACT_SLIP_POS { 1.0 } else { 0.0 - 1.0 }
+            a[row * count + row] = 1.0
+            a[row * count + row + 1] = mus[i] * sign
+            b[row] = 0.0
+            for j in 0..count { a[(row + 1) * count + j] = flex[(row + 1) * count + j] }
+            b[row + 1] = 0.0 - gaps[i] - u0[row + 1]
+        }
+    }
+    contact_dense_solve(mut a, mut b, count)
+}
+
+fn contact_local_u(m: u64, flex: [f64], u0: [f64], force: [f64]) -> Vec<f64> {
+    let count = 2 * m
+    let out = fem.zeros(count)
+    for a in 0..count {
+        let sum = 0.0
+        for b in 0..count { sum = sum + flex[a * count + b] * force[b] }
+        out[a] = u0[a] + sum
+    }
+    out
+}
+
+// A symmetry can cancel a displacement before condensation. Convert
+// the absolute stiffness row products back to displacement units using
+// the diagonal of that same row (the stiffness normalization cancels).
+// Include each linear solve's measured relative residual. This is a
+// local error estimate, not a forward-error bound for ill-conditioned K.
+fn contact_row_noise(k: fem.Csr, u: [f64], row: u64, residual: f64) -> f64 {
+    let magnitude = fem.magnitude(k, u, row)
+    for at in k.start[row]..k.start[row + 1] {
+        if k.col[at] == row && k.val[at] > 0.0 {
+            let scale = std.num.max(std.f64.abs(u[row]), magnitude / k.val[at])
+            return std.num.max(64.0 * 2.220446049250313e-16, residual) * scale
+        }
+    }
+    std.f64.INFINITY
+}
+
+// A row can have zero net displacement despite large opposing terms.
+// Keep the usual relative tolerance, with a roundoff floor from this
+// row alone. Weight the unit responses by the actual contact forces.
+fn contact_motion_scale(row: u64, column_noise: [f64], base_noise: [f64], force: [f64], free: f64,
+                        current: f64, reference: f64, tolerance: f64) -> f64 {
+    let count = force.len()
+    let floor = base_noise[row]
+    for j in 0..count {
+        floor = floor + column_noise[row * count + j] * std.f64.abs(force[j])
+    }
+    let scale = std.num.max(std.f64.abs(free), std.f64.abs(current))
+    std.num.max(floor / tolerance, std.num.max(scale, std.f64.abs(reference)))
+}
+
+/// Local active-set solve on the condensed flexibility. Starting from the
+/// previous accepted statuses, each equality subproblem treats open nodes as
+/// force-free, stuck nodes as fixed at the previous tangential position and
+/// closed normal displacement, and slipping nodes as on the plane with
+/// tangential force T = -mu * sign(slip) * N. Violated states switch and the
+/// loop repeats until all KKT conditions hold or the explicit cap is reached.
+fn contact_solve_local(
+    m: u64, flex: [f64], u0: [f64], gaps: [f64], mus: [f64], x_prev: [f64],
+    prev_status: [u8], fraction: f64, column_noise: [f64], base_noise: [f64],
+) -> ContactLocal fails { ContactError } {
+    let status: Vec<u8> = Vec.with_capacity(m)
+    // A feasible free solution needs no reaction, including at a
+    // just-touching node after unloading.
+    let free = true
+    for i in 0..m {
+        if gaps[i] + u0[2*i+1] < 0.0 { free = false }
+    }
+    for i in 0..m {
+        status.push(if free { CONTACT_OPEN } else { prev_status[i] })
+    }
+    let max_active = CONTACT_ACTIVE_BASE + CONTACT_ACTIVE_PER_NODE * m
+    let iterations = 0u64
+    while iterations < max_active {
+        let solved = contact_equality_solve(
+            m, flex, u0, gaps, mus, x_prev, status.view_of(),
+        )
+        let Some(force) = solved else {
+            fail ContactError {
+                fraction,
+                iteration: iterations + 1,
+                reason: "singular local contact equality system",
+            }
+        }
+        for value in force {
+            if !std.f64.is_finite(value) {
+                fail ContactError {
+                    fraction,
+                    iteration: iterations + 1,
+                    reason: "non-finite contact force",
+                }
+            }
+        }
+        let u = contact_local_u(m, flex, u0, force.view_of())
+        for value in u {
+            if !std.f64.is_finite(value) {
+                fail ContactError {
+                    fraction,
+                    iteration: iterations + 1,
+                    reason: "non-finite contact displacement",
+                }
+            }
+        }
+        iterations = iterations + 1
+        let next_status: Vec<u8> = Vec.with_capacity(m)
+        let changed = false
+        for i in 0..m {
+            let row = 2 * i
+            let cur = status[i]
+            let clearance = gaps[i] + u[row + 1]
+            let delta = u[row] - x_prev[i]
+            let t = force[row]
+            let n = force[row + 1]
+            let mu = mus[i]
+            let n_positive = std.num.max(n, 0.0)
+            let limit = mu * n_positive
+            let normal_scale = contact_motion_scale(row + 1, column_noise, base_noise, force.view_of(),
+                u0[row + 1], u[row + 1], gaps[i], CONTACT_TOL)
+            let tangent_scale = contact_motion_scale(row, column_noise, base_noise, force.view_of(),
+                u0[row], u[row], x_prev[i], CONTACT_TOL)
+            if !std.f64.is_finite(normal_scale) || !std.f64.is_finite(tangent_scale) {
+                fail ContactError { fraction, iteration: iterations, reason: "non-finite contact motion scale" }
+            }
+            let tol_d = CONTACT_TOL * tangent_scale
+            let tol_f = CONTACT_TOL * std.f64.abs(t)
+            let new_status = cur
+            if cur == CONTACT_OPEN {
+                if clearance < 0.0 - CONTACT_TOL * normal_scale { new_status = CONTACT_STICK }
+            } else if cur == CONTACT_STICK {
+                if n < 0.0 {
+                    // A negative stick reaction can come from the tangential
+                    // lock coupling into the normal direction. Releasing the
+                    // tangential constraint to the slip direction implied by
+                    // T can restore a positive normal reaction before giving
+                    // up the normal contact.
+                    if t < 0.0 - tol_f {
+                        new_status = CONTACT_SLIP_POS
+                    } else if t > tol_f {
+                        new_status = CONTACT_SLIP_NEG
+                    } else {
+                        new_status = CONTACT_OPEN
+                    }
+                } else if t > limit + tol_f {
+                    new_status = CONTACT_SLIP_NEG
+                } else if t < 0.0 - limit - tol_f {
+                    new_status = CONTACT_SLIP_POS
+                }
+            } else if cur == CONTACT_SLIP_POS {
+                if n < 0.0 {
+                    new_status = CONTACT_OPEN
+                } else if delta < 0.0 - tol_d {
+                    new_status = CONTACT_STICK
+                }
+            } else {
+                if n < 0.0 {
+                    new_status = CONTACT_OPEN
+                } else if delta > tol_d {
+                    new_status = CONTACT_STICK
+                }
+            }
+            next_status.push(new_status)
+            if new_status != cur { changed = true }
+        }
+        if !changed {
+            return ContactLocal { force, status, iterations }
+        }
+        // On reversal, the previous slip directions can cycle through
+        // incompatible stick constraints. Restart once from the free
+        // motion, retaining the same iteration budget and acceptance tests.
+        if iterations == 12 {
+            for i in 0..m {
+                next_status[i] = if gaps[i] + u0[2*i+1] >= 0.0 { CONTACT_OPEN }
+                    else if u0[2*i] > x_prev[i] { CONTACT_SLIP_POS }
+                    else if u0[2*i] < x_prev[i] { CONTACT_SLIP_NEG }
+                    else { CONTACT_STICK }
+            }
+        }
+        status = next_status
+    }
+    fail ContactError {
+        fraction,
+        iteration: iterations,
+        reason: "active set did not converge after $max_active iterations",
+    }
+}
+
+/// Independent acceptance check of one converged local candidate against the
+/// solved full displacement field. Verifies non-penetration, non-negative
+/// normal reaction, the Coulomb cone, the incremental slip sign, non-negative
+/// dissipation and complementarity of closed/open states. Returns canonical
+/// status and per-node diagnostics, or fails without mutating history.
+fn contact_validate(
+    m: u64, nodes: [u64], gaps: [f64], mus: [f64], x_prev: [f64],
+    u0: [f64], column_noise: [f64], base_noise: [f64], local_force: [f64], local_status: [u8], local_iterations: u64,
+    u: [f64], linear_residual: f64, fraction: f64,
+) -> ContactChecked fails { ContactError } {
+    let residual = linear_residual
+    let out_status: Vec<u8> = Vec.with_capacity(m)
+    let out_slip: Vec<f64> = Vec.with_capacity(m)
+    let out_dissipation: Vec<f64> = Vec.with_capacity(m)
+    let out_clearance: Vec<f64> = Vec.with_capacity(m)
+    let tolerances: Vec<f64> = Vec.with_capacity(m)
+    let total_dissipation: f64 = 0.0
+    let max_penetration: f64 = 0.0
+    let max_slip: f64 = 0.0
+    for i in 0..m {
+        let node = nodes[i]
+        let shown = node + 1
+        let row = 2 * i
+        let ux = u[DIM * node]
+        let uy = u[DIM * node + 1]
+        let gap = gaps[i]
+        let mu = mus[i]
+        let t = local_force[row]
+        let n = local_force[row + 1]
+        let clearance = gap + uy
+        let delta = ux - x_prev[i]
+        if !std.f64.is_finite(ux) || !std.f64.is_finite(uy) || !std.f64.is_finite(delta)
+            || !std.f64.is_finite(t) || !std.f64.is_finite(n) {
+            fail ContactError { fraction, iteration: local_iterations, reason: "non-finite contact state" }
+        }
+        let normal_scale = contact_motion_scale(row + 1, column_noise, base_noise, local_force,
+            u0[row + 1], uy, gap, CONTACT_VALIDATE_TOL)
+        let dscale = contact_motion_scale(row, column_noise, base_noise, local_force,
+            u0[row], ux, x_prev[i], CONTACT_VALIDATE_TOL)
+        let fscale = std.f64.abs(t)
+        if !std.f64.is_finite(normal_scale) || !std.f64.is_finite(dscale) {
+            fail ContactError { fraction, iteration: local_iterations, reason: "non-finite contact motion scale" }
+        }
+        let tol_normal = CONTACT_VALIDATE_TOL * normal_scale
+        let tol_d = CONTACT_VALIDATE_TOL * dscale
+        let tol_f = CONTACT_VALIDATE_TOL * fscale
+        let cur = local_status[i]
+        let status: u8 = cur
+        let slip: f64 = 0.0
+        let dissipation: f64 = 0.0
+        if cur == CONTACT_OPEN {
+            if t != 0.0 || n != 0.0 {
+                fail ContactError {
+                    fraction,
+                    iteration: local_iterations,
+                    reason: "node $shown: open contact carries a nonzero force",
+                }
+            }
+            if clearance < 0.0 - tol_normal {
+                fail ContactError {
+                    fraction,
+                    iteration: local_iterations,
+                    reason: "node $shown: open contact penetrates the plane",
+                }
+            }
+            residual = std.num.max(residual, contact_norm(t, fscale))
+            residual = std.num.max(residual, contact_norm(n, fscale))
+            residual = std.num.max(residual, contact_norm(std.num.max(0.0 - clearance, 0.0), normal_scale))
+        } else if cur == CONTACT_STICK {
+            if std.f64.abs(clearance) > tol_normal {
+                fail ContactError {
+                    fraction,
+                    iteration: local_iterations,
+                    reason: "node $shown: closed contact is not on the plane",
+                }
+            }
+            if n < 0.0 {
+                fail ContactError {
+                    fraction,
+                    iteration: local_iterations,
+                    reason: "node $shown: normal reaction is negative",
+                }
+            }
+            let n_positive = std.num.max(n, 0.0)
+            let limit = mu * n_positive
+            if std.f64.abs(t) > limit + tol_f {
+                fail ContactError {
+                    fraction,
+                    iteration: local_iterations,
+                    reason: "node $shown: sticking force exceeds the Coulomb limit",
+                }
+            }
+            if std.f64.abs(delta) > tol_d {
+                fail ContactError {
+                    fraction,
+                    iteration: local_iterations,
+                    reason: "node $shown: sticking contact slips",
+                }
+            }
+            residual = std.num.max(residual, contact_norm(clearance, normal_scale))
+            residual = std.num.max(residual, contact_norm(std.num.max(0.0 - n, 0.0), fscale))
+            residual = std.num.max(residual, contact_norm(std.num.max(std.f64.abs(t) - limit, 0.0), fscale))
+            residual = std.num.max(residual, contact_norm(delta, dscale))
+        } else {
+            let sign = if cur == CONTACT_SLIP_POS { 1.0 } else { 0.0 - 1.0 }
+            if std.f64.abs(clearance) > tol_normal {
+                fail ContactError {
+                    fraction,
+                    iteration: local_iterations,
+                    reason: "node $shown: slipping contact is not on the plane",
+                }
+            }
+            if n < 0.0 {
+                fail ContactError {
+                    fraction,
+                    iteration: local_iterations,
+                    reason: "node $shown: normal reaction is negative",
+                }
+            }
+            let law = t + mu * sign * n
+            if std.f64.abs(law) > tol_f {
+                fail ContactError {
+                    fraction,
+                    iteration: local_iterations,
+                    reason: "node $shown: slip force does not follow the Coulomb cone",
+                }
+            }
+            let signed_slip = sign * delta
+            if signed_slip < 0.0 - tol_d {
+                fail ContactError {
+                    fraction,
+                    iteration: local_iterations,
+                    reason: "node $shown: slip increment has the wrong sign",
+                }
+            }
+            let n_positive = std.num.max(n, 0.0)
+            let limit = mu * n_positive
+            residual = std.num.max(residual, contact_norm(clearance, normal_scale))
+            residual = std.num.max(residual, contact_norm(std.num.max(0.0 - n, 0.0), fscale))
+            residual = std.num.max(residual, contact_norm(law, fscale))
+            residual = std.num.max(residual, contact_norm(std.num.max(0.0 - signed_slip, 0.0), dscale))
+            if std.f64.abs(delta) <= tol_d {
+                if std.f64.abs(t) > limit + tol_f {
+                    fail ContactError {
+                        fraction,
+                        iteration: local_iterations,
+                        reason: "node $shown: vanishing slip outside the Coulomb cone",
+                    }
+                }
+                status = CONTACT_STICK
+                slip = 0.0
+                dissipation = 0.0
+            } else {
+                status = cur
+                slip = delta
+                let raw = 0.0 - t * delta
+                if raw < 0.0 {
+                    fail ContactError {
+                        fraction,
+                        iteration: local_iterations,
+                        reason: "node $shown: friction dissipation is negative",
+                    }
+                }
+                dissipation = raw
+            }
+        }
+        if !std.f64.is_finite(dissipation) || dissipation < 0.0 {
+            fail ContactError {
+                fraction,
+                iteration: local_iterations,
+                reason: "node $shown: friction dissipation is negative or non-finite",
+            }
+        }
+        if !std.f64.is_finite(slip) || !std.f64.is_finite(clearance) {
+            fail ContactError {
+                fraction,
+                iteration: local_iterations,
+                reason: "node $shown: non-finite contact state",
+            }
+        }
+        out_status.push(status)
+        out_slip.push(slip)
+        out_dissipation.push(dissipation)
+        out_clearance.push(clearance)
+        tolerances.push(tol_normal)
+        total_dissipation = total_dissipation + dissipation
+        if clearance < 0.0 { max_penetration = std.num.max(max_penetration, 0.0 - clearance) }
+        max_slip = std.num.max(max_slip, std.f64.abs(slip))
+    }
+    if !std.f64.is_finite(total_dissipation) || total_dissipation < 0.0 {
+        fail ContactError {
+            fraction,
+            iteration: local_iterations,
+            reason: "total friction dissipation is negative or non-finite",
+        }
+    }
+    if !std.f64.is_finite(residual) {
+        fail ContactError {
+            fraction,
+            iteration: local_iterations,
+            reason: "contact validation residual is not finite",
+        }
+    }
+    ContactChecked {
+        status: out_status,
+        slips: out_slip,
+        dissipations: out_dissipation,
+        clearances: out_clearance,
+        clearance_tolerances: tolerances,
+        total_dissipation,
+        max_penetration,
+        max_slip,
+        residual,
+    }
+}
+
+/// Contact solve over all fractions. Flexibility columns are computed once
+/// with the existing linear engine; each fraction uses its base linear answer
+/// and the coupled local contact solve, then validates the full candidate
+/// before committing displacement history and diagnostics.
+pub fn solve_contact(
+    model: Model, triangles: [Triangle], stiffness: fem.Csr, method: fem.Method, plan: fem.Plan,
+) -> ContactResult needs { std.sys.Stdio, std.tasks.Tasks } fails { ContactError } {
+    let dofs = model.nodes() * DIM
+    let m = model.friction_nodes.len()
+    let count = 2 * m
+    let contact_dofs: Vec<u64> = Vec.with_capacity(count)
+    for k in 0..m {
+        let node = model.friction_nodes[k]
+        contact_dofs.push(DIM * node)
+        contact_dofs.push(DIM * node + 1)
+    }
+    let fraction_count = if model.fractions.is_empty() { 1u64 } else { model.fractions.len() }
+    let first_fraction = if model.fractions.is_empty() { 1.0 } else { model.fractions[0] }
+    let stiffness_factor = fem.wide(model.reference_young).times(fem.wide(model.thickness))
+    let zero_prescribed = fem.zeros(dofs)
+
+    let flex = fem.zeros(count * count)
+    let column_noise = fem.zeros(count * count)
+    for b in 0..count {
+        let force = fem.zeros(dofs)
+        force[contact_dofs[b]] = 1.0
+        let solved = try {
+            fem.solve_planned(
+                stiffness, model.fixed.view_of(), zero_prescribed.view_of(),
+                force.view_of(), stiffness_factor, method, plan,
+            )?
+        } catch {
+            err => fail ContactError {
+                fraction: first_fraction,
+                iteration: 0,
+                reason: "flexibility column ${b + 1} failed: ${fem.describe_solve(err)}",
+            },
+        }
+        for a in 0..count {
+            let value = solved.u[contact_dofs[a]]
+            if !std.f64.is_finite(value) {
+                fail ContactError {
+                    fraction: first_fraction,
+                    iteration: 0,
+                    reason: "non-finite flexibility entry",
+                }
+            }
+            flex[a * count + b] = value
+            column_noise[a * count + b] = contact_row_noise(stiffness, solved.u.view_of(), contact_dofs[a], solved.residual)
+        }
+    }
+
+    let x_prev = fem.zeros(m)
+    let status_prev: Vec<u8> = Vec.with_capacity(m)
+    for _ in 0..m { status_prev.push(CONTACT_OPEN) }
+    let cumulative_dissipation = 0.0
+
+    let final_u: Vec<f64> = Vec.new()
+    let final_stresses: Vec<Stress> = Vec.new()
+    let final_reactions: Vec<f64> = Vec.new()
+    let final_balance = Balance { fx: 0.0, fy: 0.0, mz: 0.0 }
+    let final_iterations = 0u64
+    let final_residual = 0.0
+    let final_factor_bytes = 0u64
+
+    for f in 0..fraction_count {
+        let fraction = if model.fractions.is_empty() { 1.0 } else { model.fractions[f] }
+        let external = fem.zeros(dofs)
+        let prescribed = fem.zeros(dofs)
+        for i in 0..dofs {
+            let value = model.force[i] * fraction
+            if !std.f64.is_finite(value)
+                || (model.force[i] != 0.0 && fraction != 0.0 && std.f64.abs(value) < std.f64.MIN_POSITIVE) {
+                fail ContactError {
+                    fraction,
+                    iteration: 0,
+                    reason: "applied force leaves the f64 range",
+                }
+            }
+            external[i] = value
+            if model.fixed[i] {
+                let pres = model.prescribed[i] * fraction
+                if !std.f64.is_finite(pres)
+                    || (model.prescribed[i] != 0.0 && fraction != 0.0
+                        && std.f64.abs(pres) < std.f64.MIN_POSITIVE) {
+                    fail ContactError {
+                        fraction,
+                        iteration: 0,
+                        reason: "prescribed displacement leaves the f64 range",
+                    }
+                }
+                prescribed[i] = pres
+            }
+        }
+        // With unloaded free dofs and compatible supports, translation
+        // is exact. Use it at lift-off to avoid spurious contact pressure
+        // and stresses caused by cancellation in the linear solves.
+        let translation = fem.zeros(DIM)
+        let rigid = true
+        for i in 0..dofs {
+            if !model.fixed[i] && external[i] != 0.0 { rigid = false }
+            if model.fixed[i] { translation[i % DIM] = prescribed[i] }
+        }
+        for i in 0..dofs {
+            if model.fixed[i] && prescribed[i] != translation[i % DIM] { rigid = false }
+        }
+        for k in 0..m {
+            if model.friction_gaps[k] + translation[1] < 0.0 { rigid = false }
+        }
+        let base = try {
+            fem.solve_planned(
+                stiffness, model.fixed.view_of(), prescribed.view_of(),
+                external.view_of(), stiffness_factor, method, plan,
+            )?
+        } catch {
+            err => fail ContactError {
+                fraction,
+                iteration: 0,
+                reason: "base linear solve failed: ${fem.describe_solve(err)}",
+            },
+        }
+        if rigid {
+            for i in 0..dofs { base.u[i] = translation[i % DIM] }
+        }
+        let u0 = fem.zeros(count)
+        let base_noise = fem.zeros(count)
+        for a in 0..count {
+            let value = base.u[contact_dofs[a]]
+            if !std.f64.is_finite(value) {
+                fail ContactError { fraction, iteration: 0, reason: "non-finite base displacement" }
+            }
+            u0[a] = value
+            base_noise[a] = contact_row_noise(stiffness, base.u.view_of(), contact_dofs[a], base.residual)
+        }
+        let local_result = contact_solve_local(
+            m, flex.view_of(), u0.view_of(), model.friction_gaps.view_of(),
+            model.friction_mus.view_of(), x_prev.view_of(), status_prev.view_of(), fraction,
+            column_noise.view_of(), base_noise.view_of(),
+        )?
+        let total = fem.zeros(dofs)
+        for i in 0..dofs { total[i] = external[i] }
+        for k in 0..m {
+            let node = model.friction_nodes[k]
+            let dx = DIM * node
+            total[dx] = total[dx] + local_result.force[2 * k]
+            total[dx + 1] = total[dx + 1] + local_result.force[2 * k + 1]
+            if !std.f64.is_finite(total[dx]) || !std.f64.is_finite(total[dx + 1]) {
+                fail ContactError {
+                    fraction,
+                    iteration: local_result.iterations,
+                    reason: "total nodal force leaves the f64 range",
+                }
+            }
+        }
+        let solution = try {
+            fem.solve_planned(
+                stiffness, model.fixed.view_of(), prescribed.view_of(),
+                total.view_of(), stiffness_factor, method, plan,
+            )?
+        } catch {
+            err => fail ContactError {
+                fraction,
+                iteration: local_result.iterations,
+                reason: "contact force solve failed: ${fem.describe_solve(err)}",
+            },
+        }
+        if rigid {
+            for i in 0..dofs { solution.u[i] = translation[i % DIM] }
+        }
+        for a in 0..count {
+            let corrected = contact_row_noise(stiffness, solution.u.view_of(), contact_dofs[a], solution.residual)
+            base_noise[a] = std.num.max(base_noise[a], corrected)
+        }
+        let checked = contact_validate(
+            m, model.friction_nodes.view_of(), model.friction_gaps.view_of(),
+            model.friction_mus.view_of(), x_prev.view_of(), u0.view_of(),
+            column_noise.view_of(), base_noise.view_of(), local_result.force.view_of(),
+            local_result.status.view_of(), local_result.iterations,
+            solution.u.view_of(), solution.residual, fraction,
+        )?
+        let stresses: Vec<Stress> = Vec.with_capacity(model.elements())
+        for e in 0..model.elements() {
+            let Some(s) = stress(model, triangles[e], e, solution.u.view_of(), fem.wide(1.0)) else {
+                fail ContactError {
+                    fraction,
+                    iteration: local_result.iterations,
+                    reason: "stresses leave the f64 range",
+                }
+            }
+            stresses.push(s)
+        }
+        let (reactions, balance) = try {
+            equilibrium_final(
+                model, triangles, stresses.view_of(), total.view_of(),
+                stiffness, solution.u.view_of(), stiffness_factor, .None,
+            )?
+        } catch {
+            err => fail ContactError {
+                fraction,
+                iteration: local_result.iterations,
+                reason: fem.describe_balance(err),
+            },
+        }
+        let sum_rx = try {
+            reaction_resultant(model, reactions.view_of(), 0)?
+        } catch {
+            err => fail ContactError {
+                fraction,
+                iteration: local_result.iterations,
+                reason: fem.describe_balance(err),
+            },
+        }
+        let sum_fy = try {
+            reaction_resultant(model, reactions.view_of(), 1)?
+        } catch {
+            err => fail ContactError {
+                fraction,
+                iteration: local_result.iterations,
+                reason: fem.describe_balance(err),
+            },
+        }
+        let active = 0u64
+        let open = 0u64
+        let stick = 0u64
+        let slip = 0u64
+        for k in 0..m {
+            let st = checked.status[k]
+            if st == CONTACT_OPEN {
+                open = open + 1
+            } else {
+                active = active + 1
+                if st == CONTACT_STICK { stick = stick + 1 } else { slip = slip + 1 }
+            }
+        }
+        let increment = checked.total_dissipation
+        if !std.f64.is_finite(increment) || !(increment >= 0.0) {
+            fail ContactError {
+                fraction,
+                iteration: local_result.iterations,
+                reason: "fraction friction dissipation is negative or non-finite",
+            }
+        }
+        cumulative_dissipation = cumulative_dissipation + increment
+        if !std.f64.is_finite(cumulative_dissipation) || !(cumulative_dissipation >= 0.0) {
+            fail ContactError {
+                fraction,
+                iteration: local_result.iterations,
+                reason: "cumulative friction dissipation is negative or non-finite",
+            }
+        }
+        for k in 0..m {
+            let shown = model.friction_nodes[k] + 1
+            let st_name = contact_status_name(checked.status[k])
+            let normal = local_result.force[2 * k + 1]
+            let tangential = local_result.force[2 * k]
+            let clearance = checked.clearances[k]
+            let slip_value = checked.slips[k]
+            let dissipation = checked.dissipations[k]
+            std.sys.Stdio.eprintln(
+                "# fraction $fraction: friction step ${f + 1} node $shown status $st_name normal_N $normal tangential_N $tangential clearance_M $clearance slip_M $slip_value dissipation_J $dissipation clearance_tol_M ${checked.clearance_tolerances[k]}",
+            )
+        }
+        std.sys.Stdio.eprintln(
+            "# fraction $fraction: contact step ${f + 1} active_set_iterations ${local_result.iterations} accepted_residual_norm ${checked.residual} sum_rx_N $sum_rx sum_fy_N $sum_fy",
+        )
+        std.sys.Stdio.eprintln(
+            "# fraction $fraction: friction step ${f + 1} active $active open $open stick $stick slip $slip dissipation_J $increment cumulative_dissipation_J $cumulative_dissipation max_penetration_M ${checked.max_penetration} max_slip_M ${checked.max_slip}",
+        )
+        for k in 0..m {
+            // The accepted stick constraint has exactly zero increment.
+            // Carrying the global solve residual into the next fraction
+            // would impose a spurious displacement during unloading.
+            if checked.status[k] != CONTACT_STICK {
+                x_prev[k] = solution.u[DIM * model.friction_nodes[k]]
+            }
+            status_prev[k] = checked.status[k]
+        }
+        if f + 1 == fraction_count {
+            for i in 0..dofs { final_u.push(solution.u[i]) }
+            for s in stresses { final_stresses.push(move s) }
+            for r in reactions { final_reactions.push(r) }
+            final_balance = balance
+            final_iterations = local_result.iterations
+            final_residual = checked.residual
+            final_factor_bytes = solution.factor_bytes
+        }
+    }
+    ContactResult {
+        u: final_u,
+        stresses: final_stresses,
+        reactions: final_reactions,
+        balance: final_balance,
+        iterations: final_iterations,
+        residual: final_residual,
+        factor_bytes: final_factor_bytes,
+    }
+}

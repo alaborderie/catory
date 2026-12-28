@@ -1,0 +1,18 @@
+# Nodal Coulomb friction of an elastic T3 against a horizontal rigid plane.
+# Node 1 slides on y=0 (gap 0, mu=0.1); nodes 2 and 3 carry the supports.
+# Node 2 x is driven from -0.1 to -0.2 and back to -0.1 while a downward force
+# -10 N acts on node 1. Fractions 1, 2, 1 give negative slip then reversal to
+# positive slip, with non-negative dissipation at every step.
+thickness 0.1
+material 1000.0 0.3
+fractions 1.0 2.0 1.0
+node 1 0.0 0.0
+node 2 1.0 0.0
+node 3 0.0 1.0
+element 1 1 2 3
+fix 2 x -0.1
+fix 2 y 0.0
+fix 3 x 0.0
+fix 3 y 0.0
+friction 1 0.0 0.1
+force 1 y -10.0

@@ -3,6 +3,9 @@ namespace plane;
 /// Degrees of freedom per node: dof `DIM * node + axis`, axis 0 = x, 1 = y.
 pub const DIM: u64 = 2
 
+/// Largest number of nodal friction contacts accepted by the contact path.
+pub const MAX_FRICTION_NODES: u64 = 128
+
 /// Nodes and elements are indexed from 0 here; files and messages count from 1.
 /// `coords` and `force` hold `DIM` values per node; `fixed` marks prescribed dofs,
 /// whose value is in `prescribed`. `conn` holds three node indices per element.
@@ -14,6 +17,9 @@ pub const DIM: u64 = 2
 /// holds the optional load/displacement fractions, empty when there is none.
 /// `has_hyperelastic` selects the finite-strain plane-stress compressible
 /// neo-Hookean path, incompatible with `plastic` and `expansion`.
+/// `friction_nodes`, `friction_gaps` and `friction_mus` hold the nodal
+/// unilateral Coulomb contacts against the horizontal plane y = y_node - gap,
+/// normal +y; a node absent from these lists lies outside contact.
 /// SI units.
 pub struct Model {
     thickness: f64,
@@ -32,6 +38,9 @@ pub struct Model {
     plastic_hardening: f64,
     element_sy: Vec<f64>,
     element_hardening: Vec<f64>,
+    friction_nodes: Vec<u64>,
+    friction_gaps: Vec<f64>,
+    friction_mus: Vec<f64>,
     fractions: Vec<f64>,
     temperature: Vec<f64>,
     coords: Vec<f64>,

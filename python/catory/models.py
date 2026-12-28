@@ -59,6 +59,25 @@ def _boolean(value, name):
     return value
 
 
+def _friction_spec(value, name="friction"):
+    """Validates a (gap_m, mu) pair: both finite and non-negative."""
+    if isinstance(value, (str, bytes, Set)):
+        raise ModelError(f"{name} must be a (gap_m, mu) pair of numbers, got {value!r}")
+    try:
+        items = tuple(value)
+    except TypeError:
+        raise ModelError(f"{name} must be a (gap_m, mu) pair of numbers, got {value!r}") from None
+    if len(items) != 2:
+        raise ModelError(f"{name} must be a (gap_m, mu) pair, got {value!r}")
+    gap = _check.number(items[0], f"{name} gap_m")
+    mu = _check.number(items[1], f"{name} mu")
+    if gap < 0.0:
+        raise ModelError(f"{name} gap_m must be non-negative, got {gap!r}")
+    if mu < 0.0:
+        raise ModelError(f"{name} mu must be non-negative, got {mu!r}")
+    return (gap, mu)
+
+
 def _fraction_values(values):
     """Validates a non-empty sequence of finite load fractions >= 0."""
     if isinstance(values, (str, bytes, Set)):
@@ -143,12 +162,17 @@ class _Mechanical(_Model):
             raise ModelError(f"give at least one of {prefix}x, {prefix}y, {prefix}z")
         return found
 
+    def _check_fix(self, nodes, axes):
+        """Hook for model-specific fixed-dof restrictions."""
+
     def fix(self, where, ux=None, uy=None, uz=None):
         """Prescribes displacement components (m) on a group or nodes."""
         values = self._components((ux, uy, uz), "u")
+        nodes = self.mesh.nodes(where)
+        self._check_fix(nodes, [axis for axis, _ in values])
         self._prescribe(self._fixed, [
             ((node, axis), value, f"u{'xyz'[axis]} at node {node}")
-            for node in self.mesh.nodes(where) for axis, value in values])
+            for node in nodes for axis, value in values])
 
     def clamp(self, where):
         """Sets every displacement component to zero."""
@@ -212,7 +236,8 @@ class PlaneModel(_Mechanical):
     _solver = "plane"
 
     def __init__(self, mesh, young, poisson, thickness, plastic=None,
-                 plastic_elements=None, fractions=None, hyperelastic=False):
+                 plastic_elements=None, fractions=None, hyperelastic=False,
+                 frictions=None):
         flag = _boolean(hyperelastic, "hyperelastic")
         if flag and (plastic is not None or plastic_elements is not None):
             raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
@@ -224,12 +249,15 @@ class PlaneModel(_Mechanical):
         self._plastic_elements = {}
         self._fractions = None
         self._hyperelastic = flag
+        self._frictions = {}
         if plastic is not None:
             self._plastic = _plastic_law(plastic, "plastic")
         if plastic_elements is not None:
             if self._plastic is None:
                 raise ModelError("plastic_element requires a global plastic law")
             self._plastic_elements = self._parse_plastic_elements(plastic_elements)
+        if frictions is not None:
+            self._add_friction_batch(self._parse_frictions(frictions))
         if fractions is not None:
             self._fractions = _fraction_values(fractions)
 
@@ -246,6 +274,8 @@ class PlaneModel(_Mechanical):
                 raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
             if self._thermal is not None:
                 raise ModelError("'hyperelastic' cannot be combined with 'expansion'")
+            if self._frictions:
+                raise ModelError("'friction' cannot be combined with 'hyperelastic'")
         self._hyperelastic = flag
 
     @property
@@ -262,6 +292,8 @@ class PlaneModel(_Mechanical):
         else:
             if self._hyperelastic:
                 raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
+            if self._frictions:
+                raise ModelError("'friction' cannot be combined with 'plastic'")
             self._plastic = _plastic_law(value, "plastic")
 
     @property
@@ -272,6 +304,112 @@ class PlaneModel(_Mechanical):
     @fractions.setter
     def fractions(self, values):
         self._fractions = None if values is None else _fraction_values(values)
+
+    @property
+    def frictions(self):
+        """Mapping of 0-based friction node to `(gap_m, mu)`."""
+        return dict(self._frictions)
+
+    @property
+    def friction_nodes(self):
+        """Sorted 0-based friction node indices."""
+        return tuple(sorted(self._frictions))
+
+    def _parse_frictions(self, values):
+        entries = []
+        if isinstance(values, dict):
+            entries = list(values.items())
+        else:
+            if isinstance(values, (str, bytes, Set)):
+                raise ModelError(
+                    "frictions must map nodes or groups to (gap_m, mu) pairs")
+            try:
+                raw = list(values)
+            except TypeError:
+                raise ModelError(
+                    "frictions must map nodes or groups to (gap_m, mu) pairs, "
+                    f"got {values!r}") from None
+            for entry in raw:
+                if isinstance(entry, (str, bytes, Set)):
+                    raise ModelError(
+                        f"frictions entries must be (where, gap_m, mu) or (where, (gap_m, mu)), got {entry!r}")
+                try:
+                    items = tuple(entry)
+                except TypeError:
+                    raise ModelError(
+                        f"frictions entries must be (where, gap_m, mu) or (where, (gap_m, mu)), got {entry!r}") from None
+                if len(items) == 3:
+                    where, gap, mu = items
+                    entries.append((where, (gap, mu)))
+                elif len(items) == 2:
+                    entries.append((items[0], items[1]))
+                else:
+                    raise ModelError(
+                        f"frictions entries must be (where, gap_m, mu) or (where, (gap_m, mu)), got {entry!r}")
+        additions = {}
+        for where, spec in entries:
+            pair = _friction_spec(spec, f"friction for {where!r}")
+            for node in self.mesh.nodes(where):
+                old = additions.get(node)
+                if old is not None and old != pair:
+                    raise ModelError(
+                        f"conflicting friction for node {node}: {old!r} and {pair!r}")
+                additions[node] = pair
+        return additions
+
+    def _add_friction_batch(self, additions):
+        if not additions:
+            return
+        if self._hyperelastic:
+            raise ModelError("'friction' cannot be combined with 'hyperelastic'")
+        if self._plastic is not None or self._plastic_elements:
+            raise ModelError("'friction' cannot be combined with 'plastic'")
+        if self._thermal is not None:
+            raise ModelError("'friction' cannot be combined with 'expansion'")
+        for node, pair in additions.items():
+            if any(key[0] == node and key[1] in (0, 1) for key in self._fixed):
+                raise ModelError(
+                    f"friction node {node} cannot have a 'fix' on x or y")
+            old = self._frictions.get(node)
+            if old is not None and old != pair:
+                raise ModelError(
+                    f"conflicting friction for node {node}: {old!r} and {pair!r}")
+        merged = dict(self._frictions)
+        merged.update(additions)
+        if len(merged) > 128:
+            raise ModelError(
+                f"at most 128 friction nodes are accepted, got {len(merged)}")
+        self._frictions = merged
+
+    def _check_fix(self, nodes, axes):
+        if self._frictions and any(axis in (0, 1) for axis in axes):
+            for node in nodes:
+                if node in self._frictions:
+                    raise ModelError(
+                        f"friction node {node} cannot have a 'fix' on x or y")
+
+    def friction(self, where, gap=None, mu=None, *, gap_m=None):
+        """Declares nodal unilateral Coulomb contact on nodes selected by `where`.
+
+        `where` is a boundary group name (including Gmsh groups), a 0-based node
+        index or an iterable of 0-based node indices. `gap` (or `gap_m`) is the
+        initial normal clearance in m and `mu` the Coulomb coefficient; both are
+        finite and non-negative. Repeating the same condition on a node is
+        idempotent; changing it raises ModelError. A friction node cannot have a
+        `fix` on x or y, and at most 128 friction nodes are accepted. The model
+        is unchanged when this call raises ModelError.
+        """
+        if gap_m is not None:
+            if gap is not None:
+                raise ModelError("give either gap or gap_m, not both")
+            gap = gap_m
+        if gap is None or mu is None:
+            raise ModelError("friction needs both a gap (m) and a coefficient mu")
+        pair = _friction_spec((gap, mu), f"friction for {where!r}")
+        additions = {node: pair for node in self.mesh.nodes(where)}
+        self._add_friction_batch(additions)
+
+    add_friction = friction
 
     @property
     def plastic_elements(self):
@@ -309,6 +447,8 @@ class PlaneModel(_Mechanical):
         """
         if self._hyperelastic:
             raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
+        if self._frictions:
+            raise ModelError("'friction' cannot be combined with 'plastic'")
         if self._plastic is None:
             raise ModelError("plastic_element requires a global plastic law")
         index = _check.index(cell, len(self.mesh.cells), "cell")
@@ -324,6 +464,8 @@ class PlaneModel(_Mechanical):
         """Assigns the `(sy, H)` plastic override to every cell of a CellGroup."""
         if self._hyperelastic:
             raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
+        if self._frictions:
+            raise ModelError("'friction' cannot be combined with 'plastic'")
         if self._plastic is None:
             raise ModelError("plastic_element requires a global plastic law")
         if not isinstance(group, CellGroup):
@@ -363,6 +505,8 @@ class PlaneModel(_Mechanical):
         temperature field is converted to that unit when needed. Invalid input
         raises ModelError and leaves the model unchanged.
         """
+        if self._frictions:
+            raise ModelError("'friction' cannot be combined with 'expansion'")
         if self._hyperelastic:
             raise ModelError("'hyperelastic' cannot be combined with 'expansion'")
         if not isinstance(result, results.ThermalResult):
@@ -402,6 +546,26 @@ class PlaneModel(_Mechanical):
         self._thermal = (default_alpha, reference, tuple(field))
 
     def _read(self, output, method, stderr=""):
+        if self._frictions:
+            result = results.read_mechanical(self._solver, self.mesh, output, method)
+            expected = self._fractions if self._fractions is not None else (1.0,)
+            specs = tuple((node, gap, mu)
+                          for node, (gap, mu) in sorted(self._frictions.items()))
+            rx_terms = [result.reaction[node][0]
+                        for (node, axis), value in self._fixed.items()
+                        if axis == 0 and value != 0.0]
+            fy_terms = [result.reaction[node][1]
+                        for (node, axis), value in self._fixed.items()
+                        if axis == 1 and value != 0.0]
+            expected_reactions = (
+                sum(rx_terms), sum(fy_terms),
+                max(sum(abs(value) for value in rx_terms),
+                    sum(abs(value) for value in fy_terms)))
+            history = results.parse_friction_history(
+                stderr, expected, specs, displacement=result.displacement,
+                expected_final_reactions=expected_reactions)
+            result.fraction_history = history
+            return result
         if self._fractions is not None:
             expected = self._fractions
         elif self._plastic is not None or self._hyperelastic:
@@ -507,6 +671,9 @@ class PlaneModel(_Mechanical):
         for cell in sorted(self._plastic_elements):
             sy, hardening = self._plastic_elements[cell]
             yield f"plastic_element {cell + 1} {sy!r} {hardening!r}"
+        for node in sorted(self._frictions):
+            gap, mu = self._frictions[node]
+            yield f"friction {node + 1} {gap!r} {mu!r}"
         yield from self._mesh_lines()
         if self._thermal is not None:
             for i, value in enumerate(self._thermal[2], 1):

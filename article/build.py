@@ -3002,6 +3002,25 @@ pas de prévoir le coût des itérations de Newton en plasticité ou en grandes 
 <section id="cas-publics"><h2>Cas publics de référence</h2>"""]
     out += public_cases(d)
     out.append("""
+<section id="frottement-plan"><h2>Contact frottant sur triangles</h2>
+<p>Dans <code>python/examples/friction_cycle.py</code>, le bord supérieur d’un triangle
+élastique est bloqué. Le sommet inférieur peut toucher un plan horizontal rigide.
+À chaque pas, le solveur détermine la réaction normale et l’effort tangent à partir
+de la souplesse de la structure. En adhérence, la position tangentielle reste fixe.
+En glissement, le frottement s’oppose au déplacement relatif et son intensité atteint
+le produit du coefficient de Coulomb par la réaction normale.</p>
+<p>À mi-charge, la réaction normale est identique à l’aller et au retour.
+À l’aller, le sommet glisse vers la droite. Au retour, il adhère encore,
+mais l’effort tangent a changé de signe et atteint la limite de frottement.
+Le glissement inverse commence au pas suivant. La dissipation cumulée reste
+constante pendant l’adhérence et augmente à nouveau pendant ce glissement.</p>
+<p>Le test <code>python/tests/test_friction_plane.py</code> compare les
+efforts et la dissipation à une solution indépendante qui projette l’effort
+d’adhérence sur l’intervalle de Coulomb. Le fichier JSON conserve le trajet
+complet. Le fichier VTU décrit le dernier état, après décharge. Ce cas vérifie
+la loi discrète avec des déplacements volontairement amplifiés. La dissipation
+dépend des incréments choisis et ne constitue pas une mesure expérimentale.</p></section>
+
 <section id="bande-hyperelastique"><h2>Grande déformation en contraintes planes</h2>
 <p>Dans chaque triangle, le solveur détermine l’étirement positif de l’épaisseur qui annule
 la contrainte normale hors du plan. Il tient compte de la variation de cet étirement dans
@@ -3034,7 +3053,11 @@ permet aussi d’importer des maillages Gmsh ASCII.</li>
 <li>Maillages structurés pour les études de convergence ; rien sur les singularités ni les maillages très distordus.</li>
 <li>Assemblage, contraintes et écriture séquentiels ; LDLᵀ monofil.</li>
 <li>Temps sur machine chargée, souvent un seul essai : ni référence de performance, ni loi d'échelle.</li>
-<li>Contact : barre élastique unidimensionnelle en petites déformations, butées rigides unilatérales sans frottement du côté positif seulement ; géométrie fixe et maillages réguliers, sans ordre de convergence spatial, ni plasticité, dynamique, grandes déformations ou pénalité.</li>
+<li>Le contact de la barre utilise des butées sans frottement. Le frottement de
+Coulomb en deux dimensions concerne des nœuds de triangles élastiques en petites
+déformations contre un plan horizontal rigide. Les appuis doivent stabiliser la
+structure même lorsque tous les contacts sont ouverts. Le contact entre surfaces
+déformables et le contact tridimensionnel restent hors du modèle.</li>
 <li>En grandes déformations, l’ordre de quadrature du travail concerne la barre seule.
 Le modèle néo-hookéen compressible sur triangles en contraintes planes est réversible.
 Il exclut plasticité, endommagement, thermique, dynamique et contact.</li>
