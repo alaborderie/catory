@@ -277,24 +277,64 @@ identical in-plane geometry and almost identical thickness. With this
 homogeneous model the change in thickness scales the reaction but
 cannot account for the observed shift in opening.
 
-The Ep121 direct solve failed at fraction 0.95 when the fixed-damage
-Newton iteration reached its limit. No partial curve was retained.
-PCG also failed at fraction 0.95. Both calculations retained the same
-parameters, load grid and acceptance criteria. The study reports the
-failed control explicitly and exits with status one. A failed control
-has no peak or discrepancy metrics. The control failure does not erase
-completed calculations on other specimens.
+On Ep121 the earlier build failed at fraction 0.95 when the fixed-damage
+Newton iteration reached its limit, for both direct and PCG. That
+historical failed control is retained separately from the current result.
+After the solver recovery of feasible spectral Newton states at the
+iteration cap or line-search failure, both direct and PCG now complete all
+20 increments with the same frozen parameters, load grid, tolerances and
+acceptance criteria. No threshold was relaxed. The full Ep121 control is
+reported separately from the 18-step partial history below; a partial
+history is not substituted for a complete control.
+
+The complete Ep121 histories reach their largest sampled force of
+2,445.56 N at step 18 (opening 30.14 µm), then drop to 1,286.80 N at step
+19 and 1,117.71 N at step 20. The measured maximum is 2,836.06 N at
+58.67 µm, so the simulated peak is 13.77% below the measured peak. The
+measured peak lies above the common opening domain (which ends at
+41.49 µm); the force RMS discrepancy of 537 N, bias +40 N and maximum
+absolute residual 1,411 N apply only to that common interval and do not
+cover the measured maximum. The homogeneous model therefore underpredicts
+the size-transfer peak and its opening shift; this is a non-predictive
+transfer result, not a validation.
+
+The step 18-to-19 load drop is not resolved by this 20-step grid. The
+audit relative energy gap, |work - elastic - fracture| / (elastic +
+fracture), is 4.85% at step 19 and 4.94% at step 20 (4.62% and 4.71% when
+normalized by trapezoidal work), under the unchanged 5% global criterion
+but close to it; the pre-peak maximum is 0.030%. The unilateral platen
+never lifts off on Ep121: all seven platen nodes keep zero gap and zero
+tensile reaction through step 20. Direct and PCG agree on global force,
+opening and energies (largest force difference 1.6e-9 N, elastic energy
+2.2e-14 J), but raw nodal damage differs by 0.196 and 0.200 at steps 19
+and 20. Comparing the direct damage field with the mirror-reflected PCG
+field reduces that difference to 2.5e-12 and 3.7e-13, so the two solvers
+select mirror-related local damage branches around the notch crown after
+the jump. The localized side is not uniquely selected or predicted.
 
 Run from the repository root with the original archive. Keep the report
 local. For the second solver on Ep121 add `--pcg-large`.
 
 ```sh
-PYTHONPATH=python python3 python/studies/notched_beam/peak_fit.py zenodo.24785838.zip > fit.json
+PYTHONPATH=python python3 python/studies/notched_beam/peak_fit.py zenodo.24785838.zip --timeout 1800 > fit.json
 ```
 
+The current reproduction used a clean `plane/build` build from commit
+`ba421d3436cfcd2541d3f28d42e6e649d7deff66` (source blob
+`fb7b84feaa97766cc35b66deb4aa60fb70bef9e5`, source SHA-256
+`fa76996d8145acd2abbba308eda4f50bf68689d24ed84a1c477405e463aee881`).
+The rebuilt binary SHA-256 is
+`fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b`.
+With the local archive and this binary, the reference protocol, `peak_fit.py`,
+the ep121 direct case and the previously validated ep121 PCG case were
+re-audited. `peak_fit.py` and the complete `fit-report` exit 0 with all
+three cases solved; direct Ep121 reproduces the validated result exactly
+at the summary level and PCG matches it to the reported roundoff.
+
 A separate Ep121 run stops at 90% of the fitted travel, with the same
-nominal increment. This deliberately shorter run was chosen after the
-failure. It cannot replace the failed transfer check.
+nominal increment. It remains a partial history, distinct from the complete
+20-step control. It matches the first 18 steps of the full history to
+roundoff and cannot replace the complete control.
 
 ```sh
 PYTHONPATH=python python3 python/studies/notched_beam/bending_path.py \
@@ -318,7 +358,7 @@ not been sent and no external validation has been obtained. It contains no
 experimental samples or precomputed scientific results; the original
 archive remains external.
 
-From the repository root, its 20 synthetic tests run without a solver or
+From the repository root, its 21 synthetic tests run without a solver or
 the archive, bounded to 60 s:
 
 ```sh
@@ -334,8 +374,10 @@ rescaling detector: a +2 % load (1.02x) with a recomputed gap can pass and
 bias Gc by about -3.88 % (1 / 1.02^2 - 1), while 1.1x is refused. Declared
 mechanical and damage residuals are checked separately against their bounds
 (1e-10 and 1e-9), but they remain declarative: the kit cannot prove that a
-solver ran or converged without rerunning it. The complete Ep121 control
-still fails at fraction 0.95 in the study histories; the 18-step partial run
-does not replace it. The command in `external/README.md` uses an explicit
-`-s` path because package discovery from `python/` does not reach this
-folder.
+solver ran or converged without rerunning it. The current complete Ep121
+control (20 steps) is solved and audited; the kit also keeps the historical
+failed-control fixture and the 18-step partial run as distinct records.
+On the current complete Ep121 history the largest global energy-gap ratio is
+4.94 %, below the unchanged 5 % criterion. The command in
+`external/README.md` uses an explicit `-s` path because package discovery
+from `python/` does not reach this folder.

@@ -1,0 +1,527 @@
+{
+  "specimen": "Ep121",
+  "simulated_aggregates_only": true,
+  "protocol": {
+    "mesh_h_m": 0.01,
+    "requested_width_m": 0.02,
+    "gc_J_m2": 9.51638246386917,
+    "ell_m": 0.01,
+    "eta": 1e-05,
+    "final_travel_m": 3.084863443309796e-05,
+    "baseline_steps": 20,
+    "specimen": "Ep121",
+    "unilateral": true,
+    "align_pad": true,
+    "solver": "direct"
+  },
+  "cases": {
+    "baseline": {
+      "n_steps": 20,
+      "fractions": [
+        0.05,
+        0.1,
+        0.15,
+        0.2,
+        0.25,
+        0.3,
+        0.35,
+        0.4,
+        0.45,
+        0.5,
+        0.55,
+        0.6,
+        0.65,
+        0.7,
+        0.75,
+        0.8,
+        0.85,
+        0.9,
+        0.95,
+        1.0
+      ],
+      "peak": {
+        "sample": 18,
+        "fraction": 0.9,
+        "force_N": 2445.5628289103815,
+        "travel_m": 2.7763770989788168e-05,
+        "cmod_m": 3.0140592076149464e-05,
+        "at_boundary": false
+      },
+      "final": {
+        "fraction": 1.0,
+        "force_N": 1117.714816798865,
+        "cmod_m": 4.148944364142579e-05,
+        "elastic_J": 0.0172399878917064,
+        "fracture_J": 0.022741702638753084,
+        "work_trapezoid_J": 0.04195756543646094,
+        "work_gap_J": 0.0019758749060014534,
+        "gap_rel_stored": 0.04941949376793263,
+        "gap_rel_work": 0.04709222009064489
+      },
+      "jump": {
+        "before_fraction": 0.9,
+        "after_fraction": 0.95,
+        "before_force_N": 2445.5628289103815,
+        "after_force_N": 1286.8006873694555,
+        "drop_N": 1158.762141540926,
+        "relative_drop": 0.4738222743012542
+      },
+      "force_drops": [
+        {
+          "before_fraction": 0.9,
+          "after_fraction": 0.95,
+          "before_force_N": 2445.5628289103815,
+          "after_force_N": 1286.8006873694555,
+          "drop_N": 1158.762141540926,
+          "relative_drop": 0.4738222743012542
+        },
+        {
+          "before_fraction": 0.95,
+          "after_fraction": 1.0,
+          "before_force_N": 1286.8006873694555,
+          "after_force_N": 1117.714816798865,
+          "drop_N": 169.0858705705905,
+          "relative_drop": 0.13140020224596285
+        }
+      ],
+      "checkpoints": {
+        "0.5": {
+          "fraction": 0.5,
+          "force_N": 1531.660759339771,
+          "cmod_m": 1.5863433093211746e-05,
+          "elastic_J": 0.011812410710041603,
+          "fracture_J": 0.00016890994397275952,
+          "work_trapezoid_J": 0.011979564315662015,
+          "work_gap_J": -1.756338352346576e-06,
+          "gap_rel_stored": -0.00014658971269232427,
+          "gap_rel_work": -0.00014661120438665278
+        },
+        "0.75": {
+          "fraction": 0.75,
+          "force_N": 2190.275393246997,
+          "cmod_m": 2.4344121220885952e-05,
+          "elastic_J": 0.025337626842410116,
+          "fracture_J": 0.0010881601634315846,
+          "work_trapezoid_J": 0.026420209035406626,
+          "work_gap_J": -5.577970435074846e-06,
+          "gap_rel_stored": -0.0002110805795052301,
+          "gap_rel_work": -0.0002111251439229575
+        },
+        "0.9": {
+          "fraction": 0.9,
+          "force_N": 2445.5628289103815,
+          "cmod_m": 3.0140592076149464e-05,
+          "elastic_J": 0.033949023160761864,
+          "fracture_J": 0.0032926370708743586,
+          "work_trapezoid_J": 0.0372247069999121,
+          "work_gap_J": -1.695323172412177e-05,
+          "gap_rel_stored": -0.0004552222328079847,
+          "gap_rel_work": -0.00045542955446665573
+        },
+        "0.95": {
+          "fraction": 0.95,
+          "force_N": 1286.8006873694555,
+          "cmod_m": 3.8202358063752806e-05,
+          "elastic_J": 0.018855620896408656,
+          "fracture_J": 0.019393231225491938,
+          "work_trapezoid_J": 0.04010316494204082,
+          "work_gap_J": 0.0018543128201402234,
+          "gap_rel_stored": 0.0484802214254811,
+          "gap_rel_work": 0.0462385655301813
+        },
+        "1": {
+          "fraction": 1.0,
+          "force_N": 1117.714816798865,
+          "cmod_m": 4.148944364142579e-05,
+          "elastic_J": 0.0172399878917064,
+          "fracture_J": 0.022741702638753084,
+          "work_trapezoid_J": 0.04195756543646094,
+          "work_gap_J": 0.0019758749060014534,
+          "gap_rel_stored": 0.04941949376793263,
+          "gap_rel_work": 0.04709222009064489
+        }
+      },
+      "energy": {
+        "recomputed_work_trapezoid_J": 0.04195756543646094,
+        "max_work_trapezoid_discrepancy_J": 0.0,
+        "final_signed_gap_from_fields_J": 0.0019758749060014534,
+        "max_signed_gap_recomputation_discrepancy_J": 0.0,
+        "max_fracture_recomputation_discrepancy_J": 5.898059818321144e-17,
+        "max_elastic_half_force_travel_discrepancy_J": 7.492478859560947e-13,
+        "max_gap_rel_stored": 0.04941949376793263,
+        "max_gap_rel_stored_fraction": 1.0,
+        "max_gap_rel_work": 0.04709222009064489,
+        "max_gap_rel_work_fraction": 1.0,
+        "gap_relative_denominator": "stored: work_gap_J / (elastic_J + fracture_J); work: work_gap_J / work_trapezoid_J"
+      },
+      "residuals": {
+        "max_mechanical_residual": 9.533988700707708e-11,
+        "max_damage_residual": 9.92093245717953e-11,
+        "max_abs_force_imbalance_N": 5.297806637827307e-11,
+        "max_tensile_pad_N": 0.0
+      },
+      "irreversibility": {
+        "damage_non_decreasing": true,
+        "damage_decrease_count": 0,
+        "max_damage_decrease": 0.0
+      },
+      "final_max_damage": 1.0
+    },
+    "refined-0.01": {
+      "n_steps": 28,
+      "fractions": [
+        0.05,
+        0.1,
+        0.15,
+        0.2,
+        0.25,
+        0.3,
+        0.35,
+        0.4,
+        0.45,
+        0.5,
+        0.55,
+        0.6,
+        0.65,
+        0.7,
+        0.75,
+        0.8,
+        0.85,
+        0.9,
+        0.91,
+        0.92,
+        0.93,
+        0.94,
+        0.95,
+        0.96,
+        0.97,
+        0.98,
+        0.99,
+        1.0
+      ],
+      "peak": {
+        "sample": 19,
+        "fraction": 0.91,
+        "force_N": 2447.102851012848,
+        "travel_m": 2.8072257334119147e-05,
+        "cmod_m": 3.0604507745543805e-05,
+        "at_boundary": false
+      },
+      "final": {
+        "fraction": 1.0,
+        "force_N": 1117.8636264408058,
+        "cmod_m": 4.149026603484884e-05,
+        "elastic_J": 0.017242283178830083,
+        "fracture_J": 0.022753797562529262,
+        "work_trapezoid_J": 0.04187900193691623,
+        "work_gap_J": 0.0018829211955568859,
+        "gap_rel_stored": 0.047077642625363174,
+        "gap_rel_work": 0.04496098542160088
+      },
+      "jump": {
+        "before_fraction": 0.92,
+        "after_fraction": 0.93,
+        "before_force_N": 2438.944889840951,
+        "after_force_N": 1309.0392649767873,
+        "drop_N": 1129.9056248641637,
+        "relative_drop": 0.46327640676532356
+      },
+      "force_drops": [
+        {
+          "before_fraction": 0.92,
+          "after_fraction": 0.93,
+          "before_force_N": 2438.944889840951,
+          "after_force_N": 1309.0392649767873,
+          "drop_N": 1129.9056248641637,
+          "relative_drop": 0.46327640676532356
+        },
+        {
+          "before_fraction": 0.95,
+          "after_fraction": 0.96,
+          "before_force_N": 1287.999025848159,
+          "after_force_N": 1135.5051176597815,
+          "drop_N": 152.49390818837742,
+          "relative_drop": 0.11839598099692569
+        },
+        {
+          "before_fraction": 0.94,
+          "after_fraction": 0.95,
+          "before_force_N": 1302.6457423280622,
+          "after_force_N": 1287.999025848159,
+          "drop_N": 14.646716479903262,
+          "relative_drop": 0.011243821711440092
+        }
+      ],
+      "checkpoints": {
+        "0.5": {
+          "fraction": 0.5,
+          "force_N": 1531.660759339771,
+          "cmod_m": 1.5863433093211746e-05,
+          "elastic_J": 0.011812410710041603,
+          "fracture_J": 0.00016890994397275952,
+          "work_trapezoid_J": 0.011979564315662015,
+          "work_gap_J": -1.756338352346576e-06,
+          "gap_rel_stored": -0.00014658971269232427,
+          "gap_rel_work": -0.00014661120438665278
+        },
+        "0.75": {
+          "fraction": 0.75,
+          "force_N": 2190.275393246997,
+          "cmod_m": 2.4344121220885952e-05,
+          "elastic_J": 0.025337626842410116,
+          "fracture_J": 0.0010881601634315846,
+          "work_trapezoid_J": 0.026420209035406626,
+          "work_gap_J": -5.577970435074846e-06,
+          "gap_rel_stored": -0.0002110805795052301,
+          "gap_rel_work": -0.0002111251439229575
+        },
+        "0.9": {
+          "fraction": 0.9,
+          "force_N": 2445.5628289103815,
+          "cmod_m": 3.0140592076149464e-05,
+          "elastic_J": 0.033949023160761864,
+          "fracture_J": 0.0032926370708743586,
+          "work_trapezoid_J": 0.0372247069999121,
+          "work_gap_J": -1.695323172412177e-05,
+          "gap_rel_stored": -0.0004552222328079847,
+          "gap_rel_work": -0.00045542955446665573
+        },
+        "0.95": {
+          "fraction": 0.95,
+          "force_N": 1287.999025848159,
+          "cmod_m": 3.819806048242975e-05,
+          "elastic_J": 0.018873180271578683,
+          "fracture_J": 0.019388086607460026,
+          "work_trapezoid_J": 0.040113531590116255,
+          "work_gap_J": 0.0018522647110775468,
+          "gap_rel_stored": 0.048410961323716736,
+          "gap_rel_work": 0.04617555816336885
+        },
+        "1": {
+          "fraction": 1.0,
+          "force_N": 1117.8636264408058,
+          "cmod_m": 4.149026603484884e-05,
+          "elastic_J": 0.017242283178830083,
+          "fracture_J": 0.022753797562529262,
+          "work_trapezoid_J": 0.04187900193691623,
+          "work_gap_J": 0.0018829211955568859,
+          "gap_rel_stored": 0.047077642625363174,
+          "gap_rel_work": 0.04496098542160088
+        }
+      },
+      "energy": {
+        "recomputed_work_trapezoid_J": 0.04187900193691623,
+        "max_work_trapezoid_discrepancy_J": 0.0,
+        "final_signed_gap_from_fields_J": 0.0018829211955568859,
+        "max_signed_gap_recomputation_discrepancy_J": 0.0,
+        "max_fracture_recomputation_discrepancy_J": 9.020562075079397e-17,
+        "max_elastic_half_force_travel_discrepancy_J": 1.0765971447668221e-12,
+        "max_gap_rel_stored": 0.04946256081277197,
+        "max_gap_rel_stored_fraction": 0.93,
+        "max_gap_rel_work": 0.04713132479396402,
+        "max_gap_rel_work_fraction": 0.93,
+        "gap_relative_denominator": "stored: work_gap_J / (elastic_J + fracture_J); work: work_gap_J / work_trapezoid_J"
+      },
+      "residuals": {
+        "max_mechanical_residual": 9.995984015831611e-11,
+        "max_damage_residual": 9.92093245717953e-11,
+        "max_abs_force_imbalance_N": 4.888534022029489e-11,
+        "max_tensile_pad_N": 0.0
+      },
+      "irreversibility": {
+        "damage_non_decreasing": true,
+        "damage_decrease_count": 0,
+        "max_damage_decrease": 0.0
+      },
+      "final_max_damage": 1.0
+    }
+  },
+  "comparisons_vs_baseline": {
+    "refined-0.01": {
+      "label": "case minus baseline",
+      "common_fractions": {
+        "0.5": {
+          "force_N": 0.0,
+          "cmod_m": 0.0,
+          "elastic_J": 0.0,
+          "fracture_J": 0.0,
+          "work_trapezoid_J": 0.0,
+          "work_gap_J": 0.0,
+          "force_rel": 0.0,
+          "cmod_rel": 0.0,
+          "gap_rel_stored": 0.0,
+          "gap_rel_work": 0.0
+        },
+        "0.75": {
+          "force_N": 0.0,
+          "cmod_m": 0.0,
+          "elastic_J": 0.0,
+          "fracture_J": 0.0,
+          "work_trapezoid_J": 0.0,
+          "work_gap_J": 0.0,
+          "force_rel": 0.0,
+          "cmod_rel": 0.0,
+          "gap_rel_stored": 0.0,
+          "gap_rel_work": 0.0
+        },
+        "0.9": {
+          "force_N": 0.0,
+          "cmod_m": 0.0,
+          "elastic_J": 0.0,
+          "fracture_J": 0.0,
+          "work_trapezoid_J": 0.0,
+          "work_gap_J": 0.0,
+          "force_rel": 0.0,
+          "cmod_rel": 0.0,
+          "gap_rel_stored": 0.0,
+          "gap_rel_work": 0.0
+        },
+        "0.95": {
+          "force_N": 1.1983384787033629,
+          "cmod_m": -4.297581323056373e-09,
+          "elastic_J": 1.7559375170027314e-05,
+          "fracture_J": -5.144618031912435e-06,
+          "work_trapezoid_J": 1.03666480754383e-05,
+          "work_gap_J": -2.0481090626765786e-06,
+          "force_rel": 0.0009312541487315089,
+          "cmod_rel": -0.00011249518461359085,
+          "gap_rel_stored": -6.926010176436237e-05,
+          "gap_rel_work": -6.300736681244534e-05
+        },
+        "1": {
+          "force_N": 0.14880964194071566,
+          "cmod_m": 8.223934230483575e-10,
+          "elastic_J": 2.2952871236818495e-06,
+          "fracture_J": 1.2094923776177768e-05,
+          "work_trapezoid_J": -7.856349954470793e-05,
+          "work_gap_J": -9.295371044456754e-05,
+          "force_rel": 0.00013313739757598136,
+          "cmod_rel": 1.9821751049638702e-05,
+          "gap_rel_stored": -0.002341851142569455,
+          "gap_rel_work": -0.0021312346690440104
+        }
+      },
+      "peak": {
+        "force_difference_N": 1.540022102466537,
+        "force_relative": 0.0006297209314196639,
+        "travel_difference_m": 3.084863443309791e-07,
+        "fraction_baseline": 0.9,
+        "fraction_case": 0.91
+      },
+      "final": {
+        "force_difference_N": 0.14880964194071566,
+        "cmod_difference_m": 8.223934230483575e-10,
+        "elastic_difference_J": 2.2952871236818495e-06,
+        "fracture_difference_J": 1.2094923776177768e-05,
+        "work_difference_J": -7.856349954470793e-05,
+        "work_gap_difference_J": -9.295371044456754e-05,
+        "gap_rel_stored": -0.002341851142569455,
+        "gap_rel_work": -0.0021312346690440104
+      },
+      "jump": {
+        "before_fraction": 0.92,
+        "after_fraction": 0.93,
+        "before_force_N": 2438.944889840951,
+        "after_force_N": 1309.0392649767873,
+        "drop_N": 1129.9056248641637,
+        "relative_drop": 0.46327640676532356
+      },
+      "force_drops": [
+        {
+          "before_fraction": 0.92,
+          "after_fraction": 0.93,
+          "before_force_N": 2438.944889840951,
+          "after_force_N": 1309.0392649767873,
+          "drop_N": 1129.9056248641637,
+          "relative_drop": 0.46327640676532356
+        },
+        {
+          "before_fraction": 0.95,
+          "after_fraction": 0.96,
+          "before_force_N": 1287.999025848159,
+          "after_force_N": 1135.5051176597815,
+          "drop_N": 152.49390818837742,
+          "relative_drop": 0.11839598099692569
+        },
+        {
+          "before_fraction": 0.94,
+          "after_fraction": 0.95,
+          "before_force_N": 1302.6457423280622,
+          "after_force_N": 1287.999025848159,
+          "drop_N": 14.646716479903262,
+          "relative_drop": 0.011243821711440092
+        }
+      ],
+      "common_intervals": {
+        "up_to_0_95": {
+          "baseline_fraction": 0.95,
+          "case_fraction": 0.95,
+          "baseline": {
+            "force_N": 1286.8006873694555,
+            "cmod_m": 3.8202358063752806e-05,
+            "elastic_J": 0.018855620896408656,
+            "fracture_J": 0.019393231225491938,
+            "work_trapezoid_J": 0.04010316494204082,
+            "work_gap_J": 0.0018543128201402234,
+            "gap_rel_stored": 0.0484802214254811,
+            "gap_rel_work": 0.0462385655301813
+          },
+          "case": {
+            "force_N": 1287.999025848159,
+            "cmod_m": 3.819806048242975e-05,
+            "elastic_J": 0.018873180271578683,
+            "fracture_J": 0.019388086607460026,
+            "work_trapezoid_J": 0.040113531590116255,
+            "work_gap_J": 0.0018522647110775468,
+            "gap_rel_stored": 0.048410961323716736,
+            "gap_rel_work": 0.04617555816336885
+          },
+          "force_difference_case_minus_baseline_N": 1.1983384787033629,
+          "gap_difference_case_minus_baseline_J": -2.0481090626765786e-06
+        },
+        "after_main_jump": {
+          "baseline": {
+            "fraction": 0.95,
+            "force_N": 1286.8006873694555,
+            "cmod_m": 3.8202358063752806e-05,
+            "elastic_J": 0.018855620896408656,
+            "fracture_J": 0.019393231225491938,
+            "work_trapezoid_J": 0.04010316494204082,
+            "work_gap_J": 0.0018543128201402234,
+            "gap_rel_stored": 0.0484802214254811,
+            "gap_rel_work": 0.0462385655301813
+          },
+          "case": {
+            "fraction": 0.93,
+            "force_N": 1309.0392649767873,
+            "cmod_m": 3.7137538334649706e-05,
+            "elastic_J": 0.018777664290694576,
+            "fracture_J": 0.0186806588651596,
+            "work_trapezoid_J": 0.03931110774289508,
+            "work_gap_J": 0.0018527845870409017,
+            "gap_rel_stored": 0.04946256081277197,
+            "gap_rel_work": 0.04713132479396402
+          },
+          "gap_difference_case_minus_baseline_J": -1.5282330993217352e-06,
+          "force_difference_case_minus_baseline_N": 22.238577607331763,
+          "max_gap_rel_stored_baseline": 0.04941949376793263,
+          "max_gap_rel_stored_case": 0.04946256081277197,
+          "max_gap_rel_work_baseline": 0.04709222009064489,
+          "max_gap_rel_work_case": 0.04713132479396402
+        },
+        "interval_0_95_to_1_00": {
+          "baseline_gap_increment_J": 0.00012156208586122999,
+          "case_gap_increment_J": 3.0656484479339025e-05,
+          "increment_difference_case_minus_baseline_J": -9.090560138189097e-05,
+          "final_gap_difference_case_minus_baseline_J": -9.295371044456754e-05,
+          "share_of_final_gap_difference": 0.9779663549428943
+        }
+      }
+    }
+  },
+  "limitations": [
+    "All cases share the same mesh and specimen; this is a load-step sensitivity check, not a mesh convergence study.",
+    "No convergence threshold or closed energy balance is claimed.",
+    "The report contains simulated aggregates only; raw fields and experimental records remain outside the repository."
+  ]
+}

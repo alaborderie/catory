@@ -1,0 +1,260 @@
+/// Catory native engineering interface. Every number shown comes from the Blood
+/// solver through `python3 ui/bridge/run.py`; this program computes no physics.
+namespace catory_native
+
+/// A real example exposed by the bridge, with the load range it accepts (µm).
+pub struct Example { id: str, title: str, load: f64, min: f64, max: f64, step: f64, damage: bool, note: str }
+
+pub fn example(i: u64) -> Example {
+    if i == 0 {
+        Example { id: "elastic-strip", title: "Bande élastique en traction", load: 100.0, min: 10.0, max: 500.0, step: 10.0, damage: false, note: "1000 × 200 mm, épaisseur 10 mm, contraintes planes, petites déformations." }
+    } else {
+        Example { id: "at2-strip", title: "Bande AT2 endommageable", load: 300.0, min: 20.0, max: 300.0, step: 20.0, damage: true, note: "1000 × 200 mm, épaisseur 100 mm, contraintes planes. D uniforme : pas de fissure à observer." }
+    }
+}
+
+pub struct State {
+    root: str,
+    home: str = "",
+    example: u64 = 0,
+    load: f64 = 100.0,
+    solution: Option<Solution> = Option.None,
+    error: str = "",
+    /// Name of a result file opened instead of a live calculation, else empty.
+    source: str = "",
+    /// Capture mode: input is ignored, because `pkg/ui` injects keys when rendering offscreen.
+    capture: bool = false,
+    busy: bool = false,
+    frame: u64 = 0,
+    playing: bool = false,
+    /// Identifies the current animation so that a stale tick is ignored.
+    turn: u64 = 0,
+    amp: f64 = 1.0,
+    field: Field = Field.Magnitude,
+    node: Option<u64> = Option.None,
+}
+
+@derive(Copy)
+pub enum Msg {
+    Choose(u64)
+    Load(f64)
+    Compute
+    Run
+    Show(Field)
+    Amplify(f64)
+    AmplifyAuto
+    Step(i64)
+    PlayPause
+    Tick(u64)
+    Pick { x: f32, y: f32 }
+    NextNode(i64)
+}
+
+priv fn clear(mut s: State) {
+    s.solution = .None
+    s.error = ""
+    s.source = ""
+    s.frame = 0
+    s.playing = false
+    s.turn = s.turn + 1
+    s.node = .None
+}
+
+/// Runs the bridge and reads its answer. Any failure is returned as text; nothing
+/// of a previous or partial result survives.
+fn solve(root: str, id: str, load: f64) -> Result<Solution, str>
+needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let dir = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp".clone()
+    let out = "${dir}/catory-native-${std.sys.Process.pid()}.txt"
+    try { std.sys.Fs.remove(out)? } catch { std.sys.IoError { .. } => {} }
+
+    let argv: Vec<str> = ["python3".clone(), "ui/bridge/run.py".clone(), id.clone(), "${load}", out.clone()]
+    let cmd = std.sys.argv_command(argv)
+    cmd.cwd = root.clone()
+    cmd.timeout_ns = 90_000_000_000u64
+    let done = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => return .Err("impossible de lancer le pont Python (absent ou délai de 90 s dépassé)")
+    }
+    if done.status != (std.sys.Exit.Code { code: 0 }) {
+        let why = done.stderr.trim()
+        if why.is_empty() { return .Err("le pont a échoué sans message") }
+        let lines = why.split("\n")
+        return .Err("${lines[lines.len() - 1]}".replace("erreur : ", ""))
+    }
+    let answer = read_result(out)
+    try { std.sys.Fs.remove(out)? } catch { std.sys.IoError { .. } => {} }
+    answer
+}
+
+/// Shows a parsed result, or the reason there is none.
+priv fn accept(mut s: State, move answer: Result<Solution, str>) {
+    let ex = example(s.example)
+    match move answer {
+        .Ok(sol) => {
+            if sol.damage != ex.damage {
+                s.error = "le résultat ne correspond pas à l'exemple choisi"
+            } else {
+                s.amp = sol.auto_amplification()
+                s.frame = sol.frames.len() - 1
+                s.load = sol.frames[s.frame].load_um
+                s.field = if ex.damage { Field.Damage } else { Field.Magnitude }
+                s.solution = .Some(move sol)
+            }
+        }
+        .Err(why) => s.error = redact(why, s.root, s.home)
+    }
+}
+
+fn compute(mut s: State) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    clear(mut s)
+    let answer = solve(s.root, example(s.example).id, s.load)
+    accept(mut s, move answer)
+    s.busy = false
+}
+
+priv fn read_result(path: str) -> Result<Solution, str> needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return .Err("fichier de résultat illisible : ${basename(path)}")
+        std.Malformed { .. } => return .Err("fichier de résultat non textuel : ${basename(path)}")
+    }
+    parse_solution(text)
+}
+
+/// Opens a result file written earlier by the bridge. The view labels it as such.
+fn open_file(mut s: State, path: str) needs { std.sys.Fs } {
+    clear(mut s)
+    let answer = read_result(path)
+    if answer is .Ok(sol) { s.example = if sol.damage { 1 } else { 0 } }
+    accept(mut s, move answer)
+    if s.error.is_empty() { s.source = basename(path) }
+}
+
+priv fn later(mut cmds: ui.Cmds<Msg>, ms: u64, move msg: Msg) {
+    cmds.after(std.time.millis(ms.to_i64()), move msg)
+}
+
+fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
+needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if s.capture { return }
+    match move msg {
+        .Choose(i) => {
+            if i != s.example {
+                clear(mut s)
+                s.example = i
+                s.load = example(i).load
+            }
+        }
+        .Load(delta) => {
+            let ex = example(s.example)
+            let next = std.num.clamp<f64>(s.load + delta, ex.min, ex.max)
+            if next != s.load {
+                clear(mut s)
+                s.load = next
+            }
+        }
+        // Draw the waiting notice before the blocking call.
+        .Compute => {
+            if !s.busy {
+                clear(mut s)
+                s.busy = true
+                later(mut cmds, 60, .Run)
+            }
+        }
+        .Run => compute(mut s)
+        .Show(f) => s.field = f
+        .Amplify(factor) => s.amp = std.num.clamp<f64>(s.amp * factor, 1.0, 1.0e6)
+        .AmplifyAuto => if s.solution is .Some(sol) { s.amp = sol.auto_amplification() }
+        .Step(d) => {
+            s.playing = false
+            step(mut s, d)
+        }
+        .PlayPause => {
+            if s.solution.is_some() {
+                s.playing = !s.playing
+                s.turn = s.turn + 1
+                if s.playing {
+                    s.frame = 0
+                    later(mut cmds, 600, .Tick(s.turn))
+                }
+            }
+        }
+        .Tick(turn) => {
+            if s.playing && turn == s.turn {
+                step(mut s, 1)
+                later(mut cmds, 600, .Tick(turn))
+            }
+        }
+        .Pick { x, y } => {
+            if s.solution is .Some(sol) {
+                let view = sol.fit(s.amp, MESH_W.to_f64(), MESH_H.to_f64(), MARGIN)
+                s.node = .Some(sol.nearest(s.frame, s.amp, view, ui.canvas.Pt.new(x, y)))
+            }
+        }
+        .NextNode(d) => {
+            if s.solution is .Some(sol) {
+                let n = sol.nodes.len().to_i64()
+                let at: i64 = match s.node { .Some(i) => i.to_i64() + d, .None => 0 }
+                s.node = .Some(((at + n) % n).to_u64())
+            }
+        }
+    }
+}
+
+/// Moves through the computed states only, wrapping at both ends.
+priv fn step(mut s: State, d: i64) {
+    if s.solution is .Some(sol) {
+        let n = sol.frames.len().to_i64()
+        s.frame = ((s.frame.to_i64() + d + n) % n).to_u64()
+    }
+}
+
+/// Repository root holding `ui/bridge/run.py`: `$CATORY_ROOT`, else a parent of this binary.
+priv fn find_root() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.sys.Env.var("CATORY_ROOT") is .Some(r) { return r.clone() }
+    let at = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return ".".clone() }
+    for _i in 0..8 {
+        at = try { std.path.parent(at)?.clone() } catch { NotFound { .. } => return ".".clone() }
+        let found = try { std.sys.Fs.exists("${at}/ui/bridge/run.py")? } catch { std.sys.IoError { .. } => false }
+        if found { return at }
+    }
+    ".".clone()
+}
+
+/// Scripted start: a preproduced file, else an immediate calculation.
+fn start(mut s: State, file: Option<str>, id: Option<str>)
+needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if file is .Some(path) {
+        open_file(mut s, path)
+    } else if id is .Some(name) {
+        if name != example(0).id && name != example(1).id {
+            clear(mut s)
+            s.error = "exemple inconnu : ${name}"
+        } else {
+            s.example = if name == example(1).id { 1 } else { 0 }
+            s.load = example(s.example).load
+            compute(mut s)
+        }
+    }
+    if s.solution is .Some(sol) { s.node = .Some(sol.nodes.len() - 1) }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let s = State { root: find_root(), home: std.sys.Env.var("HOME") ?? "".clone() }
+        // `CATORY_RESULT=FILE` opens a preproduced file,
+        // `CATORY_AUTORUN=elastic-strip|at2-strip` calculates immediately.
+        start(mut s, std.sys.Env.var("CATORY_RESULT"), std.sys.Env.var("CATORY_AUTORUN"))
+        if !s.error.is_empty() { std.sys.Stdio.eprintln("catory-native: ${s.error}") }
+        // `CATORY_CAPTURE=1` renders a result or fails: an error screen is not a capture.
+        if std.sys.Env.var("CATORY_CAPTURE") is .Some(_) {
+            if s.solution is .Some(sol) {
+                std.sys.Stdio.eprintln("catory-native: résultat affiché, ${sol.frames.len()} états, ${sol.nodes.len()} nœuds")
+                s.capture = true
+            } else {
+                std.sys.Stdio.eprintln("catory-native: aucun résultat à capturer")
+                return 1u8
+            }
+        }
+        ui.app.run("Catory", WINDOW_W, WINDOW_H, move s, draw, { (mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> () => on(mut s, move msg, mut cmds) })
+    }
+}

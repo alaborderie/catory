@@ -61,9 +61,10 @@ The public snapshot `a7a374a1475f570667dd0ff5ee97be912d968e2d` has the same
 the witness binary hash recorded in `results/ny512.json`.
 
 These historical measurements predate integration of the direct solver and its solver selection
-code. The integrated engine has since been measured once on the same bending case
-(`results/bending-integrated-ny512-t4.json`, below). Use the binary and source hashes
-in each benchmark report to distinguish builds when comparing results.
+code. The integrated engine has since been measured on the same bending case; the current report
+is `results/bending-integrated-ny512-t4.json`, below, and earlier integrated runs are archived in
+`results/history/`. Use the binary and source hashes in each benchmark report to distinguish builds
+when comparing results.
 
 ### 263,682 dofs (ny=256), 3 shuffled rounds, `results/ny256.json`
 
@@ -122,16 +123,16 @@ The unchanged checker also passed on ny 256 and 512 with 8 threads
 
 ### Integrated engine, 1,051,650 dofs (ny=512), four requested threads, one shared run
 
-`results/bending-integrated-ny512-t4.json` records one Linux execution of the integrated engine on
-ny 256 and 512, with `CATORY_THREADS=4`, `BLOOD_THREADS=4`, `nice -n 10` and `--repeat 1`. The
-report records the requested environment only, not the active task count. It is a single shared run
-on a loaded machine (one-minute load 12.4 before and 15.3 after), so it does not measure scaling or
-speedup.
+`results/bending-integrated-ny512-t4.json` records the current one-shot Linux execution of the
+integrated engine on ny 256 and 512, with `CATORY_THREADS=4`, `BLOOD_THREADS=4`, `nice -n 10` and
+`--repeat 1`. The report records the requested environment only, not the active task count. It is a
+single shared run on a loaded machine (one-minute load 5.2 before and 5.8 after), so it does not
+measure scaling or speedup.
 
 | ny | free dofs | iterations | wall s | CPU s | peak RSS MiB | true relative residual | L2 u relative | L2 stress relative |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 256 | 263,679 | 6,239 | 38.39 | 101.42 | 159.1 | 1.28e-10 | 9.76e-5 | 7.45e-3 |
-| 512 | 1,051,647 | 12,508 | 273.34 | 835.5 | 599.2 | 4.63e-10 | 2.68e-5 | 3.73e-3 |
+| 256 | 263,679 | 6,239 | 25.55 | 92.14 | 159.6 | 1.28e-10 | 9.76e-5 | 7.45e-3 |
+| 512 | 1,051,647 | 12,508 | 204.89 | 761.4 | 599.7 | 4.63e-10 | 2.68e-5 | 3.73e-3 |
 
 Both levels pass the independent checker (`passed: true`, empty `failures`). At ny=512 the energy
 ratio is 0.999986840375002 and the observed orders are 1.87 in u, 2.00 in the strain part of u and
@@ -142,9 +143,13 @@ runs are not a speedup comparison: the engines, source hashes and machine loads 
 is a single sample.
 
 The report's source list covers `workspace.blood`, `fem/*.blood` and `plane/src/*.blood` (including
-`fem/direct.blood`), and `environment/solver_sources_sha256` equals the hash of those published files
-at the measured revision. Its binary hash is `d0df2bc5...`; the historical reports used the earlier
-engine and other hashes.
+`fem/direct.blood`), and `environment/solver_sources_sha256` (`12a6dd34...`) equals the hash of those
+published files at the measured revision. Its binary hash is `fcf858a4...`. The earlier historical
+integrated run is archived as
+[`results/history/bending-integrated-ny512-t4-950ad966.json`](results/history/bending-integrated-ny512-t4-950ad966.json):
+its 38.39 s and 273.34 s wall times, one-minute loads 12.4 before and 15.3 after, and binary hash
+`d0df2bc5...` belong to that archived build (sources `950ad966...`), not to the current report. No
+gain is claimed from comparing them: builds, source hashes, loads and single samples differ.
 
 ## Reproduce
 

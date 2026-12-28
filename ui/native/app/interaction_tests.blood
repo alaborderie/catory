@@ -1,0 +1,154 @@
+namespace catory_native
+
+priv const TWO: str = "CATORY 1\nNODES 3\n0.0 0.0\n1000.0 0.0\n0.0 200.0\nCELLS 1\n0 1 2\nFRAMES 2\nFRAME 50.0 0.0009993202652531813\n0.0 0.0 -1\n50.0 0.0 -1\n0.0 -3.0 -1\nFRAME 100.0 0.0019993405305063624\n0.0 0.0 -1\n100.0 0.0 -1\n0.0 -6.0 -1\nEND\n"
+
+priv fn loaded() -> State {
+    let s = State { root: ".".clone() }
+    if parse_solution(TWO) is .Ok(sol) {
+        s.amp = sol.auto_amplification()
+        s.solution = .Some(sol.clone())
+    }
+    s
+}
+
+priv fn rect(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    let .Some(r) = w.rect_of(id) else { assert false; return ui.Rect.zero() }
+    r
+}
+
+struct Harness { state: State, sent: Vec<Msg> = [] }
+
+priv fn draw_harness(h: Harness, mut v: ui.View<Msg>) { draw(h.state, mut v) }
+
+/// Draws the real view, lets `pkg/ui` route the event, then hands the messages to `on`.
+priv fn drive(mut w: ui.Scene<Msg>, mut h: Harness, ev: ui.Input)
+needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    w.input_with(mut h, ev, draw_harness, { (mut h: Harness, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> => {
+        h.sent.push(msg)
+        cmds
+    } })
+    let cmds = ui.Cmds.new<Msg>()
+    for msg in h.sent { on(mut h.state, msg, mut cmds) }
+    h.sent.clear()
+}
+
+priv fn open(mut h: Harness) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(256u64, WINDOW_W, WINDOW_H)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(h, mut sh, ui.OutlineText {}, draw_harness)
+    w
+}
+
+test "a pointer press on the mesh selects the nearest displayed node" {
+    provide { std.sys.Host } {
+        let h = Harness { state: loaded() }
+        let w = open(mut h)
+        let mesh = rect(w, ui.key("root").child("middle").child("mesh"))
+        let sol = match parse_solution(TWO) { .Ok(sol) => sol.clone(), .Err(_) => { assert false; return } }
+        let view = sol.fit(h.state.amp, MESH_W.to_f64(), MESH_H.to_f64(), MARGIN)
+        for i in 0..3u64 {
+            let p = view.map(sol.moved(sol.frames[0], i, h.state.amp))
+            drive(mut w, mut h, .Down { x: mesh.x + p.x, y: mesh.y + p.y })
+            drive(mut w, mut h, .Up { x: mesh.x + p.x, y: mesh.y + p.y })
+            let .Some(picked) = h.state.node else { assert false; return }
+            assert picked == i
+        }
+    }
+}
+
+test "keys and the play button drive the computed states" {
+    provide { std.sys.Host } {
+        let h = Harness { state: loaded() }
+        let w = open(mut h)
+        drive(mut w, mut h, .Key { key: .Right, mods: ui.Mods {} })
+        assert h.state.frame == 1
+        drive(mut w, mut h, .Key { key: .Right, mods: ui.Mods {} })
+        assert h.state.frame == 0
+        let play = rect(w, ui.key("root").child("controls").child("play"))
+        drive(mut w, mut h, .Down { x: play.x + play.w / 2.0, y: play.y + play.h / 2.0 })
+        drive(mut w, mut h, .Up { x: play.x + play.w / 2.0, y: play.y + play.h / 2.0 })
+        assert h.state.playing
+    }
+}
+
+test "an animation advances on its own ticks only" {
+    provide { std.sys.Host } {
+        let s = loaded()
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .PlayPause, mut cmds)
+        assert s.playing && s.frame == 0
+        assert !cmds.is_empty()
+        let turn = s.turn
+        on(mut s, .Tick(turn), mut cmds)
+        assert s.frame == 1
+        on(mut s, .Tick(turn), mut cmds)
+        assert s.frame == 0
+        on(mut s, .Tick(turn - 1), mut cmds)
+        assert s.frame == 0
+        on(mut s, .PlayPause, mut cmds)
+        on(mut s, .Tick(turn), mut cmds)
+        assert !s.playing && s.frame == 0
+    }
+}
+
+test "changing the load or example drops the result, capture mode ignores input" {
+    provide { std.sys.Host } {
+        let cmds = ui.Cmds.new<Msg>()
+        let s = loaded()
+        on(mut s, .Load(10.0), mut cmds)
+        assert s.load == 110.0 && s.solution.is_none()
+        let t = loaded()
+        on(mut t, .Choose(1), mut cmds)
+        assert t.example == 1 && t.load == 300.0 && t.solution.is_none()
+        let frozen = loaded()
+        frozen.capture = true
+        on(mut frozen, .Choose(1), mut cmds)
+        assert frozen.example == 0 && frozen.solution.is_some()
+    }
+}
+
+/// A stand-in bridge: it writes a result for one load and fails for any other.
+priv const FAKE_BRIDGE: str = "import sys\nif float(sys.argv[2]) != 100:\n    sys.exit('erreur : refus simulé ' + __file__)\nopen(sys.argv[3], 'w').write('CATORY 1\\nNODES 3\\n0 0\\n1 0\\n0 1\\nCELLS 1\\n0 1 2\\nFRAMES 1\\nFRAME 100 1\\n0 0 -1\\n0 0 -1\\n0 0 -1\\nEND\\n')\n"
+
+priv fn put(dir: str, name: str, content: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all("${dir}/ui/bridge")?
+        std.sys.write_text("${dir}/${name}", content)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+test "a failing bridge leaves no result and shows no full path" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("catory_native")?
+        assert put(dir.path(), "ui/bridge/run.py", FAKE_BRIDGE)
+        let s = State { root: "${dir.path()}" }
+        compute(mut s)
+        assert s.error == ""
+        assert s.solution.is_some()
+        s.load = 110.0
+        compute(mut s)
+        assert s.solution.is_none()
+        assert s.error.contains("refus simulé ./ui/bridge/run.py")
+        assert !s.error.contains(s.root)
+        dir.close()?
+    }
+}
+
+test "a preproduced file is named without its folders, a bad start is an error" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("catory_native")?
+        assert put(dir.path(), "etat.txt", TWO)
+        let s = State { root: ".".clone() }
+        start(mut s, .Some("${dir.path()}/etat.txt"), .None)
+        assert s.source == "etat.txt" && s.solution.is_some()
+        let bad = State { root: ".".clone() }
+        start(mut bad, .Some("${dir.path()}/absent.txt"), .None)
+        assert bad.error == "fichier de résultat illisible : absent.txt"
+        let unknown = State { root: ".".clone() }
+        start(mut unknown, .None, .Some("autre".clone()))
+        assert unknown.solution.is_none() && !unknown.error.is_empty()
+        dir.close()?
+    }
+}

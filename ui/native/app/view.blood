@@ -1,0 +1,236 @@
+/// What is drawn for a `State`. Colours are linear between nodes; all values are nodal.
+namespace catory_native
+
+pub const WINDOW_W: f32 = 1120.0
+pub const WINDOW_H: f32 = 760.0
+pub const MESH_W: f32 = 800.0
+pub const MESH_H: f32 = 270.0
+pub const MARGIN: f64 = 28.0
+const CURVE_W: f32 = 520.0
+const CURVE_H: f32 = 170.0
+const CHUNK: u64 = 80
+
+priv fn mix(a: u32, b: u32, shift: u32, f: f64) -> u8 {
+    let lo = ((a >> shift) & 255u32).to_f64()
+    let hi = ((b >> shift) & 255u32).to_f64()
+    (lo + (hi - lo) * f + 0.5).to_u8()
+}
+
+/// Five stops of the viridis map, readable in greyscale and by colour-blind users.
+pub fn colour(t: f64) -> ui.Color {
+    let stops: [u32; 5] = [0x440154u32, 0x3b528bu32, 0x21918cu32, 0x5ec962u32, 0xfde725u32]
+    let x = std.num.clamp<f64>(t, 0.0, 1.0) * 4.0
+    let i = std.num.min<u64>(x.to_u64(), 3)
+    let f = x - i.to_f64()
+    let a = stops[i]
+    let b = stops[i + 1]
+    ui.Color.srgb(mix(a, b, 16u32, f), mix(a, b, 8u32, f), mix(a, b, 0u32, f), 1.0)
+}
+
+priv fn ink() -> ui.Color { ui.Color.srgb(232, 236, 242, 1.0) }
+priv fn muted() -> ui.Color { ui.Color.srgb(150, 160, 175, 1.0) }
+priv fn accent() -> ui.Color { ui.Color.srgb(255, 112, 80, 1.0) }
+
+priv fn line(mut c: ui.canvas.Ctx, a: ui.canvas.Pt, b: ui.canvas.Pt, ink: ui.Color, width: f32) {
+    c.line(a, b, ui.canvas.StrokeStyle { ink, width })
+}
+
+priv fn text<Msg>(mut v: ui.View<Msg>, key: str, value: str, ink: ui.Color, scale: f32) {
+    v.text(key, value, v.style(ui.Style { color: .Some(ink), font: ui.Font { scale } }))
+}
+
+/// A button, filled when it is the current choice.
+priv fn choice(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    let st = if on { ui.Style { bg: .Some(ui.Color.srgb(46, 98, 180, 1.0)), color: .Some(ink()) } } else { ui.Style {} }
+    v.button_styled(key, label, v.style(st), move msg)
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let theme = ui.Theme.dark()
+    let page = v.style(ui.Style { bg: .Some(theme.bg), pad: ui.Insets.all(16.0) })
+    v.key(.Left, ui.Mods {}, .Step(-1))
+    v.key(.Right, ui.Mods {}, .Step(1))
+    v.key(.Char { ch: 99u32 }, ui.Mods {}, .Compute)
+    v.key(.Char { ch: 112u32 }, ui.Mods {}, .PlayPause)
+    let ex = example(s.example)
+    v.col("root", ui.Box { h: .Fill, gap: 10.0, style: page }) { mut v =>
+        v.row("examples", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            text(mut v, "brand", "Catory", ink(), 1.6)
+            choice(mut v, "ex0", example(0).title, s.example == 0, .Choose(0))
+            choice(mut v, "ex1", example(1).title, s.example == 1, .Choose(1))
+        }
+        v.row("load", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            text(mut v, "load-label", "Déplacement imposé", muted(), 1.0)
+            v.button("less", "−", .Load(0.0 - ex.step))
+            text(mut v, "load-value", "${fmt(s.load)} µm", ink(), 1.2)
+            v.button("more", "+", .Load(ex.step))
+            text(mut v, "load-range", "(${fmt(ex.min)} à ${fmt(ex.max)} µm)", muted(), 0.9)
+            choice(mut v, "compute", "Calculer (C)", true, .Compute)
+        }
+        text(mut v, "note", ex.note, muted(), 0.9)
+        if !s.source.is_empty() {
+            text(mut v, "source", "Fichier préproduit, pas un calcul de cette session : ${s.source}", accent(), 0.9)
+        }
+        if s.busy {
+            text(mut v, "busy", "Calcul en cours par le solveur Blood…", accent(), 1.2)
+        } else if !s.error.is_empty() {
+            text(mut v, "error", "ERREUR : ${s.error}", accent(), 1.1)
+        } else if s.solution.is_none() {
+            text(mut v, "empty", "Aucun résultat. Choisissez un exemple puis « Calculer ».", ink(), 1.1)
+        }
+        if s.solution is .Some(sol) {
+            results(mut v, s, sol)
+        }
+    }
+}
+
+priv fn results(mut v: ui.View<Msg>, s: State, sol: Solution) {
+    let frame = sol.frames[s.frame]
+    let range = sol.range(s.field)
+    v.row("middle", ui.Box { gap: 12.0, h: .Hug }) { mut v =>
+        mesh(mut v, s, sol)
+        v.col("side", ui.Box { gap: 6.0, w: .Fill }) { mut v =>
+            text(mut v, "field-title", s.field.title(), ink(), 1.0)
+            legend(mut v, range)
+            text(mut v, "inspect-title", "Inspection (clic sur un nœud)", muted(), 0.9)
+            if s.node is .Some(i) {
+                let p = sol.nodes[i]
+                let u = frame.values[i]
+                text(mut v, "n-id", "Nœud ${i}", ink(), 1.0)
+                text(mut v, "n-xy", "x = ${fmt(p.x)} mm, y = ${fmt(p.y)} mm", ink(), 0.9)
+                text(mut v, "n-ux", "ux = ${fmt(u.ux)} µm", ink(), 0.9)
+                text(mut v, "n-uy", "uy = ${fmt(u.uy)} µm", ink(), 0.9)
+                if sol.damage { text(mut v, "n-d", "d = ${fmt(u.d)}", ink(), 0.9) }
+            }
+            v.row("nodes", ui.Box { gap: 6.0 }) { mut v =>
+                v.button("prev-node", "Nœud −", .NextNode(-1))
+                v.button("next-node", "Nœud +", .NextNode(1))
+            }
+        }
+    }
+    v.row("controls", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        choice(mut v, "f-mag", "|u|", s.field == .Magnitude, .Show(.Magnitude))
+        choice(mut v, "f-ux", "ux", s.field == .Ux, .Show(.Ux))
+        choice(mut v, "f-uy", "uy", s.field == .Uy, .Show(.Uy))
+        if sol.damage { choice(mut v, "f-d", "d", s.field == .Damage, .Show(.Damage)) }
+        v.button("amp-less", "÷2", .Amplify(0.5))
+        text(mut v, "amp", "Déformée × ${fmt(s.amp)}", accent(), 1.0)
+        v.button("amp-more", "×2", .Amplify(2.0))
+        v.button("amp-auto", "Auto", .AmplifyAuto)
+        v.button("prev", "◀", .Step(-1))
+        choice(mut v, "play", if s.playing { "Pause (P)" } else { "Animer (P)" }, s.playing, .PlayPause)
+        v.button("next", "▶", .Step(1))
+    }
+    text(mut v, "state", "État ${s.frame + 1}/${sol.frames.len()} : déplacement ${fmt(frame.load_um)} µm, force ${fmt_force(frame.force_n, sol.max_force())} — ${sol.nodes.len()} nœuds, ${sol.cells.len()} triangles", ink(), 1.0)
+    curve(mut v, sol, s.frame)
+}
+
+priv fn legend(mut v: ui.View<Msg>, range: Range) {
+    v.canvas("legend", ui.Size { w: 200.0, h: 14.0 }) { mut c, _t =>
+        for i in 0..40u64 {
+            let x = i.to_f32() * 5.0
+            let k = colour(i.to_f64() / 39.0)
+            c.tri_solid(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x + 5.0, 0.0), ui.canvas.Pt.new(x + 5.0, 14.0), k, 0u32)
+            c.tri_solid(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x + 5.0, 14.0), ui.canvas.Pt.new(x, 14.0), k, 0u32)
+        }
+    }
+    text(mut v, "legend-range", "de ${fmt(range.lo)} à ${fmt(range.hi)} (tous les états)", muted(), 0.85)
+}
+
+/// Deformed mesh coloured by the field over the undeformed outline. One canvas
+/// holds a chunk of triangles, so the chunks are stacked at the same place.
+priv fn mesh(mut v: ui.View<Msg>, s: State, sol: Solution) {
+    let view = sol.fit(s.amp, MESH_W.to_f64(), MESH_H.to_f64(), MARGIN)
+    let frame = sol.frames[s.frame]
+    let range = sol.range(s.field)
+    let size = ui.Size { w: MESH_W, h: MESH_H }
+    let panel = v.style(ui.Style { bg: .Some(ui.Color.srgb(14, 17, 23, 1.0)) })
+    let chunks = (sol.cells.len() + CHUNK - 1) / CHUNK
+    v.stack("mesh", ui.Box { w: .Fixed { pt: MESH_W }, h: .Fixed { pt: MESH_H }, style: panel }) { mut v =>
+        for k in 0..chunks {
+            let from = k * CHUNK
+            let to = std.num.min<u64>(from + CHUNK, sol.cells.len())
+            v.canvas("fill-${k}", size) { mut c, _t =>
+                for i in from..to {
+                    let t = sol.cells[i]
+                    let a = view.map(sol.moved(frame, t.a, s.amp))
+                    let b = view.map(sol.moved(frame, t.b, s.amp))
+                    let d = view.map(sol.moved(frame, t.c, s.amp))
+                    c.tri(a, b, d,
+                        colour(range.at(s.field.value(frame.values[t.a]))),
+                        colour(range.at(s.field.value(frame.values[t.b]))),
+                        colour(range.at(s.field.value(frame.values[t.c]))), 0u32)
+                }
+            }
+            v.canvas("edges-${k}", size) { mut c, _t =>
+                for i in from..to {
+                    let t = sol.cells[i]
+                    let a = view.map(sol.moved(frame, t.a, s.amp))
+                    let b = view.map(sol.moved(frame, t.b, s.amp))
+                    let d = view.map(sol.moved(frame, t.c, s.amp))
+                    line(mut c, a, b, ui.Color.srgb(0, 0, 0, 0.7), 1.0)
+                    line(mut c, b, d, ui.Color.srgb(0, 0, 0, 0.7), 1.0)
+                    line(mut c, d, a, ui.Color.srgb(0, 0, 0, 0.7), 1.0)
+                }
+            }
+            v.canvas("rest-${k}", size) { mut c, _t =>
+                for i in from..to {
+                    let t = sol.cells[i]
+                    let a = view.map(sol.nodes[t.a])
+                    let b = view.map(sol.nodes[t.b])
+                    let d = view.map(sol.nodes[t.c])
+                    line(mut c, a, b, ui.Color.srgb(255, 255, 255, 0.35), 1.0)
+                    line(mut c, b, d, ui.Color.srgb(255, 255, 255, 0.35), 1.0)
+                    line(mut c, d, a, ui.Color.srgb(255, 255, 255, 0.35), 1.0)
+                }
+            }
+        }
+        v.canvas("marks", size) { mut c, _t =>
+            if s.node is .Some(i) {
+                let p = view.map(sol.moved(frame, i, s.amp))
+                c.ring(p, 7.0, 0.0, 6.2832, 1.0, ui.canvas.StrokeStyle { ink: accent(), width: 3.0 })
+            }
+        }
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { .. } => .Send(Msg.Pick { x: e.x, y: e.y })
+            _ => .Pass
+        }
+    }
+}
+
+priv fn plot(f: Frame, right: f64, top: f64) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(
+        (12.0 + std.f64.abs(f.load_um) / right * (CURVE_W.to_f64() - 24.0)).to_f32(),
+        (CURVE_H.to_f64() - 12.0 - std.f64.abs(f.force_n) / top * (CURVE_H.to_f64() - 24.0)).to_f32())
+}
+
+/// Both axis extents of the force curve, from the computed states only.
+pub fn curve_title(top: f64, right: f64) -> str {
+    "Force, 0 à ${fmt_force(top, top)} (vertical), selon le déplacement, 0 à ${fmt(right)} µm (horizontal)"
+}
+
+/// Force against imposed displacement: one point per computed state, none added.
+priv fn curve(mut v: ui.View<Msg>, sol: Solution, current: u64) {
+    let top = sol.max_force()
+    let right: f64 = 0.0
+    for f in sol.frames {
+        right = std.num.max<f64>(right, std.f64.abs(f.load_um))
+    }
+    if top <= 0.0 { top = 1.0 }
+    if right <= 0.0 { right = 1.0 }
+    text(mut v, "curve-title", curve_title(sol.max_force(), right), muted(), 0.9)
+    v.canvas("curve", ui.Size { w: CURVE_W, h: CURVE_H }) { mut c, _t =>
+        let base = CURVE_H - 12.0
+        line(mut c, ui.canvas.Pt.new(12.0, base), ui.canvas.Pt.new(CURVE_W - 12.0, base), muted(), 1.0)
+        line(mut c, ui.canvas.Pt.new(12.0, base), ui.canvas.Pt.new(12.0, 12.0), muted(), 1.0)
+        for i in 0..sol.frames.len() {
+            let p = plot(sol.frames[i], right, top)
+            if i > 0 { line(mut c, plot(sol.frames[i - 1], right, top), p, colour(0.55), 2.0) }
+            let r: f32 = if i == current { 6.0 } else { 3.0 }
+            let k = if i == current { accent() } else { ink() }
+            c.ring(p, r, 0.0, 6.2832, 1.0, ui.canvas.StrokeStyle { ink: k, width: 3.0 })
+        }
+    }
+}

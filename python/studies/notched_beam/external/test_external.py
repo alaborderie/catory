@@ -530,8 +530,10 @@ class HistoryAudit(unittest.TestCase):
             short["protocol"]["final_travel_m"],
             0.9 * env["parameters"]["travel_m"])
         self.assertTrue(any(
-            "cannot replace the full failed control" in item
+            "cannot replace a complete control" in item
             for item in short["limitations"]))
+        self.assertFalse(any(
+            "failed control" in item for item in short["limitations"]))
         self.assertTrue(short["comparison"]["peaks"]["simulated"]
                         ["position"] == "boundary")
 
@@ -776,6 +778,66 @@ class FitAudit(unittest.TestCase):
         self.assertTrue(report["all_cases_solved"])
         self.assertEqual(report["failed_controls"], [])
         self.assertIsNone(report["short_control"])
+        self.assertTrue(any(
+            "Controls are reported as completed or explicitly failed" in item
+            for item in report["limitations"]))
+        self.assertTrue(any(
+            "optional short Ep121 case is partial and kept separate" in item
+            for item in report["limitations"]))
+        self.assertFalse(any(
+            "failed full control" in item or "replace the failed" in item
+            for item in report["limitations"]))
+
+    def test_report_limitations_success_failure_with_and_without_short(self):
+        env = self.env
+        cases_solved = {**env["fitted"], "Ep121": env["full_ep121"]}
+        combinations = (
+            ("success_without_short", env["complete_report"], cases_solved,
+             None, True, []),
+            ("success_with_short", env["complete_report"], cases_solved,
+             env["short"], True, []),
+            ("failure_without_short", env["report"], env["fitted"],
+             None, False, ["Ep121"]),
+            ("failure_with_short", env["report"], env["fitted"],
+             env["short"], False, ["Ep121"]),
+        )
+        for name, payload, cases, short, solved, failed in combinations:
+            with self.subTest(name=name):
+                report = audit.audit_fit_report(
+                    payload, records=env["records"],
+                    reference=env["reference"], cases=cases,
+                    short_case=short)
+                self.assertEqual(report["all_cases_solved"], solved)
+                self.assertEqual(report["failed_controls"], failed)
+                if short is None:
+                    self.assertIsNone(report["short_control"])
+                else:
+                    self.assertIsNotNone(report["short_control"])
+                    self.assertFalse(
+                        report["short_control"]["complete_control"])
+                    self.assertTrue(
+                        report["short_control"]
+                        ["cannot_replace_full_control"])
+                    self.assertTrue(any(
+                        "cannot replace a complete control" in item
+                        for item in report["short_control"]["limitations"]))
+                    self.assertFalse(any(
+                        "failed control" in item
+                        for item in report["short_control"]["limitations"]))
+                limitations = report["limitations"]
+                self.assertTrue(any(
+                    "Controls are reported as completed or explicitly failed"
+                    in item for item in limitations))
+                self.assertTrue(any(
+                    "optional short Ep121 case is partial and kept separate"
+                    in item for item in limitations))
+                self.assertFalse(any(
+                    "failed full control" in item
+                    or "replace the failed" in item
+                    for item in limitations))
+                self.assertTrue(any(
+                    "does not establish fracture validation" in item
+                    for item in limitations))
 
     def test_tampered_report_metrics_peaks_and_parameters_are_refused(self):
         env = self.env
@@ -1027,6 +1089,19 @@ class CommandLine(unittest.TestCase):
             status, out, err = self.run_main(*complete_args)
             self.assertEqual(status, 0, err)
             self.assertTrue(json.loads(out)["all_cases_solved"])
+            self.assertIsNone(json.loads(out)["short_control"])
+
+            status, out, err = self.run_main(
+                *complete_args, "--short-case", short)
+            self.assertEqual(status, 0, err)
+            complete_payload = json.loads(out)
+            self.assertTrue(complete_payload["all_cases_solved"])
+            self.assertEqual(complete_payload["failed_controls"], [])
+            self.assertEqual(
+                complete_payload["short_control"]["run_scope"],
+                "Ep121_short_partial")
+            self.assertFalse(
+                complete_payload["short_control"]["complete_control"])
 
             list_record = root / "list.json"
             list_record.write_text("[]", encoding="utf-8")

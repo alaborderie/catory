@@ -102,9 +102,14 @@ the solver can retain the current state when both endpoints meet the
 Newton target and both force residuals are at most 1e-10 without the
 displacement allowance. At the 50-correction limit the solver accepts
 only if the force residual without that allowance meets 1e-10 and no
-applied load is unresolved. The final state is checked after the damage
-update. If the force balance then needs the displacement allowance,
-the coupled correction must have been checked at the same degradation.
+applied load is unresolved. At that cap, or after an ordinary line-search
+failure, it may instead recover the best earlier iterate that met both
+final mechanical bounds (1e-10) without an unresolved load, after
+recomputing that state and its residuals. Range failures and other update
+errors are never hidden, and the normal Newton path is unchanged. The
+final state is checked after the damage update. If the force balance then
+needs the displacement allowance, the coupled correction must have been
+checked at the same degradation.
 
 The same records are emitted for both laws.
 

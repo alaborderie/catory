@@ -58,7 +58,26 @@ crack mouth opening displacement. With illustrative parameters, the
 sampled maximum force is 3.27 times the measured maximum. With `--unilateral`,
 the centre of the loading pad can lift clear of the beam. This removes
 tensile reactions after the peak. The peak discrepancy, work gap and
-mesh sensitivity remain. Fracture remains unvalidated.
+mesh sensitivity remain.
+
+A separate single-peak calibration fits **Ep134 only**, without blind
+validation; Ep235 and Ep121 keep frozen parameters as controls. On Ep235
+the predicted peak exceeds the measured peak by 8.35%. The historical
+Newton failure of Ep121 at 95% of the course is retained, while the
+complete 20-step control now finishes direct and PCG: its sampled peak
+is 13.77% below the measured maximum, which lies beyond the common CMOD
+comparison domain, so the reported RMS discrepancy covers only that
+common interval. Both solvers agree on global force and energy but select
+mirror-related local damage branches after the drop. A load-step refinement
+reveals a second drop and shows that 97.8% of the change in final energy
+gap accumulates after fraction 0.95 on the last common interval; neither
+study establishes convergence or experimental validation. See the
+[offline audit kit](python/studies/notched_beam/external/README.md) and
+[refinement results](python/studies/notched_beam/refinement/README.md).
+
+The [local web interface](ui/README.md) exposes two plane-stress strip
+examples through a loopback server with live fields and a force curve;
+it is published with the repository and needs Node only for browser tests.
 
 The [Mazars strip](python/examples/mazars_strip.py) loads, unloads and
 reloads a plane-stress mesh. Its JSON history records the maximum equivalent

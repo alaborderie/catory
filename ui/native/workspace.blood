@@ -1,0 +1,17 @@
+/// Self-contained workspace. `pkg/` is the unmodified `pkg/abi` and `pkg/ui` of Blood v0.0.22,
+/// fetched by scripts/setup.sh (not versioned).
+Workspace {
+    toolchain: "0.0.22"
+    members: [
+        "pkg/abi",
+        "pkg/verify",
+        "pkg/ui/authority",
+        "pkg/ui/doc",
+        "pkg/ui/handoff",
+        "pkg/ui/render_plan",
+        "pkg/ui/tokens",
+        "pkg/ui",
+        "pkg/ui/app",
+        "app",
+    ]
+}

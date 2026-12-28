@@ -892,15 +892,42 @@ fn at2_spectral_mechanics(
     let eval = at2_spectral_evaluate(
         model, triangles, mean_g, u.view_of(), external, fixed,
     )?
+    // Keep the best iterate that already meets the unchanged final
+    // mechanical bounds. The normal Newton path is unchanged; this state is
+    // only recovered at the 50-correction cap or after an ordinary line
+    // search failure, and its residual is recomputed before returning.
+    let best_u = fem.zeros(dofs)
+    let best_worst = std.f64.INFINITY
+    let have_best = false
     for newton in 0..(AT2_SPECTRAL_MAX_NEWTON + 1) {
         if eval.worst <= AT2_SPECTRAL_NEWTON_TOL && !eval.needs_correction_check {
             return At2SpectralMechanics {
                 u, eval, linear_iterations, factor_bytes,
             }
         }
+        let feasible = eval.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
+            && eval.worst <= AT2_SPECTRAL_MECHANICAL_TOL
+            && !eval.unresolved_load
+        if feasible && (!have_best || eval.worst < best_worst) {
+            best_worst = eval.worst
+            have_best = true
+            for i in 0..dofs { best_u[i] = u[i] }
+        }
         if newton == AT2_SPECTRAL_MAX_NEWTON {
             // Same final tolerance as a failed line search, but only
             // when the force balance holds without displacement slack.
+            if have_best {
+                let best_eval = at2_spectral_evaluate(
+                    model, triangles, mean_g, best_u.view_of(), external, fixed,
+                )?
+                if best_eval.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
+                    && best_eval.worst <= AT2_SPECTRAL_MECHANICAL_TOL
+                    && !best_eval.unresolved_load {
+                    return At2SpectralMechanics {
+                        u: best_u, eval: best_eval, linear_iterations, factor_bytes,
+                    }
+                }
+            }
             if eval.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL && !eval.unresolved_load {
                 return At2SpectralMechanics {
                     u, eval, linear_iterations, factor_bytes,
@@ -1136,6 +1163,18 @@ fn at2_spectral_mechanics(
             if eval.worst <= AT2_SPECTRAL_MECHANICAL_TOL {
                 return At2SpectralMechanics {
                     u, eval, linear_iterations, factor_bytes,
+                }
+            }
+            if have_best && reason == "Newton line search failed to reduce the free force residual" {
+                let best_eval = at2_spectral_evaluate(
+                    model, triangles, mean_g, best_u.view_of(), external, fixed,
+                )?
+                if best_eval.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
+                    && best_eval.worst <= AT2_SPECTRAL_MECHANICAL_TOL
+                    && !best_eval.unresolved_load {
+                    return At2SpectralMechanics {
+                        u: best_u, eval: best_eval, linear_iterations, factor_bytes,
+                    }
                 }
             }
             fail At2SpectralError.Mechanical {

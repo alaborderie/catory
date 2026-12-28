@@ -1,0 +1,879 @@
+{
+  "schema": "catory-phase5-gpu-v1",
+  "case": {
+    "name": "pure bending, plane stress, T3, structured rectangular mesh",
+    "ny": 128,
+    "nx": 256,
+    "nodes": 33153,
+    "elements": 65536,
+    "dofs": 66306,
+    "free_dofs": 66303,
+    "supports": 3,
+    "thickness_m": 0.01,
+    "young_Pa": 210000000000.0,
+    "poisson": 0.3,
+    "applications": 100,
+    "rounds": 3,
+    "round_order": [
+      "reference",
+      "gpu"
+    ],
+    "threads_requested": 1,
+    "BLOOD_THREADS": "1",
+    "CATORY_THREADS": "1",
+    "vector_generator": "64-bit LCG seed 0x6A09E667F3BCC909, value=((state>>11)/2^53)*2-1",
+    "vector_sha256": "597ee404e93ffa494b2b2eb97ee0430e6a01d78ae3e5652b485c885878fc64b8",
+    "milestone_cap": {
+      "max_ny": 128,
+      "max_dofs": 70000,
+      "max_apps": 1000000
+    },
+    "no_10m_extrapolation": true
+  },
+  "provenance": {
+    "operator_pinned_commit": "83f2c2516e2fbc4fa518d00dbae443a80ac4ba81",
+    "reference_source_sha256": "6512d87c7ce578c080c5d188fdcae258192077d9ba04c6624203214d1b36f3d9",
+    "operator_source_sha256": "6512d87c7ce578c080c5d188fdcae258192077d9ba04c6624203214d1b36f3d9",
+    "reference_source_matches_operator": true,
+    "reference_source_matches_expected": true,
+    "reference_binary_sha256": "6432f9fedc902c20affa2f5d6ba2e1e096256314cee48463d504fe2c8a85c4de",
+    "reference_binary_matches_expected": true,
+    "shader_source_sha256": "29aacc450082e1f9078336f529f1e3c0e54aab5585afbec434efeea92ed42ad0",
+    "shader_spv_sha256": "d61214d831a5e188c296dff71d80fcaa7d1cc24da21540a501c52b887292dcaf",
+    "vulkan_script_sha256": "2ad44f90b0b9eea40713c81b557c6093d1f5db74ebfa22d2b12f571d3aa6ba63",
+    "gpu_harness_sha256": "626e8121d8cd493a5f4acbab556380e4868b9fe32ec09bf6714bbee56f8ce5d5",
+    "phase5_bench_sha256": "2531d4d1eb835d2584f15b84bd6031dcc6cdd2f338bc7a714ee8593cfd661180",
+    "pinned_base_commit": "70f71081ead7d1f41baf301ea0a03adeca582290",
+    "git_available": true,
+    "git_parent_repository": false,
+    "pinned_base_commit_available": true,
+    "measured_head_commit": "83f2c2516e2fbc4fa518d00dbae443a80ac4ba81",
+    "solver_sources_match_pinned_base": true,
+    "solver_sources_hash_matches_pinned": true,
+    "solver_sources_verification": "hash_and_commit_match",
+    "solver_sources_verified": true,
+    "solver_sources_sha256": "7192d8b46245eaf1472a5477cfcc1f22353d6d2a8c4e37845175048fea7e2c13",
+    "lock": {
+      "path": "/tmp/catory-heavy.lock",
+      "mode": "exclusive flock (LOCK_EX) per heavy process; build and execution lock separately, never nested"
+    }
+  },
+  "environment": {
+    "cpu": "AMD Ryzen 7 3700X 8-Core Processor",
+    "physical_cores": 8,
+    "logical_cpus": 16,
+    "memory_total": "31719044 kB",
+    "kernel": "Linux 7.0.0-48-generic x86_64",
+    "python": "3.15.3",
+    "blood": "blood 0.0.22 (#22a8a91f, store vintage #97d9c993)",
+    "clang": "Homebrew clang version 23.1.7",
+    "solver_sources": [
+      "workspace.blood",
+      "fem/balance.blood",
+      "fem/components.blood",
+      "fem/direct.blood",
+      "fem/direct_tests.blood",
+      "fem/package.blood",
+      "fem/parallel.blood",
+      "fem/rank.blood",
+      "fem/report.blood",
+      "fem/solve.blood",
+      "fem/sparse.blood",
+      "fem/text.blood",
+      "fem/wide.blood",
+      "plane/src/at2.blood",
+      "plane/src/at2_coupled.blood",
+      "plane/src/at2_coupled_tests.blood",
+      "plane/src/at2_solve.blood",
+      "plane/src/at2_solve_tests.blood",
+      "plane/src/at2_spectral.blood",
+      "plane/src/at2_spectral_tests.blood",
+      "plane/src/at2_split.blood",
+      "plane/src/at2_split_tests.blood",
+      "plane/src/at2_tests.blood",
+      "plane/src/contact.blood",
+      "plane/src/coupling.blood",
+      "plane/src/element.blood",
+      "plane/src/equilibrium.blood",
+      "plane/src/hyperelastic.blood",
+      "plane/src/input.blood",
+      "plane/src/main.blood",
+      "plane/src/mazars.blood",
+      "plane/src/mazars_tests.blood",
+      "plane/src/mechanism.blood",
+      "plane/src/model.blood",
+      "plane/src/nonlinear.blood",
+      "plane/src/package.blood",
+      "plane/src/plastic_tests.blood",
+      "plane/src/plasticity.blood"
+    ],
+    "solver_sources_sha256": "7192d8b46245eaf1472a5477cfcc1f22353d6d2a8c4e37845175048fea7e2c13",
+    "requested_thread_environment": {
+      "CATORY_THREADS": null,
+      "BLOOD_THREADS": null
+    },
+    "reference_binary_sha256": "6432f9fedc902c20affa2f5d6ba2e1e096256314cee48463d504fe2c8a85c4de",
+    "reference_binary_name": "reference",
+    "shader_spv_sha256": "d61214d831a5e188c296dff71d80fcaa7d1cc24da21540a501c52b887292dcaf"
+  },
+  "preflight": {
+    "host": {
+      "memtotal_bytes": 32480301056,
+      "memavailable_bytes": 18725556224
+    },
+    "cgroup": {
+      "cgroup_v2_verified": true,
+      "levels": [
+        {
+          "level": 0,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 4224499712,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 6547116032,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 1,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 7734235136,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 7875072000,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 2,
+          "memory_max_bytes": 28185333760,
+          "memory_high_bytes": 26037850112,
+          "memory_current_bytes": 8048504832,
+          "headroom_max_bytes": 20136828928,
+          "headroom_high_bytes": 17989345280,
+          "swap_current_bytes": 7917359104,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 3,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 8048541696,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 7917359104,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 4,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 14924394496,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 12937519104,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 5,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 15304318976,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 13322829824,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 6,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 15305629696,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 13324513280,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 7,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 15370473472,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 13512863744,
+          "swap_max_bytes": null
+        }
+      ],
+      "mount_root_memory_interface": false,
+      "effective_headroom_bytes": 17989345280,
+      "limiting_constraint": {
+        "level": 2,
+        "field": "memory.high",
+        "headroom_bytes": 17989345280
+      },
+      "finite_limit_present": true,
+      "swap_excluded": true
+    },
+    "effective_available_bytes": 17989345280,
+    "swap_excluded": true,
+    "estimated_peak_bytes": 152571904,
+    "safety_factor": 2.0,
+    "reserve_bytes": 2147483648,
+    "required_bytes": 2452627456,
+    "margin_ok": true,
+    "estimate_basis": "16777216 + 2048 * dofs bytes, conservative",
+    "rechecks": 6,
+    "rechecks_under_lock": true,
+    "min_effective_available_bytes": 17348526080,
+    "lock_path": "/tmp/catory-heavy.lock",
+    "gpu_initial_probe": {
+      "enumerated": [
+        {
+          "api_version": 4211042,
+          "device_id": 29631,
+          "device_type": 2,
+          "driver_version": 109060100,
+          "name": "AMD Radeon RX 6900 XT (RADV NAVI21)",
+          "shader_float64": true,
+          "vendor_id": 4098
+        },
+        {
+          "api_version": 4211042,
+          "device_id": 0,
+          "device_type": 4,
+          "driver_version": 109060100,
+          "name": "llvmpipe (LLVM 22.1.2, 256 bits)",
+          "shader_float64": true,
+          "vendor_id": 65541
+        }
+      ],
+      "required_device": {
+        "backend": "RADV",
+        "device_id": 29631,
+        "llvmpipe_excluded": true,
+        "shader_float64": true,
+        "vendor_id": 4098
+      },
+      "selected": {
+        "api_version": 4211042,
+        "device_id": 29631,
+        "device_type": 2,
+        "driver_version": 109060100,
+        "name": "AMD Radeon RX 6900 XT (RADV NAVI21)",
+        "shader_float64": true,
+        "vendor_id": 4098
+      }
+    },
+    "gpu_probes_under_lock": 3
+  },
+  "load_average_before_after": [
+    [
+      1.2,
+      1.4,
+      1.5
+    ],
+    [
+      2.7,
+      2.0,
+      1.7
+    ]
+  ],
+  "operators": {
+    "reference": {
+      "role": "Blood CSR sequential T3 reference, fixed rows zeroed",
+      "samples": [
+        {
+          "wall_s": 0.14,
+          "user_s": 0.12,
+          "system_s": 0.02,
+          "cpu_s": 0.14,
+          "peak_rss_kib": 20324,
+          "peak_rss_MiB": 19.8,
+          "checksum": -40621928795.33996,
+          "read_ns": 4091299,
+          "setup_ns": 791,
+          "assembly_ns": 19016232,
+          "apply_ns": 106633663,
+          "write_ns": 13574025,
+          "total_ns": 143397681,
+          "apply_us_per_app": 1066.3366299999998,
+          "requested_threads": 1,
+          "BLOOD_THREADS": "1",
+          "CATORY_THREADS": "1",
+          "load_1min": 1.9,
+          "load_1min_after": 1.9,
+          "output_raw_sha256": "70234c826e8c5dc7132e3c02a497ab56b5e2c4560a6f2fe51087e37068445328",
+          "output_text_sha256": "cd045f21dabbc944d6db489c1ac1adff7f3b3c0e1c8535c0286e79165afdbd4c",
+          "checksum_relative_gap": 1.5025174347950163e-15,
+          "round": 1,
+          "order": 1,
+          "mode": "reference"
+        },
+        {
+          "wall_s": 0.12,
+          "user_s": 0.11,
+          "system_s": 0.01,
+          "cpu_s": 0.12,
+          "peak_rss_kib": 20320,
+          "peak_rss_MiB": 19.8,
+          "checksum": -40621928795.33996,
+          "read_ns": 4154830,
+          "setup_ns": 630,
+          "assembly_ns": 18016101,
+          "apply_ns": 101466631,
+          "write_ns": 3069996,
+          "total_ns": 126787250,
+          "apply_us_per_app": 1014.6663100000001,
+          "requested_threads": 1,
+          "BLOOD_THREADS": "1",
+          "CATORY_THREADS": "1",
+          "load_1min": 2.1,
+          "load_1min_after": 2.1,
+          "output_raw_sha256": "70234c826e8c5dc7132e3c02a497ab56b5e2c4560a6f2fe51087e37068445328",
+          "output_text_sha256": "cd045f21dabbc944d6db489c1ac1adff7f3b3c0e1c8535c0286e79165afdbd4c",
+          "checksum_relative_gap": 1.5025174347950163e-15,
+          "round": 2,
+          "order": 3,
+          "mode": "reference"
+        },
+        {
+          "wall_s": 0.13,
+          "user_s": 0.12,
+          "system_s": 0.0,
+          "cpu_s": 0.12,
+          "peak_rss_kib": 20324,
+          "peak_rss_MiB": 19.8,
+          "checksum": -40621928795.33996,
+          "read_ns": 4142060,
+          "setup_ns": 640,
+          "assembly_ns": 20314871,
+          "apply_ns": 102516764,
+          "write_ns": 3084837,
+          "total_ns": 130148404,
+          "apply_us_per_app": 1025.1676400000001,
+          "requested_threads": 1,
+          "BLOOD_THREADS": "1",
+          "CATORY_THREADS": "1",
+          "load_1min": 2.7,
+          "load_1min_after": 2.7,
+          "output_raw_sha256": "70234c826e8c5dc7132e3c02a497ab56b5e2c4560a6f2fe51087e37068445328",
+          "output_text_sha256": "cd045f21dabbc944d6db489c1ac1adff7f3b3c0e1c8535c0286e79165afdbd4c",
+          "checksum_relative_gap": 1.5025174347950163e-15,
+          "round": 3,
+          "order": 5,
+          "mode": "reference"
+        }
+      ],
+      "summary": {
+        "wall_s": {
+          "median": 0.13,
+          "min": 0.12,
+          "max": 0.14
+        },
+        "user_s": {
+          "median": 0.12,
+          "min": 0.11,
+          "max": 0.12
+        },
+        "system_s": {
+          "median": 0.01,
+          "min": 0.0,
+          "max": 0.02
+        },
+        "cpu_s": {
+          "median": 0.12,
+          "min": 0.12,
+          "max": 0.14
+        },
+        "peak_rss_kib": {
+          "median": 20324,
+          "min": 20320,
+          "max": 20324
+        },
+        "peak_rss_MiB": {
+          "median": 19.8,
+          "min": 19.8,
+          "max": 19.8
+        },
+        "read_ns": {
+          "median": 4142060,
+          "min": 4091299,
+          "max": 4154830
+        },
+        "setup_ns": {
+          "median": 640,
+          "min": 630,
+          "max": 791
+        },
+        "assembly_ns": {
+          "median": 19016232,
+          "min": 18016101,
+          "max": 20314871
+        },
+        "apply_ns": {
+          "median": 102516764,
+          "min": 101466631,
+          "max": 106633663
+        },
+        "write_ns": {
+          "median": 3084837,
+          "min": 3069996,
+          "max": 13574025
+        },
+        "total_ns": {
+          "median": 130148404,
+          "min": 126787250,
+          "max": 143397681
+        },
+        "apply_us_per_app": {
+          "median": 1025.1676400000001,
+          "min": 1014.6663100000001,
+          "max": 1066.3366299999998
+        },
+        "checksum": {
+          "median": -40621928795.33996,
+          "min": -40621928795.33996,
+          "max": -40621928795.33996
+        }
+      },
+      "output_raw_sha256": "70234c826e8c5dc7132e3c02a497ab56b5e2c4560a6f2fe51087e37068445328"
+    },
+    "gpu": {
+      "role": "Vulkan compute FP64 per-node gather T3 P K x",
+      "samples": [
+        {
+          "wall_s": 0.24,
+          "user_s": 0.18,
+          "system_s": 0.04,
+          "cpu_s": 0.22,
+          "peak_rss_kib": 87676,
+          "peak_rss_MiB": 85.6,
+          "read_ns": 35008199,
+          "init_ns": 42222216,
+          "upload_ns": 15451485,
+          "record_ns": 728466,
+          "submit_wall_ns": 11060980,
+          "gpu_timestamp_ns": 10655280.0,
+          "readback_ns": 17597692,
+          "write_ns": 52720154,
+          "end_to_end_with_transfers_ns": 44838623,
+          "total_ns": 184164535,
+          "checksum": -40621928795.339905,
+          "gpu_kernel_us_per_app": 106.5528,
+          "submit_wall_us_per_app": 110.6098,
+          "end_to_end_with_transfers_us_per_app": 448.38622999999995,
+          "load_1min": 2.0,
+          "load_1min_after": 2.0,
+          "output_raw_sha256": "a9caeb3aaf92434133bda3053d8567dff859eb255d700f26e7ff504ae2b22ba8",
+          "output_text_sha256": "4434729ebd56e7b893f98a506ec908657238343a766e0b7e41793d7cd3d30c55",
+          "checksum_relative_gap": 0.0,
+          "workgroup_size": 128,
+          "workgroups": 260,
+          "device": {
+            "api_version": 4211042,
+            "device_id": 29631,
+            "driver_version": 109060100,
+            "name": "AMD Radeon RX 6900 XT (RADV NAVI21)",
+            "shader_float64": true,
+            "vendor_id": 4098
+          },
+          "limits": {
+            "maxComputeSharedMemorySize": 65536,
+            "maxComputeWorkGroupCount": [
+              4294967295,
+              65535,
+              65535
+            ],
+            "maxComputeWorkGroupInvocations": 1024,
+            "maxComputeWorkGroupSize": [
+              1024,
+              1024,
+              1024
+            ],
+            "maxDescriptorSetStorageBuffers": 8388606,
+            "maxPerStageDescriptorStorageBuffers": 8388606,
+            "maxPushConstantsSize": 256,
+            "maxStorageBufferOffsetAlignment": 4,
+            "maxStorageBufferRange": 4294967295,
+            "minMemoryMapAlignment": 4096,
+            "queue_timestamp_valid_bits": 64,
+            "required_checks": {
+              "maxComputeSharedMemorySize": true,
+              "maxComputeWorkGroupCount[0]": true,
+              "maxComputeWorkGroupInvocations": true,
+              "maxComputeWorkGroupSize[0]": true,
+              "maxDescriptorSetStorageBuffers": true,
+              "maxMemoryAllocationCount": true,
+              "maxPerStageDescriptorStorageBuffers": true,
+              "maxPushConstantsSize": true,
+              "maxStorageBufferRange": true
+            },
+            "timestampComputeAndGraphics": true,
+            "timestampPeriod": 10.0
+          },
+          "memory": {
+            "allocation_bytes_each": 530448,
+            "buffer_bytes_each": 530448,
+            "buffer_bytes_total": 1060896,
+            "heap_size_bytes": 16240148480,
+            "memory_type_device_local": false,
+            "memory_type_flags": 6,
+            "memory_type_host_coherent": true,
+            "memory_type_host_visible": true,
+            "memory_type_index": 2
+          },
+          "result_values_read": 66306,
+          "result_actually_read_in_process": true,
+          "result_actually_read_by_harness": true,
+          "round": 1,
+          "order": 2,
+          "mode": "gpu"
+        },
+        {
+          "wall_s": 0.23,
+          "user_s": 0.18,
+          "system_s": 0.04,
+          "cpu_s": 0.22,
+          "peak_rss_kib": 89048,
+          "peak_rss_MiB": 87.0,
+          "read_ns": 34609371,
+          "init_ns": 40329785,
+          "upload_ns": 15622699,
+          "record_ns": 725306,
+          "submit_wall_ns": 11076180,
+          "gpu_timestamp_ns": 10666120.0,
+          "readback_ns": 15515877,
+          "write_ns": 53378638,
+          "end_to_end_with_transfers_ns": 42940062,
+          "total_ns": 180689380,
+          "checksum": -40621928795.339905,
+          "gpu_kernel_us_per_app": 106.6612,
+          "submit_wall_us_per_app": 110.76180000000001,
+          "end_to_end_with_transfers_us_per_app": 429.40062,
+          "load_1min": 2.9,
+          "load_1min_after": 2.9,
+          "output_raw_sha256": "a9caeb3aaf92434133bda3053d8567dff859eb255d700f26e7ff504ae2b22ba8",
+          "output_text_sha256": "4434729ebd56e7b893f98a506ec908657238343a766e0b7e41793d7cd3d30c55",
+          "checksum_relative_gap": 0.0,
+          "workgroup_size": 128,
+          "workgroups": 260,
+          "device": {
+            "api_version": 4211042,
+            "device_id": 29631,
+            "driver_version": 109060100,
+            "name": "AMD Radeon RX 6900 XT (RADV NAVI21)",
+            "shader_float64": true,
+            "vendor_id": 4098
+          },
+          "limits": {
+            "maxComputeSharedMemorySize": 65536,
+            "maxComputeWorkGroupCount": [
+              4294967295,
+              65535,
+              65535
+            ],
+            "maxComputeWorkGroupInvocations": 1024,
+            "maxComputeWorkGroupSize": [
+              1024,
+              1024,
+              1024
+            ],
+            "maxDescriptorSetStorageBuffers": 8388606,
+            "maxPerStageDescriptorStorageBuffers": 8388606,
+            "maxPushConstantsSize": 256,
+            "maxStorageBufferOffsetAlignment": 4,
+            "maxStorageBufferRange": 4294967295,
+            "minMemoryMapAlignment": 4096,
+            "queue_timestamp_valid_bits": 64,
+            "required_checks": {
+              "maxComputeSharedMemorySize": true,
+              "maxComputeWorkGroupCount[0]": true,
+              "maxComputeWorkGroupInvocations": true,
+              "maxComputeWorkGroupSize[0]": true,
+              "maxDescriptorSetStorageBuffers": true,
+              "maxMemoryAllocationCount": true,
+              "maxPerStageDescriptorStorageBuffers": true,
+              "maxPushConstantsSize": true,
+              "maxStorageBufferRange": true
+            },
+            "timestampComputeAndGraphics": true,
+            "timestampPeriod": 10.0
+          },
+          "memory": {
+            "allocation_bytes_each": 530448,
+            "buffer_bytes_each": 530448,
+            "buffer_bytes_total": 1060896,
+            "heap_size_bytes": 16240148480,
+            "memory_type_device_local": false,
+            "memory_type_flags": 6,
+            "memory_type_host_coherent": true,
+            "memory_type_host_visible": true,
+            "memory_type_index": 2
+          },
+          "result_values_read": 66306,
+          "result_actually_read_in_process": true,
+          "result_actually_read_by_harness": true,
+          "round": 2,
+          "order": 4,
+          "mode": "gpu"
+        },
+        {
+          "wall_s": 0.24,
+          "user_s": 0.17,
+          "system_s": 0.05,
+          "cpu_s": 0.22,
+          "peak_rss_kib": 90068,
+          "peak_rss_MiB": 88.0,
+          "read_ns": 34457037,
+          "init_ns": 42583654,
+          "upload_ns": 14948544,
+          "record_ns": 798927,
+          "submit_wall_ns": 11113732,
+          "gpu_timestamp_ns": 10666200.0,
+          "readback_ns": 16274943,
+          "write_ns": 53914100,
+          "end_to_end_with_transfers_ns": 43136146,
+          "total_ns": 183450290,
+          "checksum": -40621928795.339905,
+          "gpu_kernel_us_per_app": 106.662,
+          "submit_wall_us_per_app": 111.13732,
+          "end_to_end_with_transfers_us_per_app": 431.36146,
+          "load_1min": 2.7,
+          "load_1min_after": 2.7,
+          "output_raw_sha256": "a9caeb3aaf92434133bda3053d8567dff859eb255d700f26e7ff504ae2b22ba8",
+          "output_text_sha256": "4434729ebd56e7b893f98a506ec908657238343a766e0b7e41793d7cd3d30c55",
+          "checksum_relative_gap": 0.0,
+          "workgroup_size": 128,
+          "workgroups": 260,
+          "device": {
+            "api_version": 4211042,
+            "device_id": 29631,
+            "driver_version": 109060100,
+            "name": "AMD Radeon RX 6900 XT (RADV NAVI21)",
+            "shader_float64": true,
+            "vendor_id": 4098
+          },
+          "limits": {
+            "maxComputeSharedMemorySize": 65536,
+            "maxComputeWorkGroupCount": [
+              4294967295,
+              65535,
+              65535
+            ],
+            "maxComputeWorkGroupInvocations": 1024,
+            "maxComputeWorkGroupSize": [
+              1024,
+              1024,
+              1024
+            ],
+            "maxDescriptorSetStorageBuffers": 8388606,
+            "maxPerStageDescriptorStorageBuffers": 8388606,
+            "maxPushConstantsSize": 256,
+            "maxStorageBufferOffsetAlignment": 4,
+            "maxStorageBufferRange": 4294967295,
+            "minMemoryMapAlignment": 4096,
+            "queue_timestamp_valid_bits": 64,
+            "required_checks": {
+              "maxComputeSharedMemorySize": true,
+              "maxComputeWorkGroupCount[0]": true,
+              "maxComputeWorkGroupInvocations": true,
+              "maxComputeWorkGroupSize[0]": true,
+              "maxDescriptorSetStorageBuffers": true,
+              "maxMemoryAllocationCount": true,
+              "maxPerStageDescriptorStorageBuffers": true,
+              "maxPushConstantsSize": true,
+              "maxStorageBufferRange": true
+            },
+            "timestampComputeAndGraphics": true,
+            "timestampPeriod": 10.0
+          },
+          "memory": {
+            "allocation_bytes_each": 530448,
+            "buffer_bytes_each": 530448,
+            "buffer_bytes_total": 1060896,
+            "heap_size_bytes": 16240148480,
+            "memory_type_device_local": false,
+            "memory_type_flags": 6,
+            "memory_type_host_coherent": true,
+            "memory_type_host_visible": true,
+            "memory_type_index": 2
+          },
+          "result_values_read": 66306,
+          "result_actually_read_in_process": true,
+          "result_actually_read_by_harness": true,
+          "round": 3,
+          "order": 6,
+          "mode": "gpu"
+        }
+      ],
+      "summary": {
+        "wall_s": {
+          "median": 0.24,
+          "min": 0.23,
+          "max": 0.24
+        },
+        "user_s": {
+          "median": 0.18,
+          "min": 0.17,
+          "max": 0.18
+        },
+        "system_s": {
+          "median": 0.04,
+          "min": 0.04,
+          "max": 0.05
+        },
+        "cpu_s": {
+          "median": 0.22,
+          "min": 0.22,
+          "max": 0.22
+        },
+        "peak_rss_kib": {
+          "median": 89048,
+          "min": 87676,
+          "max": 90068
+        },
+        "peak_rss_MiB": {
+          "median": 87.0,
+          "min": 85.6,
+          "max": 88.0
+        },
+        "read_ns": {
+          "median": 34609371,
+          "min": 34457037,
+          "max": 35008199
+        },
+        "init_ns": {
+          "median": 42222216,
+          "min": 40329785,
+          "max": 42583654
+        },
+        "upload_ns": {
+          "median": 15451485,
+          "min": 14948544,
+          "max": 15622699
+        },
+        "record_ns": {
+          "median": 728466,
+          "min": 725306,
+          "max": 798927
+        },
+        "submit_wall_ns": {
+          "median": 11076180,
+          "min": 11060980,
+          "max": 11113732
+        },
+        "gpu_timestamp_ns": {
+          "median": 10666120.0,
+          "min": 10655280.0,
+          "max": 10666200.0
+        },
+        "readback_ns": {
+          "median": 16274943,
+          "min": 15515877,
+          "max": 17597692
+        },
+        "write_ns": {
+          "median": 53378638,
+          "min": 52720154,
+          "max": 53914100
+        },
+        "end_to_end_with_transfers_ns": {
+          "median": 43136146,
+          "min": 42940062,
+          "max": 44838623
+        },
+        "total_ns": {
+          "median": 183450290,
+          "min": 180689380,
+          "max": 184164535
+        },
+        "gpu_kernel_us_per_app": {
+          "median": 106.6612,
+          "min": 106.5528,
+          "max": 106.662
+        },
+        "submit_wall_us_per_app": {
+          "median": 110.76180000000001,
+          "min": 110.6098,
+          "max": 111.13732
+        },
+        "end_to_end_with_transfers_us_per_app": {
+          "median": 431.36146,
+          "min": 429.40062,
+          "max": 448.38622999999995
+        },
+        "checksum": {
+          "median": -40621928795.339905,
+          "min": -40621928795.339905,
+          "max": -40621928795.339905
+        }
+      },
+      "output_raw_sha256": "a9caeb3aaf92434133bda3053d8567dff859eb255d700f26e7ff504ae2b22ba8",
+      "metadata": {
+        "device": {
+          "api_version": 4211042,
+          "device_id": 29631,
+          "driver_version": 109060100,
+          "name": "AMD Radeon RX 6900 XT (RADV NAVI21)",
+          "shader_float64": true,
+          "vendor_id": 4098
+        },
+        "limits": {
+          "maxComputeSharedMemorySize": 65536,
+          "maxComputeWorkGroupCount": [
+            4294967295,
+            65535,
+            65535
+          ],
+          "maxComputeWorkGroupInvocations": 1024,
+          "maxComputeWorkGroupSize": [
+            1024,
+            1024,
+            1024
+          ],
+          "maxDescriptorSetStorageBuffers": 8388606,
+          "maxPerStageDescriptorStorageBuffers": 8388606,
+          "maxPushConstantsSize": 256,
+          "maxStorageBufferOffsetAlignment": 4,
+          "maxStorageBufferRange": 4294967295,
+          "minMemoryMapAlignment": 4096,
+          "queue_timestamp_valid_bits": 64,
+          "required_checks": {
+            "maxComputeSharedMemorySize": true,
+            "maxComputeWorkGroupCount[0]": true,
+            "maxComputeWorkGroupInvocations": true,
+            "maxComputeWorkGroupSize[0]": true,
+            "maxDescriptorSetStorageBuffers": true,
+            "maxMemoryAllocationCount": true,
+            "maxPerStageDescriptorStorageBuffers": true,
+            "maxPushConstantsSize": true,
+            "maxStorageBufferRange": true
+          },
+          "timestampComputeAndGraphics": true,
+          "timestampPeriod": 10.0
+        },
+        "memory": {
+          "allocation_bytes_each": 530448,
+          "buffer_bytes_each": 530448,
+          "buffer_bytes_total": 1060896,
+          "heap_size_bytes": 16240148480,
+          "memory_type_device_local": false,
+          "memory_type_flags": 6,
+          "memory_type_host_coherent": true,
+          "memory_type_host_visible": true,
+          "memory_type_index": 2
+        },
+        "workgroup_size": 128,
+        "workgroups": 260
+      }
+    }
+  },
+  "ny128_output_gap_gpu_vs_reference": {
+    "relative_l2": 2.225868056092023e-16,
+    "max_abs": 7.62939453125e-06,
+    "max_over_scale": 5.715239998394565e-16
+  },
+  "failures": [],
+  "passed": true
+}

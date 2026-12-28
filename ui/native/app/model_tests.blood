@@ -1,0 +1,64 @@
+namespace catory_native
+
+priv const GOOD: str = "CATORY 1\nNODES 3\n0.0 0.0\n1000.0 0.0\n0.0 200.0\nCELLS 1\n0 1 2\nFRAMES 1\nFRAME 100.0 42000.0\n0.0 0.0 -1\n100.0 0.0 -1\n0.0 -6.0 -1\nEND\n"
+
+priv fn refusal(text: str) -> str {
+    match parse_solution(text) { .Ok(_) => "".clone(), .Err(why) => why.clone() }
+}
+
+test "a complete file is read with its values" {
+    let s = match parse_solution(GOOD) { .Ok(s) => s.clone(), .Err(why) => { assert why == ""; return } }
+    assert s.nodes.len() == 3
+    assert s.cells.len() == 1
+    assert !s.damage
+    assert s.frames[0].force_n == 42000.0
+    assert s.frames[0].values[2].uy == -6.0
+    assert s.range(.Ux).hi == 100.0
+    assert s.auto_amplification() == 500.0
+}
+
+test "truncated, out of range and non finite files are refused" {
+    assert refusal("CATORY 1\nNODES 3\n").contains("END")
+    assert refusal(GOOD.replace("0 1 2", "0 1 3")).contains("hors maillage")
+    assert refusal(GOOD.replace("42000.0", "nan")) != ""
+    assert refusal(GOOD.replace("NODES 3", "NODES 4")) != ""
+    assert refusal(GOOD.replace("FRAMES 1", "FRAMES 2")) != ""
+    assert refusal(GOOD.replace("CATORY 1", "CATORY 2")).contains("en-tête")
+    assert refusal(GOOD.replace("100.0 0.0 -1", "100.0 0.0 0.5")).contains("partie")
+}
+
+test "the nearest displayed node is picked" {
+    let s = match parse_solution(GOOD) { .Ok(s) => s.clone(), .Err(why) => { assert why == ""; return } }
+    let view = s.fit(1.0, 800.0, 320.0, 28.0)
+    let at = view.map(s.moved(s.frames[0], 1, 1.0))
+    assert s.nearest(0, 1.0, view, at) == 1
+}
+
+test "numbers are written the French way" {
+    assert fmt(0.0) == "0"
+    assert fmt(100.0) == "100"
+    assert fmt(-6.0) == "-6"
+    assert fmt(0.25) == "0,25"
+    assert fmt(42.05) == "42,05"
+}
+
+test "small and large forces stay readable" {
+    assert fmt_force(42000.0, 42000.0) == "42 kN"
+    assert fmt_force(10500.0, 42000.0) == "10,5 kN"
+    assert fmt_force(0.0019993405305063624, 0.0019993405305063624) == "1,999 mN"
+}
+
+test "AT2 state value and both axes share the millinewton unit" {
+    let peak: f64 = 0.0019993405305063624
+    assert fmt_force(0.0016626411092185924, peak) == "1,663 mN"
+    assert curve_title(peak, 300.0) == "Force, 0 à 1,999 mN (vertical), selon le déplacement, 0 à 300 µm (horizontal)"
+}
+
+test "huge and tiny numbers keep their magnitude" {
+    assert fmt(1.0e30) == "1e30"
+    assert fmt(-2.5e19) == "-2,5e19"
+    assert fmt(18446744073709551615.0) == "1,845e19"
+    assert fmt(9.99999e12) == "1e13"
+    assert fmt(4.2e-7) == "4,2e-7"
+    assert fmt_force(5.0e22, 5.0e22) == "5e19 kN"
+}

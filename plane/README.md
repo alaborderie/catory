@@ -952,12 +952,12 @@ convergence order.
 
 Measured with `blood build` of the sources listed in `results.json`: `workspace.blood`,
 `fem/` and `plane/src/`, with the direct solver and the parallel PCG merged (SHA-256 of
-paths, lengths and contents `7192d8b46245eaf1...`; executable `4384e3fd6d284709...`).
+paths, lengths and contents `12a6dd34fcb960c7...`; executable `fcf858a4fd4cbca6...`).
 A test fails when the sources no longer match the recorded hash. Both reports record
 `requested_thread_environment`; this field records the requested settings, not the
-active thread count. The previous [six-level study](validation/history/results-6145395c.json)
-and [combined run](../perf/pcg/results/history/bending-integrated-ny512-t4-6145395c.json)
-predate the unilateral loading study. The physical indicators are unchanged.
+active thread count. The previous [six-level study](validation/history/results-7192d8b4.json)
+and [combined run](../perf/pcg/results/history/bending-integrated-ny512-t4-7192d8b4.json)
+predate the Newton recovery fix. The physical indicators are unchanged.
 Full data, hardware and versions are in
 [`validation/results.json`](validation/results.json) and
 [`../perf/pcg/results/bending-integrated-ny512-t4.json`](../perf/pcg/results/bending-integrated-ny512-t4.json).
@@ -966,7 +966,7 @@ All criteria pass.
 ```sh
 make -C plane plane
 CATORY_THREADS=1 BLOOD_THREADS=1 python3 -I plane/validation/bending.py --ny 8 16 32 64 128 256 --repeat 3 --json plane/validation/results.json
-CATORY_THREADS=4 BLOOD_THREADS=4 python3 -I plane/validation/bending.py --ny 256 512 --repeat 1 --json perf/pcg/results/bending-integrated-ny512-t4.json
+CATORY_THREADS=4 BLOOD_THREADS=4 nice -n 10 python3 -I plane/validation/bending.py --ny 256 512 --repeat 1 --json perf/pcg/results/bending-integrated-ny512-t4.json
 ```
 
 | ny | dofs | raw u error, relative | order | rigid-removed error (m²) | order | stress error, relative | order |
@@ -996,9 +996,9 @@ from 0.9502 to 0.99995 of the exact value.
 | 306 | 173 | 3.8e-11 | 3.8e-11 | below 0.01 | below 0.01 | 3.1 |
 | 1,122 | 369 | 4.6e-11 | 4.6e-11 | below 0.01 | below 0.01 | 3.6 |
 | 4,290 | 763 | 5.0e-11 | 5.0e-11 | 0.05 (0.05 to 0.05) | 0.05 | 5.6 |
-| 16,770 | 1,545 | 4.9e-11 | 4.9e-11 | 0.42 (0.42 to 0.42) | 0.41 | 13.9 |
-| 66,306 | 3,107 | 5.8e-11 | 5.8e-11 | 4.08 (4.01 to 4.12) | 4.07 | 44.7 |
-| 263,682 | 6,239 | 1.3e-10 | 1.3e-10 | 35.48 (35.20 to 35.93) | 35.46 | 159.5 |
+| 16,770 | 1,545 | 4.9e-11 | 4.9e-11 | 0.42 (0.42 to 0.42) | 0.41 | 14.1 |
+| 66,306 | 3,107 | 5.8e-11 | 5.8e-11 | 4.01 (3.94 to 4.16) | 4.01 | 44.8 |
+| 263,682 | 6,239 | 1.3e-10 | 1.3e-10 | 35.37 (35.29 to 35.44) | 35.36 | 159.6 |
 
 On the largest mesh the residual is above the `1e-10` target and below the accepted
 `1e-8`. GNU time reports hundredths of a second: "below 0.01" means under its resolution,
@@ -1016,15 +1016,15 @@ cover the solver process only: reading the model, solving and writing results.
   diagonal mesh family. It says nothing about distorted meshes, singularities, `nu`
   near 0.5, slender parts or mixed-material costs.
 - The machine was shared. Load averages over 1, 5 and 15 minutes were
-  2.2, 2.4, 3.3 before and 3.4, 2.8, 3.3 after the six-level run,
-  and 5.4, 4.2, 3.7 before and 4.6, 5.3, 4.4 after the combined run.
+  2.7, 2.0, 1.7 before and 2.7, 2.2, 1.9 after the six-level run,
+  and 5.2, 4.1, 3.0 before and 5.8, 5.7, 4.1 after the combined run.
   These timings do not establish a speedup.
 - The combined [256 and 512 run](../perf/pcg/results/bending-integrated-ny512-t4.json) requested
   `CATORY_THREADS=4` and `BLOOD_THREADS=4`, one run per mesh. At 263,682 dofs its
   physical indicators agree with the six-level run. At 1,051,650 dofs (1,051,647
   free) it reached a recomputed relative residual of 4.63e-10 in 12,508 iterations,
-  with wall time 203.89 s, CPU time 747.96 s and peak RSS 599.7 MiB. The executable
-  and source hashes were the same as in the six-level run at that time. The record
+  with wall time 204.89 s, CPU time 761.4 s and peak RSS 599.7 MiB. The executable
+  and source hashes are the same as in the six-level run. The record
   states requested settings only; it does not establish the active thread count.
 - The earlier [four-thread regression](validation/bending-ny512-t4.json)
   reached 1,051,647 free dofs with a recomputed relative residual of 4.63e-10.

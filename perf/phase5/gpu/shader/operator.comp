@@ -1,0 +1,159 @@
+#version 450 core
+#extension GL_ARB_gpu_shader_fp64 : require
+
+// Isolated Vulkan compute FP64 implementation of the same structured T3
+// plane-stress y = P K x operator as perf/phase5/operator: one invocation per
+// mesh node gathers its incident T3 contributions without atomics, then the
+// three fixed DOFs are zeroed exactly like the Blood reference.
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer InputVector { double x[]; } input_vec;
+layout(set = 0, binding = 1) writeonly buffer OutputVector { double y[]; } output_vec;
+
+layout(push_constant) uniform Params {
+    uint ny;
+    uint nx;
+    uint stride;
+    uint nodes;
+} params;
+
+shared double ke1[36];
+shared double ke2[36];
+
+const double POISSON = 0.3lf;
+const double YOUNG = 210000000000.0lf;
+const double THICKNESS = 0.01lf;
+
+double unit_entry(uint second, uint row, uint col) {
+    uint i = row / 2u;
+    uint j = col / 2u;
+    double gx[3];
+    double gy[3];
+    if (second == 0u) {
+        gx[0] = -1.0lf; gy[0] = 0.0lf;
+        gx[1] =  1.0lf; gy[1] = -1.0lf;
+        gx[2] =  0.0lf; gy[2] = 1.0lf;
+    } else {
+        gx[0] =  0.0lf; gy[0] = -1.0lf;
+        gx[1] =  1.0lf; gy[1] = 0.0lf;
+        gx[2] = -1.0lf; gy[2] =  1.0lf;
+    }
+    double d11 = 1.0lf / (1.0lf - POISSON * POISSON);
+    double d12 = POISSON * d11;
+    double d33 = 0.5lf / (1.0lf + POISSON);
+    double a;
+    if (row % 2u == 0u) {
+        if (col % 2u == 0u) {
+            a = gx[i] * d11 * gx[j];
+        } else {
+            a = gx[i] * d12 * gy[j];
+        }
+    } else {
+        if (col % 2u == 0u) {
+            a = gy[i] * d12 * gx[j];
+        } else {
+            a = gy[i] * d11 * gy[j];
+        }
+    }
+    double b;
+    if (row % 2u == 0u) {
+        if (col % 2u == 0u) {
+            b = gy[i] * d33 * gy[j];
+        } else {
+            b = gy[i] * d33 * gx[j];
+        }
+    } else {
+        if (col % 2u == 0u) {
+            b = gx[i] * d33 * gy[j];
+        } else {
+            b = gx[i] * d33 * gx[j];
+        }
+    }
+    return (a + b) * 0.5lf * (YOUNG * THICKNESS);
+}
+
+void main() {
+    uint lid = gl_LocalInvocationIndex;
+    if (lid < 36u) {
+        ke1[lid] = unit_entry(0u, lid / 6u, lid % 6u);
+    } else if (lid < 72u) {
+        uint idx = lid - 36u;
+        ke2[idx] = unit_entry(1u, idx / 6u, idx % 6u);
+    }
+    barrier();
+
+    uint node = gl_GlobalInvocationID.x;
+    if (node >= params.nodes) {
+        return;
+    }
+    uint i = node % params.stride;
+    uint j = node / params.stride;
+    double acc0 = 0.0lf;
+    double acc1 = 0.0lf;
+
+    for (int cj = int(j) - 1; cj <= int(j); ++cj) {
+        if (cj < 0 || cj >= int(params.ny)) {
+            continue;
+        }
+        for (int ci = int(i) - 1; ci <= int(i); ++ci) {
+            if (ci < 0 || ci >= int(params.nx)) {
+                continue;
+            }
+            uint a = uint(cj) * params.stride + uint(ci);
+            uint b = a + 1u;
+            uint c = a + params.stride + 1u;
+            uint d = a + params.stride;
+
+            // First triangle (a, b, c) uses ke1.
+            uint ln = 99u;
+            if (node == a) { ln = 0u; }
+            else if (node == b) { ln = 1u; }
+            else if (node == c) { ln = 2u; }
+            if (ln < 3u) {
+                uint r0 = 2u * ln;
+                uint r1 = r0 + 1u;
+                for (uint q = 0u; q < 3u; ++q) {
+                    uint cn = (q == 0u) ? a : ((q == 1u) ? b : c);
+                    double ux = input_vec.x[2u * cn];
+                    double uy = input_vec.x[2u * cn + 1u];
+                    acc0 += ke1[r0 * 6u + 2u * q] * ux
+                          + ke1[r0 * 6u + 2u * q + 1u] * uy;
+                    acc1 += ke1[r1 * 6u + 2u * q] * ux
+                          + ke1[r1 * 6u + 2u * q + 1u] * uy;
+                }
+            }
+
+            // Second triangle (a, c, d) uses ke2.
+            ln = 99u;
+            if (node == a) { ln = 0u; }
+            else if (node == c) { ln = 1u; }
+            else if (node == d) { ln = 2u; }
+            if (ln < 3u) {
+                uint r0 = 2u * ln;
+                uint r1 = r0 + 1u;
+                for (uint q = 0u; q < 3u; ++q) {
+                    uint cn = (q == 0u) ? a : ((q == 1u) ? c : d);
+                    double ux = input_vec.x[2u * cn];
+                    double uy = input_vec.x[2u * cn + 1u];
+                    acc0 += ke2[r0 * 6u + 2u * q] * ux
+                          + ke2[r0 * 6u + 2u * q + 1u] * uy;
+                    acc1 += ke2[r1 * 6u + 2u * q] * ux
+                          + ke2[r1 * 6u + 2u * q + 1u] * uy;
+                }
+            }
+        }
+    }
+
+    uint middle_node = (params.ny / 2u) * params.stride;
+    uint top_node = params.ny * params.stride;
+    if (node == middle_node) {
+        acc0 = 0.0lf;
+        acc1 = 0.0lf;
+    }
+    if (node == top_node) {
+        acc0 = 0.0lf;
+    }
+    output_vec.y[2u * node] = acc0;
+    output_vec.y[2u * node + 1u] = acc1;
+}

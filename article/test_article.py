@@ -101,7 +101,8 @@ class Article(unittest.TestCase):
             with self.subTest(source=key, path=path, shown=item["text"]):
                 if op == "lit":
                     self.assertIn(item["value"], (ROOT / build.SOURCES[key][0]).read_text(encoding="utf-8"))
-                    self.assertEqual(item["text"], item["value"].replace(".", ","))
+                    expected = "1 411 N" if item["value"] == "1,411 N" else item["value"].replace(".", ",")
+                    self.assertEqual(item["text"], expected)
                     continue
                 if op == "str":
                     self.assertEqual(str(resolve(key, path))[:len(item["text"])], item["text"])
@@ -226,6 +227,32 @@ class Article(unittest.TestCase):
         self.assertIn("0,5", self.text)
         self.assertIn("subdivide_1", self.text)
 
+    def test_notched_beam_ep121_results_are_rendered_with_their_sources(self):
+        self.assertIn('id="at2"', self.text)
+        self.assertIn("python/studies/notched_beam/refinement/results.json", self.text)
+        self.assertIn("python/studies/notched_beam/README.md", self.text)
+        self.assertIn("contrôle complet", self.text)
+        self.assertIn("échec historique", self.text)
+        self.assertIn("13,77%", self.text)
+        self.assertIn("8,35%", self.text)
+        self.assertIn("miroir", self.text)
+        self.assertIn("97,80", self.text)
+        self.assertIn("4,941949", self.text)
+        self.assertIn("4,946256", self.text)
+        self.assertIn("couvrent pas le maximum mesuré", self.text)
+        self.assertIn("pas une validation", self.text)
+        self.assertIn('<data value="1,411 N" data-s="study" data-p="" data-op="lit">1 411 N</data>',
+                      self.text)
+        self.assertIn('<data value="0,705" data-s="scenarios" data-p="" data-op="lit">0,705</data> mm',
+                      self.text)
+        self.assertIn('<data value="fraction 0.95" data-s="study" data-p="" data-op="lit">'
+                      'fraction 0,95</data>', self.text)
+        self.assertNotIn('data-op="lit">1,411 N</data>', self.text)
+        self.assertNotIn('data-op="lit">0 705</data>', self.text)
+        self.assertNotIn("les deux\nsolveurs échouent", self.text)
+        self.assertNotIn("pic\n  de cette poutre reste donc indéterminé", self.text)
+        self.assertNotIn("de cette poutre reste donc indéterminé", self.text)
+
     def test_integrated_bending_and_synthesis_are_rendered(self):
         for text in (
                 "perf/pcg/results/bending-integrated-ny512-t4.json",
@@ -345,6 +372,54 @@ class Update(unittest.TestCase):
                           "space_error", "max_energy_error", "max_residual_N", "dt_s", "elements"):
                 with self.subTest(series=series, field=field):
                     self.refused("dynamic", lambda d: d[series][-1].update({field: -1}))
+
+    def test_notched_beam_refinement_mutations_stop_the_build(self):
+        changes = [
+            lambda d: d.update(specimen="Ep134"),
+            lambda d: d.update(simulated_aggregates_only=False),
+            lambda d: d["protocol"].update(solver="cg"),
+            lambda d: d["protocol"].update(unilateral=False),
+            lambda d: d["cases"]["baseline"].update(n_steps=19),
+            lambda d: d["cases"]["refined-0.01"]["fractions"].pop(),
+            lambda d: d["cases"]["refined-0.01"]["fractions"].remove(.96),
+            lambda d: d["cases"]["baseline"]["peak"].update(force_N=2440.0),
+            lambda d: d["cases"]["baseline"]["peak"].update(at_boundary=True),
+            lambda d: d["cases"]["baseline"]["jump"].update(after_fraction=.94),
+            lambda d: d["cases"]["baseline"]["jump"].update(drop_N=1000.0),
+            lambda d: d["cases"]["baseline"]["final"].update(work_gap_J=0.0018),
+            lambda d: d["cases"]["baseline"]["final"].update(gap_rel_stored=0.04),
+            lambda d: d["cases"]["baseline"]["final"].update(gap_rel_work=0.04),
+            lambda d: d["cases"]["baseline"]["checkpoints"]["1"].update(force_N=1000.0),
+            lambda d: d["cases"]["refined-0.01"]["jump"].update(after_fraction=.94),
+            lambda d: d["cases"]["refined-0.01"]["force_drops"][1].update(drop_N=100.0),
+            lambda d: d["cases"]["refined-0.01"]["force_drops"][1].update(before_fraction=.94),
+            lambda d: d["cases"]["refined-0.01"]["residuals"].update(
+                max_mechanical_residual=2e-10),
+            lambda d: d["cases"]["refined-0.01"]["residuals"].update(max_tensile_pad_N=1.0),
+            lambda d: d["cases"]["baseline"]["irreversibility"].update(
+                damage_non_decreasing=False),
+            lambda d: d["cases"]["baseline"]["energy"].update(max_gap_rel_stored=0.04),
+            lambda d: d["cases"]["refined-0.01"]["energy"].update(
+                max_gap_rel_stored_fraction=1.0),
+            lambda d: d["comparisons_vs_baseline"]["refined-0.01"]["peak"].update(
+                force_difference_N=2.0),
+            lambda d: d["comparisons_vs_baseline"]["refined-0.01"]["final"].update(
+                work_gap_difference_J=0.0),
+            lambda d: d["comparisons_vs_baseline"]["refined-0.01"]["common_intervals"]
+            ["interval_0_95_to_1_00"].update(share_of_final_gap_difference=0.5),
+            lambda d: d["comparisons_vs_baseline"]["refined-0.01"]["common_intervals"]
+            ["interval_0_95_to_1_00"].update(case_gap_increment_J=0.0),
+            lambda d: d["limitations"].pop(),
+            lambda d: d["limitations"].__setitem__(0, "other"),
+        ]
+        for index, change in enumerate(changes):
+            with self.subTest(mutation=index):
+                self.refused("refine", change)
+
+    def test_a_missing_refinement_result_stops_the_build(self):
+        (self.root / build.SOURCES["refine"][0]).unlink()
+        with self.assertRaisesRegex(SystemExit, "résultat absent"):
+            build.render(self.root)
 
     def test_the_untouched_copy_builds(self):
         self.assertEqual(build.render(self.root), build.OUT.read_text(encoding="utf-8"))

@@ -55,6 +55,13 @@ SOURCES = {
     "external": ("python/studies/notched_beam/external/README.md",
                  "python3 -I -m unittest discover -s python/studies/notched_beam/external "
                  "-p \"test_*.py\" -v"),
+    "study": ("python/studies/notched_beam/README.md",
+              "PYTHONPATH=python python3 python/studies/notched_beam/peak_fit.py "
+              "zenodo.24785838.zip --timeout 1800 > fit.json"),
+    "refine": ("python/studies/notched_beam/refinement/results.json",
+               "python3 -I python/studies/notched_beam/refinement/step_refinement.py summarize "
+               "--case baseline=WORK/baseline.json --case refined-0.01=WORK/refined-0.01.json "
+               "--output python/studies/notched_beam/refinement/results.json"),
     "finite": ("finite_strain/validation/results.json",
                "make -C finite_strain finite_strain && "
                "python3 -I finite_strain/validation/work.py "
@@ -231,12 +238,13 @@ class Doc:
         return f'<data value="{esc(self.get(key, path))}" data-s="{key}" data-p="{esc(path)}" data-op="str">' \
                f"{esc(self.get(key, path))}</data>"
 
-    def lit(self, key, literal):
-        """Un nombre écrit tel quel dans un fichier Markdown."""
+    def lit(self, key, literal, shown=None):
+        """Un nombre écrit tel quel dans un fichier Markdown ; `shown` force l'affichage."""
         claim(literal in self.text(key), f"« {literal} » figure dans {SOURCES[key][0]}")
         self.ref(key)
+        display = literal.replace('.', ',') if shown is None else shown
         return (f'<data value="{esc(literal)}" data-s="{key}" data-p="" data-op="lit">'
-                f"{esc(literal.replace('.', ','))}</data>")
+                f"{esc(display)}</data>")
 
 
 def table(caption, head, rows, refs=""):
@@ -2983,7 +2991,167 @@ def public_cases(d):
     return out
 
 
+def check_notched_beam(d):
+    raw = d.data("refine")
+    claim(isinstance(raw, dict) and raw.get("specimen") == "Ep121"
+          and raw.get("simulated_aggregates_only") is True,
+          "le rapport Ep121 ne contient que des agrégats simulés")
+    protocol = raw["protocol"]
+    cases = raw["cases"]
+    claim(set(cases) == {"baseline", "refined-0.01"},
+          "les deux grilles Ep121 sont présentes")
+    base, refined = cases["baseline"], cases["refined-0.01"]
+    claim(protocol["specimen"] == "Ep121" and protocol["solver"] == "direct"
+          and protocol["unilateral"] is True and protocol["align_pad"] is True
+          and protocol["baseline_steps"] == base["n_steps"] == 20
+          and len(base["fractions"]) == 20,
+          "le protocole Ep121 fige vingt pas directs unilatéraux alignés")
+    claim(refined["n_steps"] == len(refined["fractions"]) == 28
+          and set(base["fractions"]) <= set(refined["fractions"])
+          and set(refined["fractions"]) - set(base["fractions"])
+          == {.91, .92, .93, .94, .96, .97, .98, .99}
+          and refined["fractions"] == sorted(refined["fractions"]),
+          "la grille raffinée ajoute les fractions de la zone de chute")
+    for name, case in (("baseline", base), ("refined", refined)):
+        peak, final = case["peak"], case["final"]
+        claim(peak["at_boundary"] is False and 0 < peak["force_N"]
+              and 0 < final["force_N"] < peak["force_N"],
+              f"{name} : pic intérieur supérieur à la force finale")
+        gap = final["work_gap_J"]
+        stored = final["elastic_J"] + final["fracture_J"]
+        claim(math.isclose(gap, final["work_trapezoid_J"] - stored, rel_tol=1e-12, abs_tol=1e-15),
+              f"{name} : écart signé travail moins énergies")
+        claim(math.isclose(final["gap_rel_stored"], gap / stored, rel_tol=1e-12, abs_tol=0.0),
+              f"{name} : écart final rapporté à l'énergie stockée")
+        claim(math.isclose(final["gap_rel_work"], gap / final["work_trapezoid_J"],
+                           rel_tol=1e-12, abs_tol=0.0),
+              f"{name} : écart final rapporté au travail trapézoïdal")
+        claim(final["gap_rel_stored"] > 0 and final["gap_rel_work"] > 0,
+              f"{name} : l'écart énergétique final reste ouvert")
+        checkpoints = case["checkpoints"]
+        claim(math.isclose(checkpoints["1"]["force_N"], final["force_N"], rel_tol=0, abs_tol=1e-12)
+              and math.isclose(checkpoints["1"]["work_gap_J"], gap, rel_tol=0, abs_tol=1e-15),
+              f"{name} : le point final coïncide avec le point de contrôle 1")
+        drops = case["force_drops"]
+        jump = case["jump"]
+        claim(jump["before_fraction"] >= peak["fraction"]
+              and jump["after_fraction"] > jump["before_fraction"],
+              f"{name} : la chute suit le pic")
+        claim(math.isclose(jump["drop_N"], jump["before_force_N"] - jump["after_force_N"],
+                           rel_tol=1e-12, abs_tol=1e-12)
+              and math.isclose(jump["relative_drop"], jump["drop_N"] / jump["before_force_N"],
+                               rel_tol=1e-12, abs_tol=0.0),
+              f"{name} : chute principale cohérente")
+        for index, drop in enumerate(drops):
+            claim(math.isclose(drop["drop_N"],
+                               drop["before_force_N"] - drop["after_force_N"],
+                               rel_tol=1e-12, abs_tol=1e-12)
+                  and math.isclose(drop["relative_drop"],
+                                   drop["drop_N"] / drop["before_force_N"],
+                                   rel_tol=1e-12, abs_tol=0.0),
+                  f"{name} : chute {index} cohérente")
+        energy = case["energy"]
+        residual = case["residuals"]
+        claim(0 <= residual["max_mechanical_residual"] <= 1e-10
+              and 0 <= residual["max_damage_residual"] <= 1e-9
+              and residual["max_abs_force_imbalance_N"] >= 0
+              and residual["max_tensile_pad_N"] == 0,
+              f"{name} : résidus sous les seuils et aucune traction du plateau")
+        claim(case["irreversibility"]["damage_non_decreasing"] is True
+              and case["irreversibility"]["damage_decrease_count"] == 0
+              and case["irreversibility"]["max_damage_decrease"] == 0,
+              f"{name} : dommage irréversible")
+        claim(energy["max_fracture_recomputation_discrepancy_J"] >= 0
+              and energy["max_work_trapezoid_discrepancy_J"] >= 0
+              and energy["max_signed_gap_recomputation_discrepancy_J"] >= 0,
+              f"{name} : réintégrations énergétiques cohérentes")
+    claim(base["jump"]["before_fraction"] == base["peak"]["fraction"] == 0.9
+          and base["jump"]["after_fraction"] == 0.95,
+          "la chute principale du pas à pas se situe entre 0,90 et 0,95")
+    claim(refined["jump"]["before_fraction"] == 0.92
+          and refined["jump"]["after_fraction"] == 0.93
+          and len(refined["force_drops"]) == 3
+          and refined["force_drops"][1]["before_fraction"] == 0.95
+          and refined["force_drops"][1]["after_fraction"] == 0.96
+          and refined["force_drops"][1]["drop_N"] > 0,
+          "la grille raffinée localise la chute principale et révèle la seconde chute")
+    comparison = raw["comparisons_vs_baseline"]["refined-0.01"]
+    peak_cmp = comparison["peak"]
+    claim(math.isclose(peak_cmp["force_difference_N"],
+                       refined["peak"]["force_N"] - base["peak"]["force_N"],
+                       rel_tol=1e-12, abs_tol=1e-12)
+          and math.isclose(peak_cmp["force_relative"],
+                           peak_cmp["force_difference_N"] / base["peak"]["force_N"],
+                           rel_tol=1e-12, abs_tol=0.0),
+          "le changement de pic est recalculé par rapport au pas à pas")
+    final_cmp = comparison["final"]
+    baseline_gap = base["final"]["work_gap_J"]
+    refined_gap = refined["final"]["work_gap_J"]
+    final_gap_difference = refined_gap - baseline_gap
+    claim(math.isclose(final_cmp["work_gap_difference_J"], final_gap_difference,
+                       rel_tol=1e-12, abs_tol=1e-15),
+          "la différence de gap final correspond aux deux bilans")
+    claim(math.isclose(comparison["common_fractions"]["0.95"]["work_gap_J"],
+                       refined["checkpoints"]["0.95"]["work_gap_J"]
+                       - base["checkpoints"]["0.95"]["work_gap_J"],
+                       rel_tol=1e-12, abs_tol=1e-15)
+          and math.isclose(comparison["common_fractions"]["0.95"]["force_N"],
+                           refined["checkpoints"]["0.95"]["force_N"]
+                           - base["checkpoints"]["0.95"]["force_N"],
+                           rel_tol=1e-12, abs_tol=1e-12),
+          "les écarts au point commun 0,95 sont recalculés")
+    interval = comparison["common_intervals"]["interval_0_95_to_1_00"]
+    base_increment = baseline_gap - base["checkpoints"]["0.95"]["work_gap_J"]
+    refined_increment = refined_gap - refined["checkpoints"]["0.95"]["work_gap_J"]
+    claim(math.isclose(interval["baseline_gap_increment_J"], base_increment,
+                       rel_tol=1e-12, abs_tol=1e-15)
+          and math.isclose(interval["case_gap_increment_J"], refined_increment,
+                           rel_tol=1e-12, abs_tol=1e-15)
+          and math.isclose(interval["increment_difference_case_minus_baseline_J"],
+                           refined_increment - base_increment,
+                           rel_tol=1e-12, abs_tol=1e-15)
+          and math.isclose(interval["final_gap_difference_case_minus_baseline_J"],
+                           final_gap_difference, rel_tol=1e-12, abs_tol=1e-15)
+          and math.isclose(interval["share_of_final_gap_difference"],
+                           (refined_increment - base_increment) / final_gap_difference,
+                           rel_tol=1e-12, abs_tol=0.0),
+          "la part du dernier intervalle commun est recalculée")
+    after = comparison["common_intervals"]["after_main_jump"]
+    claim(math.isclose(base["energy"]["max_gap_rel_stored"],
+                       base["final"]["gap_rel_stored"], rel_tol=1e-12, abs_tol=0.0)
+          and base["energy"]["max_gap_rel_stored_fraction"] == 1.0
+          and math.isclose(base["energy"]["max_gap_rel_work"],
+                           base["final"]["gap_rel_work"], rel_tol=1e-12, abs_tol=0.0)
+          and base["energy"]["max_gap_rel_work_fraction"] == 1.0,
+          "le maximum énergétique du pas à pas est atteint au point final")
+    claim(math.isclose(refined["energy"]["max_gap_rel_stored"],
+                       after["case"]["gap_rel_stored"], rel_tol=1e-12, abs_tol=0.0)
+          and refined["energy"]["max_gap_rel_stored_fraction"] == 0.93
+          and math.isclose(refined["energy"]["max_gap_rel_work"],
+                           after["case"]["gap_rel_work"], rel_tol=1e-12, abs_tol=0.0)
+          and refined["energy"]["max_gap_rel_work_fraction"] == 0.93
+          and math.isclose(after["max_gap_rel_stored_baseline"],
+                           base["energy"]["max_gap_rel_stored"], rel_tol=1e-12, abs_tol=0.0)
+          and math.isclose(after["max_gap_rel_work_baseline"],
+                           base["energy"]["max_gap_rel_work"], rel_tol=1e-12, abs_tol=0.0),
+          "le maximum raffiné est atteint juste après la chute principale")
+    claim(refined["energy"]["max_gap_rel_stored"] > base["energy"]["max_gap_rel_stored"]
+          and refined["final"]["gap_rel_stored"] < base["final"]["gap_rel_stored"],
+          "le maximum relatif et l'écart final évoluent distinctement")
+    claim(refined["peak"]["force_N"] > base["peak"]["force_N"]
+          and comparison["peak"]["force_relative"] < 0.001
+          and refined["jump"]["drop_N"] < base["jump"]["drop_N"],
+          "le raffinement déplace peu le pic et la chute principale")
+    limitations = raw["limitations"]
+    claim(isinstance(limitations, list) and len(limitations) == 3
+          and any("not a mesh convergence study" in item for item in limitations)
+          and any("No convergence threshold" in item for item in limitations)
+          and any("remain outside the repository" in item for item in limitations),
+          "le rapport refuse convergence et données brutes")
+
+
 def outlook(d):
+    check_notched_beam(d)
     last = len(d.get("s3d", "stages")) - 1
     r = f"stages/{last}/runs/0/"
     out = [f"""
@@ -3113,14 +3281,105 @@ On ajuste le coefficient d’énergie de fissuration sur la seule force
 maximale de <code>Ep134</code>. La force au pic coïncide alors par
 construction, mais l’ouverture calculée à ce pic reste inférieure à la
 moitié de l’ouverture mesurée. Le pic expérimental se situe même au-delà
-de la plage commune des ouvertures utilisée pour comparer les courbes.</p>
+de la plage commune des ouvertures utilisée pour comparer les courbes.
+Le calage porte sur <code>Ep134</code> seul ; <code>Ep235</code> et
+<code>Ep121</code> reçoivent les paramètres figés et n’entrent pas dans
+l’ajustement. Les pics mesurés avaient déjà été inspectés avant
+l’attribution des rôles : ces essais exploratoires ne constituent pas
+une validation aveugle.</p>
 <p>À paramètres inchangés, sur <code>Ep235</code> de même géométrie
-plane, le modèle surestime le maximum de force et sous-estime l’ouverture
-correspondante. Sur la poutre plus grande <code>Ep121</code>, les deux
-solveurs échouent à l’avant-dernier pas de la série complète. Un calcul
-plus court atteint sa force la plus élevée au dernier point. Le pic
-de cette poutre reste donc indéterminé. Ces essais
-ne permettent pas de conclure que le calage est transférable.</p>
+plane, le modèle surestime le maximum de force de
+{d.lit("study", "8.35%")} et sous-estime l’ouverture correspondante.
+Après récupération d’états spectraux admissibles au plafond d’itérations
+ou après échec de la recherche linéaire, les deux solveurs terminent
+désormais le contrôle complet <code>Ep121</code> en
+{d.n("refine", "cases/baseline/n_steps")} pas, avec les mêmes paramètres,
+la même grille et les mêmes tolérances, sans relâchement de seuil.
+L’échec historique du contrôle complet, à la
+{d.lit("study", "fraction 0.95")} (limite de
+Newton), reste conservé comme cas distinct dans les historiques et les
+tests du kit ; le calcul partiel plus court ne le remplace pas.</p>
+<p>Le contrôle complet atteint sa plus grande force échantillonnée,
+{d.n("refine", "cases/baseline/peak/force_N", "f2")} N, à la fraction
+{d.n("refine", "cases/baseline/peak/fraction", "f2")} et pour une
+ouverture de {d.n("refine", "cases/baseline/peak/cmod_m", "f2", "micro")} µm,
+puis chute à {d.n("refine", "cases/baseline/checkpoints/0.95/force_N", "f2")} N
+avant de finir à {d.n("refine", "cases/baseline/final/force_N", "f2")} N.
+Le pic simulé reste {d.lit("study", "13.77%")} sous le maximum mesuré.
+Ce dernier se trouve au-delà de la plage commune des ouvertures, qui s’arrête à
+{d.n("refine", "cases/baseline/final/cmod_m", "f2", "micro")} µm.
+L’écart RMS de force de {d.lit("study", "537 N")}, le biais
+{d.lit("study", "+40 N")} et l’écart absolu maximal
+{d.lit("study", "1,411 N", "1 411 N")} ne portent que sur cette plage commune et ne
+couvrent pas le maximum mesuré. Le modèle homogène sous-estime donc le
+pic de transfert en taille et le décalage d’ouverture : c’est un
+résultat de transfert non prédictif, pas une validation.</p>
+<p>La chute entre les fractions
+{d.n("refine", "cases/baseline/jump/before_fraction", "f2")} et
+{d.n("refine", "cases/baseline/jump/after_fraction", "f2")} n’est pas
+résolue par cette grille de {d.n("refine", "cases/baseline/n_steps")} pas.
+Le plateau unilatéral ne se décolle jamais sur <code>Ep121</code> : aucune
+traction de plateau n’est comptée jusqu’au dernier pas. Direct et PCG
+concordent sur la force globale, l’ouverture et les énergies, mais leurs
+champs nodaux de dommage bruts divergent après le saut, d’environ
+{d.lit("study", "0.196")} et {d.lit("study", "0.200")} aux deux derniers
+pas. Comparer le champ direct au champ PCG réfléchi par rapport au plan
+de symétrie ramène cet écart aux arrondis, montrant que les deux solveurs
+choisissent des branches locales d’endommagement symétriques par miroir
+autour du couronnement de l’entaille après la chute. Le côté localisé
+n’est ni sélectionné de façon unique ni prédit.</p>
+<h3>Quel bilan énergétique et quelle sensibilité au pas ?</h3>
+<p>L’écart signé entre le travail trapézoïdal et la somme des énergies
+élastique et de fissuration est rapporté à deux dénominateurs explicites :
+la somme stockée (énergie élastique plus énergie de fissuration) ou le
+travail trapézoïdal. Pour le contrôle complet à
+{d.n("refine", "cases/baseline/n_steps")} pas, l’écart final vaut
+{d.n("refine", "cases/baseline/final/gap_rel_stored", "f3", "pct")} % de
+l’énergie stockée et {d.n("refine", "cases/baseline/final/gap_rel_work", "f3", "pct")} %
+du travail trapézoïdal. Sur tout le trajet, le maximum relatif coïncide
+avec ce point final : {d.n("refine", "cases/baseline/energy/max_gap_rel_stored", "f6", "pct")} %
+et {d.n("refine", "cases/baseline/energy/max_gap_rel_work", "f6", "pct")} %
+respectivement, à la fraction
+{d.n("refine", "cases/baseline/energy/max_gap_rel_stored_fraction", "f2")}.
+Le critère global de {d.lit("external", "5")} % reste donc respecté de
+justesse, sans bilan énergétique fermé ni convergence revendiquée.</p>
+<p>Une seconde grille insère des fractions dans la zone de chute, pour
+{d.n("refine", "cases/refined-0.01/n_steps")} pas au total sur le même
+maillage et les mêmes paramètres. Son pic échantillonné vaut
+{d.n("refine", "cases/refined-0.01/peak/force_N", "f2")} N à la fraction
+{d.n("refine", "cases/refined-0.01/peak/fraction", "f2")}, soit
++{d.n("refine", "comparisons_vs_baseline/refined-0.01/peak/force_difference_N", "f3")} N
+(+{d.n("refine", "comparisons_vs_baseline/refined-0.01/peak/force_relative", "f3", "pct")} %).
+La chute principale se resserre entre les fractions
+{d.n("refine", "cases/refined-0.01/jump/before_fraction", "f2")} et
+{d.n("refine", "cases/refined-0.01/jump/after_fraction", "f2")}, avec
+{d.n("refine", "cases/refined-0.01/jump/drop_N", "f3")} N
+({d.n("refine", "cases/refined-0.01/jump/relative_drop", "f2", "pct")} %),
+et la grille révèle une seconde chute de
+{d.n("refine", "cases/refined-0.01/force_drops/1/drop_N", "f3")} N
+({d.n("refine", "cases/refined-0.01/force_drops/1/relative_drop", "f2", "pct")} %)
+entre {d.n("refine", "cases/refined-0.01/force_drops/1/before_fraction", "f2")} et
+{d.n("refine", "cases/refined-0.01/force_drops/1/after_fraction", "f2")}.</p>
+<p>Pour la grille raffinée, l’écart final tombe à
+{d.n("refine", "cases/refined-0.01/final/gap_rel_stored", "f3", "pct")} %
+de l’énergie stockée et
+{d.n("refine", "cases/refined-0.01/final/gap_rel_work", "f3", "pct")} %
+du travail trapézoïdal. Le maximum relatif n’est plus au point final mais
+juste après la chute principale, à la fraction
+{d.n("refine", "cases/refined-0.01/energy/max_gap_rel_stored_fraction", "f2")} :
+{d.n("refine", "cases/refined-0.01/energy/max_gap_rel_stored", "f6", "pct")} %
+de l’énergie stockée et
+{d.n("refine", "cases/refined-0.01/energy/max_gap_rel_work", "f6", "pct")} %
+du travail trapézoïdal, légèrement au-dessus des maxima du pas à pas. Sur
+le dernier intervalle commun entre les fractions
+{d.n("refine", "cases/baseline/checkpoints/0.95/fraction", "f2")}
+et {d.n("refine", "cases/baseline/final/fraction", "f2")}, la différence
+entre l’accroissement du gap raffiné et celui du pas à pas représente
+{d.n("refine", "comparisons_vs_baseline/refined-0.01/common_intervals/interval_0_95_to_1_00/share_of_final_gap_difference", "f2", "pct")} %
+de la différence de gap final. Ces deux grilles partagent un seul maillage
+et un seul spécimen : elles ne démontrent ni convergence en pas, ni
+convergence en maillage, ni bilan énergétique fermé, et n’attribuent pas
+causalement cet écart.</p>
 <p>Un kit d’audit externe hors ligne,
 <code>python/studies/notched_beam/external/README.md</code>, vérifie les
 enregistrements extraits, recalcule le calage sur <code>Ep134</code> et
@@ -3132,10 +3391,11 @@ contrôle les historiques sans solveur ni réseau. Ses seuils d’écart
 −{d.lit("external", "3.88 %")}. Les résidus déclarés restent bornés
 séparément à {d.lit("external", "1e-10")} en mécanique et
 {d.lit("external", "1e-9")} en dommage, sans preuve que le solveur ait
-tourné. L’échec complet d’<code>Ep121</code> subsiste dans les historiques
-et le calcul partiel plus court ne le remplace pas. Aucune validation
-externe n’est acquise : le kit n’a pas été envoyé et ses tests synthétiques
-ne valident que le kit.</p></section>
+tourné. Le contrôle complet actuel d’<code>Ep121</code> est résolu et
+audité ; l’échec historique et le calcul partiel plus court restent des
+enregistrements distincts. Aucune validation expérimentale ni externe
+n’est acquise : le kit n’a pas été envoyé et ses tests synthétiques ne
+valident que le kit.</p></section>
 
 <section id="tetra-hyperelastique"><h2>Grande déformation sur tétraèdres</h2>
 <p>Un tétraèdre soumis à des étirements suivant ses arêtes peut ensuite tourner

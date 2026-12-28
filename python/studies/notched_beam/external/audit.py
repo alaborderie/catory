@@ -88,8 +88,9 @@ MECHANICAL_RESIDUAL_TOL = 1e-10
 DAMAGE_RESIDUAL_TOL = 1e-9
 # Relative energy residual r_i = |work - elastic - fracture| /
 # (elastic + fracture).  Before the sampled peak the response is smooth and
-# the protocol histories stay below 0.07 %; after the localization jump the
-# known discrete trapezoidal discrepancy reaches about 3.3 %.  These are
+# the protocol histories stay below 0.07 %; on 20-step histories the known
+# discrete trapezoidal discrepancy after the localization jump reaches about
+# 3.3 % for Ep134/Ep235 and 4.94 % for Ep121.  These are
 # empirical thresholds specific to these histories, not a universal scaling
 # detector: a +2 % load (x1.02) passes and can bias Gc by about -3.88 %
 # (1/1.02^2 - 1), while x1.1 is refused with about 0.65 % before peak and
@@ -893,8 +894,10 @@ def audit_history(case, record, *, reference=None, calibration_record=None,
             "steps strictly before the first full-series force maximum",
         "basis":
             "empirical thresholds specific to these protocol histories: "
-            "observed pre-peak relative gap below 0.07 %, global discrepancy "
-            "near the damage jump about 3.3 %; a +2 % load (x1.02) can pass "
+            "observed pre-peak relative gap below 0.07 %; on 20-step "
+            "histories the global discrepancy near the damage jump is about "
+            "3.3 % for Ep134/Ep235 and 4.94 % for Ep121, relative to the "
+            "elastic plus fracture energy; a +2 % load (x1.02) can pass "
             "and bias Gc by about -3.88 % (1/1.02^2 - 1), while x1.1 is "
             "refused with about 0.65 % before peak; they do not guarantee "
             "detection of every load rescaling",
@@ -992,8 +995,8 @@ def audit_history(case, record, *, reference=None, calibration_record=None,
     ]
     if protocol["short_run"]:
         limitations.append(
-            "This short Ep121 run is partial and cannot replace the full "
-            "failed control; it cannot support a peak or transfer claim.")
+            "This short Ep121 run is partial and cannot replace a complete "
+            "control; it cannot support a peak or transfer claim.")
     report = {
         "specimen": record_summary["specimen"],
         "role": record_summary["role"],
@@ -1420,10 +1423,12 @@ def audit_fit_report(report, *, records, reference, cases=None,
             "use the same frozen parameters as non-blind controls.",
             "Parameters, control Gc and final travel are verified against "
             "the Ep134 calibration recomputed from the pinned records.",
-            "A failed control has no peak or discrepancy metrics and does "
+            "Controls are reported as completed or explicitly failed; a "
+            "failed control has no peak or discrepancy metrics and does "
             "not erase completed calculations on other specimens.",
-            "The short Ep121 run is partial, cannot replace the failed "
-            "full control and supports no peak or transfer claim.",
+            "An optional short Ep121 case is partial and kept separate; it "
+            "never replaces a complete control and supports no peak or "
+            "transfer claim.",
             "Residual metrics are interpolated only on the common "
             "increasing-crossing CMOD domain. Peaks are full-series maxima; "
             "an observed Ep134 peak may lie outside the common domain while "

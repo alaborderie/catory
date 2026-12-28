@@ -1,0 +1,5 @@
+Package {
+    name: "p5operator"
+    version: "0.1.0"
+    entry: "p5operator.main"
+}
