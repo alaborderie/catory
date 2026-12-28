@@ -102,9 +102,20 @@ accepted state:
 
 ```
 # fraction V: iteration K residual_norm R        (nonlinear Newton, each evaluation)
-# fraction V: newton iterations N accepted_residual_norm R
-# fraction V: newton iterations 0 accepted_residual_norm R   (linear fractions)
+# fraction V: newton iterations N accepted_residual_norm R sum_rx_N FX sum_fy_N FY
+# fraction V: newton iterations 0 accepted_residual_norm R sum_rx_N FX sum_fy_N FY
 ```
+
+Both summary lines end with the reaction resultants `sum_rx_N` and `sum_fy_N`. They
+sum the corresponding reaction components over the **driven prescribed dofs**: fixed
+dofs whose prescribed value in the model file is non-zero before fraction scaling. The
+reactions are computed like the equilibrium line from element stresses and external
+forces, so the sum is the net force carried by a displacement-driven support at that
+fraction; zero-valued supports and free dofs are excluded, otherwise two opposing
+supports would always cancel. For a strip held at `x = 0` and driven at `x = L`, the
+summary reports the axial force `sigma_xx A` on the driven edge at every fraction. Both
+values are independent of the assembled CSR and are printed for nonlinear and
+linear-fraction histories alike.
 
 For a nonlinear final state, the `# solver` line reports the Newton iterations
 of the final fraction and its accepted relative residual; `factor_bytes` is from
@@ -200,17 +211,44 @@ fraction and Newton iteration.
   consistent tangents (`E_ref t` scaling as for the linear stiffness) and the
   existing `fem` PCG or `--direct` engine (`CATORY_THREADS` honored by the
   engine). A backtracking line search keeps the free residual decreasing.
-  Free dofs are grouped by mesh connectivity; acceptance requires, per
-  component, `||r_F|| <= max(1e-14 * ||r_initial||, 1.5e-14 * ||terms||)`, where
-  `r_initial` is the free residual at the start of the fraction and `terms`
-  sums absolute element internal-force and applied-force contributions. This
-  is tighter than the linear solver's accepted `1e-8` / target `1e-10`. The
+  Primary acceptance is per degree of freedom with no magnitude
+  classification: every free dof must reach `|r_i| <= max(1e-14 * |r_i
+  initial|, 1.5e-13 * terms_i)` on its own initial imbalance and its own
+  force terms. No dof is ever short-circuited by a rounding bound: a
+  prescribed displacement can create a genuine imbalance far below any
+  worst-case bound while its response is exactly computable (found by
+  independent review on the 3D solver, same rule here), so the chase always
+  runs. When the chase demonstrably stalls — the line search cannot reduce
+  the component norm, or the 50-iteration cap is reached — a noise relief
+  accepts the state only if every dof still failing the primary rule is
+  force-free and at or below the rounding scale of its own strain and
+  stress evaluation; a dof with external action, or any dof above its own
+  noise, keeps the primary requirement and the run fails honestly. The
+  reported residual norm stays per connected
+  component, `||r||_c / ||r_initial||_c`, robust against one slowly
+  converging dof. The line search tries at most 40 step lengths per
+  correction. An unconverged component must reduce its residual norm
+  by a fraction of at least `1e-4 * alpha` or reach its rounding scale.
+  Unless the whole trial converges, at least one such norm must decrease
+  sufficiently or an individual equation must reach a new minimum
+  absolute residual for this fraction. The minimum uses accepted iterates
+  only. A passing equation scores zero, so it cannot repeatedly claim
+  progress by crossing its tolerance. This detects a shear correction
+  even if a normal equation crosses the tolerance in the other direction
+  at the same time. Components already
+  in equilibrium have no vote on the step. All degrees of freedom are
+  checked again after each accepted step. This is tighter than the
+  linear solver's accepted `1e-8` / target `1e-10`. The
   Newton cap is 50 iterations per fraction. Linear models with `fractions` use
   the existing linear solve at each fraction; the final fraction writes the
   same stdout bytes as a single full-load solve when it ends at 1.
 - **Final check.** Stresses, reactions, resultants and moments are recomputed
   from the final accepted element stresses and the fraction-scaled applied
-  forces using the same noise and closure criteria as the linear path.
+  forces. On unloading, the current displacement can vanish while an
+  accepted free residual remains. The nonlinear closure check allows
+  each free equation up to the smaller of its actual imbalance and
+  `1e-14 * |r_i initial|`, with the same lever arm for moments. Reported
+  forces and moments retain the actual imbalance.
 
 ### Residuals
 
@@ -330,18 +368,22 @@ convergence order.
 
 Measured with `blood build` of the sources listed in `results.json`: `workspace.blood`,
 `fem/` and `plane/src/`, with the direct solver and the parallel PCG merged (SHA-256 of
-paths, lengths and contents `950ad966fcfe4eef...`; executable `d0df2bc5b6480e4b...`).
+paths, lengths and contents `c8a3b8f5e5c067bf...`; executable `b86fc8ba79ef1163...`).
 A test fails when the sources no longer match the recorded hash. Both reports record
 `requested_thread_environment`; this field records the requested settings, not the
-active thread count. Full data, hardware and versions are in
+active thread count. The previous record from before the reaction-resultant stderr
+diagnostics is archived as
+[`validation/history/results-71d56cd7.json`](validation/history/results-71d56cd7.json);
+its physical indicators are identical outside environment, load and timings. Full
+data, hardware and versions are in
 [`validation/results.json`](validation/results.json) and
-[`validation/bending-multi-ny512-t4.json`](validation/bending-multi-ny512-t4.json).
+[`../perf/pcg/results/bending-integrated-ny512-t4.json`](../perf/pcg/results/bending-integrated-ny512-t4.json).
 All criteria pass.
 
 ```sh
 make -C plane plane
-CATORY_THREADS=1 BLOOD_THREADS=1 nice -n 10 python3 -I plane/validation/bending.py --ny 8 16 32 64 128 256 --repeat 3 --json plane/validation/results.json
-CATORY_THREADS=4 BLOOD_THREADS=4 nice -n 10 python3 -I plane/validation/bending.py --ny 256 512 --repeat 1 --json plane/validation/bending-multi-ny512-t4.json
+CATORY_THREADS=1 BLOOD_THREADS=1 python3 -I plane/validation/bending.py --ny 8 16 32 64 128 256 --repeat 3 --json plane/validation/results.json
+CATORY_THREADS=4 BLOOD_THREADS=4 python3 -I plane/validation/bending.py --ny 256 512 --repeat 1 --json perf/pcg/results/bending-integrated-ny512-t4.json
 ```
 
 | ny | dofs | raw u error, relative | order | rigid-removed error (m²) | order | stress error, relative | order |
@@ -368,12 +410,12 @@ from 0.9502 to 0.99995 of the exact value.
 
 | dofs | CG iterations | solver residual | global residual (Python) | wall s, median (min to max) | CPU s | peak MiB |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 306 | 173 | 3.8e-11 | 3.8e-11  | below 0.01 | below 0.01 | 2.5 |
-| 1,122 | 369 | 4.6e-11 | 4.6e-11  | 0.01 (0.01 to 0.01) | below 0.01 | 3.0 |
-| 4,290 | 763 | 5.0e-11 | 5.0e-11  | 0.06 (0.06 to 0.07) | 0.06 | 5.0 |
-| 16,770 | 1,545 | 4.9e-11 | 4.9e-11  | 0.52 (0.49 to 0.57) | 0.52 | 13.4 |
-| 66,306 | 3,107 | 5.8e-11 | 5.8e-11  | 5.12 (4.79 to 5.21) | 5.11 | 44.1 |
-| 263,682 | 6,239 | 1.3e-10 | 1.3e-10  | 38.22 (37.82 to 41.73) | 38.20 | 158.9 |
+| 306 | 173 | 3.8e-11 | 3.8e-11  | below 0.01 | below 0.01 | 2.6 |
+| 1,122 | 369 | 4.6e-11 | 4.6e-11  | below 0.01 | below 0.01 | 3.0 |
+| 4,290 | 763 | 5.0e-11 | 5.0e-11  | 0.05 (0.05 to 0.05) | 0.05 | 5.1 |
+| 16,770 | 1,545 | 4.9e-11 | 4.9e-11  | 0.42 (0.41 to 0.43) | 0.42 | 13.6 |
+| 66,306 | 3,107 | 5.8e-11 | 5.8e-11  | 4.99 (4.60 to 5.31) | 4.98 | 44.3 |
+| 263,682 | 6,239 | 1.3e-10 | 1.3e-10  | 41.09 (40.02 to 45.21) | 41.03 | 159.1 |
 
 On the largest mesh the residual is above the `1e-10` target and below the accepted
 `1e-8`. GNU time reports hundredths of a second: "below 0.01" means under its resolution,
@@ -390,17 +432,17 @@ cover the solver process only: reading the model, solving and writing results.
 - One smooth, homogeneous, single-material problem on one structured, uniformly
   diagonal mesh family. It says nothing about distorted meshes, singularities, `nu`
   near 0.5, slender parts or mixed-material costs.
-- Timings come from a shared machine with load averages over 1, 5 and 15 minutes, on 16
-  logical CPUs: 13.5, 10.2, 9.1 before and 6.1, 8.5, 8.6 after the six-level run;
-  4.8, 6.7, 8.0 before and 13.5, 10.2, 9.1 after the combined run. They are not a
-  performance benchmark, and this work makes no speedup claim.
-- The combined [256 and 512 run](validation/bending-multi-ny512-t4.json) requested
+- The machine was shared. Load averages over 1, 5 and 15 minutes were
+  5.8, 6.4, 8.5 before and 10.6, 7.8, 8.7 after the six-level run,
+  and 10.7, 8.9, 8.8 before and 5.1, 7.2, 8.2 after the combined run.
+  These timings do not establish a speedup.
+- The combined [256 and 512 run](../perf/pcg/results/bending-integrated-ny512-t4.json) requested
   `CATORY_THREADS=4` and `BLOOD_THREADS=4`, one run per mesh. At 263,682 dofs its
   physical indicators agree with the six-level run. At 1,051,650 dofs (1,051,647
   free) it reached a recomputed relative residual of 4.63e-10 in 12,508 iterations,
-  with wall time 231.88 s, CPU time 821.63 s and peak RSS 599.1 MiB. The executable
-  and source hashes are the same as in the six-level run. The record states requested
-  settings only; it does not establish the active thread count.
+  with wall time 192.95 s, CPU time 724.76 s and peak RSS 599.3 MiB. The executable
+  and source hashes were the same as in the six-level run at that time. The record
+  states requested settings only; it does not establish the active thread count.
 - The earlier [four-thread regression](validation/bending-ny512-t4.json)
   reached 1,051,647 free dofs with a recomputed relative residual of 4.63e-10.
   The executable had the same SHA-256 as the six-level run at that time. Its source

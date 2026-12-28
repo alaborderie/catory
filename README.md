@@ -3,7 +3,7 @@
 # Catory
 
 Catory is a finite element solver written in Blood for linear elasticity, steady
-heat conduction, uniaxial elastoplasticity, longitudinal vibrations and
+heat conduction, small-strain elastoplasticity, longitudinal vibrations and
 frictionless contact in bars. It also supports finite-strain hyperelastic bars
 and irreversible damage at a prescribed cohesive interface.
 The [scientific article in French](article/catory.html) presents the
@@ -18,7 +18,7 @@ This repository publishes tested snapshots. There is no tagged release.
 | --- | --- |
 | [bar](#1d-bar) | Uniform elastic bar clamped at one end |
 | [plane](plane/README.md) | Plane stress with linear triangles, optional von Mises elastoplasticity |
-| [solid](solid/README.md) | 3D elasticity with linear tetrahedra |
+| [solid](solid/README.md) | 3D elasticity with linear tetrahedra, optional von Mises elastoplasticity |
 | [thermal](thermal/README.md) | Steady conduction with triangles or tetrahedra |
 | [plastic](plastic/README.md) | Uniaxial small-strain elastoplastic point with linear isotropic hardening |
 | [dynamics](dynamics/README.md) | Linear elastic bar with consistent mass and average-acceleration Newmark integration |
@@ -33,6 +33,13 @@ in `fem/` and support conjugate gradients and direct factorization. Assembly is
 sequential. The mechanical PCG kernels can use several threads on request.
 The elastic bar has separate parallel output formatting. The elastoplastic
 bar solves a tridiagonal system at each Newton iteration.
+
+The plane and solid programs support von Mises plasticity with linear
+isotropic hardening. The [Python strip example](python/examples/plastic_curve.py)
+runs a plane-stress loading and unloading cycle and writes the reaction history
+and final plastic strain field. The 3D plastic solver currently takes text input.
+The [plane guide](plane/README.md) and [solid guide](solid/README.md) describe
+the nonlinear checks and limitations.
 
 The plane and solid solvers preserve small forces during cancellation. Earlier
 versions could lose the 1 N remainder when adding 10¹⁶ N, 1 N and −10¹⁶ N at the
@@ -251,6 +258,7 @@ PYTHONPATH=python python3 python/examples/plane_cantilever.py beam.vtu
 PYTHONPATH=python python3 python/examples/solid_tension.py block.vtu
 PYTHONPATH=python python3 python/examples/thermal_plate.py plate.vtu
 PYTHONPATH=python python3 python/examples/plastic_cycle.py cycle.vtu
+PYTHONPATH=python python3 python/examples/plastic_curve.py curve.json strip.vtu
 PYTHONPATH=python python3 python/examples/gmsh_plate.py imported.vtu
 ```
 

@@ -111,7 +111,7 @@ one dimension is refused instead of silently merging the groups.
 
 | Model | Methods |
 | --- | --- |
-| `PlaneModel(mesh, young, poisson, thickness)` (plane **stress**) | `fix(where, ux=, uy=)`, `clamp(where)`, `force(node, fx=, fy=)`, `traction(group, tx=, ty=)`, `assign_material(group, material)`, `thermal_expansion(result, alpha=None, reference, unit="K")` |
+| `PlaneModel(mesh, young, poisson, thickness, plastic=None, plastic_elements=None, fractions=None)` (plane **stress**) | `fix(where, ux=, uy=)`, `clamp(where)`, `force(node, fx=, fy=)`, `traction(group, tx=, ty=)`, `assign_material(group, material)`, `thermal_expansion(result, alpha=None, reference, unit="K")`, `plastic_element(cell, (sy, H))`, `assign_plastic(group, (sy, H))` |
 | `SolidModel(mesh, young, poisson)` | `fix`, `clamp`, `force`, `traction` with `uz=`, `fz=`, `tz=` |
 | `ThermalModel(mesh, conductivity, thickness=None, temperature_unit="K")` | `temperature(where, T)`, `flux(group, q)`, `source(q, cells=None)`, `assign_material(group, material)` |
 
@@ -125,6 +125,13 @@ one dimension is refused instead of silently merging the groups.
 - A call that raises `ModelError` leaves the model unchanged.
 - Loads add up. Prescribing the same value twice is allowed (shared corners);
   two different values on one node raise `ModelError`.
+- `PlaneModel` accepts `plastic=(sy, H)` in Pa (`sy > 0`, `H >= 0`), optional
+  per-cell overrides through `plastic_elements={cell: (sy, H)}` (0-based cells),
+  `plastic_element(cell, (sy, H))` or `assign_plastic(group, (sy, H))`, and a
+  `fractions` sequence of finite non-negative load factors. Overrides require the
+  global `plastic` law. `to_text()` emits `plastic`, `plastic_element id sy H`
+  and `fractions v1 v2 ...` statements; a linear model without them keeps its
+  previous text unchanged.
 
 `model.to_text()` returns the model file. `model.solve(binary=None, workdir=None,
 timeout=None, direct=False)` runs it; with `workdir`, `model.txt` and `results.txt`
@@ -217,6 +224,45 @@ see [perf/pcg/README.md](../perf/pcg/README.md)).
 Results also carry `iterations`, `residual`, `method`, `factor_bytes`, and `equilibrium` (mechanics) or
 `energy` (thermal). `write_vtu(path)` writes an ASCII `.vtu`. To see the deformed
 shape in ParaView, apply *Warp By Vector* on `displacement_m`.
+
+### Plane nonlinear plasticity results
+
+Use ordered iterables for load fractions and for each `(sy, H)` pair.
+Sets are rejected because reversing two parameters or changing the order
+of loading and unloading changes the physical problem. Each plastic
+fraction requires a Newton trace beginning at iteration zero, including
+fractions that need no corrections.
+
+A plastic `PlaneModel` solve reports every fraction from the solver's stderr in
+`result.fraction_history` (also `result.fractions`): a tuple of immutable
+`FractionRecord(fraction, newton_iterations, accepted_residual_norm, sum_rx_N,
+sum_fy_N)`. `sum_rx_N` and `sum_fy_N` sum the reactions on the driven prescribed
+dofs (fixed dofs with a non-zero prescribed value before fraction scaling), so a
+force-displacement curve needs one solver run. A linear model without `fractions`
+has an empty history; missing or malformed diagnostics raise `OutputError`
+instead of being filled with zeros.
+
+For a plastic model the result also carries, per cell:
+
+| Field | Layout | Meaning |
+| --- | --- | --- |
+| `plastic_strain` | `(eps_p_xx, eps_p_yy, eps_p_xy)` tensor shear | recovered as `B u - D^{-1} sigma - thermal strain`, with `eps_p_zz = -(eps_p_xx + eps_p_yy)` |
+| `equivalent_plastic_strain` | scalar `p` | `sqrt(2/3 eps_p : eps_p)` over the full 3D tensor (`p = sqrt(2/3 (exx^2 + eyy^2 + ezz^2 + 2 exy^2))`) |
+| VTU `plastic_strain` | 6 components `XX YY ZZ XY YZ XZ` | the plastic strain tensor components, including `ZZ = -(XX + YY)` |
+| VTU `equivalent_plastic_strain` | scalar | `p` as above |
+| VTU `von_mises_Pa` | scalar | stress von Mises, always exported |
+
+`p` is the norm of the net plastic strain tensor. On monotonic proportional paths it
+equals the accumulated plastic strain of the constitutive model; after reverse flow it
+is smaller than the accumulated value because opposite plastic increments cancel in the
+tensor. Elastic results leave `plastic_strain` and `equivalent_plastic_strain` empty
+and omit both VTU arrays. The [curve example](examples/plastic_curve.py) builds the
+uniaxial strip of `plane/examples/plastic_strip.txt`, solves fractions `0.5 1.0 0.4
+0.0` in one run and writes the JSON curve plus the final VTU:
+
+```sh
+PYTHONPATH=python python3 python/examples/plastic_curve.py curve.json strip.vtu
+```
 
 For heat totals read `energy`: a nodal `reaction` carries the rounding of the
 node's summed load (see the [thermal README](../thermal/README.md)).

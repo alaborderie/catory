@@ -31,13 +31,14 @@ fn describe_support(error: SupportError) -> str {
 
 /// Stresses and equilibrium are computed by the caller so that nothing is
 /// written on failure.
-fn write(model: Model, method: fem.Method, solution: fem.Solution, stresses: Vec<Stress>, balance: Balance) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+fn write_state(
+    model: Model, method: fem.Method, u: [f64], iterations: u64, residual: f64,
+    factor_bytes: u64, stresses: Vec<Stress>, reactions: [f64], balance: Balance,
+) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
     let out = std.bytes.Bytes.new()
     let nodes = model.nodes()
     let elements = model.elements()
     let entries = nodes * DIM
-    let iterations = solution.iterations
-    let residual = solution.residual
     let free = 0u64
     for i in 0..entries {
         if !model.fixed[i] { free = free + 1 }
@@ -50,13 +51,13 @@ fn write(model: Model, method: fem.Method, solution: fem.Solution, stresses: Vec
     let mz = balance.moment[2]
     out.push_str("# catory solid: nodes $nodes elements $elements dofs $entries\n")
     out.push_str("# dofs total $entries free $free\n")
-    out.push_str(fem.solver_line(method, iterations, residual, solution.factor_bytes))
+    out.push_str(fem.solver_line(method, iterations, residual, factor_bytes))
     out.push_str("# equilibrium sum_fx_N $fx sum_fy_N $fy sum_fz_N $fz sum_mx_Nm $mx sum_my_Nm $my sum_mz_Nm $mz\n")
     out.push_str("# node id x_m y_m z_m ux_m uy_m uz_m rx_N ry_N rz_N\n")
     for i in 0..nodes {
         let id = i + 1
         out.push_str("node $id")
-        for values in [model.coords.view_of(), solution.u.view_of(), solution.reaction.view_of()] {
+        for values in [model.coords.view_of(), u, reactions] {
             for a in 0..DIM {
                 let value = values[DIM * i + a]
                 out.push_str(" $value")
@@ -75,6 +76,51 @@ fn write(model: Model, method: fem.Method, solution: fem.Solution, stresses: Vec
         fem.flush(mut out, false)?
     }
     fem.flush(mut out, true)?
+}
+
+/// Evaluates the linear solve at one load fraction. Fraction 1 uses the
+/// original vectors directly, keeping the single-solve arithmetic bit for bit.
+fn solve_linear_fraction(
+    model: Model, stiffness: fem.Csr, factor: fem.Wide,
+    method: fem.Method, plan: fem.Plan, fraction: f64,
+) -> fem.Solution needs { std.tasks.Tasks } fails { fem.SolveError } {
+    if fraction == 1.0 {
+        fem.solve_planned(
+            stiffness, model.fixed.view_of(), model.prescribed.view_of(),
+            model.force.view_of(), factor, method, plan,
+        )?
+    } else {
+        let dofs = model.nodes() * DIM
+        let force = fem.zeros(dofs)
+        let prescribed = fem.zeros(dofs)
+        for i in 0..dofs {
+            let value = model.force[i] * fraction
+            if !std.f64.is_finite(value) { fail fem.SolveError.Range }
+            force[i] = value
+            if model.fixed[i] {
+                let pres = model.prescribed[i] * fraction
+                if !std.f64.is_finite(pres) { fail fem.SolveError.Range }
+                prescribed[i] = pres
+            }
+        }
+        fem.solve_planned(
+            stiffness, model.fixed.view_of(), prescribed.view_of(),
+            force.view_of(), factor, method, plan,
+        )?
+    }
+}
+
+/// Applied nodal forces at one fraction, used for the final equilibrium check
+/// when a fraction is not the full load.
+fn scaled_force(model: Model, fraction: f64) -> Vec<f64> fails { fem.SolveError } {
+    let dofs = model.nodes() * DIM
+    let out = fem.zeros(dofs)
+    for i in 0..dofs {
+        let value = model.force[i] * fraction
+        if !std.f64.is_finite(value) { fail fem.SolveError.Range }
+        out[i] = value
+    }
+    out
 }
 
 /// Exit status: 0 solved, 1 the solve or the output failed, 2 the input was rejected.
@@ -104,28 +150,132 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         e => { std.sys.Stdio.eprintln("solid: ${describe_support(e)}"); return 2 },
     }
     let checked = std.perf.now_ns()
-    let solution = try {
-        let factor = fem.wide(model.young).times(fem.wide(assembly.length))
-        provide { std.tasks.PoolTasks } {
-            fem.solve_planned(assembly.k, model.fixed.view_of(), model.prescribed.view_of(), model.force.view_of(), factor, method, plan)?
+    let factor = fem.wide(model.young).times(fem.wide(assembly.length))
+    let solved = checked
+
+    if model.has_plastic {
+        let result = try {
+            provide { std.tasks.PoolTasks } {
+                solve_plastic(
+                    model, assembly.tetrahedra.view_of(), assembly.length, method, plan,
+                )?
+            }
+        } catch {
+            e => { std.sys.Stdio.eprintln("solid: ${describe_nonlinear(e)}"); return 1 },
         }
-    } catch {
-        e => { std.sys.Stdio.eprintln("solid: ${fem.describe_solve(e)}"); return 1 },
-    }
-    let solved = std.perf.now_ns()
-    let stresses: Vec<Stress> = Vec.new()
-    for e in 0..model.elements() {
-        let Some(s) = stress(model, assembly.tetrahedra[e], e, solution.v.view_of(), solution.unit) else {
-            std.sys.Stdio.eprintln("solid: stresses leave the f64 range")
-            return 1
+        solved = std.perf.now_ns()
+        try {
+            write_state(
+                model, method, result.u.view_of(), result.iterations, result.residual,
+                result.factor_bytes, result.stresses, result.reactions.view_of(), result.balance,
+            )?
+        } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("solid: cannot write results"); return 1 },
         }
-        stresses.push(s)
-    }
-    let balance = try { equilibrium(model, assembly.k, solution)? } catch {
-        e => { std.sys.Stdio.eprintln("solid: ${fem.describe_balance(e)}"); return 1 },
-    }
-    try { write(model, method, solution, stresses, balance)? } catch {
-        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("solid: cannot write results"); return 1 },
+    } else if model.fractions.is_empty() {
+        let solution = try {
+            provide { std.tasks.PoolTasks } {
+                fem.solve_planned(
+                    assembly.k, model.fixed.view_of(), model.prescribed.view_of(),
+                    model.force.view_of(), factor, method, plan,
+                )?
+            }
+        } catch {
+            e => { std.sys.Stdio.eprintln("solid: ${fem.describe_solve(e)}"); return 1 },
+        }
+        solved = std.perf.now_ns()
+        let stresses: Vec<Stress> = Vec.new()
+        for e in 0..model.elements() {
+            let Some(s) = stress(model, assembly.tetrahedra[e], e, solution.v.view_of(), solution.unit) else {
+                std.sys.Stdio.eprintln("solid: stresses leave the f64 range")
+                return 1
+            }
+            stresses.push(s)
+        }
+        let balance = try { equilibrium(model, assembly.k, solution)? } catch {
+            e => { std.sys.Stdio.eprintln("solid: ${fem.describe_balance(e)}"); return 1 },
+        }
+        try {
+            write_state(
+                model, method, solution.u.view_of(), solution.iterations, solution.residual,
+                solution.factor_bytes, stresses, solution.reaction.view_of(), balance,
+            )?
+        } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("solid: cannot write results"); return 1 },
+        }
+    } else {
+        let count = model.fractions.len()
+        let final_u: Vec<f64> = Vec.new()
+        let final_stresses: Vec<Stress> = Vec.new()
+        let final_reactions: Vec<f64> = Vec.new()
+        let final_balance = Balance { force: [0.0, 0.0, 0.0], moment: [0.0, 0.0, 0.0] }
+        let final_iterations = 0u64
+        let final_residual = 0.0
+        let final_factor_bytes = 0u64
+        for f in 0..count {
+            let fraction = model.fractions[f]
+            let solution = try {
+                provide { std.tasks.PoolTasks } {
+                    solve_linear_fraction(model, assembly.k, factor, method, plan, fraction)?
+                }
+            } catch {
+                e => {
+                    std.sys.Stdio.eprintln("solid: fraction $fraction: ${fem.describe_solve(e)}")
+                    return 1
+                },
+            }
+            solved = std.perf.now_ns()
+            let residual = solution.residual
+            std.sys.Stdio.eprintln(
+                "# fraction $fraction: newton iterations 0 accepted_residual_norm $residual",
+            )
+            if f + 1 == count {
+                let stresses: Vec<Stress> = Vec.new()
+                for e in 0..model.elements() {
+                    let Some(s) = stress(model, assembly.tetrahedra[e], e, solution.v.view_of(), solution.unit) else {
+                        std.sys.Stdio.eprintln("solid: stresses leave the f64 range")
+                        return 1
+                    }
+                    stresses.push(s)
+                }
+                if fraction == 1.0 {
+                    let balance = try { equilibrium(model, assembly.k, solution)? } catch {
+                        e => { std.sys.Stdio.eprintln("solid: ${fem.describe_balance(e)}"); return 1 },
+                    }
+                    for i in 0..model.nodes() * DIM { final_u.push(solution.u[i]) }
+                    for s in stresses { final_stresses.push(move s) }
+                    for r in solution.reaction { final_reactions.push(r) }
+                    final_balance = balance
+                } else {
+                    let forces = try { scaled_force(model, fraction)? } catch {
+                        e => { std.sys.Stdio.eprintln("solid: ${fem.describe_solve(e)}"); return 1 },
+                    }
+                    let outcome = try {
+                        equilibrium_final(
+                            model, assembly.tetrahedra.view_of(), stresses.view_of(),
+                            forces.view_of(), assembly.k, solution.u.view_of(), factor, .None,
+                        )?
+                    } catch {
+                        e => { std.sys.Stdio.eprintln("solid: ${fem.describe_balance(e)}"); return 1 },
+                    }
+                    for i in 0..model.nodes() * DIM { final_u.push(solution.u[i]) }
+                    for s in stresses { final_stresses.push(move s) }
+                    for r in outcome.0 { final_reactions.push(r) }
+                    final_balance = outcome.1
+                }
+                final_iterations = solution.iterations
+                final_residual = solution.residual
+                final_factor_bytes = solution.factor_bytes
+            }
+        }
+        try {
+            write_state(
+                model, method, final_u.view_of(), final_iterations, final_residual,
+                final_factor_bytes, final_stresses, final_reactions.view_of(), final_balance,
+            )?
+        } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("solid: cannot write results"); return 1 },
+        }
     }
     if std.sys.Env.var("CATORY_TIMING") is .Some(_) {
         let dofs = model.nodes() * DIM

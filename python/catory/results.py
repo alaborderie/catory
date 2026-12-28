@@ -5,11 +5,28 @@ expected mesh. Anything else raises OutputError.
 """
 
 import math
+import re
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import NamedTuple
 
 from .errors import OutputError
 from .mesh import Mesh
+
+
+class FractionRecord(NamedTuple):
+    """One per-fraction diagnostic summary from the plane solver's stderr.
+
+    `sum_rx_N` and `sum_fy_N` are the sums of the reaction components on the
+    driven prescribed dofs (prescribed non-zero in the model before fraction
+    scaling), computed like the equilibrium line.
+    """
+
+    fraction: float
+    newton_iterations: int
+    accepted_residual_norm: float
+    sum_rx_N: float
+    sum_fy_N: float
 
 
 @dataclass
@@ -26,18 +43,34 @@ class MechanicalResult:
     equilibrium: dict  # resultant and moment of loads plus reactions, e.g. sum_fx_N
     method: str  # "cg" or "ldlt"
     factor_bytes: int  # storage of the LDLt factor, 0 with "cg"
+    fraction_history: tuple = ()  # FractionRecord per plane load fraction
+    plastic_strain: list = field(default_factory=list)  # per cell (ep_xx, ep_yy, ep_xy), tensor components
+    equivalent_plastic_strain: list = field(default_factory=list)  # per cell p = sqrt(2/3 ep:ep)
+
+    @property
+    def fractions(self):
+        """Alias of `fraction_history`."""
+        return self.fraction_history
 
     def write_vtu(self, path):
         """VTK XML unstructured grid for ParaView."""
         stress = self.stress
-        if self.mesh.dim == 2:  # plane stress: szz = syz = szx = 0
+        if self.mesh.dim == 2:  # plane stress: szz = syz = sxz = 0
             stress = [(sxx, syy, 0.0, sxy, 0.0, 0.0) for sxx, syy, sxy in stress]
+        cell_data = [("stress_Pa", stress, ("XX", "YY", "ZZ", "XY", "YZ", "XZ"))]
+        if self.plastic_strain:
+            plastic = [(exx, eyy, -(exx + eyy), exy, 0.0, 0.0)
+                       for exx, eyy, exy in self.plastic_strain]
+            cell_data += [
+                ("plastic_strain", plastic, ("XX", "YY", "ZZ", "XY", "YZ", "XZ")),
+                ("equivalent_plastic_strain",
+                 [(p,) for p in self.equivalent_plastic_strain], None),
+            ]
+        cell_data.append(("von_mises_Pa", [(v,) for v in self.von_mises], None))
         _write_vtu(path, self.mesh,
                    [("displacement_m", _pad(self.displacement), "XYZ"),
                     ("reaction_N", _pad(self.reaction), "XYZ")],
-                   [("stress_Pa", stress, ("XX", "YY", "ZZ", "XY", "YZ", "XZ")),
-                    ("von_mises_Pa", [(v,) for v in self.von_mises], None)])
-
+                   cell_data)
 
 @dataclass
 class ThermalResult:
@@ -62,14 +95,104 @@ class ThermalResult:
                    [("heat_flux_W_m2", _pad(self.flux), "XYZ")])
 
 
+_ITERATION_RE = re.compile(
+    r"^# fraction (\S+): iteration ([0-9]+) residual_norm (\S+)$")
+_SUMMARY_RE = re.compile(
+    r"^# fraction (\S+): newton iterations ([0-9]+) "
+    r"accepted_residual_norm (\S+) "
+    r"sum_rx_N (\S+) sum_fy_N (\S+)$")
+_TIMING_RE = re.compile(
+    r"^timing tasks=[0-9]+ parse_ns=[0-9]+ assembly_ns=[0-9]+ supports_ns=[0-9]+ "
+    r"solve_ns=[0-9]+ total_ns=[0-9]+$")
+
+
+_DECIMAL = re.compile(r"[+-]?([0-9]+(?:\.[0-9]+)?)(?:[eE][+-]?[0-9]+)?")
+
+
 def _number(text, line):
-    try:
-        value = float(text)
-    except ValueError:
-        raise OutputError(f"not a number in solver output: {line!r}") from None
+    match = _DECIMAL.fullmatch(text)
+    if not match:
+        raise OutputError(f"invalid number in solver output: {line!r}")
+    value = float(text)
     if not math.isfinite(value):
         raise OutputError(f"non-finite value in solver output: {line!r}")
+    if value == 0.0 and match.group(1).strip("0."):
+        raise OutputError(f"number underflow in solver output: {line!r}")
     return value
+
+
+def parse_fraction_history(stderr, expected_fractions, *, plastic):
+    """Strictly parses per-fraction diagnostics from the plane solver stderr.
+
+    `expected_fractions` is the ordered sequence of fractions the model asks
+    the solver to report (one `1.0` for a plastic model without `fractions`,
+    empty for a linear model without `fractions`). Every expected summary line
+    must be present, in order, with the reaction resultants; any missing,
+    extra or malformed line raises OutputError instead of inventing data.
+    """
+    expected = tuple(float(value) for value in expected_fractions)
+    records = []
+    next_iteration = 0
+    last_residual = None
+    summary_index = 0
+
+    def check_fraction(value, line):
+        if not math.isfinite(value):
+            raise OutputError(f"non-finite fraction in diagnostic: {line!r}")
+        if summary_index >= len(expected):
+            raise OutputError(f"unexpected fraction diagnostic: {line!r}")
+        want = expected[summary_index]
+        if value != want:
+            raise OutputError(
+                f"fraction diagnostic reports {value!r} instead of {want!r}: {line!r}")
+
+    for line in stderr.splitlines():
+        if not line.strip():
+            raise OutputError(f"blank line in fraction diagnostics: {line!r}")
+        if _TIMING_RE.match(line):
+            continue
+        trace = _ITERATION_RE.match(line)
+        match = trace or _SUMMARY_RE.match(line)
+        if not match:
+            raise OutputError(f"unexpected line in fraction diagnostics: {line!r}")
+        fraction = _number(match.group(1), line)
+        check_fraction(fraction, line)
+        try:
+            iterations = int(match.group(2))
+        except ValueError:
+            raise OutputError(f"invalid iteration count: {line!r}") from None
+        residual = _number(match.group(3), line)
+        if iterations > 50 or residual < 0.0:
+            raise OutputError(f"impossible Newton diagnostic: {line!r}")
+        if trace:
+            if not plastic:
+                raise OutputError(f"unexpected Newton trace for linear model: {line!r}")
+            if iterations != next_iteration:
+                raise OutputError(f"expected iteration {next_iteration}: {line!r}")
+            next_iteration += 1
+            last_residual = residual
+            continue
+        # Linear fractions have only a summary. Newton traces start at
+        # zero and end at the residual reported in the summary.
+        if plastic and not next_iteration:
+            raise OutputError(f"missing Newton trace for plastic model: {line!r}")
+        if iterations != max(0, next_iteration - 1):
+            raise OutputError(f"inconsistent iteration count: {line!r}")
+        if last_residual is not None and last_residual != residual:
+            raise OutputError(f"inconsistent accepted residual: {line!r}")
+        records.append(FractionRecord(
+            fraction=fraction, newton_iterations=iterations,
+            accepted_residual_norm=residual,
+            sum_rx_N=_number(match.group(4), line),
+            sum_fy_N=_number(match.group(5), line)))
+        summary_index += 1
+        next_iteration = 0
+        last_residual = None
+
+    if summary_index != len(expected):
+        raise OutputError(
+            f"expected {len(expected)} fraction diagnostics, read {summary_index}")
+    return tuple(records)
 
 
 def _named(line, head, names):
@@ -136,7 +259,8 @@ _EQUILIBRIUM = {
 _ENERGY = ("source_W", "boundary_flux_W", "reaction_W", "imbalance_W")
 
 
-def read_mechanical(solver, mesh, output, method="cg"):
+def read_mechanical(solver, mesh, output, method="cg", fraction_history=(),
+                    plastic_strain=None, equivalent_plastic_strain=None):
     dim = mesh.dim
     components = 3 if dim == 2 else 6
     nodes, cells, diagnostic, balance = _records(
@@ -147,7 +271,12 @@ def read_mechanical(solver, mesh, output, method="cg"):
         reaction=[row[dim:] for row in nodes],
         stress=[row[:components] for row in cells],
         von_mises=[row[components] for row in cells],
-        equilibrium=balance, **diagnostic)
+        equilibrium=balance,
+        fraction_history=tuple(fraction_history),
+        plastic_strain=[] if plastic_strain is None else plastic_strain,
+        equivalent_plastic_strain=([] if equivalent_plastic_strain is None
+                                   else equivalent_plastic_strain),
+        **diagnostic)
 
 
 def read_thermal(mesh, output, temperature_unit, method="cg"):

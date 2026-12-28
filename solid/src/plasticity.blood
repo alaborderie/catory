@@ -1,0 +1,618 @@
+namespace solid;
+
+// Small-strain 3D J2 (von Mises) elastoplasticity with linear isotropic
+// hardening. Stress and strain are in Voigt form
+// (xx, yy, zz, xy, yz, zx) with engineering shear strains gxy = 2 exy,
+// gyz = 2 eyz, gzx = 2 ezx used by the T4 element, so that
+// sigma^T epsilon = sxx exx + syy eyy + szz ezz + sxy gxy + syz gyz + szx gzx.
+// All values are immutable; every update returns a new state, and accepted
+// history changes only through `validate` after a state is accepted.
+
+/// Validation tolerance, relative to the terms involved.
+const PLASTIC_TOL: f64 = 1e-9
+
+/// IEEE-754 f64 machine epsilon, 2^-52. Used to size the roundoff band around
+/// the yield surface: forming the elastic trial stress and the current yield
+/// stress rounds both sides by a few units in the last place.
+const PLASTIC_MACHINE_EPS: f64 = 2.220446049250313e-16
+
+/// Width of the yield-roundoff band in machine epsilons, in the style of
+/// plastic/src/constitutive.blood. The absolute error in q(trial stress) minus
+/// the current yield is bounded by a few machine epsilons of the larger of the
+/// elastic stress scale and the current yield; 4 keeps a factor-two margin
+/// while staying far below any plastic increment above roundoff.
+const PLASTIC_YIELD_ROUNDOFF: f64 = 4.0
+
+/// Newton iterations allowed for the local closest-point return mapping.
+const PLASTIC_LOCAL_MAX: u64 = 100
+
+/// Local return-mapping convergence tolerance, relative to the stress scale.
+const PLASTIC_LOCAL_TOL: f64 = 1e-15
+
+@derive(Show)
+pub enum PlasticError {
+    Material { reason: str },
+    State { reason: str },
+    Strain { reason: str },
+    Range { what: str },
+    Local { iterations: u64 },
+    Validation { reason: str },
+}
+
+pub fn describe_plastic(error: PlasticError) -> str {
+    match error {
+        .Material { reason } => "plastic material: $reason",
+        .State { reason } => "plastic state: $reason",
+        .Strain { reason } => "strain: $reason",
+        .Range { what } => "value out of the finite f64 range: $what",
+        .Local { iterations } => "local return mapping did not converge after $iterations iterations",
+        .Validation { reason } => "plastic state validation failed: $reason",
+    }
+}
+
+/// 3D isotropic elastic constants and linear isotropic hardening. `young > 0`,
+/// `-1 < poisson < 0.5`, `sy > 0` is the initial yield stress and `H >= 0` the
+/// hardening modulus (both in Pa).
+@derive(Copy)
+pub struct PlasticMaterial {
+    young: f64,
+    poisson: f64,
+    sy: f64,
+    hardening: f64,
+}
+
+/// Accepted history of one material point: plastic strain in Voigt form
+/// (exx_p, eyy_p, ezz_p, gxy_p, gyz_p, gzx_p, engineering shears) and the
+/// accumulated plastic strain p. The flow is deviatoric, so the trace of the
+/// plastic strain stays zero.
+@derive(Copy)
+pub struct PlasticState {
+    eps_p: [f64; 6],
+    p: f64,
+}
+
+/// 6 by 6 matrix, row-major. Used for stress-strain tangents.
+pub struct PlasticMatrix {
+    m: [f64; 36],
+}
+
+/// Candidate update before validation. Built only by `plastic_trial`.
+pub struct PlasticTrial {
+    previous: PlasticState,
+    strain: [f64; 6],
+    state: PlasticState,
+    stress: [f64; 6],
+    yield_value: f64,
+    tangent: PlasticMatrix,
+    plastic: bool,
+}
+
+/// Validated update. Returned only by `plastic_validate` or
+/// `plastic_update`.
+pub struct PlasticStep {
+    state: PlasticState,
+    stress: [f64; 6],
+    yield_value: f64,
+    tangent: PlasticMatrix,
+    plastic: bool,
+}
+
+fn plastic_finite(x: f64) -> bool { std.f64.is_finite(x) }
+
+fn plastic_close(a: f64, b: f64, scale: f64) -> bool {
+    if !plastic_finite(a) || !plastic_finite(b) || !plastic_finite(scale) { return false }
+    let diff = std.f64.abs(a - b)
+    let size = std.num.max(std.num.max(std.f64.abs(a), std.f64.abs(b)), std.f64.abs(scale))
+    diff <= PLASTIC_TOL * size
+}
+
+fn PlasticMaterial.new(young: f64, poisson: f64, yield_stress: f64, hardening: f64) -> PlasticMaterial fails { PlasticError } {
+    match plastic_material_reason(young, poisson, yield_stress, hardening) {
+        .Some(reason) => fail PlasticError.Material { reason },
+        .None => PlasticMaterial { young, poisson, sy: yield_stress, hardening },
+    }
+}
+
+fn plastic_material_reason(young: f64, poisson: f64, yield_stress: f64, hardening: f64) -> Option<str> {
+    if !plastic_finite(young) || !plastic_finite(poisson) || !plastic_finite(yield_stress) || !plastic_finite(hardening) {
+        return .Some("E, nu, yield stress and hardening must be finite")
+    }
+    if !(young > 0.0) { return .Some("E must be greater than zero") }
+    if !(poisson > -1.0 && poisson < 0.5) { return .Some("nu must satisfy -1 < nu < 0.5") }
+    if !(yield_stress > 0.0) { return .Some("yield stress must be greater than zero") }
+    if !(hardening >= 0.0) { return .Some("hardening modulus must be non-negative") }
+    .None
+}
+
+/// Zero plastic strain and zero accumulated plastic strain.
+pub fn initial_plastic_state() -> PlasticState {
+    PlasticState { eps_p: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], p: 0.0 }
+}
+
+fn plastic_check_previous(previous: PlasticState) -> () fails { PlasticError } {
+    if !plastic_finite(previous.p)
+        || !plastic_finite(previous.eps_p[0]) || !plastic_finite(previous.eps_p[1])
+        || !plastic_finite(previous.eps_p[2]) || !plastic_finite(previous.eps_p[3])
+        || !plastic_finite(previous.eps_p[4]) || !plastic_finite(previous.eps_p[5]) {
+        fail PlasticError.State { reason: "previous state contains a non-finite value" }
+    }
+    if !(previous.p >= 0.0) {
+        fail PlasticError.State { reason: "accumulated plastic strain must be non-negative" }
+    }
+}
+
+/// Full 3D isotropic elasticity matrix (6 by 6 Voigt, engineering shears) for
+/// the material's E and nu.
+fn elastic_matrix(m: PlasticMaterial) -> PlasticMatrix {
+    let nu = m.poisson
+    let lam = m.young * nu / ((1.0 + nu) * (1.0 - 2.0 * nu))
+    let mu = m.young / (2.0 * (1.0 + nu))
+    let d11 = lam + 2.0 * mu
+    PlasticMatrix {
+        m: [
+            d11, lam, lam, 0.0, 0.0, 0.0,
+            lam, d11, lam, 0.0, 0.0, 0.0,
+            lam, lam, d11, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, mu, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.0, mu, 0.0,
+            0.0, 0.0, 0.0, 0.0, 0.0, mu,
+        ],
+    }
+}
+
+fn mat_vec(a: PlasticMatrix, x: [f64; 6]) -> [f64; 6] {
+    let out = [0.0f64; 6]
+    for i in 0..6u64 {
+        let sum = 0.0
+        for j in 0..6u64 { sum = sum + a.m[6 * i + j] * x[j] }
+        out[i] = sum
+    }
+    out
+}
+
+fn mat_mul(a: PlasticMatrix, b: PlasticMatrix) -> PlasticMatrix {
+    let out = [0.0f64; 36]
+    for i in 0..6u64 {
+        for j in 0..6u64 {
+            let sum = 0.0
+            for k in 0..6u64 { sum = sum + a.m[6 * i + k] * b.m[6 * k + j] }
+            out[6 * i + j] = sum
+        }
+    }
+    PlasticMatrix { m: out }
+}
+
+/// Von Mises equivalent stress in 3D for Voigt stress
+/// (xx, yy, zz, xy, yz, zx): q = sqrt(3/2 s:s) with s the deviator.
+pub fn plastic_von_mises(stress: [f64; 6]) -> f64 {
+    let xx = stress[0]
+    let yy = stress[1]
+    let zz = stress[2]
+    let xy = stress[3]
+    let yz = stress[4]
+    let zx = stress[5]
+    let scale = 0.0
+    for value in stress { scale = std.num.max(scale, std.f64.abs(value)) }
+    if scale == 0.0 { return 0.0 }
+    let a = xx / scale
+    let b = yy / scale
+    let c = zz / scale
+    let p = xy / scale
+    let r = yz / scale
+    let s = zx / scale
+    scale * std.f64.sqrt(
+        0.5 * ((a - b) * (a - b) + (b - c) * (b - c) + (c - a) * (c - a))
+        + 3.0 * (p * p + r * r + s * s),
+    )
+}
+
+/// Value of q^2 up to 3/2: g = grad(q^2) in Voigt components. For
+/// q^2 = (1/2)[(xx-yy)^2 + (yy-zz)^2 + (zz-xx)^2] + 3(xy^2 + yz^2 + zx^2),
+/// g = (3 sxx, 3 syy, 3 szz, 6 sxy, 6 syz, 6 szx).
+fn yield_gradient(stress: [f64; 6]) -> [f64; 6] {
+    [
+        2.0 * stress[0] - stress[1] - stress[2],
+        2.0 * stress[1] - stress[0] - stress[2],
+        2.0 * stress[2] - stress[0] - stress[1],
+        6.0 * stress[3],
+        6.0 * stress[4],
+        6.0 * stress[5],
+    ]
+}
+
+/// Associated flow direction m = dq/dsigma = g / (2 q) at stress with q > 0.
+/// In Voigt engineering-shear coordinates this gives normal components
+/// (3/(2q)) s_ij and shear components (3/q) s_ij = 2 times the tensor shear.
+fn flow_direction(sigma: [f64; 6], q: f64) -> [f64; 6] {
+    let g = yield_gradient(sigma)
+    let out = [0.0f64; 6]
+    let twice = 2.0 * q
+    for i in 0..6u64 { out[i] = g[i] / twice }
+    out
+}
+
+/// Hessian M = d m / d sigma at stress with q > 0. With g = grad(q^2) and
+/// G = d g / d sigma, M = G / (2 q) - g g^T / (4 q^3).
+fn flow_derivative(sigma: [f64; 6], q: f64) -> PlasticMatrix {
+    let g = yield_gradient(sigma)
+    let base = [
+        2.0f64, -1.0, -1.0, 0.0, 0.0, 0.0,
+        -1.0, 2.0, -1.0, 0.0, 0.0, 0.0,
+        -1.0, -1.0, 2.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 6.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 6.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 6.0,
+    ]
+    let out = [0.0f64; 36]
+    let q2 = 2.0 * q
+    let q4 = 4.0 * q * q * q
+    for i in 0..6u64 {
+        for j in 0..6u64 {
+            out[6 * i + j] = base[6 * i + j] / q2 - g[i] * g[j] / q4
+        }
+    }
+    PlasticMatrix { m: out }
+}
+
+/// Roundoff band on q(trial) - yield_old, scaled by the elastic stress size and
+/// the current yield so cancellation between a large trial strain and its
+/// plastic part cannot create false yielding.
+fn yield_roundoff(d: PlasticMatrix, strain: [f64; 6], eps_p: [f64; 6], q_tr: f64, yield_old: f64) -> f64 {
+    let strain_scale = 0.0
+    for i in 0..6u64 {
+        strain_scale = std.num.max(strain_scale, std.f64.abs(strain[i]) + std.f64.abs(eps_p[i]))
+    }
+    let d_norm = 0.0
+    for i in 0..6u64 {
+        let row = 0.0
+        for j in 0..6u64 { row = row + std.f64.abs(d.m[6 * i + j]) }
+        d_norm = std.num.max(d_norm, row)
+    }
+    let scale = std.num.max(std.num.max(d_norm * strain_scale, q_tr), yield_old)
+    PLASTIC_YIELD_ROUNDOFF * PLASTIC_MACHINE_EPS * scale
+}
+
+/// Inverse of a 6 by 6 matrix by Gauss-Jordan elimination with partial
+/// pivoting, or None when singular or not finite.
+fn inverse6(a_in: PlasticMatrix) -> Option<PlasticMatrix> {
+    // Augmented rows [A | I], 12 columns per row.
+    let work = [0.0f64; 72]
+    for i in 0..6u64 {
+        for j in 0..6u64 {
+            work[12 * i + j] = a_in.m[6 * i + j]
+            work[12 * i + 6 + j] = if i == j { 1.0 } else { 0.0 }
+        }
+    }
+    for c in 0..6u64 {
+        let pivot = c
+        let best = std.f64.abs(work[12 * c + c])
+        for r in c + 1..6u64 {
+            let value = std.f64.abs(work[12 * r + c])
+            if value > best {
+                pivot = r
+                best = value
+            }
+        }
+        if !(best > 0.0) || !plastic_finite(best) { return .None }
+        if pivot != c {
+            for k in 0..12u64 {
+                let tmp = work[12 * c + k]
+                work[12 * c + k] = work[12 * pivot + k]
+                work[12 * pivot + k] = tmp
+            }
+        }
+        let diag = work[12 * c + c]
+        if !plastic_finite(diag) { return .None }
+        for k in 0..12u64 { work[12 * c + k] = work[12 * c + k] / diag }
+        for r in 0..6u64 {
+            if r != c {
+                let factor = work[12 * r + c]
+                if factor != 0.0 {
+                    for k in 0..12u64 {
+                        work[12 * r + k] = work[12 * r + k] - factor * work[12 * c + k]
+                    }
+                }
+            }
+        }
+    }
+    let inv = [0.0f64; 36]
+    for i in 0..6u64 {
+        for j in 0..6u64 {
+            let value = work[12 * i + 6 + j]
+            if !plastic_finite(value) { return .None }
+            inv[6 * i + j] = value
+        }
+    }
+    .Some(PlasticMatrix { m: inv })
+}
+
+/// Consistent tangent d(sigma)/d(eps) at the returned state, from the Schur
+/// complement of the converged closest-point linearization.
+///
+/// At convergence the local system is
+///   R_s  = sigma - D (eps - eps_p_n - dl m(sigma)) = 0
+///   R_y  = q(sigma) - sy - H (p_n + dl) = 0.
+/// Differentiating with respect to strain gives, with M = dm/dsigma,
+///   A dsigma + a ddl = D deps,    m^T dsigma - H ddl = 0,
+/// where A = I + dl D M and a = D m. Eliminating ddl gives
+///   ddl = m^T A^{-1} D deps / (H + m^T A^{-1} a),
+/// and therefore
+///   C = A^{-1} D - (A^{-1} a) (m^T A^{-1} D) / (H + m^T A^{-1} a).
+/// This is exactly the Schur complement of the 7 by 7 system in
+/// (dsigma, ddl) after eliminating ddl through the last row.
+fn consistent_tangent(m: PlasticMaterial, d: PlasticMatrix, sigma: [f64; 6], q: f64, dl: f64) -> Option<PlasticMatrix> {
+    let flow = flow_direction(sigma, q)
+    let deriv = flow_derivative(sigma, q)
+    let dm = mat_mul(d, deriv)
+    let a = [0.0f64; 36]
+    for i in 0..6u64 {
+        for j in 0..6u64 {
+            a[6 * i + j] = (if i == j { 1.0 } else { 0.0 }) + dl * dm.m[6 * i + j]
+        }
+    }
+    let Some(a_inv) = inverse6(PlasticMatrix { m: a }) else { return .None }
+    let ad = mat_mul(a_inv, d)
+    let d_flow = mat_vec(d, flow)
+    let x = mat_vec(a_inv, d_flow)
+    let row = [0.0f64; 6]
+    for j in 0..6u64 {
+        let sum = 0.0
+        for i in 0..6u64 { sum = sum + flow[i] * ad.m[6 * i + j] }
+        row[j] = sum
+    }
+    let dot = 0.0
+    for i in 0..6u64 { dot = dot + flow[i] * x[i] }
+    let denominator = m.hardening + dot
+    if !plastic_finite(denominator) || !(std.f64.abs(denominator) > 0.0) { return .None }
+    let out = [0.0f64; 36]
+    for i in 0..6u64 {
+        for j in 0..6u64 {
+            out[6 * i + j] = ad.m[6 * i + j] - x[i] * row[j] / denominator
+        }
+    }
+    for value in out { if !plastic_finite(value) { return .None } }
+    .Some(PlasticMatrix { m: out })
+}
+
+/// Elastic predictor and, outside the current yield surface, closest-point
+/// return mapping. For 3D J2 plasticity the flow is deviatoric and D acts on
+/// a traceless tensor as 2 mu, so the trial deviator direction is preserved
+/// by the return: s = (q/q_tr) s_tr and sigma = sigma_tr - (3 mu dl/q_tr) s_tr.
+/// The consistency condition q = q_tr - 3 mu dl = sy + H (p_n + dl) gives the
+/// closed-form radial-return multiplier dl = (q_tr - sy - H p_n)/(3 mu + H).
+/// The scalar Newton loop below solves the same linear consistency equation
+/// from dl = 0 (its first step is the closed form) under the local iteration
+/// cap. Checks the input state and all finite-range conditions, but does not
+/// accept the result.
+pub fn plastic_trial(material: PlasticMaterial, previous: PlasticState, strain: [f64; 6]) -> PlasticTrial fails { PlasticError } {
+    match plastic_material_reason(material.young, material.poisson, material.sy, material.hardening) {
+        .Some(reason) => fail PlasticError.Material { reason },
+        .None => {},
+    }
+    plastic_check_previous(previous)?
+    for i in 0..6u64 {
+        if !plastic_finite(strain[i]) {
+            fail PlasticError.Strain { reason: "strain must be finite" }
+        }
+    }
+    let d = elastic_matrix(material)
+    let elastic_strain = [0.0f64; 6]
+    for i in 0..6u64 {
+        elastic_strain[i] = strain[i] - previous.eps_p[i]
+        if !plastic_finite(elastic_strain[i]) { fail PlasticError.Range { what: "elastic strain" } }
+    }
+    let base = mat_vec(d, elastic_strain)
+    for value in base { if !plastic_finite(value) { fail PlasticError.Range { what: "trial stress" } } }
+    let q_tr = plastic_von_mises(base)
+    if !plastic_finite(q_tr) { fail PlasticError.Range { what: "trial von Mises stress" } }
+    let hardening_old = material.hardening * previous.p
+    if !plastic_finite(hardening_old) { fail PlasticError.Range { what: "hardening stress" } }
+    let yield_old = material.sy + hardening_old
+    if !plastic_finite(yield_old) { fail PlasticError.Range { what: "current yield stress" } }
+    let excess = q_tr - yield_old
+    if !plastic_finite(excess) { fail PlasticError.Range { what: "yield function" } }
+    let roundoff = yield_roundoff(d, strain, previous.eps_p, q_tr, yield_old)
+    if !(excess > roundoff) {
+        // Elastic step, dl = 0, elastic tangent. Inside the roundoff band the
+        // small excess over yield is roundoff, not plastic flow.
+        let state = PlasticState { eps_p: previous.eps_p, p: previous.p }
+        PlasticTrial {
+            previous,
+            strain,
+            state,
+            stress: base,
+            yield_value: yield_old,
+            tangent: d,
+            plastic: false,
+        }
+    } else {
+        let mu = material.young / (2.0 * (1.0 + material.poisson))
+        let mean = (base[0] + base[1] + base[2]) / 3.0
+        let s_tr = [
+            base[0] - mean, base[1] - mean, base[2] - mean,
+            base[3], base[4], base[5],
+        ]
+        let dl = 0.0f64
+        let steps = 0u64
+        let converged = false
+        while !converged && steps < PLASTIC_LOCAL_MAX {
+            let multiplier = dl
+            let q_now = q_tr - 3.0 * mu * multiplier
+            if !(q_now > 0.0) || !plastic_finite(q_now) {
+                fail PlasticError.Local { iterations: steps }
+            }
+            let yield_now = material.sy + material.hardening * (previous.p + multiplier)
+            let r = q_now - yield_now
+            if !plastic_finite(r) { fail PlasticError.Range { what: "yield residual" } }
+            let scale = std.num.max(q_tr, yield_old)
+            if steps > 0 && std.f64.abs(r) <= PLASTIC_LOCAL_TOL * scale {
+                converged = true
+                break
+            }
+            let denominator = 3.0 * mu + material.hardening
+            if !plastic_finite(denominator) || !(denominator > 0.0) {
+                fail PlasticError.Local { iterations: steps + 1 }
+            }
+            // Newton on R(dl) = q_tr - 3 mu dl - sy - H (p_n + dl): the
+            // derivative is -(3 mu + H), so this is the radial-return step.
+            let next_dl = multiplier + r / denominator
+            if !plastic_finite(next_dl) || !(next_dl > 0.0) {
+                fail PlasticError.Local { iterations: steps + 1 }
+            }
+            dl = next_dl
+            steps = steps + 1
+        }
+        if !converged { fail PlasticError.Local { iterations: PLASTIC_LOCAL_MAX } }
+        let multiplier = dl
+        if !(multiplier > 0.0) || !plastic_finite(multiplier) {
+            fail PlasticError.Range { what: "plastic multiplier" }
+        }
+        let factor = 3.0 * mu * multiplier / q_tr
+        let sigma = [0.0f64; 6]
+        for i in 0..6u64 {
+            sigma[i] = base[i] - factor * s_tr[i]
+            if !plastic_finite(sigma[i]) { fail PlasticError.Range { what: "returned stress" } }
+        }
+        let q = plastic_von_mises(sigma)
+        if !(q > 0.0) || !plastic_finite(q) {
+            fail PlasticError.Range { what: "returned stress" }
+        }
+        let flow = flow_direction(sigma, q)
+        let eps_p_new = [0.0f64; 6]
+        for i in 0..6u64 {
+            eps_p_new[i] = previous.eps_p[i] + multiplier * flow[i]
+            if !plastic_finite(eps_p_new[i]) { fail PlasticError.Range { what: "plastic strain" } }
+        }
+        let p_new = previous.p + multiplier
+        if !plastic_finite(p_new) || !(p_new > previous.p) {
+            fail PlasticError.Range { what: "accumulated plastic strain" }
+        }
+        let yield_new = material.sy + material.hardening * p_new
+        if !plastic_finite(yield_new) { fail PlasticError.Range { what: "current yield stress" } }
+        let Some(tangent) = consistent_tangent(material, d, sigma, q, multiplier) else {
+            fail PlasticError.Range { what: "consistent tangent" }
+        }
+        let state = PlasticState { eps_p: eps_p_new, p: p_new }
+        PlasticTrial {
+            previous,
+            strain,
+            state,
+            stress: sigma,
+            yield_value: yield_new,
+            tangent,
+            plastic: true,
+        }
+    }
+}
+
+/// Independent acceptance check of a candidate update. Verifies finite range,
+/// elastic law, yield condition, associated flow, hardening evolution, that
+/// p never decreases, and the consistent tangent. Returns the accepted step or
+/// rejects the candidate.
+pub fn plastic_validate(material: PlasticMaterial, candidate: PlasticTrial) -> PlasticStep fails { PlasticError } {
+    match plastic_material_reason(material.young, material.poisson, material.sy, material.hardening) {
+        .Some(reason) => fail PlasticError.Material { reason },
+        .None => {},
+    }
+    let old = candidate.previous
+    let new = candidate.state
+    if !plastic_finite(old.p) || !plastic_finite(new.p) {
+        fail PlasticError.Validation { reason: "candidate contains a non-finite value" }
+    }
+    for i in 0..6u64 {
+        if !plastic_finite(old.eps_p[i]) || !plastic_finite(new.eps_p[i])
+            || !plastic_finite(candidate.stress[i]) || !plastic_finite(candidate.strain[i]) {
+            fail PlasticError.Validation { reason: "candidate contains a non-finite value" }
+        }
+    }
+    if !plastic_finite(candidate.yield_value) {
+        fail PlasticError.Validation { reason: "candidate contains a non-finite value" }
+    }
+    for i in 0..36u64 {
+        if !plastic_finite(candidate.tangent.m[i]) {
+            fail PlasticError.Validation { reason: "candidate tangent contains a non-finite value" }
+        }
+    }
+    if !(old.p >= 0.0) || !(new.p >= old.p) {
+        fail PlasticError.Validation { reason: "accumulated plastic strain decreased or is negative" }
+    }
+    let d = elastic_matrix(material)
+    let yield_expected = material.sy + material.hardening * new.p
+    if !plastic_finite(yield_expected) || !plastic_close(candidate.yield_value, yield_expected, yield_expected) {
+        fail PlasticError.Validation { reason: "yield stress does not follow linear isotropic hardening" }
+    }
+    let q = plastic_von_mises(candidate.stress)
+    if !plastic_finite(q) { fail PlasticError.Validation { reason: "non-finite stress norm" } }
+    let tolerance = PLASTIC_TOL * yield_expected
+    if !(q <= yield_expected + tolerance) {
+        fail PlasticError.Validation { reason: "stress violates the yield condition" }
+    }
+    // Elastic law sigma = D (eps - eps_p_new).
+    let elastic_strain = [0.0f64; 6]
+    for i in 0..6u64 { elastic_strain[i] = candidate.strain[i] - new.eps_p[i] }
+    let law = mat_vec(d, elastic_strain)
+    let stress_scale = 0.0
+    for value in candidate.stress { stress_scale = std.num.max(stress_scale, std.f64.abs(value)) }
+    let propagated = yield_roundoff(d, candidate.strain, new.eps_p, q, yield_expected)
+    let allowance = std.num.min(propagated, 1e-6 * stress_scale)
+    for i in 0..6u64 {
+        if !plastic_finite(law[i]) {
+            fail PlasticError.Validation { reason: "stress does not satisfy the elastic law" }
+        }
+        let size = std.num.max(std.num.max(std.f64.abs(law[i]), std.f64.abs(candidate.stress[i])), stress_scale)
+        if !plastic_close(law[i], candidate.stress[i], size)
+            && std.f64.abs(law[i] - candidate.stress[i]) > allowance {
+            fail PlasticError.Validation { reason: "stress does not satisfy the elastic law" }
+        }
+    }
+    if candidate.plastic {
+        let dl = new.p - old.p
+        if !(dl > 0.0) {
+            fail PlasticError.Validation { reason: "plastic step without plastic evolution" }
+        }
+        if !plastic_close(q, yield_expected, yield_expected) {
+            fail PlasticError.Validation { reason: "plastic step does not end on the yield surface" }
+        }
+        let flow = flow_direction(candidate.stress, q)
+        for i in 0..6u64 {
+            let expected = old.eps_p[i] + dl * flow[i]
+            if !plastic_close(new.eps_p[i], expected, std.num.max(std.f64.abs(expected), std.f64.abs(new.eps_p[i]))) {
+                fail PlasticError.Validation { reason: "plastic strain does not follow associated flow" }
+            }
+        }
+        let Some(tangent) = consistent_tangent(material, d, candidate.stress, q, dl) else {
+            fail PlasticError.Validation { reason: "consistent tangent is singular" }
+        };
+        for i in 0..36u64 {
+            if !plastic_close(candidate.tangent.m[i], tangent.m[i],
+                std.num.max(std.f64.abs(tangent.m[i]), std.f64.abs(candidate.tangent.m[i]))) {
+                fail PlasticError.Validation { reason: "consistent tangent does not match the closest-point linearization" }
+            }
+        }
+    } else {
+        if new.p != old.p {
+            fail PlasticError.Validation { reason: "elastic step changed plastic history" }
+        }
+        for i in 0..6u64 {
+            if new.eps_p[i] != old.eps_p[i] {
+                fail PlasticError.Validation { reason: "elastic step changed plastic history" }
+            }
+        }
+        if q > yield_expected + std.num.max(tolerance, yield_roundoff(d, candidate.strain, old.eps_p, q, yield_expected)) {
+            fail PlasticError.Validation { reason: "elastic step exceeds the yield surface beyond roundoff" }
+        }
+        for i in 0..36u64 {
+            if !plastic_close(candidate.tangent.m[i], d.m[i],
+                std.num.max(std.f64.abs(d.m[i]), std.f64.abs(candidate.tangent.m[i]))) {
+                fail PlasticError.Validation { reason: "elastic tangent does not equal the 3D D" }
+            }
+        }
+    }
+    PlasticStep {
+        state: new,
+        stress: candidate.stress,
+        yield_value: candidate.yield_value,
+        tangent: PlasticMatrix { m: candidate.tangent.m },
+        plastic: candidate.plastic,
+    }
+}

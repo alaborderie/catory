@@ -3,6 +3,9 @@
 Python indices are 0-based; the text files and solver messages count from 1.
 """
 
+import math
+from collections.abc import Set
+
 from . import _check, engine, results
 from .errors import ModelError
 from .material import Material
@@ -28,6 +31,44 @@ def _assign_material(mesh, table, group, material, required, label):
                 f"{old!r} and {material!r}")
     for cell in group.cells:
         table[cell] = material
+
+
+def _plastic_law(value, name="plastic"):
+    """Validates a (sy, H) pair in Pa: sy > 0 and H >= 0."""
+    if isinstance(value, (str, bytes, Set)):
+        raise ModelError(f"{name} must be a (sy, H) pair of numbers, got {value!r}")
+    try:
+        items = tuple(value)
+    except TypeError:
+        raise ModelError(f"{name} must be a (sy, H) pair of numbers, got {value!r}") from None
+    if len(items) != 2:
+        raise ModelError(f"{name} must be a (sy, H) pair, got {value!r}")
+    sy = _check.number(items[0], f"{name} sy")
+    hardening = _check.number(items[1], f"{name} H")
+    if not sy > 0.0:
+        raise ModelError(f"{name} sy must be greater than zero, got {sy!r}")
+    if not hardening >= 0.0:
+        raise ModelError(f"{name} H must be non-negative, got {hardening!r}")
+    return (sy, hardening)
+
+
+def _fraction_values(values):
+    """Validates a non-empty sequence of finite load fractions >= 0."""
+    if isinstance(values, (str, bytes, Set)):
+        raise ModelError("fractions require an ordered iterable of numbers")
+    try:
+        items = tuple(values)
+    except TypeError:
+        raise ModelError(f"fractions must be an iterable of numbers, got {values!r}") from None
+    if not items:
+        raise ModelError("fractions must contain at least one value")
+    result = []
+    for index, value in enumerate(items):
+        number = _check.number(value, f"fraction at position {index + 1}")
+        if not number >= 0.0:
+            raise ModelError(f"fraction values must be non-negative, got {number!r}")
+        result.append(number)
+    return tuple(result)
 
 
 class _Model:
@@ -70,8 +111,9 @@ class _Model:
         """
         options = _check.direct(direct)
         text = self.to_text()
-        output = engine.run(self._solver, text, binary, workdir, timeout, options)
-        return self._read(output, "ldlt" if options else "cg")
+        output, stderr = engine.run_captured(
+            self._solver, text, binary, workdir, timeout, options)
+        return self._read(output, "ldlt" if options else "cg", stderr=stderr)
 
 
 class _Mechanical(_Model):
@@ -150,7 +192,7 @@ class _Mechanical(_Model):
             for node, axis, value in self._nodal_forces(load):
                 yield f"force {node + 1} {'xyz'[axis]} {value!r}"
 
-    def _read(self, output, method):
+    def _read(self, output, method, stderr=""):
         return results.read_mechanical(self._solver, self.mesh, output, method)
 
 
@@ -159,11 +201,109 @@ class PlaneModel(_Mechanical):
 
     _solver = "plane"
 
-    def __init__(self, mesh, young, poisson, thickness):
+    def __init__(self, mesh, young, poisson, thickness, plastic=None,
+                 plastic_elements=None, fractions=None):
         super().__init__(mesh, young, poisson, 2)
         self.thickness = _check.number(thickness, "thickness")
         self._thermal = None
         self._materials = {}
+        self._plastic = None
+        self._plastic_elements = {}
+        self._fractions = None
+        if plastic is not None:
+            self._plastic = _plastic_law(plastic, "plastic")
+        if plastic_elements is not None:
+            if self._plastic is None:
+                raise ModelError("plastic_element requires a global plastic law")
+            self._plastic_elements = self._parse_plastic_elements(plastic_elements)
+        if fractions is not None:
+            self._fractions = _fraction_values(fractions)
+
+    @property
+    def plastic(self):
+        """Global `(sy, H)` plastic law in Pa, or None for linear elasticity."""
+        return self._plastic
+
+    @plastic.setter
+    def plastic(self, value):
+        if value is None:
+            if self._plastic_elements:
+                raise ModelError("cannot remove the plastic law while plastic_element overrides exist")
+            self._plastic = None
+        else:
+            self._plastic = _plastic_law(value, "plastic")
+
+    @property
+    def fractions(self):
+        """Tuple of load fractions, or None for a single full-load solve."""
+        return self._fractions
+
+    @fractions.setter
+    def fractions(self, values):
+        self._fractions = None if values is None else _fraction_values(values)
+
+    @property
+    def plastic_elements(self):
+        """Mapping of 0-based cell index to its `(sy, H)` override."""
+        return dict(self._plastic_elements)
+
+    def _parse_plastic_elements(self, values):
+        if isinstance(values, dict):
+            entries = list(values.items())
+        else:
+            try:
+                entries = list(values)
+            except TypeError:
+                raise ModelError(
+                    f"plastic_elements must map cells to (sy, H) pairs, got {values!r}") from None
+        parsed = {}
+        for entry in entries:
+            try:
+                cell, law = entry
+            except (TypeError, ValueError):
+                raise ModelError(
+                    f"plastic_elements entries must be (cell, (sy, H)), got {entry!r}") from None
+            index = _check.index(cell, len(self.mesh.cells), "cell")
+            if index in parsed:
+                raise ModelError(f"duplicate plastic_element for cell {index}")
+            parsed[index] = _plastic_law(law, f"plastic_element for cell {index}")
+        return parsed
+
+    def plastic_element(self, cell, plastic):
+        """Sets the `(sy, H)` plastic override of one 0-based cell.
+
+        A global `plastic` law is required. Repeating the same law is allowed;
+        changing an existing override raises ModelError and leaves the model
+        unchanged.
+        """
+        if self._plastic is None:
+            raise ModelError("plastic_element requires a global plastic law")
+        index = _check.index(cell, len(self.mesh.cells), "cell")
+        law = _plastic_law(plastic, f"plastic_element for cell {index}")
+        old = self._plastic_elements.get(index)
+        if old is not None and old != law:
+            raise ModelError(
+                f"conflicting plastic law for cell {index} (solver element {index + 1}): "
+                f"{old!r} and {law!r}")
+        self._plastic_elements[index] = law
+
+    def assign_plastic(self, group, plastic):
+        """Assigns the `(sy, H)` plastic override to every cell of a CellGroup."""
+        if self._plastic is None:
+            raise ModelError("plastic_element requires a global plastic law")
+        if not isinstance(group, CellGroup):
+            raise ModelError("group must be a catory.CellGroup")
+        if group.mesh is not self.mesh:
+            raise ModelError("cell group belongs to another mesh (same Mesh object required)")
+        law = _plastic_law(plastic, "plastic_element")
+        for cell in group.cells:
+            old = self._plastic_elements.get(cell)
+            if old is not None and old != law:
+                raise ModelError(
+                    f"conflicting plastic law for cell {cell} (solver element {cell + 1}): "
+                    f"{old!r} and {law!r}")
+        for cell in group.cells:
+            self._plastic_elements[cell] = law
 
     def assign_material(self, group, material):
         """Assigns isotropic `material` to every cell of `group`.
@@ -224,12 +364,95 @@ class PlaneModel(_Mechanical):
             field.append(_check.number(temperature, "converted temperature"))
         self._thermal = (default_alpha, reference, tuple(field))
 
+    def _read(self, output, method, stderr=""):
+        if self._fractions is not None:
+            expected = self._fractions
+        elif self._plastic is not None:
+            expected = (1.0,)
+        else:
+            expected = ()
+        history = results.parse_fraction_history(
+            stderr, expected, plastic=self._plastic is not None)
+        result = results.read_mechanical(
+            self._solver, self.mesh, output, method, fraction_history=history)
+        if self._plastic is not None:
+            result.plastic_strain, result.equivalent_plastic_strain = self._plastic_fields(result)
+        return result
+
+    def _plastic_fields(self, result):
+        """Recovers eps_p and p per cell from displacements and stresses.
+
+        eps_p = B u - D^{-1} sigma - thermal strain, with the plane-stress zz
+        closure eps_p_zz = -(eps_p_xx + eps_p_yy). The returned three-component
+        plastic strain is (eps_p_xx, eps_p_yy, eps_p_xy) in tensor shear, and
+        p = sqrt(2/3 eps_p : eps_p) contracts the full 3D tensor.
+        """
+        mesh = self.mesh
+        nodes = mesh.points
+        u = result.displacement
+        plastic = []
+        equivalent = []
+        for cell, tri in enumerate(mesh.cells):
+            material = self._materials.get(cell)
+            young = material.young if material is not None else self.young
+            poisson = material.poisson if material is not None else self.poisson
+            alpha = 0.0
+            if self._thermal is not None:
+                alpha = (material.alpha if material is not None and material.alpha is not None
+                         else self._thermal[0])
+            a, b, c = tri
+            x0, y0 = nodes[a]
+            dx1 = nodes[b][0] - x0
+            dy1 = nodes[b][1] - y0
+            dx2 = nodes[c][0] - x0
+            dy2 = nodes[c][1] - y0
+            size = max(abs(dx1), abs(dy1), abs(dx2), abs(dy2))
+            ux = dx1 / size
+            uy = dy1 / size
+            vx = dx2 / size
+            vy = dy2 / size
+            twice = ux * vy - uy * vx
+            gx1, gx2 = vy / twice, -uy / twice
+            gy1, gy2 = -vx / twice, ux / twice
+            dux1 = u[b][0] - u[a][0]
+            duy1 = u[b][1] - u[a][1]
+            dux2 = u[c][0] - u[a][0]
+            duy2 = u[c][1] - u[a][1]
+            exx = (gx1 * dux1 + gx2 * dux2) / size
+            eyy = (gy1 * duy1 + gy2 * duy2) / size
+            gxy = (gy1 * dux1 + gx1 * duy1 + gy2 * dux2 + gx2 * duy2) / size
+            if self._thermal is not None:
+                reference = self._thermal[1]
+                temperature = self._thermal[2]
+                mean = ((temperature[a] - reference) + (temperature[b] - reference)
+                        + (temperature[c] - reference)) / 3.0
+                thermal_strain = alpha * mean
+                exx -= thermal_strain
+                eyy -= thermal_strain
+            sxx, syy, sxy = result.stress[cell]
+            eps_el_xx = (sxx - poisson * syy) / young
+            eps_el_yy = (syy - poisson * sxx) / young
+            eps_el_xy = (1.0 + poisson) / young * sxy
+            epxx = exx - eps_el_xx
+            epyy = eyy - eps_el_yy
+            epxy = 0.5 * gxy - eps_el_xy
+            epzz = -(epxx + epyy)
+            norm = (epxx * epxx + epyy * epyy + epzz * epzz + 2.0 * epxy * epxy)
+            plastic.append((epxx, epyy, epxy))
+            equivalent.append(math.sqrt(2.0 / 3.0 * norm))
+        return plastic, equivalent
+
     def _lines(self):
         yield f"thickness {self.thickness!r}"
         yield f"material {self.young!r} {self.poisson!r}"
         if self._thermal is not None:
             alpha, reference, _ = self._thermal
             yield f"expansion {alpha!r} {reference!r}"
+        if self._plastic is not None:
+            sy, hardening = self._plastic
+            yield f"plastic {sy!r} {hardening!r}"
+        if self._fractions is not None:
+            yield "fractions " + " ".join(repr(v) for v in self._fractions)
         for cell in sorted(self._materials):
             material = self._materials[cell]
             yield f"material_element {cell + 1} {material.young!r} {material.poisson!r}"
@@ -238,6 +461,9 @@ class PlaneModel(_Mechanical):
                 material = self._materials[cell]
                 if material.alpha is not None:
                     yield f"expansion_element {cell + 1} {material.alpha!r}"
+        for cell in sorted(self._plastic_elements):
+            sy, hardening = self._plastic_elements[cell]
+            yield f"plastic_element {cell + 1} {sy!r} {hardening!r}"
         yield from self._mesh_lines()
         if self._thermal is not None:
             for i, value in enumerate(self._thermal[2], 1):
@@ -329,5 +555,5 @@ class ThermalModel(_Model):
             yield f"temperature {node + 1} {value!r}"
         yield from self._heat
 
-    def _read(self, output, method):
+    def _read(self, output, method, stderr=""):
         return results.read_thermal(self.mesh, output, self.temperature_unit, method)

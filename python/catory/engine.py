@@ -44,6 +44,14 @@ def run(name, text, binary=None, workdir=None, timeout=None, options=(),
     `subcommand` is inserted before `options` and the model path, as in
     `plastic chain MODEL_FILE`.
     """
+    return run_captured(name, text, binary=binary, workdir=workdir,
+                        timeout=timeout, options=options,
+                        subcommand=subcommand)[0]
+
+
+def run_captured(name, text, binary=None, workdir=None, timeout=None, options=(),
+                 subcommand=None):
+    """Same as `run`, returning `(stdout, stderr)` as text."""
     executable = find_binary(name, binary)
     if workdir is None:
         with tempfile.TemporaryDirectory(prefix="catory-") as folder:
@@ -72,7 +80,9 @@ def _run_in(folder, name, executable, text, timeout, options, subcommand):
     if done.returncode != 0:
         raise _failure(name, done.returncode, done.stderr.decode(errors="replace").strip(),
                        text, subcommand)
-    return results.read_text(encoding="utf-8", errors="replace")
+    stdout = results.read_text(encoding="utf-8", errors="replace")
+    stderr = done.stderr.decode("utf-8", errors="replace")
+    return stdout, stderr
 
 
 def _failure(name, code, stderr, text, subcommand=None):

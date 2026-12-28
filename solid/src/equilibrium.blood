@@ -1,9 +1,52 @@
 namespace solid;
 
+/// A reaction or resultant below this share of its terms is rounding noise.
+const REACTION_NOISE: f64 = 1e-12
+
 /// Resultant of loads and support reactions (N), and its moment about the
 /// origin (N m).
 @derive(Copy)
 pub struct Balance { force: [f64; 3], moment: [f64; 3] }
+
+fn wide_abs(a: fem.Wide) -> fem.Wide {
+    if a.mantissa < 0.0 { fem.Wide { mantissa: 0.0 - a.mantissa, exponent: a.exponent } } else { a }
+}
+
+fn wide_neg(a: fem.Wide) -> fem.Wide {
+    fem.Wide { mantissa: 0.0 - a.mantissa, exponent: a.exponent }
+}
+
+/// Sum of two wide values, rounded to one f64 mantissa; at least one is
+/// expected to have an exponent within the f64 range of the other, otherwise
+/// the smaller term is below rounding.
+fn wide_add(a: fem.Wide, b: fem.Wide) -> fem.Wide {
+    if a.mantissa == 0.0 { return b }
+    if b.mantissa == 0.0 { return a }
+    let e = std.num.max(a.exponent, b.exponent)
+    let ma = fem.Wide { mantissa: a.mantissa, exponent: a.exponent - e }.value()
+    let mb = fem.Wide { mantissa: b.mantissa, exponent: b.exponent - e }.value()
+    let s = fem.wide(ma + mb)
+    if s.mantissa == 0.0 { return s }
+    fem.Wide { mantissa: s.mantissa, exponent: s.exponent + e }
+}
+
+/// True when |a| > factor * |scale|, compared in a common power of two.
+fn exceeds(a: fem.Wide, scale: fem.Wide, factor: f64) -> bool {
+    if a.mantissa == 0.0 { return false }
+    if scale.mantissa == 0.0 { return true }
+    let aw = wide_abs(a)
+    let sw = wide_abs(scale)
+    let e = std.num.max(aw.exponent, sw.exponent)
+    let va = fem.Wide { mantissa: aw.mantissa, exponent: aw.exponent - e }.value()
+    let vs = fem.Wide { mantissa: sw.mantissa, exponent: sw.exponent - e }.value()
+    std.f64.abs(va) > factor * std.f64.abs(vs)
+}
+
+pub fn from_wide(value: fem.Wide, significant: bool) -> Option<f64> {
+    let y = value.value()
+    if !std.f64.is_finite(y) || (significant && std.f64.abs(y) < std.f64.MIN_POSITIVE) { return .None }
+    .Some(y)
+}
 
 pub fn equilibrium(model: Model, k: fem.Csr, solution: fem.Solution) -> Balance fails { fem.BalanceError } {
     let reach = 0.0
@@ -37,4 +80,136 @@ pub fn equilibrium(model: Model, k: fem.Csr, solution: fem.Solution) -> Balance 
         out.moment[a] = moment[a].close(arm)?
     }
     out
+}
+
+/// Element internal nodal forces from the constant stresses, in wide range,
+/// and the sum of absolute contribution sizes for the equilibrium noise scale.
+fn stress_internal(model: Model, tetrahedra: [Tetrahedron], stresses: [Stress]) -> (Vec<fem.Wide>, Vec<fem.Wide>) {
+    let nodes = model.nodes()
+    let dofs = nodes * DIM
+    let internal: Vec<fem.Wide> = Vec.new()
+    let terms: Vec<fem.Wide> = Vec.new()
+    for _ in 0..dofs {
+        internal.push(fem.wide(0.0))
+        terms.push(fem.wide(0.0))
+    }
+    for e in 0..model.elements() {
+        let t = tetrahedra[e]
+        let s = stresses[e]
+        let size = fem.wide(t.size)
+        let geom = fem.wide(t.volume).times(size).times(size)
+        for corner in 0..CORNERS {
+            let node = model.conn[CORNERS * e + corner]
+            let gx = fem.wide(t.g[corner][0])
+            let gy = fem.wide(t.g[corner][1])
+            let gz = fem.wide(t.g[corner][2])
+            // internal_a = geom * sum_b g[b] * sigma_ab
+            let txx = gx.times(fem.wide(s.xx)).times(geom)
+            let txy = gy.times(fem.wide(s.xy)).times(geom)
+            let txz = gz.times(fem.wide(s.zx)).times(geom)
+            let fx = wide_add(wide_add(txx, txy), txz)
+            let tyx = gx.times(fem.wide(s.xy)).times(geom)
+            let tyy = gy.times(fem.wide(s.yy)).times(geom)
+            let tyz = gz.times(fem.wide(s.yz)).times(geom)
+            let fy = wide_add(wide_add(tyx, tyy), tyz)
+            let tzx = gx.times(fem.wide(s.zx)).times(geom)
+            let tzy = gy.times(fem.wide(s.yz)).times(geom)
+            let tzz = gz.times(fem.wide(s.zz)).times(geom)
+            let fz = wide_add(wide_add(tzx, tzy), tzz)
+            let dx = DIM * node
+            let dy = DIM * node + 1
+            let dz = DIM * node + 2
+            internal[dx] = wide_add(internal[dx], fx)
+            internal[dy] = wide_add(internal[dy], fy)
+            internal[dz] = wide_add(internal[dz], fz)
+            terms[dx] = wide_add(terms[dx],
+                wide_add(wide_add(wide_abs(txx), wide_abs(txy)), wide_abs(txz)))
+            terms[dy] = wide_add(terms[dy],
+                wide_add(wide_add(wide_abs(tyx), wide_abs(tyy)), wide_abs(tyz)))
+            terms[dz] = wide_add(terms[dz],
+                wide_add(wide_add(wide_abs(tzx), wide_abs(tzy)), wide_abs(tzz)))
+        }
+    }
+    (internal, terms)
+}
+
+/// Equilibrium and resultants for the final accepted state of a nonlinear or
+/// fractioned solve. `forces` are the applied nodal forces at that fraction
+/// (already scaled); `u` is in metres, `k` is the normalized tangent and
+/// `factor` is E times the reference length, so the solver scale is physical.
+pub fn equilibrium_final(
+    model: Model, tetrahedra: [Tetrahedron], stresses: [Stress], forces: [f64],
+    k: fem.Csr, u: [f64], factor: fem.Wide, initial: Option<[f64]>,
+) -> (Vec<f64>, Balance) fails { fem.BalanceError } {
+    let nodes = model.nodes()
+    let dofs = nodes * DIM
+    let (internal, terms) = stress_internal(model, tetrahedra, stresses)
+    let free = false
+    for flag in model.fixed { if !flag { free = true } }
+    let reactions: Vec<f64> = Vec.new()
+    let scales: Vec<fem.Wide> = Vec.new()
+    for i in 0..dofs {
+        let load = fem.wide(forces[i])
+        let x = wide_add(internal[i], wide_neg(load))
+        let scale = wide_add(terms[i], wide_abs(load))
+        if free {
+            let magnitude = fem.magnitude(k, u, i)
+            if std.f64.is_finite(magnitude) {
+                let solver_scale = wide_add(
+                    fem.wide(magnitude).times(factor),
+                    fem.wide(std.f64.abs(forces[i])).times(factor),
+                )
+                scale = wide_add(scale, solver_scale)
+            }
+        }
+        // On unloading, |K||u| can vanish while a free equation still
+        // carries its accepted Newton residual. Include its own initial
+        // force tolerance in the closure check, never in the reaction.
+        if !model.fixed[i] {
+            match initial {
+                .Some(reference) => {
+                    let tolerance = std.num.min(
+                        NEWTON_TARGET * std.f64.abs(reference[i]), std.f64.abs(x.value()),
+                    )
+                    scale = wide_add(scale, fem.wide(fem.resultant_scale(tolerance)))
+                },
+                .None => {},
+            }
+        }
+        scales.push(scale)
+        let significant = model.fixed[i] && exceeds(x, scale, REACTION_NOISE)
+        let Some(value) = from_wide(x, significant) else { fail fem.BalanceError.Range }
+        reactions.push(value)
+    }
+    let reach = 0.0
+    for c in model.coords { reach = std.num.max(reach, std.f64.abs(c)) }
+    let force = [fem.Sum {}; 3]
+    let moment = [fem.Sum {}; 3]
+    for i in 0..nodes {
+        let p = [0.0f64; 3]
+        let noise = [0.0f64; 3]
+        let x = [0.0f64; 3]
+        for a in 0..DIM {
+            let dof = DIM * i + a
+            let Some(inside) = from_wide(internal[dof], false) else { fail fem.BalanceError.Range }
+            let Some(size) = from_wide(scales[dof], false) else { fail fem.BalanceError.Range }
+            p[a] = if model.fixed[dof] { inside } else { forces[dof] }
+            noise[a] = size
+            x[a] = model.coords[dof] / reach
+        }
+        for a in 0..DIM {
+            let b = (a + 1) % DIM
+            let c = (a + 2) % DIM
+            force[a] = force[a].add(p[a], noise[a])
+            moment[a] = moment[a]
+                .add(x[b] * p[c], std.f64.abs(x[b]) * noise[c])
+                .add(0.0 - x[c] * p[b], std.f64.abs(x[c]) * noise[b])
+        }
+    }
+    let out = Balance { force: [0.0f64; 3], moment: [0.0f64; 3] }
+    for a in 0..DIM {
+        out.force[a] = force[a].close(fem.wide(1.0))?
+        out.moment[a] = moment[a].close(fem.wide(reach))?
+    }
+    (reactions, out)
 }

@@ -107,13 +107,32 @@ pub fn equilibrium(model: Model, triangles: [Triangle], stresses: [Stress], k: f
     (reactions, balance)
 }
 
+/// Sum of one reaction component over the driven prescribed dofs, those fixed
+/// by a non-zero prescribed value in the model before fraction scaling. The
+/// reaction values themselves are computed like the equilibrium line from the
+/// element stresses and external forces, so the sum is the net force carried
+/// by a displacement-driven support at every fraction. Summing every fixed
+/// dof instead would always cancel opposing supports and lose the load.
+pub fn reaction_resultant(model: Model, reactions: [f64], axis: u64) -> f64 fails { fem.BalanceError } {
+    let total = 0.0
+    for node in 0..model.nodes() {
+        let i = DIM * node + axis
+        if model.fixed[i] && model.prescribed[i] != 0.0 {
+            if i >= reactions.len() { fail fem.BalanceError.Range }
+            total = total + reactions[i]
+            if !std.f64.is_finite(total) { fail fem.BalanceError.Range }
+        }
+    }
+    total
+}
+
 /// Equilibrium and resultants for the final accepted state of a nonlinear
 /// solve. `forces` are the applied nodal forces at that fraction (already
 /// scaled); `u` is in metres, `k` is the normalized tangent and `factor` is
 /// E_ref * thickness, so the solver scale is physical.
 pub fn equilibrium_final(
     model: Model, triangles: [Triangle], stresses: [Stress], forces: [f64],
-    k: fem.Csr, u: [f64], factor: fem.Wide,
+    k: fem.Csr, u: [f64], factor: fem.Wide, initial: Option<[f64]>,
 ) -> (Vec<f64>, Balance) fails { fem.BalanceError } {
     let nodes = model.nodes()
     let (internal, terms) = stress_internal(model, triangles, stresses)
@@ -133,6 +152,20 @@ pub fn equilibrium_final(
                     fem.wide(std.f64.abs(forces[i])).times(factor),
                 )
                 scale = wide_add(scale, solver_scale)
+            }
+        }
+        // On unloading, |K||u| can vanish while a free equation still
+        // carries its accepted Newton residual. Include its own initial
+        // force tolerance in the closure check, never in the reaction.
+        if !model.fixed[i] {
+            match initial {
+                .Some(reference) => {
+                    let tolerance = std.num.min(
+                        NEWTON_TARGET * std.f64.abs(reference[i]), std.f64.abs(x.value()),
+                    )
+                    scale = wide_add(scale, fem.wide(fem.resultant_scale(tolerance)))
+                },
+                .None => {},
             }
         }
         scales.push(scale)

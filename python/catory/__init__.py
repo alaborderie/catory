@@ -25,7 +25,7 @@ from .material import Material
 from .mesh import CellGroup, Mesh, box, rectangle
 from .models import PlaneModel, SolidModel, ThermalModel
 from .plastic import PlasticHistory, PlasticMaterial, PlasticState, PlasticStep
-from .results import MechanicalResult, ThermalResult
+from .results import FractionRecord, MechanicalResult, ThermalResult
 
 __all__ = [
     "BinaryNotFoundError", "CatoryError", "CellGroup", "ChainElement",
@@ -38,7 +38,7 @@ __all__ = [
     "DynamicBar", "DynamicElement", "DynamicElementState", "DynamicHistory",
     "DynamicNodeState", "DynamicStep", "FiniteStrainBar", "FiniteStrainElement",
     "FiniteStrainElementState", "FiniteStrainHistory", "FiniteStrainNodeState",
-    "FiniteStrainStep", "InputRejected",
+    "FiniteStrainStep", "FractionRecord", "InputRejected",
     "Material", "MechanicalResult", "Mesh", "ModelError", "OutputError", "PlaneModel",
     "PlasticChain", "PlasticHistory", "PlasticMaterial", "PlasticState", "PlasticStep",
     "SolidModel", "SolveFailed", "SolverError", "ThermalModel", "ThermalResult", "box",

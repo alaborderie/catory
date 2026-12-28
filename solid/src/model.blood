@@ -9,10 +9,19 @@ pub const CORNERS: u64 = 4
 /// Nodes and elements are indexed from 0 here; files and messages count from 1.
 /// `coords` and `force` hold `DIM` values per node; `fixed` marks prescribed dofs,
 /// whose value is in `prescribed`. `conn` holds `CORNERS` node indices per
-/// element. SI units.
+/// element. `has_plastic` selects the small-strain von Mises path; `element_sy`
+/// and `element_hardening` then hold each element's yield stress and hardening
+/// modulus. `fractions` holds the optional load/displacement fractions, empty
+/// when there is none. SI units.
 pub struct Model {
     young: f64,
     poisson: f64,
+    has_plastic: bool,
+    plastic_sy: f64,
+    plastic_hardening: f64,
+    element_sy: Vec<f64>,
+    element_hardening: Vec<f64>,
+    fractions: Vec<f64>,
     coords: Vec<f64>,
     conn: Vec<u64>,
     fixed: Vec<bool>,

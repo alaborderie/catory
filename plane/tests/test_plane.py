@@ -1273,21 +1273,26 @@ def parse_fraction_diagnostics(stderr):
         r"^# fraction (?P<f>\S+): iteration (?P<k>\d+) residual_norm (?P<r>\S+)$")
     summary_re = re.compile(
         r"^# fraction (?P<f>\S+): newton iterations (?P<n>\d+) "
-        r"accepted_residual_norm (?P<r>\S+)$")
+        r"accepted_residual_norm (?P<r>\S+) "
+        r"sum_rx_N (?P<rx>\S+) sum_fy_N (?P<fy>\S+)$")
     for line in stderr.splitlines():
         match = iteration_re.match(line)
         if match:
             item = records.setdefault(float(match.group("f")), {
-                "iterations": [], "newton": None, "accepted": None})
+                "iterations": [], "newton": None, "accepted": None,
+                "sum_rx_N": None, "sum_fy_N": None})
             item["iterations"].append(
                 (int(match.group("k")), float(match.group("r"))))
             continue
         match = summary_re.match(line)
         if match:
             item = records.setdefault(float(match.group("f")), {
-                "iterations": [], "newton": None, "accepted": None})
+                "iterations": [], "newton": None, "accepted": None,
+                "sum_rx_N": None, "sum_fy_N": None})
             item["newton"] = int(match.group("n"))
             item["accepted"] = float(match.group("r"))
+            item["sum_rx_N"] = float(match.group("rx"))
+            item["sum_fy_N"] = float(match.group("fy"))
     return records
 
 
@@ -1644,31 +1649,305 @@ class Elastoplasticity(Base):
         self.assertGreater(accepted, 0.0)
         self.assertEqual(info["residual"], accepted)
 
+    def test_fraction_summary_reports_driven_reaction_resultants(self):
+        # The stderr summary reports the sum of reactions on the driven
+        # prescribed dofs (non-zero prescribed value before fraction scaling),
+        # computed like the equilibrium line. For a strip held at x=0 and
+        # driven at x=L it is the axial force sigma_xx * A on the driven edge,
+        # at every fraction, in both nonlinear and linear-fraction paths.
+        nx, ny, W, Height = 4, 2, 1.0, 0.2
+        E, nu, sy, H, t = 1000.0, 0.3, 100.0, 1000.0, 0.1
+        area = t * Height
+        nodes, elements = grid(nx, ny, W, Height)
+        fixes = {(j * (nx + 1), 0): 0.0 for j in range(ny + 1)}
+        fixes[(0, 1)] = 0.0
+        for j in range(ny + 1):
+            fixes[(j * (nx + 1) + nx, 0)] = 0.2
+        fractions = [0.5, 1.0]
+        text = model_text(nodes, elements, fixes, {}, E, nu, t,
+                          plastic=(sy, H), fractions=fractions)
+        result = run(text)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summaries = [line for line in result.stderr.splitlines()
+                     if "newton iterations" in line]
+        self.assertEqual(len(summaries), len(fractions), result.stderr)
+        pattern = re.compile(
+            r"^# fraction (\S+): newton iterations (\d+) "
+            r"accepted_residual_norm (\S+) sum_rx_N (\S+) sum_fy_N (\S+)$")
+        self.assertTrue(all(pattern.match(line) for line in summaries), summaries)
+        diag = parse_fraction_diagnostics(result.stderr)
+        # Uniaxial plane-stress exact stress: at 0.5 the strip is at the yield
+        # threshold (sigma = 100 Pa); at 1.0, p = (E*0.2 - sy)/(E + H) and
+        # sigma = sy + H p.
+        stresses = [sy, sy + H * (E * 0.2 - sy) / (E + H)]
+        for fraction, stress in zip(fractions, stresses):
+            want = stress * area
+            self.close(diag[fraction]["sum_rx_N"], want, want, 1e-9)
+            self.assertEqual(diag[fraction]["sum_fy_N"], 0.0)
+        # The final stdout reactions on the driven edge agree with the final
+        # summary line.
+        out, _, info = parse(result.stdout)
+        right = [j * (nx + 1) + nx for j in range(ny + 1)]
+        right_rx = sum(out[n][4] for n in right)
+        self.close(diag[1.0]["sum_rx_N"], right_rx, abs(right_rx), 1e-12)
+        # The linear-fraction path uses the same summary fields.
+        linear = model_text(nodes, elements, fixes, {}, E, nu, t,
+                            fractions=[0.5, 0.25])
+        linear_result = run(linear)
+        self.assertEqual(linear_result.returncode, 0, linear_result.stderr)
+        linear_summaries = [line for line in linear_result.stderr.splitlines()
+                            if "newton iterations" in line]
+        self.assertEqual(len(linear_summaries), 2, linear_result.stderr)
+        self.assertTrue(all(pattern.match(line) for line in linear_summaries))
+        linear_diag = parse_fraction_diagnostics(linear_result.stderr)
+        for fraction in (0.5, 0.25):
+            self.assertEqual(linear_diag[fraction]["newton"], 0)
+            self.assertEqual(linear_diag[fraction]["sum_fy_N"], 0.0)
+            strain = 0.2 * fraction
+            want = E * strain * area
+            self.close(linear_diag[fraction]["sum_rx_N"], want, want, 1e-9)
+
     def test_factor_bytes_resets_per_fraction(self):
         # A direct-method factor belongs to the fraction that built it: a
-        # final fraction accepted without any Newton correction reports
-        # factor_bytes 0 even after an earlier corrected fraction.
+        # fraction that never assembles a tangent reports factor_bytes 0.
+        # A repeated fraction now runs one noise-chase correction before the
+        # stall relief, so the uncorrected case is the zero-target snap of a
+        # virgin model (review round 3 redesign); it must report zero.
         nx, ny, W, Height = 4, 2, 1.0, 0.2
         E, nu, sy, H, t = 1000.0, 0.3, 100.0, 100.0, 0.1
         nodes, elements = grid(nx, ny, W, Height)
         fixes = {(j * (nx + 1), 0): 0.0 for j in range(ny + 1)}
         fixes[(0, 1)] = 0.0
         for j in range(ny + 1):
-            fixes[(j * (nx + 1) + nx, 0)] = 0.2
+            fixes[(j * (nx + 1) + nx, 0)] = 0.0
         text = model_text(nodes, elements, fixes, {}, E, nu, t,
-                          plastic=(sy, H), fractions=[1.0, 1.0])
+                          plastic=(sy, H), fractions=[1.0, 0.0])
         result = run(text, options=("--direct",))
         self.assertEqual(result.returncode, 0, result.stderr)
-        summaries = [line for line in result.stderr.splitlines()
-                     if "newton iterations" in line]
-        self.assertEqual(len(summaries), 2, result.stderr)
-        counts = [int(re.search(r"newton iterations (\d+)", line).group(1))
-                  for line in summaries]
-        self.assertGreater(counts[0], 0)  # first pass builds a factor
-        self.assertEqual(counts[1], 0)     # repeat pass needs no correction
         solver = [line for line in result.stdout.splitlines()
                   if line.startswith("# solver")][0]
         self.assertTrue(solver.endswith("factor_bytes 0"), solver)
+
+    def test_prescribed_transverse_shear_imbalance_is_resolved(self):
+        # Review round 3, plane twin of the solid regression: a tiny
+        # prescribed transverse displacement drives a genuine shear
+        # imbalance on the force-free dof; the chase must recover
+        # ux = -3.6e-17 m instead of accepting noise at iteration 0.
+        text = ("thickness 1.0\n"
+                "material 100000000000.0 0.0\n"
+                "plastic 100000000.0 25000000000.0\n"
+                "node 1 0 0\n"
+                "node 2 1 0\n"
+                "node 3 0 1\n"
+                "element 1 1 2 3\n"
+                "fix 1 x 0\n"
+                "fix 1 y 0\n"
+                "fix 2 x 0.0035\n"
+                "fix 2 y 3.6e-17\n"
+                "fix 3 y -0.001\n"
+                "fractions 1.0\n")
+        result = run(text)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows, elements, info = parse(result.stdout)
+        self.assertGreaterEqual(info["iterations"], 1, result.stderr)
+        self.assertAlmostEqual(rows[2][2], -3.6e-17, delta=1e-30)
+        self.assertAlmostEqual(rows[2][4], 0.0, delta=1e-15)  # free reaction
+
+    def test_genuine_component_beside_stalled_component_is_resolved(self):
+        # Review round 4, plane twin: a disconnected noise-stalled element
+        # must not block the exact resolution of the other component's
+        # prescribed transverse shear. The stalled one may use the full
+        # 50-iteration cap before its noise relief; the genuine dof must
+        # land on its exact value regardless.
+        text = ("thickness 1.0\n"
+                "material 100000000000.0 0.0\n"
+                "plastic 100000000.0 25000000000.0\n"
+                "node 1 0 0\n"
+                "node 2 1 0\n"
+                "node 3 0 1\n"
+                "element 1 1 2 3\n"
+                "fix 1 x 0\n"
+                "fix 1 y 0.0009999999999999744\n"
+                "fix 2 x 0.003499999999999936\n"
+                "fix 2 y 0.0009999999999999744\n"
+                "fix 3 x 0.0\n"
+                "node 4 3 0\n"
+                "node 5 4 0\n"
+                "node 6 3 1\n"
+                "element 2 4 5 6\n"
+                "fix 4 x 0\n"
+                "fix 4 y 0\n"
+                "fix 5 x 0.0035\n"
+                "fix 5 y 3.6e-17\n"
+                "fix 6 y -0.001\n"
+                "fractions 1.0\n")
+        result = run(text)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows, elements, info = parse(result.stdout)
+        self.assertAlmostEqual(rows[5][2], -3.6e-17, delta=1e-30)
+        self.assertAlmostEqual(rows[5][4], 0.0, delta=1e-15)  # free reaction
+
+    def test_slow_genuine_chase_and_noise_neighbor_converge(self):
+        # Review round 5, plane twin: the step criterion is the absolute
+        # free-residual norm, so a noise-stalled disconnected element never
+        # vetoes the resolution of the other component's genuine shear.
+        text = ("thickness 1.0\n"
+                "material 100000000000.0 0.0\n"
+                "plastic 100000000.0 25000000000.0\n"
+                "node 1 0 0\n"
+                "node 2 1 0\n"
+                "node 3 0 1\n"
+                "element 1 1 2 3\n"
+                "fix 1 x 0\n"
+                "fix 1 y 0.001\n"
+                "fix 2 x 0.0035\n"
+                "fix 2 y 0.001\n"
+                "fix 3 x 0.0\n"
+                "node 4 3 0\n"
+                "node 5 4 0\n"
+                "node 6 3 1\n"
+                "element 2 4 5 6\n"
+                "fix 4 x 0\n"
+                "fix 4 y 0\n"
+                "fix 5 x 0.0035\n"
+                "fix 5 y 0.001\n"
+                "fix 6 y -0.001\n"
+                "fractions 1.0\n")
+        result = run(text)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows, elements, info = parse(result.stdout)
+        self.assertAlmostEqual(rows[5][2], -0.001, delta=1e-15)
+        self.assertAlmostEqual(rows[5][4], 0.0, delta=1e-15)
+
+    def test_strip_unloading_stalls_before_newton_cap(self):
+        result = run((ROOT / "examples" / "plastic_strip.txt").read_text())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        counts = [int(x) for x in re.findall(r"newton iterations (\d+)", result.stderr)]
+        self.assertEqual(len(counts), 4)
+        self.assertLess(max(counts), 50)
+        nodes, elements, _ = parse(result.stdout)
+        for x, y, ux, uy, rx, ry in nodes:
+            self.assertAlmostEqual(uy, -0.0008 * y, delta=1e-14)
+        for stresses in elements:
+            self.assertAlmostEqual(stresses[0], -1.6e8, delta=1e-4)
+
+    def test_plastic_unloading_balance_is_translation_invariant(self):
+        # Uniaxial strain 0.00349, reverse yield on unloading, then reload.
+        # With supports on y=0 only tiny shear terms enter the z moment.
+        for y in (0, 1):
+            nodes = [(0, y), (1, y), (0, y + 1)]
+            fixes = {(0, 0): 1e-5, (0, 1): 0, (1, 0): 0.0035, (1, 1): 0}
+            for path, stress in (([1, 0], -159.68e6), ([1, 0, 1], 165.608e6)):
+                text = model_text(nodes, [(0, 1, 2)], fixes, {}, 1e11, 0.0, 1.0,
+                                  plastic=(1e8, 2.5e10), fractions=path)
+                for options in ((), ("--direct",)):
+                    with self.subTest(y=y, path=path, options=options):
+                        result = run(text, options)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        _, elements, info = parse(result.stdout)
+                        self.assertAlmostEqual(elements[0][0], stress, delta=1e-4)
+                        self.assertLess(max(map(abs, info["equilibrium"])), 1e-5)
+
+    def test_tiny_shear_beside_roundoff_on_same_node(self):
+        # Both x and y are free at node 3. Roundoff in the normal
+        # equation can dominate the entire component even after x solves.
+        prescribed = """thickness 1.0
+material 100000000000.0 0.0
+plastic 100000000.0 25000000000.0
+node 1 0 0
+node 2 1 0
+node 3 0 1
+element 1 1 2 3
+fix 1 x 1e-22
+fix 1 y 0.0009999999999999744
+fix 2 x 0.003499999999999936
+fix 2 y 0.0009999999999999744
+"""
+        forced = prescribed.replace("x 1e-22", "x 0") + "force 3 x 1e-12\n"
+        for text, expected in ((prescribed, 1e-22), (forced, 1.2e-22)):
+            for options in ((), ("--direct",)):
+                with self.subTest(expected=expected, options=options):
+                    result = run(text + "fractions 1.0\n", options)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    rows, _, info = parse(result.stdout)
+                    self.assertAlmostEqual(rows[2][2], expected, delta=1e-34)
+                    self.assertGreater(info["iterations"], 0)
+
+    def test_converged_component_does_not_block_plastic_shear(self):
+        # The translated first element fluctuates at roundoff while the
+        # second crosses yield. Zero shear requires ux = -uy at its tip.
+        text = """thickness 1.0
+material 100000000000.0 0.0
+plastic 100000000.0 1000000000.0
+node 1 0 0
+node 2 1 0
+node 3 0 1
+element 1 1 2 3
+fix 1 x 0.0328125
+fix 1 y 0
+fix 2 x 0.0328125
+fix 2 y 4.687500000003088e-06
+fix 3 y 0
+node 4 3 0
+node 5 4 0
+node 6 3 1
+element 2 4 5 6
+fix 4 x 0
+fix 4 y 0
+fix 5 x 0.001
+fix 5 y 0.008
+fix 6 y 0.0
+fractions 1.0
+"""
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options):
+                result = run(text, options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                rows, _, info = parse(result.stdout)
+                self.assertAlmostEqual(rows[5][2], -0.008, delta=1e-15)
+                self.assertLess(info["iterations"], 50)
+                trace = [int(x) for x in re.findall(r": iteration (\d+) residual_norm", result.stderr)]
+                self.assertEqual(trace, list(range(info["iterations"] + 1)))
+
+    def test_genuine_action_below_neighbor_noise_is_resolved(self):
+        # Review round 6, plane twin: prescribed and force-controlled tiny
+        # actions below the neighbor component's rounding residual must
+        # resolve exactly; the step criterion is per component.
+        text = ("thickness 1.0\n"
+                "material 100000000000.0 0.0\n"
+                "plastic 100000000.0 25000000000.0\n"
+                "node 1 0 0\n"
+                "node 2 1 0\n"
+                "node 3 0 1\n"
+                "element 1 1 2 3\n"
+                "fix 1 x 0\n"
+                "fix 1 y 0.0009999999999999744\n"
+                "fix 2 x 0.003499999999999936\n"
+                "fix 2 y 0.0009999999999999744\n"
+                "fix 3 x 0.0\n"
+                "node 4 3 0\n"
+                "node 5 4 0\n"
+                "node 6 3 1\n"
+                "element 2 4 5 6\n"
+                "fix 4 x 0\n"
+                "fix 4 y 0\n"
+                "fix 5 x 0.0035\n"
+                "fix 5 y 1e-22\n"
+                "fix 6 y -0.001\n"
+                "fractions 1.0\n")
+        result = run(text)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows, elements, info = parse(result.stdout)
+        self.assertAlmostEqual(rows[5][2], -1e-22, delta=1e-35)
+        self.assertAlmostEqual(rows[5][4], 0.0, delta=1e-15)
+
+        forced = text.replace("fix 5 y 1e-22\n", "fix 5 y 0\n")
+        forced = forced.replace("fix 6 y -0.001\n", "fix 6 y -0.001\nforce 6 x 1e-12\n")
+        result = run(forced)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows, elements, info = parse(result.stdout)
+        self.assertAlmostEqual(rows[5][2], 1.2e-22, delta=1e-34)
+        self.assertAlmostEqual(rows[5][4], 0.0, delta=1e-15)
 
     def test_force_control_perfect_plastic_limit_fails_cleanly(self):
         # Perfectly plastic strip (H=0) pulled by twice its limit load: no
@@ -1692,6 +1971,31 @@ class Elastoplasticity(Base):
         self.assertEqual(result.stdout, "")
         self.assertIn("fraction 1.0", result.stderr)
         self.assertIn("iteration", result.stderr)
+
+    def test_small_load_beside_equilibrated_load_is_not_lost(self):
+        # A genuine load far below the force terms of another free dof in the
+        # same connected component must still be equilibrated (pinned by the
+        # 3D suite with the counter-review's exact models; this 2D case pins
+        # the same behavior in the plane solver). Triangle past yield, big
+        # load on one free dof, shear 1e-8 N on the other.
+        for shift in (0.0, -1.0):
+            with self.subTest(shift=shift):
+                nodes = [(0.0 + shift, 1.0 + shift), (1.0 + shift, 1.0 + shift),
+                         (0.5 + shift, 2.0 + shift)]
+                fixes = {(0, 0): 0.0, (0, 1): 0.0, (1, 0): 0.0035, (2, 1): -0.001}
+                forces = {(1, 1): 2.5e7, (2, 0): 1e-08}
+                text = model_text(nodes, [(0, 1, 2)], fixes, forces,
+                                  1e11, 0.0, 1.0, plastic=(1e8, 2.5e10),
+                                  fractions=[1.0])
+                result = run(text)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                rows, elements, info = parse(result.stdout)
+                self.assertGreaterEqual(info["iterations"], 1, result.stderr)
+                # The small dof's equation is stiff and starts with a large
+                # imbalance of its own, so its guarantee is the relative one:
+                # its residual must sit within 1e-13 of that initial scale.
+                self.assertLessEqual(abs(rows[2][4]), 14124842.0 * 1e-13)
+                self.assertGreater(abs(elements[0][2]), 1e-9)  # shear responds
 
     def test_plastic_statement_rejections(self):
         nodes = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]

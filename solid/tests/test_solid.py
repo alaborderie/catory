@@ -9,10 +9,12 @@ targets 1e-10; the meshes here are small and well conditioned, so 1e-7 holds.
 import itertools
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from fractions import Fraction
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -21,21 +23,30 @@ REL = 1e-7
 STRAINS = ((0, 0), (1, 1), (2, 2), (0, 1), (1, 2), (2, 0))  # xx yy zz xy yz zx
 
 
-def run(text):
+def run(text, options=()):
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "model.txt"
         path.write_text(text)
-        return subprocess.run([str(BINARY), str(path)], capture_output=True, text=True, timeout=120)
+        return subprocess.run([str(BINARY), *options, str(path)], capture_output=True, text=True, timeout=120)
 
 
-def model_text(nodes, elements, fixes, forces, e=210e9, nu=0.3):
+def model_text(nodes, elements, fixes, forces, e=210e9, nu=0.3,
+               plastic=None, plastic_elements=None, fractions=None):
     """`nodes` [(x, y, z)], `elements` [(i, j, k, l)], `fixes` and `forces`
-    {(node, axis): value}; indices from 0 here, from 1 in the file."""
+    {(node, axis): value}; indices from 0 here, from 1 in the file.
+    `plastic` is (sy, H), `plastic_elements` maps an element index to
+    (sy, H), `fractions` is a sequence of load/displacement fractions."""
     lines = [f"material {e!r} {nu!r}"]
+    if plastic is not None:
+        lines.append(f"plastic {plastic[0]!r} {plastic[1]!r}")
     lines += [f"node {i + 1} {x!r} {y!r} {z!r}" for i, (x, y, z) in enumerate(nodes)]
     lines += [f"element {i + 1} " + " ".join(str(n + 1) for n in tet) for i, tet in enumerate(elements)]
+    lines += [f"plastic_element {i + 1} {value[0]!r} {value[1]!r}"
+              for i, value in (plastic_elements or {}).items()]
     lines += [f"fix {n + 1} {'xyz'[a]} {v!r}" for (n, a), v in fixes.items()]
     lines += [f"force {n + 1} {'xyz'[a]} {v!r}" for (n, a), v in forces.items()]
+    if fractions is not None:
+        lines.append("fractions " + " ".join(repr(v) for v in fractions))
     return "\n".join(lines) + "\n"
 
 
@@ -586,6 +597,863 @@ class Rejections(Base):
             self.assertIn(message, result.stderr)
         self.refused(model_text(self.TET, [(0, 1, 2, 3)], self.HELD, {(3, 2): 1e300}, e=1e-300),
                      "range", status=1)
+
+
+def parse_fraction_diagnostics(stderr):
+    """Per-fraction stderr lines from the nonlinear or linear-fraction path."""
+    records = {}
+    iteration_re = re.compile(
+        r"^# fraction (?P<f>\S+): iteration (?P<k>\d+) residual_norm (?P<r>\S+)$")
+    summary_re = re.compile(
+        r"^# fraction (?P<f>\S+): newton iterations (?P<n>\d+) "
+        r"accepted_residual_norm (?P<r>\S+)$")
+    for line in stderr.splitlines():
+        match = iteration_re.match(line)
+        if match:
+            item = records.setdefault(float(match.group("f")), {
+                "iterations": [], "newton": None, "accepted": None})
+            item["iterations"].append(
+                (int(match.group("k")), float(match.group("r"))))
+            continue
+        match = summary_re.match(line)
+        if match:
+            item = records.setdefault(float(match.group("f")), {
+                "iterations": [], "newton": None, "accepted": None})
+            item["newton"] = int(match.group("n"))
+            item["accepted"] = float(match.group("r"))
+    return records
+
+
+def uniaxial_strain_series(e, nu, sy, hardening, peak_strain, fractions):
+    """Exact uniaxial stress response under prescribed axial strain, in
+    Fractions. Tracks signed axial plastic strain, cumulative p and lateral
+    plastic strain (-p/2 in monotonic loading, +dp/2 on reverse flow)."""
+    e, nu, sy, hardening, peak_strain = map(Fraction, (e, nu, sy, hardening, peak_strain))
+    p = Fraction(0)
+    eps_p = Fraction(0)
+    eps_p_lateral = Fraction(0)
+    out = []
+    for value in fractions:
+        total = Fraction(value) * peak_strain
+        trial = e * (total - eps_p)
+        yield_now = sy + hardening * p
+        if trial > yield_now:
+            dp = (trial - yield_now) / (e + hardening)
+            if dp > 0:
+                p = p + dp
+                eps_p = eps_p + dp
+                eps_p_lateral = eps_p_lateral - dp / 2
+            stress = sy + hardening * p
+        elif trial < -yield_now:
+            dp = (-trial - yield_now) / (e + hardening)
+            if dp > 0:
+                p = p + dp
+                eps_p = eps_p - dp
+                eps_p_lateral = eps_p_lateral + dp / 2
+            stress = -(sy + hardening * p)
+        else:
+            stress = trial
+        lateral = -nu * stress / e + eps_p_lateral
+        out.append((stress, p, eps_p, eps_p_lateral, total, lateral))
+    return out
+
+
+def uniaxial_cube_text(nu, fractions, nx=2, distort=0.2, e=100e9,
+                       sy=100e6, hardening=25e9, peak=3.5e-3):
+    nodes, elements = box(nx, nx, nx, (1.0, 1.0, 1.0), distort=distort)
+    fixes = {}
+    for n, (x, y, z) in enumerate(nodes):
+        if abs(x) < 1e-12:
+            fixes[(n, 0)] = 0.0
+        elif abs(x - 1.0) < 1e-12:
+            fixes[(n, 0)] = peak
+        if abs(y) < 1e-12:
+            fixes[(n, 1)] = 0.0
+        if abs(z) < 1e-12:
+            fixes[(n, 2)] = 0.0
+    return model_text(nodes, elements, fixes, {}, e, nu,
+                      plastic=(sy, hardening), fractions=fractions)
+
+
+def golden_models():
+    """Linear models whose stdout bytes are recorded in tests/golden/."""
+    models = []
+    models.append(("block_example", (ROOT / "examples" / "block.txt").read_text(), ()))
+    nodes, elements = box(4, 3, 3, (2.0, 1.0, 0.5), distort=0.25)
+    stress = (100e6, 0.0, 0.0, 0.0, 0.0, 0.0)
+    forces = {k: v for k, v in traction_forces(nodes, elements, stress).items()
+              if nodes[k[0]][0] == 2.0}
+    origin = nodes.index((0.0, 0.0, 0.0))
+    along_y = nodes.index((0.0, 1.0, 0.0))
+    fixes = {(n, 0): 0.0 for n, p in enumerate(nodes) if p[0] == 0.0}
+    fixes.update({(origin, 1): 0.0, (origin, 2): 0.0, (along_y, 2): 0.0})
+    models.append(("traction_poisson",
+                   model_text(nodes, elements, fixes, forces, 70e9, 0.33), ()))
+    nodes, elements = box(3, 3, 3, (1.0, 1.0, 1.0), distort=0.25)
+    matrix = ((2e-3, 5e-4, -3e-4), (-7e-4, 1e-3, 2e-4), (4e-4, -6e-4, -1.5e-3))
+    field = lambda p: [1e-4 * (a + 1) + dot(matrix[a], p) for a in range(3)]
+    boundary = {n for face, _ in boundary_faces(nodes, elements) for n in face}
+    fixes = {(n, a): field(nodes[n])[a] for n in boundary for a in range(3)}
+    models.append(("patch_interior",
+                   model_text(nodes, elements, fixes, {}, 70e9, 0.33), ()))
+    nodes, elements = box(6, 2, 2, (2.0, 0.3, 0.2), distort=0.2)
+    fixes = {(n, a): 0.0 for n, p in enumerate(nodes) if p[0] == 0.0 for a in range(3)}
+    tip = len(nodes) - 1
+    forces = {(tip, 0): 300.0, (tip, 1): 150.0, (tip, 2): -1000.0}
+    models.append(("clamped_beam_force",
+                   model_text(nodes, elements, fixes, forces, 210e9, 0.3), ()))
+    nodes, elements = box(2, 1, 1, (2.0, 1.0, 1.0))
+    shear = (0.0, 0.0, 0.0, 50e6, 0.0, 0.0)
+    forces = traction_forces(nodes, elements, shear)
+    models.append(("shear_direct",
+                   model_text(nodes, elements, minimal_supports(nodes), forces,
+                              70e9, 0.33), ("--direct",)))
+    return models
+
+
+class ByteIdentity(unittest.TestCase):
+    """Linear models must keep the exact stdout bytes recorded from a pristine
+    build of base commit 6f5c29c. The golden files live in golden/ next to
+    this test and were produced from git archive 6f5c29c built in a temporary
+    directory. They contain no path, timing or thread count, so the comparison
+    is deterministic and invokes no git history."""
+
+    GOLDEN = ROOT / "tests" / "golden"
+
+    def test_linear_models_match_recorded_golden_outputs(self):
+        for name, text, options in golden_models():
+            with self.subTest(model=name):
+                result = run(text, options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+                expected = (self.GOLDEN / f"{name}.stdout").read_bytes()
+                self.assertEqual(result.stdout.encode(), expected)
+
+
+class Elastoplasticity(Base):
+    def solve_plastic(self, text, options=()):
+        result = run(text, options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out, elements, info = parse(result.stdout)
+        return out, elements, info, result
+
+    def test_uniaxial_traction_cube_displacement_control(self):
+        E, sy, H, peak = Fraction(100e9), Fraction(100e6), Fraction(25e9), Fraction(35, 10000)
+        fractions = [Fraction("0.5"), Fraction("1.0"), Fraction("0.4"), Fraction("0.0")]
+        history = uniaxial_strain_series(E, 0, sy, H, peak, fractions)
+        self.assertEqual([float(h[0]) for h in history],
+                         [1.15e8, 1.5e8, -6e7, -1.6e8])
+        self.assertEqual([float(h[2]) for h in history], [6e-4, 2e-3, 2e-3, 1.6e-3])
+        self.assertEqual([float(h[3]) for h in history], [-3e-4, -1e-3, -1e-3, -8e-4])
+        # Lateral total strain uses the elastic Poisson part plus plastic lateral.
+        history_nu = uniaxial_strain_series(E, Fraction(3, 10), sy, H, peak, fractions)
+        self.assertEqual([float(h[3]) for h in history_nu], [-3e-4, -1e-3, -1e-3, -8e-4])
+        for nu, reference in ((0.0, history), (0.3, history_nu)):
+            for k in range(1, len(fractions) + 1):
+                prefix = [float(f) for f in fractions[:k]]
+                text = uniaxial_cube_text(nu, prefix)
+                out, elements, info, result = self.solve_plastic(text)
+                diag = parse_fraction_diagnostics(result.stderr)
+                for f in prefix:
+                    self.assertIn(float(f), diag)
+                    self.assertEqual(diag[float(f)]["newton"] >= 0, True)
+                    self.assertLessEqual(diag[float(f)]["accepted"], 1e-8)
+                stress, p, eps_p, eps_p_lat, total, lateral = map(float, reference[k - 1])
+                level = max(abs(stress), 1.0)
+                fraction = float(fractions[k - 1])
+                expected_u = float(peak) * fraction
+                right = [row for row in out if abs(row[0] - 1.0) < 1e-9]
+                left = [row for row in out if abs(row[0]) < 1e-9]
+                self.assertTrue(right and left)
+                for row in right:
+                    self.close(row[3], expected_u, max(abs(expected_u), 1e-12), 1e-7)
+                for row in left:
+                    self.close(row[3], 0.0, max(abs(expected_u), 1e-12), 1e-7)
+                for el in elements:
+                    self.close(el[0], stress, level, 1e-6)
+                    for component in (1, 2, 3, 4, 5):
+                        self.close(el[component], 0.0, level, 1e-6)
+                    self.close(el[6], abs(stress), level, 1e-6)
+                    axial_strain = expected_u
+                    recovered = axial_strain - el[0] / float(E)
+                    self.close(recovered, eps_p, max(abs(eps_p), 1e-6), 1e-6)
+                for coordinate, axis in ((1, 4), (2, 5)):
+                    face = [row for row in out if abs(row[coordinate] - 1.0) < 1e-9]
+                    measured = sum(row[axis] for row in face) / len(face)
+                    self.close(measured, lateral, max(abs(lateral), 1e-6), 1e-6)
+                    plastic_lateral = measured - (-nu * stress / float(E))
+                    self.close(plastic_lateral, eps_p_lat, max(abs(eps_p_lat), 1e-6), 1e-6)
+                reaction = sum(row[6] for row in left)
+                self.close(reaction, -stress, level, 1e-6)
+                for value in info["equilibrium"]:
+                    self.close(value, 0.0, level, 1e-6)
+                self.assertLessEqual(info["residual"], 1e-8)
+
+    def test_pure_shear_and_equibiaxial_3d_yield(self):
+        # Fully prescribed affine fields on a unit cube: every element has the
+        # same constant strain, so the local law is checked through the binary.
+        nodes, elements = box(1, 1, 1, (1.0, 1.0, 1.0))
+        E, nu, sy, H = 1000.0, 0.3, 100.0, 100.0
+        G = E / (2.0 * (1.0 + nu))
+        p = 0.02
+        tau = (sy + H * p) / math.sqrt(3.0)
+        gamma = tau / G + math.sqrt(3.0) * p
+        fixes = {(n, 0): gamma * y for n, (x, y, z) in enumerate(nodes)}
+        fixes.update({(n, 1): 0.0 for n in range(len(nodes))})
+        fixes.update({(n, 2): 0.0 for n in range(len(nodes))})
+        text = model_text(nodes, elements, fixes, {}, E, nu,
+                          plastic=(sy, H), fractions=[1.0])
+        out, out_elements, info, result = self.solve_plastic(text)
+        self.assertGreaterEqual(parse_fraction_diagnostics(result.stderr)[1.0]["newton"], 0)
+        for el in out_elements:
+            self.close(el[0], 0.0, tau, 1e-9)
+            self.close(el[1], 0.0, tau, 1e-9)
+            self.close(el[2], 0.0, tau, 1e-9)
+            self.close(el[3], tau, tau, 1e-7)
+            self.close(el[4], 0.0, tau, 1e-9)
+            self.close(el[5], 0.0, tau, 1e-9)
+            self.close(el[6], sy + H * p, sy + H * p, 1e-7)
+            plastic_shear = gamma - el[3] / G
+            self.close(plastic_shear, math.sqrt(3.0) * p, p, 1e-6)
+        # Equibiaxial tension (s, s, 0): q = s, flow (1/2, 1/2, -1).
+        E, nu, sy, H = 1000.0, 0.3, 120.0, 80.0
+        p = 0.03
+        s = sy + H * p
+        exx = s * (1.0 - nu) / E + p / 2.0
+        eyy = exx
+        ezz = -2.0 * nu * s / E - p
+        fixes = {}
+        for n, (x, y, z) in enumerate(nodes):
+            fixes[(n, 0)] = exx * x
+            fixes[(n, 1)] = eyy * y
+            fixes[(n, 2)] = ezz * z
+        text = model_text(nodes, elements, fixes, {}, E, nu,
+                          plastic=(sy, H), fractions=[1.0])
+        out, out_elements, info, result = self.solve_plastic(text)
+        for el in out_elements:
+            self.close(el[0], s, s, 1e-7)
+            self.close(el[1], s, s, 1e-7)
+            self.close(el[2], 0.0, s, 1e-7)
+            for component in (3, 4, 5):
+                self.close(el[component], 0.0, s, 1e-7)
+            self.close(el[6], s, s, 1e-7)
+            plastic_zz = ezz - (-2.0 * nu * s / E)
+            self.close(plastic_zz, -p, p, 1e-6)
+
+    def test_per_element_plastic_override(self):
+        # Two disconnected unit tetrahedra, every dof prescribed to the same
+        # affine uniaxial strain exx = 0.002, nu = 0. Element 1 follows the
+        # global law sy = 100 MPa; element 2 has sy = 300 MPa and stays elastic.
+        E, nu, strain = 100e9, 0.0, 0.002
+        tet = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)]
+        nodes = tet + [(x + 3.0, y, z) for x, y, z in tet]
+        elements = [(0, 1, 2, 3), (4, 5, 6, 7)]
+        p_a = (E * strain - 100e6) / (E + 25e9)
+        lateral_a = -p_a / 2.0
+        fixes = {}
+        for n, (x, y, z) in enumerate(nodes):
+            if n < 4:
+                fixes[(n, 0)] = strain * x
+                fixes[(n, 1)] = lateral_a * y
+                fixes[(n, 2)] = lateral_a * z
+            else:
+                fixes[(n, 0)] = strain * (x - 3.0)
+                fixes[(n, 1)] = 0.0
+                fixes[(n, 2)] = 0.0
+        text = model_text(nodes, elements, fixes, {}, E, nu,
+                          plastic=(100e6, 25e9),
+                          plastic_elements={1: (300e6, 25e9)})
+        out, out_elements, info, result = self.solve_plastic(text)
+        self.assertEqual(len(out_elements), 2)
+        expected = [1.2e8, 2.0e8]
+        for el, stress in zip(out_elements, expected):
+            self.close(el[0], stress, stress, 1e-7)
+            for component in (1, 2, 3, 4, 5):
+                self.close(el[component], 0.0, stress, 1e-6)
+            self.close(el[6], abs(stress), stress, 1e-7)
+            recovered = strain - el[0] / E
+            self.close(recovered, max(0.0, strain - stress / E),
+                       max(abs(strain - stress / E), 1e-8), 1e-6)
+
+    def test_newton_quadratic_convergence(self):
+        # Clamped 3D block in displacement control, prescribed z at the tip,
+        # fraction 1.0, yielding part of the mesh. Residuals come from stderr.
+        nodes, elements = box(3, 2, 2, (1.0, 0.5, 0.5), distort=0.2)
+        fixes = {(n, a): 0.0 for n, p in enumerate(nodes)
+                 if abs(p[0]) < 1e-12 for a in range(3)}
+        for n, (x, y, z) in enumerate(nodes):
+            if abs(x - 1.0) < 1e-12:
+                fixes[(n, 2)] = -0.15 * 0.5
+        text = model_text(nodes, elements, fixes, {}, 210e9, 0.3,
+                          plastic=(80e6, 50e9), fractions=[1.0])
+        result = run(text)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        residuals = [value for _, value in
+                     parse_fraction_diagnostics(result.stderr)[1.0]["iterations"]]
+        usable = [value for value in residuals if value > 1e-15]
+        self.assertGreaterEqual(len(usable), 5, residuals)
+        orders = []
+        for k in range(1, len(usable) - 1):
+            e0, e1, e2 = usable[k - 1], usable[k], usable[k + 1]
+            if e0 > e1 > e2 > 0.0:
+                orders.append(math.log(e1 / e2) / math.log(e0 / e1))
+        self.assertGreaterEqual(len(orders), 3, residuals)
+        strong = sum(1 for value in orders[-3:] if value >= 1.9)
+        self.assertEqual(strong, 3, orders)
+
+    def test_solver_line_reports_accepted_newton_residual(self):
+        text = uniaxial_cube_text(0.3, [0.7])
+        out, elements, info, result = self.solve_plastic(text)
+        accepted = parse_fraction_diagnostics(result.stderr)[0.7]["accepted"]
+        self.assertGreater(accepted, 0.0)
+        self.assertEqual(info["residual"], accepted)
+
+    def test_perfect_plasticity_force_control_fails_cleanly(self):
+        E, nu, sy = 100e9, 0.3, 100e6
+        nodes, elements = box(2, 2, 2, (1.0, 1.0, 1.0))
+        traction = traction_forces(nodes, elements, (2.0 * sy, 0.0, 0.0, 0.0, 0.0, 0.0))
+        forces = {k: v for k, v in traction.items() if nodes[k[0]][0] == 1.0}
+        fixes = {(n, 0): 0.0 for n, p in enumerate(nodes) if p[0] == 0.0}
+        for n, (x, y, z) in enumerate(nodes):
+            if abs(y) < 1e-12:
+                fixes[(n, 1)] = 0.0
+            if abs(z) < 1e-12:
+                fixes[(n, 2)] = 0.0
+        text = model_text(nodes, elements, fixes, forces, E, nu,
+                          plastic=(sy, 0.0), fractions=[1.0])
+        result = run(text)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("fraction 1.0", result.stderr)
+        self.assertIn("iteration", result.stderr)
+        # Displacement control on the same perfectly plastic law converges.
+        text = uniaxial_cube_text(0.3, [1.0], nx=2, distort=0.0, e=E, sy=sy,
+                                  hardening=0.0, peak=5e-3)
+        out, out_elements, info, result = self.solve_plastic(text)
+        for el in out_elements:
+            self.close(el[0], sy, sy, 1e-6)
+            for component in (1, 2, 3, 4, 5):
+                self.close(el[component], 0.0, sy, 1e-6)
+            self.close(el[6], sy, sy, 1e-6)
+            recovered = 5e-3 - el[0] / E
+            self.close(recovered, 5e-3 - sy / E, 5e-3 - sy / E, 1e-6)
+
+    def test_small_load_beside_dominant_stress_is_not_lost(self):
+        # A genuine load far below a dominant stress component must still be
+        # equilibrated. An acceptance floor once scaled with the element
+        # stress magnitude and swallowed exactly this load as roundoff
+        # (review be617a27): one tet, axial 150 MPa past yield beside a
+        # 1e-8 N shear load on the only free dof, converged in zero
+        # corrections with the whole load left as the free reaction.
+        nodes = [(0.0, 1.0, 0.0), (1.0, 1.0, 0.0), (0.0, 2.0, 0.0), (0.0, 1.0, 1.0)]
+        forces = {(2, 0): 1e-08}
+
+        def fixes(axial, shift=0.0):
+            moved = [(x + shift, y + shift, z + shift) for x, y, z in nodes]
+            table = {(0, 0): 0.0, (0, 1): 0.0, (0, 2): 0.0,
+                     (1, 0): axial, (1, 1): 0.0, (1, 2): 0.0,
+                     (2, 1): -0.001, (2, 2): 0.0,
+                     (3, 0): 0.0, (3, 1): 0.0, (3, 2): -0.001}
+            return moved, table
+
+        def one_tet(axial, plastic, shift=0.0):
+            moved, table = fixes(axial, shift)
+            return model_text(moved, [(0, 1, 2, 3)], table, forces,
+                              e=1e11, nu=0.0,
+                              plastic=(1e8, 2.5e10) if plastic else None,
+                              fractions=[1.0])
+
+        # Below yield the plastic run solves the same linear problem as the
+        # elastic reference: the shear response must match it exactly and the
+        # free reaction must vanish.
+        _, ref_el, _, _ = self.solve_plastic(one_tet(0.0009, False))
+        out, el, info, result = self.solve_plastic(one_tet(0.0009, True))
+        self.assertGreaterEqual(info["iterations"], 1, result.stderr)
+        self.assertLessEqual(abs(out[2][6]), 1e-15)  # free dof equilibrated
+        self.assertLessEqual(abs(el[0][3] - ref_el[0][3]),
+                             1e-12 * abs(ref_el[0][3]) + 1e-24)
+
+        # Past yield the axial stress sits on the hardening plateau; the
+        # small shear must still produce a response instead of vanishing.
+        for shift in (0.0, -1.0):
+            with self.subTest(shift=shift):
+                out, el, info, result = self.solve_plastic(one_tet(0.0035, True, shift))
+                self.assertGreaterEqual(info["iterations"], 1, result.stderr)
+                self.assertLessEqual(abs(out[2][6]), 1e-15)
+                self.assertGreater(abs(el[0][3]), 1e-9)  # sxy responds
+
+    def test_small_load_beside_equilibrated_shared_load_is_not_lost(self):
+        # Counter-review c25f5b9b: when another free dof of the same
+        # connected component carries an already equilibrated 25 MN load,
+        # a component-wide rounding allowance swallowed the whole 1e-8 N
+        # shear load and reported convergence with zero corrections. The
+        # acceptance is per dof, so the big dof's terms cannot loosen the
+        # small dof's bound. Models verbatim from the review.
+        def shared(fracs):
+            return ("material 100000000000.0 0.0\n"
+                    "plastic 100000000.0 25000000000.0\n"
+                    "node 1 0 1 0\n"
+                    "node 2 1 1 0\n"
+                    "node 3 0 2 0\n"
+                    "node 4 0 1 1\n"
+                    "element 1 1 2 3 4\n"
+                    "fix 1 x 0.0\n"
+                    "fix 1 y 0.0\n"
+                    "fix 1 z -0.0035\n"
+                    "fix 2 x -0.001\n"
+                    "fix 2 y 0.0\n"
+                    "fix 2 z -0.0035\n"
+                    "fix 3 y -0.001\n"
+                    "fix 3 z -0.0035\n"
+                    "fix 4 x 0.0\n"
+                    "fix 4 y 0.0\n"
+                    "force 4 z 25000000\n"
+                    "force 3 x 1e-08\n"
+                    f"fractions {fracs}\n")
+
+        for fracs in ("1.0", "0 1.0"):
+            with self.subTest(fractions=fracs):
+                result = run(shared(fracs))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                rows, el, info = parse(result.stdout)
+                self.assertGreaterEqual(info["iterations"], 1, result.stderr)
+                # The free small dof is equilibrated and the shear responds.
+                self.assertLessEqual(abs(rows[2][6]), 1e-15)
+                self.assertGreater(abs(el[0][3]), 1e-9)
+
+    def test_prescribed_transverse_shear_imbalance_is_resolved(self):
+        # Review round 3: a small prescribed transverse displacement creates
+        # a genuine shear imbalance on a force-free dof far below any
+        # worst-case rounding bound, yet its response is exactly computable.
+        # Magnitude-based noise classification once accepted zero corrections
+        # and lost the whole response. The chase must run and recover
+        # ux = -3.6e-16 m with the shear exactly cancelled.
+        text = ("material 100000000000.0 0.0\n"
+                "plastic 100000000.0 25000000000.0\n"
+                "node 1 0 1 0\n"
+                "node 2 1 1 0\n"
+                "node 3 0 2 0\n"
+                "node 4 0 1 1\n"
+                "element 1 1 2 3 4\n"
+                "fix 1 x 0.0\n"
+                "fix 1 y 0.0\n"
+                "fix 1 z 0.0\n"
+                "fix 2 x 0.0035\n"
+                "fix 2 y 3.6e-16\n"
+                "fix 2 z 0.0\n"
+                "fix 3 y -0.001\n"
+                "fix 3 z 0.0\n"
+                "fix 4 x 0.0\n"
+                "fix 4 y 0.0\n"
+                "fix 4 z -0.001\n"
+                "fractions 1.0\n")
+        result = run(text)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows, el, info = parse(result.stdout)
+        self.assertGreaterEqual(info["iterations"], 1, result.stderr)
+        self.assertAlmostEqual(rows[2][3], -3.6e-16, delta=1e-29)
+        self.assertAlmostEqual(rows[2][6], 0.0, delta=1e-15)  # free reaction
+        self.assertAlmostEqual(el[0][3], 0.0, delta=1e-9)     # shear cancelled
+
+    def test_genuine_component_beside_stalled_component_is_resolved(self):
+        # Review round 4: a disconnected component whose lateral residual
+        # cannot decrease must not veto the steps resolving another
+        # component's genuine prescribed-displacement-driven shear. The
+        # step criterion is a progress-gated sum over components; the
+        # stalled one stops gating after three consecutive failures.
+        text = ("material 100000000000.0 0.0\n"
+                "plastic 100000000.0 25000000000.0\n"
+                "node 1 0 1 0\n"
+                "node 2 1 1 0\n"
+                "node 3 0 2 0\n"
+                "node 4 0 1 1\n"
+                "element 1 1 2 3 4\n"
+                "fix 1 x 0.0\n"
+                "fix 1 y 0.0010000000000000007\n"
+                "fix 1 z 0.0\n"
+                "fix 2 x 0.0035000000000000022\n"
+                "fix 2 y 0.0010000000000000007\n"
+                "fix 2 z 0.0\n"
+                "fix 3 x 0.0\n"
+                "fix 3 z 0.0\n"
+                "fix 4 x 0.0\n"
+                "fix 4 y 0.0010000000000000007\n"
+                "fix 4 z -0.001\n"
+                "node 5 3 1 0\n"
+                "node 6 4 1 0\n"
+                "node 7 3 2 0\n"
+                "node 8 3 1 1\n"
+                "element 2 5 6 7 8\n"
+                "fix 5 x 0.0\n"
+                "fix 5 y 0.0\n"
+                "fix 5 z 0.0\n"
+                "fix 6 x 0.0035\n"
+                "fix 6 y 3.6e-16\n"
+                "fix 6 z 0.0\n"
+                "fix 7 y -0.001\n"
+                "fix 7 z 0.0\n"
+                "fix 8 x 0.0\n"
+                "fix 8 y 0.0\n"
+                "fix 8 z -0.001\n"
+                "fractions 1.0\n")
+        result = run(text)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows, el, info = parse(result.stdout)
+        self.assertAlmostEqual(rows[6][3], -3.6e-16, delta=1e-29)
+        self.assertAlmostEqual(rows[6][6], 0.0, delta=1e-15)  # free reaction
+        self.assertAlmostEqual(el[1][3], 0.0, delta=1e-9)      # shear cancelled
+
+    def test_slow_genuine_chase_and_noise_neighbor_converge(self):
+        # Review round 5: any relative or progress-gated step criterion is
+        # hostage to a component whose share over its own tiny residual is
+        # one, and a slow genuine chase was misread as a stall. The step
+        # criterion is the absolute free-residual norm: noise is absolutely
+        # negligible, a slow chase decreases it at every step. The slow
+        # single-element case (H = 1 GPa) must land on its exact ux, alone
+        # and beside a noise-stalled neighbor.
+        solo = ("material 100000000000.0 0.0\n"
+                "plastic 100000000.0 1000000000.0\n"
+                "node 1 0 1 0\n"
+                "node 2 1 1 0\n"
+                "node 3 0 2 0\n"
+                "node 4 0 1 1\n"
+                "element 1 1 2 3 4\n"
+                "fix 1 x 0.0\n"
+                "fix 1 y 0.0\n"
+                "fix 1 z 0.0\n"
+                "fix 2 x 0.001\n"
+                "fix 2 y 0.008\n"
+                "fix 2 z 0.0\n"
+                "fix 3 y 0.0\n"
+                "fix 3 z 0.0\n"
+                "fix 4 x 0.0\n"
+                "fix 4 y 0.0\n"
+                "fix 4 z 0.0\n"
+                "fractions 1.0\n")
+        result = run(solo)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows, el, info = parse(result.stdout)
+        self.assertAlmostEqual(rows[2][3], -0.008, delta=1e-15)
+        self.assertAlmostEqual(rows[2][6], 0.0, delta=1e-15)
+
+        both = ("material 100000000000.0 0.0\n"
+                "plastic 100000000.0 25000000000.0\n"
+                "node 1 0 1 0\n"
+                "node 2 1 1 0\n"
+                "node 3 0 2 0\n"
+                "node 4 0 1 1\n"
+                "element 1 1 2 3 4\n"
+                "fix 1 x 0.0\n"
+                "fix 1 y 0.000999999999999976\n"
+                "fix 1 z 0.0\n"
+                "fix 2 x 0.003499999999999916\n"
+                "fix 2 y 0.000999999999999976\n"
+                "fix 2 z 0.0\n"
+                "fix 3 x 0.0\n"
+                "fix 3 z 0.0\n"
+                "fix 4 x 0.0\n"
+                "fix 4 y 0.000999999999999976\n"
+                "fix 4 z -0.001\n"
+                "node 5 3 1 0\n"
+                "node 6 4 1 0\n"
+                "node 7 3 2 0\n"
+                "node 8 3 1 1\n"
+                "element 2 5 6 7 8\n"
+                "fix 5 x 0.0\n"
+                "fix 5 y 0.0\n"
+                "fix 5 z 0.0\n"
+                "fix 6 x 0.0035\n"
+                "fix 6 y 0.001\n"
+                "fix 6 z 0.0\n"
+                "fix 7 y -0.001\n"
+                "fix 7 z 0.0\n"
+                "fix 8 x 0.0\n"
+                "fix 8 y 0.0\n"
+                "fix 8 z -0.001\n"
+                "fractions 1.0\n")
+        result = run(both)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows, el, info = parse(result.stdout)
+        self.assertAlmostEqual(rows[6][3], -0.001, delta=1e-15)
+        self.assertAlmostEqual(rows[6][6], 0.0, delta=1e-15)
+
+    def test_shear_resolved_when_roundoff_moves_to_another_equation(self):
+        # The full correction resolves ux3 as uz4 crosses the primary
+        # tolerance. Counting unsatisfied equations misses this progress.
+        for uy, ux in ((0.0010000000000000002, 0.0035),
+                       (0.0010000000000000007, 0.0035000000000000005)):
+            uz = 0.0009999999999999996
+            nodes = [(0, 1, 0), (1, 1, 0), (0, 2, 0), (0, 1, 1)]
+            for shift, force, expected in ((1e-22, 0, 1e-22), (0, 1e-12, 3.6e-22)):
+                fixes = {(0, 0): shift, (0, 1): uy, (0, 2): uz,
+                         (1, 0): ux, (1, 1): uy, (1, 2): uz,
+                         (2, 2): uz, (3, 0): shift, (3, 1): uy}
+                text = model_text(nodes, [(0, 1, 2, 3)], fixes,
+                                  {(2, 0): force} if force else {}, 1e11, 0.0,
+                                  plastic=(1e8, 2.5e10), fractions=[1.0])
+                for options in ((), ("--direct",)):
+                    with self.subTest(uy=uy, force=force, options=options):
+                        result = run(text, options)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        rows, _, info = parse(result.stdout)
+                        self.assertAlmostEqual(rows[2][3], expected, delta=1e-34)
+                        self.assertGreater(info["iterations"], 0)
+
+    def test_plastic_unloading_balance_is_translation_invariant(self):
+        # Uniaxial strain 0.00349, reverse yield on unloading, then reload.
+        # With supports on y=0 only tiny shear terms enter the z moment.
+        for y in (0, 1):
+            nodes = [(0, y, 0), (1, y, 0), (0, y + 1, 0), (0, y, 1)]
+            fixes = {(0, 0): 1e-5, (0, 1): 0, (1, 0): 0.0035, (1, 1): 0,
+                     (0, 2): 0, (1, 2): 0, (2, 2): 0, (3, 0): 1e-5, (3, 1): 0}
+            for path, stress in (([1, 0], -159.68e6), ([1, 0, 1], 165.608e6)):
+                text = model_text(nodes, [(0, 1, 2, 3)], fixes, {}, 1e11, 0.0,
+                                  plastic=(1e8, 2.5e10), fractions=path)
+                for options in ((), ("--direct",)):
+                    with self.subTest(y=y, path=path, options=options):
+                        result = run(text, options)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        _, elements, info = parse(result.stdout)
+                        self.assertAlmostEqual(elements[0][0], stress, delta=1e-4)
+                        self.assertLess(max(map(abs, info["equilibrium"])), 1e-5)
+
+    def test_tiny_shear_beside_roundoff_on_same_node(self):
+        # Both x and y are free at node 3. Roundoff in the normal
+        # equation can dominate the entire component even after x solves.
+        prescribed = """material 100000000000.0 0.0
+plastic 100000000.0 25000000000.0
+node 1 0 1 0
+node 2 1 1 0
+node 3 0 2 0
+node 4 0 1 1
+element 1 1 2 3 4
+fix 1 x 1e-22
+fix 1 y 0.0010000000000000007
+fix 1 z 0.0
+fix 2 x 0.0035000000000000022
+fix 2 y 0.0010000000000000007
+fix 2 z 0.0
+fix 3 z 0.0
+fix 4 x 1e-22
+fix 4 y 0.0010000000000000007
+fix 4 z -0.001
+"""
+        forced = prescribed.replace("x 1e-22", "x 0") + "force 3 x 1e-12\n"
+        for text, expected in ((prescribed, 1e-22), (forced, 3.6e-22)):
+            for options in ((), ("--direct",)):
+                with self.subTest(expected=expected, options=options):
+                    result = run(text + "fractions 1.0\n", options)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    rows, _, info = parse(result.stdout)
+                    self.assertAlmostEqual(rows[2][3], expected, delta=1e-34)
+                    self.assertGreater(info["iterations"], 0)
+
+    def test_converged_component_does_not_block_plastic_shear(self):
+        # The translated first element fluctuates at roundoff while the
+        # second crosses yield. Zero shear requires ux = -uy at its tip.
+        text = """material 100000000000.0 0.0
+plastic 100000000.0 1000000000.0
+node 1 0 1 0
+node 2 1 1 0
+node 3 0 2 0
+node 4 0 1 1
+element 1 1 2 3 4
+fix 1 x 0.0328125
+fix 1 y 0.0
+fix 1 z 0.0
+fix 2 x 0.0328125
+fix 2 y 4.687500000003155e-06
+fix 2 z 0.0
+fix 3 y 0
+fix 3 z 0.0
+fix 4 x 0.0328125
+fix 4 y 0.0
+fix 4 z 0
+node 5 3 1 0
+node 6 4 1 0
+node 7 3 2 0
+node 8 3 1 1
+element 2 5 6 7 8
+fix 5 x 0.0
+fix 5 y 0.0
+fix 5 z 0.0
+fix 6 x 0.001
+fix 6 y 0.008
+fix 6 z 0.0
+fix 7 y 0.0
+fix 7 z 0.0
+fix 8 x 0.0
+fix 8 y 0.0
+fix 8 z 0.0
+fractions 1.0
+"""
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options):
+                result = run(text, options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                rows, _, info = parse(result.stdout)
+                self.assertAlmostEqual(rows[6][3], -0.008, delta=1e-15)
+                self.assertLess(info["iterations"], 50)
+                trace = [int(x) for x in re.findall(r": iteration (\d+) residual_norm", result.stderr)]
+                self.assertEqual(trace, list(range(info["iterations"] + 1)))
+
+    def test_genuine_action_below_neighbor_noise_is_resolved(self):
+        # Review round 6: a genuine action can sit absolutely below a
+        # neighbor component's rounding residual. No global step scale can
+        # see it; the step criterion is per component - improve, or be at
+        # your own evaluation noise - so the neighbor never vetoes it.
+        # Prescribed transverse displacement and force-controlled variants.
+        prescribed = ("material 100000000000.0 0.0\n"
+                      "plastic 100000000.0 25000000000.0\n"
+                      "node 1 0 1 0\n"
+                      "node 2 1 1 0\n"
+                      "node 3 0 2 0\n"
+                      "node 4 0 1 1\n"
+                      "element 1 1 2 3 4\n"
+                      "fix 1 x 0.0\n"
+                      "fix 1 y 0.0010000000000000007\n"
+                      "fix 1 z 0.0\n"
+                      "fix 2 x 0.0035000000000000022\n"
+                      "fix 2 y 0.0010000000000000007\n"
+                      "fix 2 z 0.0\n"
+                      "fix 3 x 0.0\n"
+                      "fix 3 z 0.0\n"
+                      "fix 4 x 0.0\n"
+                      "fix 4 y 0.0010000000000000007\n"
+                      "fix 4 z -0.001\n"
+                      "node 5 3 1 0\n"
+                      "node 6 4 1 0\n"
+                      "node 7 3 2 0\n"
+                      "node 8 3 1 1\n"
+                      "element 2 5 6 7 8\n"
+                      "fix 5 x 0.0\n"
+                      "fix 5 y 0.0\n"
+                      "fix 5 z 0.0\n"
+                      "fix 6 x 0.0035\n"
+                      "fix 6 y 1e-22\n"
+                      "fix 6 z 0.0\n"
+                      "fix 7 y -0.001\n"
+                      "fix 7 z 0.0\n"
+                      "fix 8 x 0.0\n"
+                      "fix 8 y 0.0\n"
+                      "fix 8 z -0.001\n"
+                      "fractions 1.0\n")
+        result = run(prescribed)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows, el, info = parse(result.stdout)
+        self.assertAlmostEqual(rows[6][3], -1e-22, delta=1e-35)
+        self.assertAlmostEqual(rows[6][6], 0.0, delta=1e-15)
+
+        forced = prescribed.replace("fix 6 y 1e-22\n", "fix 6 y 0.0\n")
+        forced = forced.replace("fix 7 y -0.001\n", "fix 7 y -0.001\nforce 7 x 1e-12\n")
+        result = run(forced)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows, el, info = parse(result.stdout)
+        self.assertAlmostEqual(rows[6][3], 3.6e-22, delta=1e-34)
+        self.assertAlmostEqual(rows[6][6], 0.0, delta=1e-15)
+
+    def test_plastic_direct_and_threads_agree(self):
+        text = uniaxial_cube_text(0.3, [0.5, 1.0, 0.4, 0.0])
+        cg = run(text)
+        direct = run(text, ("--direct",))
+        self.assertEqual(cg.returncode, 0, cg.stderr)
+        self.assertEqual(direct.returncode, 0, direct.stderr)
+        cg_nodes, cg_elements, _ = parse(cg.stdout)
+        d_nodes, d_elements, d_info = parse(direct.stdout)
+        self.assertGreater(d_info["iterations"], 0)
+        for a, b in zip(cg_nodes, d_nodes):
+            for x, y in zip(a[2:], b[2:]):
+                self.close(x, y, max(abs(x), abs(y), 1.0), 1e-7)
+        for a, b in zip(cg_elements, d_elements):
+            for x, y in zip(a, b):
+                self.close(x, y, max(abs(x), abs(y), 1.0), 1e-7)
+        env = dict(os.environ, CATORY_THREADS="2", CATORY_PARALLEL_MIN="0")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "model.txt"
+            path.write_text(text)
+            threaded = subprocess.run([str(BINARY), str(path)], capture_output=True,
+                                      text=True, timeout=120, env=env)
+        self.assertEqual(threaded.returncode, 0, threaded.stderr)
+        self.assertEqual(threaded.stdout, cg.stdout)
+        self.assertEqual(threaded.stderr, cg.stderr)
+
+    def test_linear_fractions_final_output_is_byte_identical(self):
+        nodes, elements = box(4, 2, 2, (2.0, 0.3, 0.2), distort=0.2)
+        fixes = {(n, a): 0.0 for n, p in enumerate(nodes)
+                 if abs(p[0]) < 1e-12 for a in range(3)}
+        tip = len(nodes) - 1
+        forces = {(tip, 0): 300.0, (tip, 1): 150.0, (tip, 2): -1000.0}
+        base = model_text(nodes, elements, fixes, forces, 210e9, 0.3)
+        single = run(base)
+        sequenced = run(base + "fractions 0.5 1.0\n")
+        self.assertEqual(single.returncode, 0, single.stderr)
+        self.assertEqual(single.stderr, "")
+        self.assertEqual(sequenced.returncode, 0, sequenced.stderr)
+        self.assertEqual(single.stdout, sequenced.stdout)
+        diag = parse_fraction_diagnostics(sequenced.stderr)
+        self.assertEqual(set(diag), {0.5, 1.0})
+        self.assertTrue(all(item["newton"] == 0 for item in diag.values()))
+        half = run(base + "fractions 0.5\n")
+        self.assertEqual(half.returncode, 0, half.stderr)
+        full_nodes, full_elements, _ = parse(single.stdout)
+        half_nodes, half_elements, _ = parse(half.stdout)
+        for a, b in zip(full_nodes, half_nodes):
+            for x, y in zip(a[3:7], b[3:7]):
+                self.close(y, 0.5 * x, max(abs(x), 1.0), 1e-7)
+        for a, b in zip(full_elements, half_elements):
+            for x, y in zip(a[:7], b[:7]):
+                self.close(y, 0.5 * x, max(abs(x), 1.0), 1e-7)
+
+
+class PlasticRejections(Base):
+    TET = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)]
+    HELD = {(n, a): 0.0 for n in range(4) for a in range(3)}
+
+    def refused(self, text, message):
+        result = run(text)
+        self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
+        self.assertIn(message, result.stderr)
+
+    def test_plastic_statement_rejections(self):
+        base = model_text(self.TET, [(0, 1, 2, 3)], self.HELD, {}, 1000.0, 0.3)
+        good = base + "plastic 100 100\nfractions 0.5 1\n"
+        result = run(good)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        bad = [
+            (base + "plastic 100 100\nplastic 100 100\n", "given twice"),
+            (base + "plastic 0 100\n", "sy must be greater than zero"),
+            (base + "plastic -1 100\n", "sy must be greater than zero"),
+            (base + "plastic 100 -1\n", "H must be non-negative"),
+            (base + "plastic nan 100\n", "not finite"),
+            (base + "plastic 100 inf\n", "not finite"),
+            (base + "plastic 100\n", "expected: plastic sy_Pa H_Pa"),
+            (base + "plastic 100 100 2\n", "expected: plastic sy_Pa H_Pa"),
+            (base + "plastic_element 1 100 100\n", "requires a 'plastic' line"),
+            (base + "plastic 100 100\nplastic_element 1 100\n",
+             "expected: plastic_element id sy_Pa H_Pa"),
+            (base + "plastic 100 100\nplastic_element 1 0 100\n",
+             "sy must be greater than zero"),
+            (base + "plastic 100 100\nplastic_element 1 100 -1\n",
+             "H must be non-negative"),
+            (base + "plastic 100 100\nplastic_element 1 nan 100\n", "not finite"),
+            (base + "plastic 100 100\nplastic_element 3 100 100\n",
+             "element does not exist"),
+            (base + "plastic 100 100\nplastic_element 0 100 100\n",
+             "start at 1"),
+            (base + "plastic 100 100\nplastic_element x 100 100\n",
+             "positive integer"),
+            (base + "plastic 100 100\nplastic_element 1 100 100\n"
+                   "plastic_element 1 200 200\n", "given twice"),
+            (base + "plastic 100 100\nfractions\n", "expected: fractions"),
+            (base + "plastic 100 100\nfractions -0.1\n", "non-negative"),
+            (base + "plastic 100 100\nfractions 1 nan\n", "not finite"),
+            (base + "plastic 100 100\nfractions 1 inf\n", "not finite"),
+            (base + "plastic 100 100\nfractions nope\n", "not a number"),
+            (base + "plastic 100 100\nfractions 1\nfractions 2\n", "given twice"),
+        ]
+        for text, message in bad:
+            with self.subTest(message=message):
+                self.refused(text, message)
 
 
 if __name__ == "__main__":

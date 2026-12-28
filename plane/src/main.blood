@@ -247,42 +247,52 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             }
             solved = std.perf.now_ns()
             let residual = solution.residual
+            let stresses: Vec<Stress> = Vec.new()
+            for e in 0..model.elements() {
+                let found = if model.has_expansion {
+                    stress_expanded(model, triangles[e], e, solution.v.view_of(), solution.unit, thermal_strain(model, e))
+                } else {
+                    stress(model, triangles[e], e, solution.v.view_of(), solution.unit)
+                }
+                let Some(s) = found else {
+                    std.sys.Stdio.eprintln("plane: stresses leave the f64 range")
+                    return 1
+                }
+                stresses.push(s)
+            }
+            let (reactions, balance) = if fraction == 1.0 {
+                try {
+                    equilibrium(model, triangles.view_of(), stresses.view_of(), stiffness, solution)?
+                } catch {
+                    e => { std.sys.Stdio.eprintln("plane: ${fem.describe_balance(e)}"); return 1 },
+                }
+            } else {
+                let forces = try { scaled_force(model, fraction)? } catch {
+                    e => { std.sys.Stdio.eprintln("plane: ${fem.describe_solve(e)}"); return 1 },
+                }
+                try {
+                    equilibrium_final(
+                        model, triangles.view_of(), stresses.view_of(), forces.view_of(),
+                        stiffness, solution.u.view_of(), factor, .None,
+                    )?
+                } catch {
+                    e => { std.sys.Stdio.eprintln("plane: ${fem.describe_balance(e)}"); return 1 },
+                }
+            }
+            let sum_rx = try {
+                reaction_resultant(model, reactions.view_of(), 0)?
+            } catch {
+                e => { std.sys.Stdio.eprintln("plane: ${fem.describe_balance(e)}"); return 1 },
+            }
+            let sum_fy = try {
+                reaction_resultant(model, reactions.view_of(), 1)?
+            } catch {
+                e => { std.sys.Stdio.eprintln("plane: ${fem.describe_balance(e)}"); return 1 },
+            }
             std.sys.Stdio.eprintln(
-                "# fraction $fraction: newton iterations 0 accepted_residual_norm $residual",
+                "# fraction $fraction: newton iterations 0 accepted_residual_norm $residual sum_rx_N $sum_rx sum_fy_N $sum_fy",
             )
             if f + 1 == count {
-                let stresses: Vec<Stress> = Vec.new()
-                for e in 0..model.elements() {
-                    let found = if model.has_expansion {
-                        stress_expanded(model, triangles[e], e, solution.v.view_of(), solution.unit, thermal_strain(model, e))
-                    } else {
-                        stress(model, triangles[e], e, solution.v.view_of(), solution.unit)
-                    }
-                    let Some(s) = found else {
-                        std.sys.Stdio.eprintln("plane: stresses leave the f64 range")
-                        return 1
-                    }
-                    stresses.push(s)
-                }
-                let (reactions, balance) = if fraction == 1.0 {
-                    try {
-                        equilibrium(model, triangles.view_of(), stresses.view_of(), stiffness, solution)?
-                    } catch {
-                        e => { std.sys.Stdio.eprintln("plane: ${fem.describe_balance(e)}"); return 1 },
-                    }
-                } else {
-                    let forces = try { scaled_force(model, fraction)? } catch {
-                        e => { std.sys.Stdio.eprintln("plane: ${fem.describe_solve(e)}"); return 1 },
-                    }
-                    try {
-                        equilibrium_final(
-                            model, triangles.view_of(), stresses.view_of(), forces.view_of(),
-                            stiffness, solution.u.view_of(), factor,
-                        )?
-                    } catch {
-                        e => { std.sys.Stdio.eprintln("plane: ${fem.describe_balance(e)}"); return 1 },
-                    }
-                }
                 for i in 0..model.nodes() * DIM { final_u.push(solution.u[i]) }
                 for s in stresses { final_stresses.push(move s) }
                 for r in reactions { final_reactions.push(r) }

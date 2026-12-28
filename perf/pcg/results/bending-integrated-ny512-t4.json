@@ -46,8 +46,8 @@
       "plane/src/plastic_tests.blood",
       "plane/src/plasticity.blood"
     ],
-    "solver_sources_sha256": "71d56cd79c46bc912c484d238d1ec864f51d1e2d8665f51be7864317529a78e1",
-    "solver_binary_sha256": "cb987d0c9538f7843dc60d78b1f5eb15e3f2b7189e13eec438d66c0d94da45f1",
+    "solver_sources_sha256": "c8a3b8f5e5c067bf5659dc459caa46d13a2f93cd4f104b89ead1297ef64727ee",
+    "solver_binary_sha256": "b86fc8ba79ef1163506ac5084ecd5d69f24d9b57c0bf0e7218351c9431ed7f56",
     "requested_thread_environment": {
       "CATORY_THREADS": 4,
       "BLOOD_THREADS": 4
@@ -56,14 +56,14 @@
   "repeat": 1,
   "load_average_before_after": [
     [
-      4.7,
-      4.9,
-      5.3
+      10.7,
+      8.9,
+      8.8
     ],
     [
-      8.3,
-      7.3,
-      6.3
+      5.1,
+      7.2,
+      8.2
     ]
   ],
   "levels": [
@@ -94,14 +94,14 @@
       "solver_reported_residual": 1.2770545845049587e-10,
       "identical_output_across_runs": true,
       "wall_s": {
-        "median": 26.67,
-        "min": 26.67,
-        "max": 26.67
+        "median": 27.89,
+        "min": 27.89,
+        "max": 27.89
       },
       "cpu_s": {
-        "median": 95.5,
-        "min": 95.5,
-        "max": 95.5
+        "median": 90.58,
+        "min": 90.58,
+        "max": 90.58
       },
       "peak_rss_MiB": {
         "median": 159.2,
@@ -137,19 +137,19 @@
       "solver_reported_residual": 4.624179538927103e-10,
       "identical_output_across_runs": true,
       "wall_s": {
-        "median": 206.32,
-        "min": 206.32,
-        "max": 206.32
+        "median": 192.95,
+        "min": 192.95,
+        "max": 192.95
       },
       "cpu_s": {
-        "median": 761.67,
-        "min": 761.67,
-        "max": 761.67
+        "median": 724.76,
+        "min": 724.76,
+        "max": 724.76
       },
       "peak_rss_MiB": {
-        "median": 599.4,
-        "min": 599.4,
-        "max": 599.4
+        "median": 599.3,
+        "min": 599.3,
+        "max": 599.3
       },
       "model_bytes": 55084032,
       "order_u": 1.8658840587518872,

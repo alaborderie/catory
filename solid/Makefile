@@ -1,6 +1,6 @@
 BLOOD ?= $(HOME)/.local/bin/blood
 
-.PHONY: solid check test example clean
+.PHONY: solid check unit test example clean
 
 solid:
 	@mkdir -p build
@@ -9,7 +9,10 @@ solid:
 check:
 	cd src && "$(BLOOD)" check && "$(BLOOD)" lint
 
-test: solid
+unit:
+	cd src && "$(BLOOD)" test plastic_tests.blood
+
+test: solid unit
 	python3 -m unittest discover -s tests -v
 
 example: solid

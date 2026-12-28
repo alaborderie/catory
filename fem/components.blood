@@ -40,6 +40,16 @@ pub fn components(k: Csr, fixed: [bool]) -> Components {
     Components { of_dof, count }
 }
 
+/// Map a free degree of freedom to its connected component index.
+pub fn Components.of(c: Components, dof: u64) -> u64 {
+    c.of_dof[dof]
+}
+
+/// Number of independent systems.
+pub fn Components.count(c: Components) -> u64 {
+    c.count
+}
+
 /// Euclidean norm of `v` over the free dofs of each component, scaled like `norm`.
 pub fn Components.norms(c: Components, v: [f64]) -> Vec<f64> {
     let top = zeros(c.count)

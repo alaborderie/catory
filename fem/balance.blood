@@ -10,6 +10,12 @@ const RESULTANT_NOISE: f64 = 1e-12
 @derive(Copy)
 pub enum BalanceError { Open, Range }
 
+/// Convert a free equation's absolute force tolerance to the scale used
+/// by Sum.close. The caller applies the same lever arm as for the force.
+pub fn resultant_scale(tolerance: f64) -> f64 {
+    tolerance / RESULTANT_NOISE
+}
+
 /// One resultant: the signed sum, the sum of absolute terms and the noise level.
 @derive(Copy)
 pub struct Sum { value: f64 = 0.0, size: f64 = 0.0, noise: f64 = 0.0 }
