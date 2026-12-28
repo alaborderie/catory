@@ -308,3 +308,34 @@ last point, where the opening reached 30.14 µm. The measured maximum
 occurs at 58.67 µm. The simulation has no interior maximum on this
 interval, so a peak error cannot be inferred. Its force RMS discrepancy
 of 344 N covers only the overlap of the two opening ranges.
+
+## Offline external audit kit
+
+The folder `external/` is a self-contained, offline kit for an external
+checker to authenticate locally extracted records, recompute the Ep134
+calibration, audit the protocol histories and verify fit reports. It has
+not been sent and no external validation has been obtained. It contains no
+experimental samples or precomputed scientific results; the original
+archive remains external.
+
+From the repository root, its 20 synthetic tests run without a solver or
+the archive, bounded to 60 s:
+
+```sh
+timeout 60s bash -c 'ulimit -c 0; ulimit -v 1048576; ulimit -f 4096;
+  python3 -I -m unittest discover -s python/studies/notched_beam/external \
+  -p "test_*.py" -v'
+```
+
+Passing them validates only the kit. The energy-gap criteria are empirical
+thresholds for these protocol histories: relative gap at most 0.1 % before
+the first full-series force peak and 5 % globally. They are not a universal
+rescaling detector: a +2 % load (1.02x) with a recomputed gap can pass and
+bias Gc by about -3.88 % (1 / 1.02^2 - 1), while 1.1x is refused. Declared
+mechanical and damage residuals are checked separately against their bounds
+(1e-10 and 1e-9), but they remain declarative: the kit cannot prove that a
+solver ran or converged without rerunning it. The complete Ep121 control
+still fails at fraction 0.95 in the study histories; the 18-step partial run
+does not replace it. The command in `external/README.md` uses an explicit
+`-s` path because package discovery from `python/` does not reach this
+folder.

@@ -52,6 +52,9 @@ SOURCES = {
                   "make -C plastic plastic && make -C contact contact && "
                   "make -C dynamics dynamics && PYTHONPATH=python "
                   "python3 python/examples/preload_branches.py butee.vtu"),
+    "external": ("python/studies/notched_beam/external/README.md",
+                 "python3 -I -m unittest discover -s python/studies/notched_beam/external "
+                 "-p \"test_*.py\" -v"),
     "finite": ("finite_strain/validation/results.json",
                "make -C finite_strain finite_strain && "
                "python3 -I finite_strain/validation/work.py "
@@ -3001,7 +3004,7 @@ pas de prévoir le coût des itérations de Newton en plasticité ou en grandes 
 
 <section id="cas-publics"><h2>Cas publics de référence</h2>"""]
     out += public_cases(d)
-    out.append("""
+    out.append(f"""
 <section id="frottement-plan"><h2>Contact frottant sur triangles</h2>
 <p>Dans <code>python/examples/friction_cycle.py</code>, le bord supérieur d’un triangle
 élastique est bloqué. Le sommet inférieur peut toucher un plan horizontal rigide.
@@ -3117,7 +3120,22 @@ correspondante. Sur la poutre plus grande <code>Ep121</code>, les deux
 solveurs échouent à l’avant-dernier pas de la série complète. Un calcul
 plus court atteint sa force la plus élevée au dernier point. Le pic
 de cette poutre reste donc indéterminé. Ces essais
-ne permettent pas de conclure que le calage est transférable.</p></section>
+ne permettent pas de conclure que le calage est transférable.</p>
+<p>Un kit d’audit externe hors ligne,
+<code>python/studies/notched_beam/external/README.md</code>, vérifie les
+enregistrements extraits, recalcule le calage sur <code>Ep134</code> et
+contrôle les historiques sans solveur ni réseau. Ses seuils d’écart
+énergétique sont empiriques et propres à ces historiques :
+{d.lit("external", "0.1")} % avant le premier pic de force et
+{d.lit("external", "5")} % globalement. Une charge augmentée de
+{d.lit("external", "2 %")} peut passer et biaiser <code>Gc</code> d’environ
+−{d.lit("external", "3.88 %")}. Les résidus déclarés restent bornés
+séparément à {d.lit("external", "1e-10")} en mécanique et
+{d.lit("external", "1e-9")} en dommage, sans preuve que le solveur ait
+tourné. L’échec complet d’<code>Ep121</code> subsiste dans les historiques
+et le calcul partiel plus court ne le remplace pas. Aucune validation
+externe n’est acquise : le kit n’a pas été envoyé et ses tests synthétiques
+ne valident que le kit.</p></section>
 
 <section id="tetra-hyperelastique"><h2>Grande déformation sur tétraèdres</h2>
 <p>Un tétraèdre soumis à des étirements suivant ses arêtes peut ensuite tourner
