@@ -1,0 +1,783 @@
+namespace plane;
+
+fn at2s_close(got: f64, want: f64, scale: f64, tol: f64) -> bool {
+    std.f64.abs(got - want) <= tol * std.num.max(std.f64.abs(scale), 1.0)
+}
+
+fn at2s_triangle_a() -> Triangle {
+    Triangle {
+        gx: [-1.0, 1.0, 0.0],
+        gy: [-1.0, 0.0, 1.0],
+        area: 0.5,
+        size: 1.0,
+    }
+}
+
+fn at2s_triangle_b() -> Triangle {
+    Triangle {
+        gx: [0.0, 1.0, -1.0],
+        gy: [-1.0, 1.0, 0.0],
+        area: 0.5,
+        size: 1.0,
+    }
+}
+
+fn at2s_square_conn() -> Vec<u64> {
+    let v: Vec<u64> = Vec.new()
+    v.push(0)
+    v.push(1)
+    v.push(2)
+    v.push(1)
+    v.push(3)
+    v.push(2)
+    v
+}
+
+fn at2s_square_triangles() -> Vec<Triangle> {
+    let v: Vec<Triangle> = Vec.new()
+    v.push(at2s_triangle_a())
+    v.push(at2s_triangle_b())
+    v
+}
+
+fn at2s_params(count: u64, p: At2Parameters) -> Vec<At2Parameters> {
+    let v: Vec<At2Parameters> = Vec.new()
+    for _ in 0..count { v.push(p) }
+    v
+}
+
+fn at2s_field(count: u64, value: f64) -> Vec<f64> {
+    let v: Vec<f64> = Vec.new()
+    for _ in 0..count { v.push(value) }
+    v
+}
+
+fn at2s_copy(values: [f64]) -> Vec<f64> {
+    let v: Vec<f64> = Vec.new()
+    for value in values { v.push(value) }
+    v
+}
+
+fn at2s_same(a: [f64], b: [f64]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].to_bits() != b[i].to_bits() { return false }
+    }
+    true
+}
+
+fn at2s_global_kkt(
+    conn: [u64], triangles: [Triangle], parameters: [At2Parameters], d: [f64],
+) -> (Vec<f64>, Vec<f64>) fails { At2Error } {
+    let n = d.len()
+    let gradient = fem.zeros(n)
+    let terms = fem.zeros(n)
+    for element in 0..(conn.len() / 3) {
+        let a = conn[3 * element]
+        let b = conn[3 * element + 1]
+        let c = conn[3 * element + 2]
+        let local_nodes = [a, b, c]
+        let local_d = [d[a], d[b], d[c]]
+        let e = at2_element(triangles[element], parameters[element], local_d)?
+        for i in 0..3u64 {
+            let row = local_nodes[i]
+            let kd = 0.0
+            let scale = std.f64.abs(e.rhs[i])
+            for j in 0..3u64 {
+                let term = e.stiffness.m[3 * i + j] * local_d[j]
+                kd = kd + term
+                scale = scale + std.f64.abs(term)
+            }
+            gradient[row] = gradient[row] + (kd - e.rhs[i])
+            terms[row] = terms[row] + scale
+        }
+    }
+    (gradient, terms)
+}
+
+fn at2s_total_energy(
+    conn: [u64], triangles: [Triangle], parameters: [At2Parameters], d: [f64],
+) -> f64 fails { At2Error } {
+    let total = 0.0
+    for element in 0..(conn.len() / 3) {
+        let a = conn[3 * element]
+        let b = conn[3 * element + 1]
+        let c = conn[3 * element + 2]
+        let e = at2_element(
+            triangles[element], parameters[element], [d[a], d[b], d[c]],
+        )?
+        total = total + e.fracture_energy + e.elastic_energy
+    }
+    total
+}
+
+fn at2s_kkt_satisfied(
+    conn: [u64], triangles: [Triangle], parameters: [At2Parameters],
+    result: At2SolveResult, d_old: [f64],
+) -> bool fails { At2Error } {
+    let (gradient, terms) = at2s_global_kkt(
+        conn, triangles, parameters, result.field.view_of(),
+    )?
+    for node in 0..d_old.len() {
+        let d = result.field[node]
+        let lower = d_old[node]
+        if !(d >= lower - 1e-14) || !(d <= 1.0 + 1e-14) { return false }
+        if lower == 1.0 {
+            if d != 1.0 { return false }
+            continue
+        }
+        let g = gradient[node]
+        let scale = std.num.max(terms[node], 1.0)
+        let tolerance = 1e-8 * scale
+        if d <= lower + 1e-13 {
+            if g < 0.0 - tolerance { return false }
+        } else if d >= 1.0 - 1e-13 {
+            if g > tolerance { return false }
+        } else {
+            if std.f64.abs(g) > tolerance { return false }
+        }
+    }
+    true
+}
+
+test "at2 solve homogeneous field matches analytic stationarity and energies" {
+    let conn = at2s_square_conn()
+    let triangles = at2s_square_triangles()
+    let p = at2_parameters(2.0, 3.0, 5.0, 0.7, 0.25)?
+    let parameters = at2s_params(2, p)
+    let old = at2s_field(4, 0.0)
+    let tolerance = 1e-12
+    let result = at2_solve(
+        conn.view_of(), triangles.view_of(), parameters.view_of(),
+        old.view_of(), tolerance, 100000,
+    )?
+    let drive = 2.0 * (1.0 - 0.25) * 3.0
+    let bulk = 5.0 / 0.7
+    let dstar = drive / (drive + bulk)
+    for value in result.field {
+        assert at2s_close(value, dstar, dstar, 1e-11)
+    }
+    assert result.iterations > 0
+    assert result.residual >= 0.0 && result.residual <= tolerance
+    assert result.field.len() == 4
+    assert result.mean_g.len() == 2
+    assert result.element_fracture_energy.len() == 2
+    assert result.element_elastic_energy.len() == 2
+
+    let want_g = 0.25 + 0.75 * (1.0 - dstar) * (1.0 - dstar)
+    let total_volume = 2.0
+    let want_fracture = total_volume * (5.0 / 2.0) * (dstar * dstar / 0.7)
+    let want_elastic = total_volume * 3.0 * want_g
+    assert at2s_close(result.fracture_energy, want_fracture, want_fracture, 1e-11)
+    assert at2s_close(result.elastic_energy, want_elastic, want_elastic, 1e-11)
+    assert at2s_close(
+        result.total_energy, want_fracture + want_elastic,
+        want_fracture + want_elastic, 1e-11,
+    )
+    for element in 0..2u64 {
+        assert at2s_close(result.mean_g[element], want_g, want_g, 1e-11)
+        assert at2s_close(
+            result.element_fracture_energy[element], want_fracture / 2.0,
+            want_fracture, 1e-11,
+        )
+        assert at2s_close(
+            result.element_elastic_energy[element], want_elastic / 2.0,
+            want_elastic, 1e-11,
+        )
+    }
+    assert at2s_kkt_satisfied(
+        conn.view_of(), triangles.view_of(), parameters.view_of(),
+        result, old.view_of(),
+    )?
+}
+
+test "at2 solve unloading stays on the previously applied damage" {
+    let conn = at2s_square_conn()
+    let triangles = at2s_square_triangles()
+    let loaded_params = at2s_params(2, at2_parameters(1.0, 10.0, 1.0, 0.5, 0.25)?)
+    let virgin = at2s_field(4, 0.0)
+    let loaded = at2_solve(
+        conn.view_of(), triangles.view_of(), loaded_params.view_of(),
+        virgin.view_of(), 1e-12, 100000,
+    )?
+    let drive_loaded = 2.0 * 0.75 * 10.0
+    let dstar_loaded = drive_loaded / (drive_loaded + 2.0)
+    for value in loaded.field {
+        assert at2s_close(value, dstar_loaded, dstar_loaded, 1e-11)
+    }
+
+    // Reduce the driving force: the old field is above the new unconstrained
+    // minimum, so every node stays on its irreversible lower bound.
+    let unloaded_params = at2s_params(2, at2_parameters(1.0, 1.0, 1.0, 0.5, 0.25)?)
+    let unloaded = at2_solve(
+        conn.view_of(), triangles.view_of(), unloaded_params.view_of(),
+        loaded.field.view_of(), 1e-12, 100000,
+    )?
+    assert at2s_same(unloaded.field.view_of(), loaded.field.view_of())
+    assert at2s_close(
+        unloaded.fracture_energy, loaded.fracture_energy,
+        loaded.fracture_energy, 1e-13,
+    )
+    let want_elastic = 1.0 * 1.0 * loaded.mean_g[0]
+    assert at2s_close(unloaded.elastic_energy, want_elastic, want_elastic, 1e-12)
+    assert unloaded.elastic_energy < loaded.elastic_energy
+    let (gradient, _) = at2s_global_kkt(
+        conn.view_of(), triangles.view_of(), unloaded_params.view_of(),
+        unloaded.field.view_of(),
+    )?
+    for node in 0..4u64 {
+        assert gradient[node] > 0.0
+    }
+    assert at2s_kkt_satisfied(
+        conn.view_of(), triangles.view_of(), unloaded_params.view_of(),
+        unloaded, loaded.field.view_of(),
+    )?
+}
+
+test "at2 solve keeps a non-uniform accepted field and never lowers it" {
+    let conn = at2s_square_conn()
+    let triangles = at2s_square_triangles()
+    let parameters = at2s_params(2, at2_parameters(1.0, 2.0, 1.0, 0.5, 0.25)?)
+    let old = Vec.new()
+    old.push(0.75)
+    old.push(0.1)
+    old.push(0.0)
+    old.push(0.0)
+    let before = at2s_copy(old.view_of())
+    let result = at2_solve(
+        conn.view_of(), triangles.view_of(), parameters.view_of(),
+        old.view_of(), 1e-12, 100000,
+    )?
+    assert at2s_same(old.view_of(), before.view_of())
+    for node in 0..4u64 {
+        assert result.field[node] >= old[node]
+        assert result.field[node] <= 1.0
+    }
+    assert result.field[0] >= 0.75 - 1e-14
+    assert result.field[2] > old[2] + 1e-6
+    let initial_energy = at2s_total_energy(
+        conn.view_of(), triangles.view_of(), parameters.view_of(),
+        old.view_of(),
+    )?
+    assert result.total_energy <= initial_energy + 1e-12
+    assert at2s_kkt_satisfied(
+        conn.view_of(), triangles.view_of(), parameters.view_of(),
+        result, old.view_of(),
+    )?
+
+    // The same problem started from a zero history gives a different field.
+    let zero = at2s_field(4, 0.0)
+    let unrestricted = at2_solve(
+        conn.view_of(), triangles.view_of(), parameters.view_of(),
+        zero.view_of(), 1e-12, 100000,
+    )?
+    assert unrestricted.field[0] < result.field[0] - 1e-3
+}
+
+test "at2 solve activates bounds and locks accepted full damage" {
+    let conn = Vec.new()
+    conn.push(0)
+    conn.push(1)
+    conn.push(2)
+    let triangles = Vec.new()
+    triangles.push(at2s_triangle_a())
+    let p = at2_parameters(1.0, 0.5, 2.0, 0.5, 0.25)?
+    let parameters = at2s_params(1, p)
+    let old = Vec.new()
+    old.push(1.0)
+    old.push(0.75)
+    old.push(0.0)
+    let result = at2_solve(
+        conn.view_of(), triangles.view_of(), parameters.view_of(),
+        old.view_of(), 1e-12, 100000,
+    )?
+    assert result.field[0] == 1.0
+    assert at2s_close(result.field[1], 0.75, 0.75, 1e-14)
+    assert result.field[2] > 0.0 && result.field[2] < 0.75
+    let (gradient, _) = at2s_global_kkt(
+        conn.view_of(), triangles.view_of(), parameters.view_of(),
+        result.field.view_of(),
+    )?
+    assert gradient[1] > 0.0
+    assert at2s_kkt_satisfied(
+        conn.view_of(), triangles.view_of(), parameters.view_of(),
+        result, old.view_of(),
+    )?
+
+    // Even with no driving force, a node already at one stays locked.
+    let no_drive = at2s_params(1, at2_parameters(1.0, 0.0, 2.0, 0.5, 0.25)?)
+    let old_one = Vec.new()
+    old_one.push(1.0)
+    old_one.push(0.0)
+    old_one.push(0.0)
+    let locked = at2_solve(
+        conn.view_of(), triangles.view_of(), no_drive.view_of(),
+        old_one.view_of(), 1e-12, 100000,
+    )?
+    assert locked.field[0] == 1.0
+    assert locked.mean_g[0] >= 0.25 && locked.mean_g[0] <= 1.0
+}
+
+test "at2 solve returns final mean_g and satisfies projected KKT" {
+    let conn = at2s_square_conn()
+    let triangles = at2s_square_triangles()
+    let parameters = at2s_params(2, at2_parameters(1.5, 1.8, 2.5, 0.6, 0.2)?)
+    let old = Vec.new()
+    old.push(0.55)
+    old.push(0.0)
+    old.push(0.1)
+    old.push(0.0)
+    let tolerance = 1e-11
+    let result = at2_solve(
+        conn.view_of(), triangles.view_of(), parameters.view_of(),
+        old.view_of(), tolerance, 100000,
+    )?
+    assert result.residual >= 0.0 && result.residual <= tolerance
+    assert at2s_kkt_satisfied(
+        conn.view_of(), triangles.view_of(), parameters.view_of(),
+        result, old.view_of(),
+    )?
+    let mean_check = result.fracture_energy + result.elastic_energy
+    assert at2s_close(result.total_energy, mean_check, mean_check, 1e-13)
+    let recomputed_energy = at2s_total_energy(
+        conn.view_of(), triangles.view_of(), parameters.view_of(),
+        result.field.view_of(),
+    )?
+    assert at2s_close(result.total_energy, recomputed_energy, recomputed_energy, 1e-12)
+    for element in 0..2u64 {
+        assert std.f64.is_finite(result.mean_g[element])
+        assert result.mean_g[element] >= 0.2 && result.mean_g[element] <= 1.0
+        let sum = result.fracture_energy + result.elastic_energy
+        assert sum > result.element_fracture_energy[element]
+    }
+}
+
+test "at2 solve rejects inconsistent sizes, indices, coefficients and settings" {
+    let conn = at2s_square_conn()
+    let triangles = at2s_square_triangles()
+    let good_params = at2s_params(2, at2_parameters(1.0, 1.0, 2.0, 0.5, 0.25)?)
+    let old = at2s_field(4, 0.0)
+    let three_nodes = at2s_field(3, 0.0)
+    let before = at2s_copy(old.view_of())
+
+    let short_conn = Vec.new()
+    short_conn.push(0)
+    short_conn.push(1)
+    let rejected = try {
+        let _ = at2_solve(
+            short_conn.view_of(), triangles.view_of(), good_params.view_of(),
+            old.view_of(), 1e-10, 100,
+        )?
+        false
+    } catch {
+        At2SolveError.Sizes { .. } => true,
+        err => fail err,
+    }
+    assert rejected
+
+    let one_triangle = Vec.new()
+    one_triangle.push(at2s_triangle_a())
+    let rejected = try {
+        let _ = at2_solve(
+            conn.view_of(), one_triangle.view_of(), good_params.view_of(),
+            old.view_of(), 1e-10, 100,
+        )?
+        false
+    } catch {
+        At2SolveError.Sizes { .. } => true,
+        err => fail err,
+    }
+    assert rejected
+
+    let one_param = at2s_params(1, at2_parameters(1.0, 1.0, 2.0, 0.5, 0.25)?)
+    let rejected = try {
+        let _ = at2_solve(
+            conn.view_of(), triangles.view_of(), one_param.view_of(),
+            old.view_of(), 1e-10, 100,
+        )?
+        false
+    } catch {
+        At2SolveError.Sizes { .. } => true,
+        err => fail err,
+    }
+    assert rejected
+
+    let empty = Vec.new()
+    let rejected = try {
+        let _ = at2_solve(
+            conn.view_of(), triangles.view_of(), good_params.view_of(),
+            empty.view_of(), 1e-10, 100,
+        )?
+        false
+    } catch {
+        At2SolveError.Sizes { .. } => true,
+        err => fail err,
+    }
+    assert rejected
+
+    let bad_index_conn = Vec.new()
+    bad_index_conn.push(0)
+    bad_index_conn.push(1)
+    bad_index_conn.push(7)
+    let rejected = try {
+        let _ = at2_solve(
+            bad_index_conn.view_of(), one_triangle.view_of(), one_param.view_of(),
+            old.view_of(), 1e-10, 100,
+        )?
+        false
+    } catch {
+        At2SolveError.NodeIndex { element, node } => {
+            assert element == 0 && node == 7
+            true
+        },
+        err => fail err,
+    }
+    assert rejected
+
+    let isolated_conn = Vec.new()
+    isolated_conn.push(0)
+    isolated_conn.push(1)
+    isolated_conn.push(2)
+    let rejected = try {
+        let _ = at2_solve(
+            isolated_conn.view_of(), one_triangle.view_of(), one_param.view_of(),
+            old.view_of(), 1e-10, 100,
+        )?
+        false
+    } catch {
+        At2SolveError.IsolatedNode { node } => {
+            assert node == 3
+            true
+        },
+        err => fail err,
+    }
+    assert rejected
+
+    let repeated_conn = Vec.new()
+    repeated_conn.push(0)
+    repeated_conn.push(1)
+    repeated_conn.push(1)
+    let two_nodes = at2s_field(2, 0.0)
+    let rejected = try {
+        let _ = at2_solve(
+            repeated_conn.view_of(), one_triangle.view_of(), one_param.view_of(),
+            two_nodes.view_of(), 1e-10, 100,
+        )?
+        false
+    } catch {
+        At2SolveError.Connectivity { element, .. } => {
+            assert element == 0
+            true
+        },
+        err => fail err,
+    }
+    assert rejected
+
+    let bad_parameters = Vec.new()
+    bad_parameters.push(At2Parameters {
+        thickness: 1.0, driving: 1.0, fracture: 0.0, length: 1.0, eta: 0.5,
+    })
+    let rejected = try {
+        let _ = at2_solve(
+            isolated_conn.view_of(), one_triangle.view_of(), bad_parameters.view_of(),
+            three_nodes.view_of(), 1e-10, 100,
+        )?
+        false
+    } catch {
+        At2SolveError.Parameters { element, .. } => {
+            assert element == 0
+            true
+        },
+        err => fail err,
+    }
+    assert rejected
+
+    let bad_eta = Vec.new()
+    bad_eta.push(At2Parameters {
+        thickness: 1.0, driving: 1.0, fracture: 2.0, length: 0.5, eta: 1.0,
+    })
+    let rejected = try {
+        let _ = at2_solve(
+            isolated_conn.view_of(), one_triangle.view_of(), bad_eta.view_of(),
+            three_nodes.view_of(), 1e-10, 100,
+        )?
+        false
+    } catch {
+        At2SolveError.Parameters { element, .. } => {
+            assert element == 0
+            true
+        },
+        err => fail err,
+    }
+    assert rejected
+
+    let bad_triangle = Vec.new()
+    bad_triangle.push(Triangle {
+        gx: [-1.0, 1.0, 0.0],
+        gy: [-1.0, 0.0, 1.0],
+        area: 0.0,
+        size: 1.0,
+    })
+    let rejected = try {
+        let _ = at2_solve(
+            isolated_conn.view_of(), bad_triangle.view_of(), one_param.view_of(),
+            three_nodes.view_of(), 1e-10, 100,
+        )?
+        false
+    } catch {
+        At2SolveError.Geometry { element, .. } => {
+            assert element == 0
+            true
+        },
+        err => fail err,
+    }
+    assert rejected
+
+    let bad_field = Vec.new()
+    bad_field.push(0.0)
+    bad_field.push(std.f64.NAN)
+    bad_field.push(0.0)
+    let bad_field_before = at2s_copy(bad_field.view_of())
+    let rejected = try {
+        let _ = at2_solve(
+            isolated_conn.view_of(), one_triangle.view_of(), one_param.view_of(),
+            bad_field.view_of(), 1e-10, 100,
+        )?
+        false
+    } catch {
+        At2SolveError.Field { node, .. } => {
+            assert node == 1
+            true
+        },
+        err => fail err,
+    }
+    assert rejected
+    assert at2s_same(bad_field.view_of(), bad_field_before.view_of())
+
+    let above_one = Vec.new()
+    above_one.push(0.0)
+    above_one.push(1.0 + 1e-12)
+    above_one.push(0.0)
+    let rejected = try {
+        let _ = at2_solve(
+            isolated_conn.view_of(), one_triangle.view_of(), one_param.view_of(),
+            above_one.view_of(), 1e-10, 100,
+        )?
+        false
+    } catch {
+        At2SolveError.Field { node, .. } => {
+            assert node == 1
+            true
+        },
+        err => fail err,
+    }
+    assert rejected
+
+    let rejected = try {
+        let _ = at2_solve(
+            isolated_conn.view_of(), one_triangle.view_of(), one_param.view_of(),
+            old.view_of(), 0.0, 100,
+        )?
+        false
+    } catch {
+        At2SolveError.Settings { .. } => true,
+        err => fail err,
+    }
+    assert rejected
+
+    let rejected = try {
+        let _ = at2_solve(
+            isolated_conn.view_of(), one_triangle.view_of(), one_param.view_of(),
+            old.view_of(), 1e-10, 0,
+        )?
+        false
+    } catch {
+        At2SolveError.Settings { .. } => true,
+        err => fail err,
+    }
+    assert rejected
+
+    let huge_triangle = Vec.new()
+    huge_triangle.push(Triangle {
+        gx: [-1.0, 1.0, 0.0],
+        gy: [-1.0, 0.0, 1.0],
+        area: 1e300,
+        size: 1.0,
+    })
+    let huge_params = at2s_params(1, at2_parameters(1.0, 1e10, 1.0, 1.0, 0.5)?)
+    let rejected = try {
+        let _ = at2_solve(
+            isolated_conn.view_of(), huge_triangle.view_of(), huge_params.view_of(),
+            three_nodes.view_of(), 1e-10, 100,
+        )?
+        false
+    } catch {
+        At2SolveError.Range { .. } => true,
+        err => fail err,
+    }
+    assert rejected
+
+    assert at2s_same(old.view_of(), before.view_of())
+}
+
+test "at2 solve enforces the strict sweep cap without modifying the input" {
+    let conn = Vec.new()
+    conn.push(0)
+    conn.push(1)
+    conn.push(2)
+    let triangles = Vec.new()
+    triangles.push(at2s_triangle_a())
+    let parameters = at2s_params(1, at2_parameters(1.0, 2.0, 2.0, 0.5, 0.25)?)
+    let old = Vec.new()
+    old.push(0.0)
+    old.push(0.1)
+    old.push(0.0)
+    let before = at2s_copy(old.view_of())
+    let tolerance = 1e-300
+    for cap in 1..3u64 {
+        let rejected = try {
+            let _ = at2_solve(
+                conn.view_of(), triangles.view_of(), parameters.view_of(),
+                old.view_of(), tolerance, cap,
+            )?
+            false
+        } catch {
+            At2SolveError.NotConverged { iterations, residual } => {
+                assert iterations == cap
+                assert std.f64.is_finite(residual)
+                assert residual > tolerance
+                true
+            },
+            err => fail err,
+        }
+        assert rejected
+        assert at2s_same(old.view_of(), before.view_of())
+    }
+
+    // The same system converges once the strict cap is large enough.
+    let solved = at2_solve(
+        conn.view_of(), triangles.view_of(), parameters.view_of(),
+        old.view_of(), 1e-12, 100000,
+    )?
+    assert solved.iterations <= 100000
+    assert solved.residual <= 1e-12
+}
+
+// Solve on half the strip by reflection across the pre-existing crack.
+// Only the two nodes at x=0 are prescribed. The outer edge at x=4 is free.
+fn at2s_strip(n: u64, h: f64) -> f64 fails { At2Error, At2SolveError } {
+    let conn: Vec<u64> = Vec.new()
+    let triangles: Vec<Triangle> = Vec.new()
+    for i in 0..n {
+        let a = 2 * i
+        for node in [a, a + 2, a + 1, a + 2, a + 3, a + 1] { conn.push(node) }
+        triangles.push(Triangle {
+            gx: [-1.0 / h, 1.0 / h, 0.0], gy: [-1.0, 0.0, 1.0],
+            area: h / 2.0, size: 1.0,
+        })
+        triangles.push(Triangle {
+            gx: [0.0, 1.0 / h, -1.0 / h], gy: [-1.0, 1.0, 0.0],
+            area: h / 2.0, size: 1.0,
+        })
+    }
+    let old = at2s_field(2 * (n + 1), 0.0)
+    old[0] = 1.0
+    old[1] = 1.0
+    let params = at2s_params(2 * n, at2_parameters(1.0, 0.0, 1.0, 1.0, 1e-8)?)
+    let result = at2_solve(
+        conn.view_of(), triangles.view_of(), params.view_of(), old.view_of(), 1e-12, 10000,
+    )?
+    assert result.elastic_energy == 0.0
+    assert result.field[0] == 1.0 && result.field[1] == 1.0
+    let tail = std.f64.exp(-8.0)
+    let x = 0.0
+    for i in 0..(n + 1) {
+        let exact = (std.f64.exp(-x) + std.f64.exp(x - 8.0)) / (1.0 + tail)
+        for j in 0..2u64 {
+            // Only x is refined. The nodal profile need not converge
+            // quadratically on this increasingly anisotropic strip.
+            assert std.f64.abs(result.field[2 * i + j] - exact) < 0.04 * h
+        }
+        x = x + h
+    }
+    2.0 * result.fracture_energy - (1.0 - tail) / (1.0 + tail)
+}
+
+test "at2 solved crack energy lies between continuum and interpolant" {
+    let a = at2s_strip(8, 0.5)?
+    let b = at2s_strip(16, 0.25)?
+    let c = at2s_strip(32, 0.125)?
+    let fine = at2s_strip(64, 0.0625)?
+    assert fine > 0.0 && c / fine > 3.8 && c / fine < 4.2
+    assert a > 0.0 && a < 0.010466556614980416
+    assert b > 0.0 && b < 0.0026164909501267264
+    assert c > 0.0 && c < 0.0006541041310907936
+    assert a / b > 3.8 && a / b < 4.2
+    assert b / c > 3.8 && b / c < 4.2
+}
+
+test "at2 large gradient penalty cannot hide the homogeneous residual" {
+    let c = at2s_square_conn()
+    let t = at2s_square_triangles()
+    let p = at2s_params(2, at2_parameters(1.0, 1e-7, 1.0, 1e7, 0.5)?)
+    let old = at2s_field(4, 0.1)
+    let valid = try {
+        let s = at2_solve(c.view_of(), t.view_of(), p.view_of(), old.view_of(), 1e-12, 8)?
+        for v in s.field { assert std.f64.abs(v - 0.5) < 1e-10 }
+        true
+    } catch {
+        At2SolveError.NotConverged { iterations, residual } => iterations == 8 && residual > 1e-12,
+        err => fail err,
+    }
+    assert valid
+}
+
+test "at2 tiny driving coefficient is scaled before rounding the load" {
+    let c = at2s_square_conn()
+    let t = at2s_square_triangles()
+    let h = 4.450147717014403e-308
+    let eta = 0.9999999999999999
+    let p = at2s_params(2, at2_parameters(1e200, h, 1e-300, 1.0, eta)?)
+    let old = at2s_field(4, 0.0)
+    let s = at2_solve(c.view_of(), t.view_of(), p.view_of(), old.view_of(), 1e-12, 1000)?
+    let ratio = (h / 1e-300) * (2.0 * (1.0 - eta))
+    let expected = ratio / (1.0 + ratio)
+    for v in s.field { assert std.f64.abs(v / expected - 1.0) < 1e-10 }
+}
+
+test "at2 rejects unresolved cancellation across two elements at a lower bound" {
+    let c = [0u64, 1, 2, 0, 2, 3]
+    let t = [at2s_triangle_a(), Triangle {
+        gx: [1.0, 0.0, -1.0], gy: [-1.0, 1.0, 0.0], area: 0.5, size: 1.0,
+    }]
+    let gc = 3.0 * 1152921504606846976.0
+    let p = [at2_parameters(1.0, 1.0, gc, 0.25, 0.5)?,
+             at2_parameters(0.25, 1.0, gc, 0.5, 0.5)?]
+    let old = [0.0f64, 1.0, 1.0, 1.0]
+    // The fracture terms cancel at node 0. The remaining derivative
+    // is -5/48, strictly negative despite the assembled floating zero.
+    let rejected = try {
+        let _ = at2_solve(c, t, p, old, 1e-12, 100)?
+        false
+    } catch {
+        At2SolveError.Range { .. } => true,
+        err => fail err,
+    }
+    assert rejected
+}
+
+test "at2 upper bound cannot hide the positive fracture derivative" {
+    let c = [0u64, 1, 2]
+    let t = [at2s_triangle_a()]
+    let p = [at2_parameters(6.0, 72057594037927936.0, 0.5, 0.5, 0.5)?]
+    let old = [0.9999999999999999f64; 3]
+    let rejected = try {
+        let _ = at2_solve(c, t, p, old, 1e-20, 100)?
+        false
+    } catch {
+        At2SolveError.NotConverged { residual, .. } => residual > 1e-20,
+        At2SolveError.Range { .. } => true,
+        err => fail err,
+    }
+    assert rejected
+}

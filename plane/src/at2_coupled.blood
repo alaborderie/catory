@@ -1,0 +1,1105 @@
+namespace plane;
+
+// Small-strain isotropic AT2 phase-field coupling on T3 triangles by
+// alternating minimisation.
+//
+// For a fixed nodal damage field d the mechanical problem is linear: the
+// element elastic stiffness is weighted by the exact element mean degradation
+// `mean_g = integral_T3 g(d) dA / A`, with
+//
+//   g(d) = eta + (1 - eta) (1 - d)^2,
+//
+// integrated exactly from the linear T3 damage interpolation. The undegraded
+// elastic energy density is H = 1/2 sigma : epsilon in plane stress, with the
+// same Young modulus and Poisson ratio as the mechanical model, in traction
+// and compression alike. At fixed displacement `at2_solve` minimises the AT2
+// fracture functional over d_old <= d <= 1, where `d_old` is the accepted
+// damage of the previous load step and stays fixed during every alternating
+// iteration of the current step. Mechanics and damage are alternated until
+// both the damage field and the mechanical equilibrium on the same final
+// pair (u, d) satisfy their tolerances. Reaching either strict iteration cap
+// without a validated state is an error, and no partial result is returned.
+
+/// Strict alternating-iteration cap for one load fraction.
+const AT2_COUPLED_MAX_ITERATIONS: u64 = 500
+
+/// Strict projected Gauss-Seidel sweep cap of each scalar damage solve.
+const AT2_COUPLED_MAX_SWEEPS: u64 = 100000
+
+/// Relative projected KKT tolerance passed to `at2_solve`.
+const AT2_COUPLED_DAMAGE_TOL: f64 = 1e-10
+
+/// Largest accepted change of any nodal damage between two alternating
+/// iterations before the final state is checked.
+const AT2_COUPLED_FIELD_TOL: f64 = 1e-10
+
+/// Largest accepted relative free mechanical residual on the final state,
+/// with the weighted stiffness of that same damage field.
+const AT2_COUPLED_MECHANICAL_TOL: f64 = 1e-9
+
+/// Largest accepted independently recomputed relative projected damage KKT
+/// residual on the final state.
+const AT2_COUPLED_DAMAGE_VERIFY_TOL: f64 = 1e-9
+
+/// IEEE-754 f64 machine epsilon, 2^-52.
+const AT2_COUPLED_EPSILON: f64 = 2.220446049250313e-16
+
+@derive(Show)
+pub enum At2CoupledError {
+    Model { reason: str },
+    Sizes { reason: str },
+    Parameters { reason: str },
+    ParameterElement { element: u64, reason: str },
+    Fraction { index: u64, reason: str },
+    Connectivity { element: u64, reason: str },
+    IsolatedNode { node: u64 },
+    Geometry { element: u64, reason: str },
+    Field { node: u64, reason: str },
+    Element { element: u64, reason: str },
+    Range { what: str },
+    Linear { fraction: f64, iteration: u64, reason: str },
+    Damage { fraction: f64, iteration: u64, reason: str },
+    DamageNotConverged { fraction: f64, iteration: u64, sweeps: u64, residual: f64 },
+    Equilibrium { fraction: f64, iteration: u64, reason: str },
+    Validation { fraction: f64, reason: str },
+    NotConverged {
+        fraction: f64,
+        iterations: u64,
+        mechanical_residual: f64,
+        damage_residual: f64,
+    },
+}
+
+pub fn describe_at2_coupled(error: At2CoupledError) -> str {
+    match error {
+        .Model { reason } => "at2 coupled model: $reason",
+        .Sizes { reason } => "at2 coupled sizes: $reason",
+        .Parameters { reason } => "at2 coupled parameters: $reason",
+        .ParameterElement { element, reason } => {
+            "at2 coupled element $element material: $reason"
+        },
+        .Fraction { index, reason } => "at2 coupled fraction $index: $reason",
+        .Connectivity { element, reason } => {
+            "at2 coupled connectivity: element $element: $reason"
+        },
+        .IsolatedNode { node } => "at2 coupled connectivity: node $node is isolated",
+        .Geometry { element, reason } => "at2 coupled geometry: element $element: $reason",
+        .Field { node, reason } => "at2 coupled field: node $node: $reason",
+        .Element { element, reason } => "at2 coupled element $element: $reason",
+        .Range { what } => "at2 coupled value out of the finite f64 range: $what",
+        .Linear { fraction, iteration, reason } => {
+            "at2 coupled fraction $fraction: iteration $iteration: mechanical solve failed: $reason"
+        },
+        .Damage { fraction, iteration, reason } => {
+            "at2 coupled fraction $fraction: iteration $iteration: damage solve failed: $reason"
+        },
+        .DamageNotConverged { fraction, iteration, sweeps, residual } => {
+            "at2 coupled fraction $fraction: iteration $iteration: damage solve did not converge in $sweeps sweeps: residual $residual"
+        },
+        .Equilibrium { fraction, iteration, reason } => {
+            "at2 coupled fraction $fraction: iteration $iteration: final equilibrium check failed: $reason"
+        },
+        .Validation { fraction, reason } => {
+            "at2 coupled fraction $fraction: state validation failed: $reason"
+        },
+        .NotConverged { fraction, iterations, mechanical_residual, damage_residual } => {
+            "at2 coupled fraction $fraction did not converge in $iterations iterations: mechanical residual $mechanical_residual, damage residual $damage_residual"
+        },
+    }
+}
+
+/// One accepted load step. `iterations` counts alternating mechanical/damage
+/// iterations on that step; `damage_iterations` is the Gauss-Seidel sweep
+/// count of its last scalar damage solve; `linear_iterations` is the linear
+/// solver iteration count of its last mechanical solve. `u` and `reactions`
+/// hold DIM values per node, `damage` one value per node, `mean_g` one value
+/// per element. Energies are integrated over thickness and area; the elastic
+/// energy is the degraded one `integral g(d) H dA`.
+pub struct At2CoupledStep {
+    fraction: f64,
+    iterations: u64,
+    linear_iterations: u64,
+    damage_iterations: u64,
+    mechanical_residual: f64,
+    damage_residual: f64,
+    elastic_energy: f64,
+    fracture_energy: f64,
+    total_energy: f64,
+    u: Vec<f64>,
+    reactions: Vec<f64>,
+    damage: Vec<f64>,
+    mean_g: Vec<f64>,
+}
+
+/// Final accepted state, with the fields used by `main.blood`'s `write_state`
+/// plus the phase-field fields and the per-step history. `residual` is the
+/// mechanical equilibrium residual on the final state, `damage_residual` the
+/// independently verified projected damage KKT residual on that same state,
+/// and `iterations` the alternating count of the final load step.
+pub struct At2CoupledResult {
+    u: Vec<f64>,
+    iterations: u64,
+    residual: f64,
+    damage_residual: f64,
+    factor_bytes: u64,
+    stresses: Vec<Stress>,
+    reactions: Vec<f64>,
+    balance: Balance,
+    fraction: f64,
+    damage: Vec<f64>,
+    mean_g: Vec<f64>,
+    elastic_energy: f64,
+    fracture_energy: f64,
+    total_energy: f64,
+    steps: Vec<At2CoupledStep>,
+}
+
+fn at2_coupled_finite(value: f64) -> bool {
+    std.f64.is_finite(value)
+}
+
+fn at2_coupled_checked(value: f64, what: str) -> f64 fails { At2CoupledError } {
+    if !at2_coupled_finite(value) {
+        fail At2CoupledError.Range { what: what.clone() }
+    }
+    value
+}
+
+fn at2_coupled_describe_support(error: SupportError) -> str {
+    match error {
+        .Orphan { node } => {
+            let shown = node + 1
+            "node $shown belongs to no element"
+        },
+        .TooManyParts { parts } => "mesh has $parts parts not joined by edges; too many to check the supports",
+        .Mechanism => "the supports leave a rigid or hinge motion free",
+    }
+}
+
+fn at2_coupled_check_supports(model: Model) -> () fails { At2CoupledError } {
+    let error: Option<SupportError> = try {
+        check_supports(model)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    match error {
+        .None => (),
+        .Some(e) => fail At2CoupledError.Model {
+            reason: at2_coupled_describe_support(e),
+        },
+    }
+}
+
+fn at2_coupled_element(
+    triangle: Triangle, parameters: At2Parameters, d: [f64; 3], element: u64,
+) -> At2Element fails { At2CoupledError } {
+    try {
+        at2_element(triangle, parameters, d)?
+    } catch {
+        At2Error.Geometry { reason } => {
+            fail At2CoupledError.Geometry { element, reason }
+        },
+        At2Error.Parameters { reason } => {
+            fail At2CoupledError.Parameters { reason }
+        },
+        At2Error.Field { reason } => {
+            fail At2CoupledError.Element { element, reason: "damage field: $reason" }
+        },
+        At2Error.Range { what } => fail At2CoupledError.Range { what },
+    }
+}
+
+fn at2_coupled_validate(
+    model: Model, triangles: [Triangle], fracture: f64, length: f64, eta: f64,
+    initial: [f64],
+) -> () fails { At2CoupledError } {
+    if model.has_plastic {
+        fail At2CoupledError.Model { reason: "plasticity is not supported by the AT2 coupling" }
+    }
+    if model.has_hyperelastic {
+        fail At2CoupledError.Model { reason: "hyperelasticity is not supported by the AT2 coupling" }
+    }
+    if model.has_mazars {
+        fail At2CoupledError.Model { reason: "Mazars damage is not supported by the AT2 coupling" }
+    }
+    if model.has_expansion {
+        fail At2CoupledError.Model { reason: "thermal expansion is not supported by the AT2 coupling" }
+    }
+    if !model.friction_nodes.is_empty() {
+        fail At2CoupledError.Model { reason: "contact friction is not supported by the AT2 coupling" }
+    }
+    if model.coords.len() % DIM != 0 {
+        fail At2CoupledError.Sizes { reason: "coordinate count must be a multiple of DIM" }
+    }
+    let nodes = model.nodes()
+    if nodes == 0 { fail At2CoupledError.Sizes { reason: "the mesh has no node" } }
+    if model.conn.len() % 3 != 0 {
+        fail At2CoupledError.Sizes { reason: "connectivity length must be a multiple of three" }
+    }
+    let elements = model.elements()
+    if elements == 0 { fail At2CoupledError.Sizes { reason: "the mesh has no element" } }
+    if triangles.len() != elements {
+        fail At2CoupledError.Sizes { reason: "triangle count must match the element count" }
+    }
+    if initial.len() != nodes {
+        fail At2CoupledError.Sizes { reason: "initial damage count must match the node count" }
+    }
+    let dofs = nodes * DIM
+    if model.fixed.len() != dofs || model.prescribed.len() != dofs || model.force.len() != dofs {
+        fail At2CoupledError.Sizes {
+            reason: "fixed, prescribed and force arrays must match the dof count",
+        }
+    }
+    if model.element_young.len() != elements || model.element_poisson.len() != elements {
+        fail At2CoupledError.Sizes {
+            reason: "element material arrays must match the element count",
+        }
+    }
+    if !at2_coupled_finite(model.thickness) || !(model.thickness > 0.0) {
+        fail At2CoupledError.Parameters { reason: "thickness must be finite and greater than zero" }
+    }
+    if !at2_coupled_finite(model.reference_young) || !(model.reference_young > 0.0) {
+        fail At2CoupledError.Model { reason: "reference Young modulus must be finite and positive" }
+    }
+    // Global parameter check through the existing AT2 constructor. Driving is
+    // non-negative and validated again per element once H is known.
+    try {
+        let _ = at2_parameters(model.thickness, 0.0, fracture, length, eta)?
+    } catch {
+        At2Error.Parameters { reason } => fail At2CoupledError.Parameters { reason },
+        err => fail At2CoupledError.Parameters { reason: describe_at2(err) },
+    }
+    for e in 0..elements {
+        let young = model.element_young[e]
+        let poisson = model.element_poisson[e]
+        if !at2_coupled_finite(young) || !(young > 0.0) {
+            fail At2CoupledError.ParameterElement { element: e, reason: "E must be finite and greater than zero" }
+        }
+        if !at2_coupled_finite(poisson) || !(poisson > -1.0 && poisson < 0.5) {
+            fail At2CoupledError.ParameterElement { element: e, reason: "nu must be finite and satisfy -1 < nu < 0.5" }
+        }
+        // The plane-stress normal block has eigenvalues E/(1 +/- nu).
+        // Bound cancellation in the assembled stiffness as well as in
+        // stress recovery. A zero residual alone cannot detect this loss.
+        if (1.0 - poisson) > 1e6 * (1.0 + poisson) {
+            fail At2CoupledError.ParameterElement { element: e, reason: "AT2 normal stiffness condition number exceeds 1e6" }
+        }
+    }
+    for f in 0..model.fractions.len() {
+        let fraction = model.fractions[f]
+        if !at2_coupled_finite(fraction) {
+            fail At2CoupledError.Fraction { index: f, reason: "fraction must be finite" }
+        }
+        if !(fraction >= 0.0) {
+            fail At2CoupledError.Fraction { index: f, reason: "fraction must be non-negative" }
+        }
+    }
+    for node in 0..nodes {
+        let value = initial[node]
+        if !at2_coupled_finite(value) {
+            fail At2CoupledError.Field { node, reason: "initial damage must be finite" }
+        }
+        if value < 0.0 || value > 1.0 {
+            fail At2CoupledError.Field { node, reason: "initial damage must lie in [0, 1]" }
+        }
+    }
+    for i in 0..dofs {
+        if !at2_coupled_finite(model.force[i]) {
+            fail At2CoupledError.Range { what: "applied nodal force" }
+        }
+        if model.fixed[i] && !at2_coupled_finite(model.prescribed[i]) {
+            fail At2CoupledError.Range { what: "prescribed displacement" }
+        }
+    }
+    let used = Vec.new()
+    for _ in 0..nodes { used.push(false) }
+    for e in 0..elements {
+        let a = model.conn[3 * e]
+        let b = model.conn[3 * e + 1]
+        let c = model.conn[3 * e + 2]
+        if a >= nodes {
+            fail At2CoupledError.Connectivity { element: e, reason: "node index $a is out of range" }
+        }
+        if b >= nodes {
+            fail At2CoupledError.Connectivity { element: e, reason: "node index $b is out of range" }
+        }
+        if c >= nodes {
+            fail At2CoupledError.Connectivity { element: e, reason: "node index $c is out of range" }
+        }
+        if a == b || b == c || a == c {
+            fail At2CoupledError.Connectivity { element: e, reason: "element repeats a node index" }
+        }
+        // The scaled T3 stores gradients in f64. Distinguish a genuinely
+        // horizontal or vertical edge from an underflow in either division.
+        let t = triangles[e]
+        for j in 0..3u64 {
+            let from = DIM * model.conn[3 * e + (j + 1) % 3]
+            let to = DIM * model.conn[3 * e + (j + 2) % 3]
+            for axis in 0..DIM {
+                let delta = model.coords[to + axis] - model.coords[from + axis]
+                if delta == 0.0 { continue }
+                let projected = delta / t.size
+                let gradient = if axis == 0 { t.gy[j] } else { t.gx[j] }
+                if !std.f64.is_finite(projected) || std.f64.abs(projected) < std.f64.MIN_POSITIVE
+                    || std.f64.abs(gradient) < std.f64.MIN_POSITIVE {
+                    fail At2CoupledError.Range { what: "AT2 normalized edge projection" }
+                }
+                // With a normalized determinant above 1e-10, allow
+                // for cancellation and both rounded divisions before
+                // classifying a physical gradient as normal.
+                if std.f64.abs(gradient) / t.size < 1.0001 * std.f64.MIN_POSITIVE {
+                    fail At2CoupledError.Range { what: "AT2 physical gradient near underflow" }
+                }
+            }
+        }
+        used[a] = true
+        used[b] = true
+        used[c] = true
+    }
+    for node in 0..nodes {
+        if !used[node] { fail At2CoupledError.IsolatedNode { node } }
+    }
+    at2_coupled_check_supports(model)?
+}
+
+fn at2_coupled_mean_g(
+    model: Model, triangles: [Triangle], parameters_zero: At2Parameters,
+    d: [f64], fraction: f64,
+) -> Vec<f64> fails { At2CoupledError } {
+    let elements = model.elements()
+    let out: Vec<f64> = Vec.with_capacity(elements)
+    for e in 0..elements {
+        let a = model.conn[3 * e]
+        let b = model.conn[3 * e + 1]
+        let c = model.conn[3 * e + 2]
+        let local_d = [d[a], d[b], d[c]]
+        let element = at2_coupled_element(triangles[e], parameters_zero, local_d, e)?
+        let value = at2_coupled_checked(element.mean_g, "element mean degradation")?
+        if !(value > 0.0) {
+            fail At2CoupledError.Validation {
+                fraction,
+                reason: "element $e has a non-positive mean degradation",
+            }
+        }
+        out.push(value)
+    }
+    out
+}
+
+fn at2_coupled_assemble(
+    model: Model, triangles: [Triangle], mean_g: [f64],
+) -> fem.Csr fails { At2CoupledError } {
+    let nodes = model.nodes()
+    let k = fem.pattern(nodes, model.conn.view_of(), 3, DIM)
+    let reference = model.reference_young
+    if !at2_coupled_finite(reference) || !(reference > 0.0) {
+        fail At2CoupledError.Model { reason: "reference Young modulus must be finite and positive" }
+    }
+    let reference_wide = fem.wide(reference)
+    for e in 0..model.elements() {
+        let t = triangles[e]
+        let d = elasticity(model.element_poisson[e])
+        let g = mean_g[e]
+        if !at2_coupled_finite(g) || !(g > 0.0) {
+            fail At2CoupledError.Range { what: "element mean degradation" }
+        }
+        let ratio = fem.wide(model.element_young[e]).over(reference_wide)
+        let weight = ratio.times(fem.wide(g))
+        let weight_value = weight.value()
+        if !at2_coupled_finite(weight_value) || !(weight_value >= std.f64.MIN_POSITIVE) {
+            fail At2CoupledError.Range { what: "weighted element stiffness scale" }
+        }
+        for p in 0..3 * DIM {
+            let corner_p = p / DIM
+            let axis_p = p % DIM
+            let row = DIM * model.conn[3 * e + corner_p] + axis_p
+            for q in 0..3 * DIM {
+                let corner_q = q / DIM
+                let axis_q = q % DIM
+                let column = DIM * model.conn[3 * e + corner_q] + axis_q
+                let (value, _) = unit_stiffness(t, d, p, q)
+                let entry = if value == 0.0 {
+                    0.0
+                } else {
+                    let scaled = fem.wide(value).times(weight)
+                    let out = scaled.value()
+                    if !at2_coupled_finite(out)
+                        || (scaled.mantissa != 0.0 && std.f64.abs(out) < std.f64.MIN_POSITIVE) {
+                        fail At2CoupledError.Range { what: "weighted stiffness entry" }
+                    }
+                    out
+                }
+                k.add(row, column, entry)
+            }
+        }
+    }
+    k
+}
+
+// A load, prescribed motion or stress is stored in physical units. Do
+// not silently round a nonzero product to zero before later rescaling.
+fn at2_physical_product(a: f64, b: f64, what: str) -> f64 fails { At2CoupledError } {
+    let value = a * b
+    if !std.f64.is_finite(value)
+        || (a != 0.0 && b != 0.0 && std.f64.abs(value) < std.f64.MIN_POSITIVE) {
+        fail At2CoupledError.Range { what: what.clone() }
+    }
+    value
+}
+
+fn at2_coupled_loads(
+    model: Model, fraction: f64,
+) -> (Vec<f64>, Vec<f64>) fails { At2CoupledError } {
+    let dofs = model.nodes() * DIM
+    let external = fem.zeros(dofs)
+    let prescribed = fem.zeros(dofs)
+    for i in 0..dofs {
+        external[i] = at2_physical_product(model.force[i], fraction, "scaled applied force")?
+        if model.fixed[i] {
+            prescribed[i] = at2_physical_product(
+                model.prescribed[i], fraction, "scaled prescribed displacement",
+            )?
+        }
+    }
+    (external, prescribed)
+}
+
+// det(a,b) = sum_i (a_i b_{i+1} - a_{i+1} b_i), cyclically.
+// Evaluate one or two determinants together so neither a large translation
+// nor the two opposite parts of a rotation erase a small symmetric strain.
+// Split each product on normalized mantissas and accumulate a non-overlapping
+// expansion with FastTwoSum. At most 12 products give at most 24 parts.
+fn at2_determinants(
+    a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3], both: bool,
+) -> fem.Wide {
+    let parts = [fem.wide(0.0); 24]
+    let count = 0u64
+    let pairs = if both { 2u64 } else { 1u64 }
+    for pair in 0..pairs {
+        for i in 0..3u64 {
+            let j = (i + 1) % 3
+            for sign in 0..2u64 {
+                let left = if sign == 0 { i } else { j }
+                let right = if sign == 0 { j } else { i }
+                let x = fem.wide(if pair == 0 { a[left] } else { c[left] })
+                let y = fem.wide(if pair == 0 { b[right] } else { d[right] })
+                if x.mantissa == 0.0 || y.mantissa == 0.0 { continue }
+                let hi = x.mantissa * y.mantissa
+                let lo = product_error(x.mantissa, y.mantissa, hi)
+                for term in [lo, hi] {
+                    if term == 0.0 { continue }
+                    let f = fem.wide(if sign == 0 { term } else { -term })
+                    let carry = fem.Wide {
+                        mantissa: f.mantissa, exponent: f.exponent + x.exponent + y.exponent,
+                    }
+                    let kept = 0u64
+                    for k in 0..count {
+                        let p = parts[k]
+                        let swap = exceeds(p, carry, 1.0)
+                        let large = if swap { p } else { carry }
+                        let small = if swap { carry } else { p }
+                        let total = wide_add(large, small)
+                        let increment = wide_add(total, wide_neg(large))
+                        let remainder = wide_add(small, wide_neg(increment))
+                        if remainder.mantissa != 0.0 {
+                            parts[kept] = remainder
+                            kept = kept + 1
+                        }
+                        carry = total
+                    }
+                    count = kept
+                    if carry.mantissa != 0.0 {
+                        parts[count] = carry
+                        count = count + 1
+                    }
+                }
+            }
+        }
+    }
+    let value = fem.wide(0.0)
+    for k in 0..count { value = wide_add(value, parts[k]) }
+    value
+}
+
+fn at2_stress(model: Model, e: u64, u: [f64]) -> Option<Stress> {
+    let x_coord = [0.0f64; 3]
+    let y_coord = [0.0f64; 3]
+    let ux = [0.0f64; 3]
+    let uy = [0.0f64; 3]
+    for i in 0..3u64 {
+        let j = DIM * model.conn[3 * e + i]
+        x_coord[i] = model.coords[j]
+        y_coord[i] = model.coords[j + 1]
+        ux[i] = u[j]
+        uy[i] = u[j + 1]
+    }
+    let zero = [0.0f64; 3]
+    let area2 = at2_determinants(x_coord, y_coord, zero, zero, false)
+    if area2.mantissa == 0.0 { return .None }
+    let xx = at2_determinants(ux, y_coord, zero, zero, false)
+    let yy = at2_determinants(x_coord, uy, zero, zero, false)
+    let gamma = at2_determinants(x_coord, ux, uy, y_coord, true)
+    let law = elasticity(model.element_poisson[e])
+    let scale = fem.wide(model.element_young[e]).over(area2)
+    let a = fem.wide(law.d11)
+    let b = fem.wide(law.d12)
+    let sx = scale.times(wide_add(a.times(xx), b.times(yy)))
+    let sy = scale.times(wide_add(b.times(xx), a.times(yy)))
+    let shear = scale.times(fem.wide(law.d33)).times(gamma)
+    let x = from_wide(sx, sx.mantissa != 0.0)?
+    let y = from_wide(sy, sy.mantissa != 0.0)?
+    let z = from_wide(shear, shear.mantissa != 0.0)?
+    let vm = von_mises([x, y, z])
+    if !std.f64.is_finite(vm) { return .None }
+    .Some(Stress { xx: x, yy: y, xy: z, von_mises: vm })
+}
+
+/// Undegraded plane-stress stress and elastic energy density H of every
+/// element at displacement `u`. H includes traction and compression and uses
+/// the non-degraded elasticity of the element.
+fn at2_coupled_driving(
+    model: Model, u: [f64],
+) -> (Vec<Stress>, Vec<f64>) fails { At2CoupledError } {
+    let elements = model.elements()
+    let stresses: Vec<Stress> = Vec.with_capacity(elements)
+    let driving: Vec<f64> = Vec.with_capacity(elements)
+    for e in 0..elements {
+        let Some(s) = at2_stress(model, e, u) else {
+            fail At2CoupledError.Range { what: "undegraded element stress" }
+        }
+        if !at2_coupled_finite(s.xx) || !at2_coupled_finite(s.yy) || !at2_coupled_finite(s.xy) {
+            fail At2CoupledError.Range { what: "undegraded element stress" }
+        }
+        let nu = model.element_poisson[e]
+        let young = model.element_young[e]
+        let one_minus_nu2 = 1.0 - nu * nu
+        let shear = 2.0 * (1.0 + nu)
+        let peak = std.num.max(
+            std.num.max(std.f64.abs(s.xx), std.f64.abs(s.yy)), std.f64.abs(s.xy),
+        )
+        let h = if peak == 0.0 {
+            0.0
+        } else {
+            let a = (s.xx / peak) - nu * (s.yy / peak)
+            let b = s.yy / peak
+            let c = s.xy / peak
+            let shape = a * a + one_minus_nu2 * b * b + shear * c * c
+            let divided = fem.wide(peak)
+                .times(fem.wide(peak))
+                .times(fem.wide(shape))
+                .over(fem.wide(young).times(fem.wide(2.0)))
+                .value()
+            if !at2_coupled_finite(divided) || divided < std.f64.MIN_POSITIVE {
+                fail At2CoupledError.Range { what: "undegraded elastic energy density" }
+            }
+            divided
+        }
+        if !at2_coupled_finite(h) {
+            fail At2CoupledError.Range { what: "undegraded elastic energy density" }
+        }
+        stresses.push(s)
+        driving.push(h)
+    }
+    (stresses, driving)
+}
+
+fn at2_coupled_parameters(
+    model: Model, driving: [f64], fracture: f64, length: f64, eta: f64,
+) -> Vec<At2Parameters> fails { At2CoupledError } {
+    let out: Vec<At2Parameters> = Vec.with_capacity(driving.len())
+    for e in 0..driving.len() {
+        let h = driving[e]
+        if !at2_coupled_finite(h) || h < 0.0 {
+            fail At2CoupledError.Range { what: "undegraded elastic energy density" }
+        }
+        let parameters = try {
+            at2_parameters(model.thickness, h, fracture, length, eta)?
+        } catch {
+            At2Error.Parameters { reason } => fail At2CoupledError.Parameters { reason },
+            err => fail At2CoupledError.Parameters { reason: describe_at2(err) },
+        }
+        out.push(parameters)
+    }
+    out
+}
+
+fn at2_coupled_degraded(
+    model: Model, mean_g: [f64], undegraded: [Stress],
+) -> Vec<Stress> fails { At2CoupledError } {
+    let out: Vec<Stress> = Vec.with_capacity(undegraded.len())
+    for e in 0..undegraded.len() {
+        let g = mean_g[e]
+        if !at2_coupled_finite(g) || !(g > 0.0) {
+            fail At2CoupledError.Range { what: "element mean degradation" }
+        }
+        let s = undegraded[e]
+        let xx = at2_physical_product(s.xx, g, "degraded stress xx")?
+        let yy = at2_physical_product(s.yy, g, "degraded stress yy")?
+        let xy = at2_physical_product(s.xy, g, "degraded stress xy")?
+        let vm = von_mises([xx, yy, xy])
+        if !at2_coupled_finite(vm) {
+            fail At2CoupledError.Range { what: "degraded von Mises stress" }
+        }
+        out.push(Stress { xx, yy, xy, von_mises: vm })
+    }
+    out
+}
+
+// A rigid motion can dominate |K||u| while leaving the actual stress
+// unchanged. Reconstruct the free force defect from element stresses,
+// without admitting that motion into its normalization.
+fn at2_force_defect(
+    model: Model, triangles: [Triangle], stresses: [Stress], external: [f64],
+) -> (Vec<f64>, f64) fails { At2CoupledError } {
+    let (internal, terms) = stress_internal(model, triangles, stresses)
+    // A near-zero normal stress may result from cancellation between
+    // the two terms in Hooke's law. Scale only the Poisson contribution
+    // to the same equation. At nu = 0 the normal equations decouple.
+    let coupled: Vec<fem.Wide> = Vec.new()
+    for _ in 0..external.len() { coupled.push(fem.wide(0.0)) }
+    for e in 0..model.elements() {
+        let nu = model.element_poisson[e]
+        if nu == 0.0 { continue }
+        let t = triangles[e]
+        let s = stresses[e]
+        let geom = fem.wide(model.thickness).times(fem.wide(t.area)).times(fem.wide(t.size))
+        let factor = geom.times(fem.wide(std.f64.abs(nu) / (1.0 - nu * nu)))
+        for j in 0..3u64 {
+            let x = DIM * model.conn[3 * e + j]
+            let y = x + 1
+            let tx = fem.wide(t.gx[j]).times(fem.wide(s.yy))
+            let ty = fem.wide(t.gy[j]).times(fem.wide(s.xx))
+            coupled[x] = wide_add(coupled[x], factor.times(wide_abs(tx)))
+            coupled[y] = wide_add(coupled[y], factor.times(wide_abs(ty)))
+        }
+    }
+    let defect = fem.zeros(external.len())
+    let worst = 0.0
+    for i in 0..external.len() {
+        if model.fixed[i] { continue }
+        let load = fem.wide(external[i])
+        let diff = wide_add(load, wide_neg(internal[i]))
+        if diff.mantissa == 0.0 { continue }
+        let Some(value) = from_wide(diff, true) else {
+            fail At2CoupledError.Range { what: "AT2 free force defect" }
+        }
+        defect[i] = value
+        let scale = wide_add(terms[i], wide_abs(load))
+        // Permit 128 ulps of the coupled contribution at the acceptance
+        // threshold, independent of the chosen mechanical tolerance.
+        let allowance = 128.0 * AT2_COUPLED_EPSILON / AT2_COUPLED_MECHANICAL_TOL
+        scale = wide_add(scale, coupled[i].times(fem.wide(allowance)))
+        let relative = wide_abs(diff).over(scale).value()
+        worst = std.num.max(worst, at2_coupled_checked(relative, "AT2 stress residual")?)
+    }
+    (defect, worst)
+}
+
+fn at2_coupled_mechanical_residual(
+    k: fem.Csr, u: [f64], external: [f64], fixed: [bool], factor: fem.Wide,
+) -> f64 fails { At2CoupledError } {
+    let n = u.len()
+    let internal = fem.zeros(n)
+    fem.multiply(k, u, mut internal)
+    let worst = 0.0
+    for i in 0..n {
+        if fixed[i] { continue }
+        if !at2_coupled_finite(internal[i]) {
+            fail At2CoupledError.Range { what: "weighted internal force" }
+        }
+        let Some(force) = from_wide(fem.wide(external[i]).over(factor), external[i] != 0.0) else {
+            fail At2CoupledError.Range { what: "scaled external force" }
+        }
+        let r = at2_coupled_checked(force - internal[i], "mechanical free residual")?
+        let magnitude = fem.magnitude(k, u, i)
+        let load = std.f64.abs(force)
+        let terms = at2_coupled_checked(magnitude + load, "mechanical residual scale")?
+        let relative = if terms > 0.0 {
+            at2_coupled_checked(std.f64.abs(r) / terms, "relative mechanical residual")?
+        } else if r == 0.0 {
+            0.0
+        } else {
+            fail At2CoupledError.Range { what: "mechanical residual scale" }
+        }
+        worst = std.num.max(worst, relative)
+    }
+    worst
+}
+
+fn at2_coupled_clamp(value: f64, lower: f64, upper: f64) -> f64 {
+    if value < lower { lower } else if value > upper { upper } else { value }
+}
+
+/// Independent projected KKT residual of the final damage field on the same
+/// displacement state, recomputed directly from `at2_element` at fixed H.
+/// Also checks finiteness, the irreversibility lower bound and d <= 1.
+fn at2_coupled_verify_damage(
+    model: Model, triangles: [Triangle], parameters: [At2Parameters],
+    lower: [f64], d: [f64], fraction: f64,
+) -> f64 fails { At2CoupledError } {
+    let nodes = model.nodes()
+    let elements = model.elements()
+    for node in 0..nodes {
+        let value = d[node]
+        if !at2_coupled_finite(value) {
+            fail At2CoupledError.Validation { fraction, reason: "final damage is not finite" }
+        }
+        if value < lower[node] {
+            fail At2CoupledError.Validation { fraction, reason: "damage decreased below the accepted lower bound" }
+        }
+        if value > 1.0 {
+            fail At2CoupledError.Validation { fraction, reason: "damage exceeds one" }
+        }
+    }
+    let gradient = fem.zeros(nodes)
+    let terms = fem.zeros(nodes)
+    let diagonal = fem.zeros(nodes)
+    for e in 0..elements {
+        let a = model.conn[3 * e]
+        let b = model.conn[3 * e + 1]
+        let c = model.conn[3 * e + 2]
+        let local_nodes = [a, b, c]
+        let local_d = [d[a], d[b], d[c]]
+        let element = at2_coupled_element(triangles[e], parameters[e], local_d, e)?
+        for i in 0..3u64 {
+            let row = local_nodes[i]
+            let diag = element.stiffness.m[3 * i + i]
+            diagonal[row] = at2_coupled_checked(diagonal[row] + diag, "damage KKT diagonal")?
+            let value = 0.0
+            let scale = std.f64.abs(element.rhs[i])
+            for j in 0..3u64 {
+                let product = at2_coupled_checked(
+                    element.stiffness.m[3 * i + j] * local_d[j], "damage KKT product",
+                )?
+                value = at2_coupled_checked(value + product, "damage KKT gradient")?
+                scale = at2_coupled_checked(
+                    scale + std.f64.abs(product), "damage KKT gradient scale",
+                )?
+            }
+            let term = at2_coupled_checked(value - element.rhs[i], "damage KKT term")?
+            gradient[row] = at2_coupled_checked(gradient[row] + term, "damage KKT sum")?
+            terms[row] = at2_coupled_checked(terms[row] + scale, "damage KKT total scale")?
+        }
+    }
+    let worst = 0.0
+    for node in 0..nodes {
+        if lower[node] == 1.0 {
+            if d[node] != 1.0 {
+                fail At2CoupledError.Validation {
+                    fraction, reason: "locked full damage changed from one",
+                }
+            }
+            continue
+        }
+        let diag = diagonal[node]
+        if !at2_coupled_finite(diag) || !(diag > 0.0) {
+            fail At2CoupledError.Range { what: "damage KKT diagonal" }
+        }
+        let trial = at2_coupled_checked(
+            d[node] - gradient[node] / diag, "damage KKT projected trial",
+        )?
+        let projected = at2_coupled_clamp(trial, lower[node], 1.0)
+        let violation = at2_coupled_checked(
+            std.f64.abs(diag * (d[node] - projected)), "damage KKT violation",
+        )?
+        let scale = terms[node]
+        let relative = if scale > 0.0 {
+            at2_coupled_checked(violation / scale, "relative damage KKT residual")?
+        } else if violation == 0.0 {
+            0.0
+        } else {
+            fail At2CoupledError.Range { what: "damage KKT residual scale" }
+        }
+        worst = std.num.max(worst, relative)
+    }
+    worst
+}
+
+/// Solve the small-strain isotropic AT2 phase-field model by alternating
+/// minimisation over all load fractions of `model` (or the single fraction 1
+/// when `fractions` is empty).
+///
+/// `initial` is the accepted nodal damage before the first fraction. For each
+/// fraction the damage lower bound is the accepted damage of the previous
+/// step and remains fixed in every alternating iteration of that step.
+/// `model` must be a pure small-strain elastic model (no plastic,
+/// hyperelastic, Mazars, expansion or friction path). `fracture > 0`,
+/// `length > 0` and `0 < eta < 1` must be finite. `triangles` must match the
+/// model elements and each triangle geometry valid. The returned final state
+/// carries the same running fields as the other nonlinear paths for
+/// `write_state` in `main.blood`, plus the per-step history.
+pub fn solve_at2_coupled(
+    model: Model, triangles: [Triangle], method: fem.Method, fracture: f64,
+    length: f64, eta: f64, initial: [f64], plan: fem.Plan,
+) -> At2CoupledResult needs { std.tasks.Tasks } fails { At2CoupledError } {
+    at2_coupled_validate(model, triangles, fracture, length, eta, initial)?
+    let nodes = model.nodes()
+    let elements = model.elements()
+    let dofs = nodes * DIM
+    let stiffness_factor = fem.wide(model.reference_young).times(fem.wide(model.thickness))
+    let parameters_zero = try {
+        at2_parameters(model.thickness, 0.0, fracture, length, eta)?
+    } catch {
+        At2Error.Parameters { reason } => fail At2CoupledError.Parameters { reason },
+        err => fail At2CoupledError.Parameters { reason: describe_at2(err) },
+    }
+
+    let fraction_count = if model.fractions.is_empty() { 1u64 } else { model.fractions.len() }
+    let accepted: Vec<f64> = Vec.with_capacity(nodes)
+    for node in 0..nodes { accepted.push(initial[node]) }
+    let accepted_mean_g = at2_coupled_mean_g(
+        model, triangles, parameters_zero, accepted.view_of(), 1.0,
+    )?
+
+    let final_u: Vec<f64> = Vec.new()
+    let final_stresses: Vec<Stress> = Vec.new()
+    let final_reactions: Vec<f64> = Vec.new()
+    let final_balance = Balance { fx: 0.0, fy: 0.0, mz: 0.0 }
+    let final_damage: Vec<f64> = Vec.new()
+    let final_mean_g: Vec<f64> = Vec.new()
+    let steps: Vec<At2CoupledStep> = Vec.new()
+    let final_fraction = if model.fractions.is_empty() { 1.0 } else { model.fractions[fraction_count - 1] }
+    let final_iterations = 0u64
+    let final_residual = 0.0
+    let final_damage_residual = 0.0
+    let final_factor_bytes = 0u64
+    let final_elastic = 0.0
+    let final_fracture = 0.0
+    let final_total = 0.0
+
+    for f in 0..fraction_count {
+        let fraction = if model.fractions.is_empty() { 1.0 } else { model.fractions[f] }
+        let (external, prescribed) = at2_coupled_loads(model, fraction)?
+        let lower: Vec<f64> = Vec.with_capacity(nodes)
+        for node in 0..nodes { lower.push(accepted[node]) }
+        let current: Vec<f64> = Vec.with_capacity(nodes)
+        for node in 0..nodes { current.push(accepted[node]) }
+        let current_mean_g: Vec<f64> = Vec.with_capacity(elements)
+        for e in 0..elements { current_mean_g.push(accepted_mean_g[e]) }
+
+        let accepted_step = false
+        let last_mechanical_residual = std.f64.INFINITY
+        let last_damage_residual = std.f64.INFINITY
+        let step_iterations = 0u64
+        let step_linear_iterations = 0u64
+        let step_damage_iterations = 0u64
+        let step_u: Vec<f64> = Vec.new()
+        let step_reactions: Vec<f64> = Vec.new()
+        let step_damage: Vec<f64> = Vec.new()
+        let step_mean_g: Vec<f64> = Vec.new()
+        let step_stresses: Vec<Stress> = Vec.new()
+        let step_balance = Balance { fx: 0.0, fy: 0.0, mz: 0.0 }
+        let step_factor_bytes = 0u64
+        let step_elastic = 0.0
+        let step_fracture = 0.0
+        let step_total = 0.0
+        let step_mechanical = 0.0
+        let step_damage_residual = 0.0
+
+        for iteration in 1..(AT2_COUPLED_MAX_ITERATIONS + 1) {
+            let k = at2_coupled_assemble(model, triangles, current_mean_g.view_of())?
+            let solution = try {
+                fem.solve_planned(
+                    k, model.fixed.view_of(), prescribed.view_of(),
+                    external.view_of(), stiffness_factor, method, plan,
+                )?
+            } catch {
+                err => fail At2CoupledError.Linear {
+                    fraction, iteration,
+                    reason: fem.describe_solve(err),
+                },
+            }
+            let displacement = solution.u
+            let linear_iterations = solution.iterations
+            // Refine against actual forces at fixed damage. Correction
+            // displacements vanish on the prescribed degrees of freedom.
+            let (undegraded, driving) = at2_coupled_driving(model, displacement.view_of())?
+            for attempt in 0..4u64 {
+                let weighted = at2_coupled_degraded(model, current_mean_g.view_of(), undegraded.view_of())?
+                let (defect, norm) = at2_force_defect(
+                    model, triangles, weighted.view_of(), external.view_of(),
+                )?
+                if norm <= AT2_COUPLED_MECHANICAL_TOL { break }
+                if attempt == 3 {
+                    fail At2CoupledError.Validation {
+                        fraction, reason: "free stress residual $norm after refinement",
+                    }
+                }
+                let zero = fem.zeros(dofs)
+                let correction = try {
+                    fem.solve_planned(
+                        k, model.fixed.view_of(), zero.view_of(), defect.view_of(),
+                        stiffness_factor, method, plan,
+                    )?
+                } catch {
+                    err => fail At2CoupledError.Linear {
+                        fraction, iteration, reason: fem.describe_solve(err),
+                    },
+                }
+                linear_iterations = linear_iterations + correction.iterations
+                for i in 0..dofs {
+                    if !model.fixed[i] {
+                        displacement[i] = at2_coupled_checked(
+                            displacement[i] + correction.u[i], "refined displacement",
+                        )?
+                    }
+                }
+                let (updated, energy) = at2_coupled_driving(model, displacement.view_of())?
+                undegraded = move updated
+                driving = move energy
+            }
+            let parameters = at2_coupled_parameters(
+                model, driving.view_of(), fracture, length, eta,
+            )?
+            let damage_result = try {
+                at2_solve(
+                    model.conn.view_of(), triangles, parameters.view_of(),
+                    lower.view_of(), AT2_COUPLED_DAMAGE_TOL, AT2_COUPLED_MAX_SWEEPS,
+                )?
+            } catch {
+                At2SolveError.NotConverged { iterations, residual } => {
+                    fail At2CoupledError.DamageNotConverged {
+                        fraction, iteration, sweeps: iterations, residual,
+                    }
+                },
+                err => fail At2CoupledError.Damage {
+                    fraction, iteration, reason: describe_at2_solve(err),
+                },
+            }
+            let next = damage_result.field
+            let delta = 0.0
+            for node in 0..nodes {
+                if !at2_coupled_finite(next[node]) {
+                    fail At2CoupledError.Range { what: "AT2 damage field" }
+                }
+                delta = std.num.max(delta, std.f64.abs(next[node] - current[node]))
+            }
+            let damage_residual = damage_result.residual
+            last_damage_residual = damage_residual
+            if delta <= AT2_COUPLED_FIELD_TOL {
+                let next_mean_g = damage_result.mean_g
+                let k_next = at2_coupled_assemble(model, triangles, next_mean_g.view_of())?
+                let mechanical_residual = at2_coupled_mechanical_residual(
+                    k_next, displacement.view_of(), external.view_of(), model.fixed.view_of(), stiffness_factor,
+                )?
+                let stresses = at2_coupled_degraded(
+                    model, next_mean_g.view_of(), undegraded.view_of(),
+                )?
+                let (_, force_residual) = at2_force_defect(
+                    model, triangles, stresses.view_of(), external.view_of(),
+                )?
+                mechanical_residual = std.num.max(mechanical_residual, force_residual)
+                last_mechanical_residual = mechanical_residual
+                if mechanical_residual <= AT2_COUPLED_MECHANICAL_TOL {
+                    let verified = at2_coupled_verify_damage(
+                        model, triangles, parameters.view_of(), lower.view_of(),
+                        next.view_of(), fraction,
+                    )?
+                    if verified > AT2_COUPLED_DAMAGE_VERIFY_TOL {
+                        fail At2CoupledError.Validation {
+                            fraction,
+                            reason: "damage stationarity residual $verified exceeds $AT2_COUPLED_DAMAGE_VERIFY_TOL",
+                        }
+                    }
+                    let (reactions, balance) = try {
+                        equilibrium_final(
+                            model, triangles, stresses.view_of(), external.view_of(),
+                            k_next, displacement.view_of(), stiffness_factor, .None,
+                        )?
+                    } catch {
+                        err => fail At2CoupledError.Equilibrium {
+                            fraction, iteration, reason: fem.describe_balance(err),
+                        },
+                    }
+                    if !at2_coupled_finite(damage_result.elastic_energy)
+                        || !at2_coupled_finite(damage_result.fracture_energy)
+                        || !at2_coupled_finite(damage_result.total_energy) {
+                        fail At2CoupledError.Range { what: "AT2 energies" }
+                    }
+                    step_iterations = iteration
+                    step_linear_iterations = linear_iterations
+                    step_damage_iterations = damage_result.iterations
+                    for i in 0..dofs { step_u.push(displacement[i]) }
+                    for value in reactions { step_reactions.push(value) }
+                    for node in 0..nodes { step_damage.push(next[node]) }
+                    for e in 0..elements { step_mean_g.push(next_mean_g[e]) }
+                    for e in 0..elements { step_stresses.push(stresses[e]) }
+                    step_balance = balance
+                    step_factor_bytes = solution.factor_bytes
+                    step_elastic = damage_result.elastic_energy
+                    step_fracture = damage_result.fracture_energy
+                    step_total = damage_result.total_energy
+                    step_mechanical = mechanical_residual
+                    step_damage_residual = std.num.max(verified, damage_residual)
+                    accepted_step = true
+                    break
+                }
+            }
+            // Next alternating iteration: the accepted lower bound `lower`
+            // stays fixed, while the current damage and its exact mean_g move
+            // to the result of this damage solve.
+            for node in 0..nodes { current[node] = next[node] }
+            for e in 0..elements { current_mean_g[e] = damage_result.mean_g[e] }
+        }
+        if !accepted_step {
+            fail At2CoupledError.NotConverged {
+                fraction,
+                iterations: AT2_COUPLED_MAX_ITERATIONS,
+                mechanical_residual: last_mechanical_residual,
+                damage_residual: last_damage_residual,
+            }
+        }
+        for node in 0..nodes { accepted[node] = step_damage[node] }
+        for e in 0..elements { accepted_mean_g[e] = step_mean_g[e] }
+        if f + 1 == fraction_count {
+            for i in 0..dofs { final_u.push(step_u[i]) }
+            for e in 0..elements { final_stresses.push(step_stresses[e]) }
+            for i in 0..step_reactions.len() { final_reactions.push(step_reactions[i]) }
+            for node in 0..nodes { final_damage.push(step_damage[node]) }
+            for e in 0..elements { final_mean_g.push(step_mean_g[e]) }
+            final_balance = step_balance
+            final_iterations = step_iterations
+            final_residual = step_mechanical
+            final_damage_residual = step_damage_residual
+            final_factor_bytes = step_factor_bytes
+            final_elastic = step_elastic
+            final_fracture = step_fracture
+            final_total = step_total
+        }
+        let step = At2CoupledStep {
+            fraction,
+            iterations: step_iterations,
+            linear_iterations: step_linear_iterations,
+            damage_iterations: step_damage_iterations,
+            mechanical_residual: step_mechanical,
+            damage_residual: step_damage_residual,
+            elastic_energy: step_elastic,
+            fracture_energy: step_fracture,
+            total_energy: step_total,
+            u: step_u,
+            reactions: step_reactions,
+            damage: step_damage,
+            mean_g: step_mean_g,
+        }
+        steps.push(move step)
+    }
+
+    At2CoupledResult {
+        u: final_u,
+        iterations: final_iterations,
+        residual: final_residual,
+        damage_residual: final_damage_residual,
+        factor_bytes: final_factor_bytes,
+        stresses: final_stresses,
+        reactions: final_reactions,
+        balance: final_balance,
+        fraction: final_fraction,
+        damage: final_damage,
+        mean_g: final_mean_g,
+        elastic_energy: final_elastic,
+        fracture_energy: final_fracture,
+        total_energy: final_total,
+        steps,
+    }
+}

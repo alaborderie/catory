@@ -35,6 +35,13 @@ pub fn triangle(model: Model, element: u64) -> Triangle fails { Degenerate } {
         std.num.max(std.f64.abs(x1), std.f64.abs(y1)),
         std.num.max(std.f64.abs(x2), std.f64.abs(y2)),
     )
+    // AT2 checks every projected edge against the normal f64 range.
+    // Include the opposite edge so the scale is invariant under relabeling.
+    if model.has_at2 {
+        let x3 = model.coords[DIM * c] - model.coords[DIM * b]
+        let y3 = model.coords[DIM * c + 1] - model.coords[DIM * b + 1]
+        size = std.num.max(size, std.num.max(std.f64.abs(x3), std.f64.abs(y3)))
+    }
     if !(size >= std.f64.MIN_POSITIVE && std.f64.is_finite(size)) { fail Degenerate { element } }
     let ux = x1 / size
     let uy = y1 / size
@@ -45,10 +52,27 @@ pub fn triangle(model: Model, element: u64) -> Triangle fails { Degenerate } {
         std.num.max(ux * ux + uy * uy, vx * vx + vy * vy),
         (vx - ux) * (vx - ux) + (vy - uy) * (vy - uy),
     )
+    let gx0 = uy - vy
+    let gy0 = vx - ux
+    if model.has_at2 {
+        // Form all three edges directly, including tiny projections.
+        gx0 = (model.coords[DIM * b + 1] - model.coords[DIM * c + 1]) / size
+        gy0 = (model.coords[DIM * c] - model.coords[DIM * b]) / size
+        let ab = ux * ux + uy * uy
+        let ac = vx * vx + vy * vy
+        let bc = gx0 * gx0 + gy0 * gy0
+        edge = std.num.max(ab, std.num.max(ac, bc))
+        // Use the same compensated determinant as strain recovery.
+        // Normalize only after accumulation to preserve thin elements.
+        let x = [model.coords[DIM * a], model.coords[DIM * b], model.coords[DIM * c]]
+        let y = [model.coords[DIM * a + 1], model.coords[DIM * b + 1], model.coords[DIM * c + 1]]
+        let zero = [0.0f64; 3]
+        twice = at2_determinants(x, y, zero, zero, false).over(at2_square(size)).value()
+    }
     if !(std.f64.abs(twice) > MIN_SHAPE * edge) { fail Degenerate { element } }
     Triangle {
-        gx: [(uy - vy) / twice, vy / twice, (0.0 - uy) / twice],
-        gy: [(vx - ux) / twice, (0.0 - vx) / twice, ux / twice],
+        gx: [gx0 / twice, vy / twice, (0.0 - uy) / twice],
+        gy: [gy0 / twice, (0.0 - vx) / twice, ux / twice],
         area: std.f64.abs(twice) * 0.5,
         size,
     }

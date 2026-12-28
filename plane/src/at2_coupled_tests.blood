@@ -1,0 +1,386 @@
+namespace plane;
+
+fn at2c_close(got: f64, want: f64, scale: f64, tol: f64) -> bool {
+    std.f64.abs(got - want) <= tol * std.num.max(std.f64.abs(scale), 1.0)
+}
+
+fn at2c_triangles(model: Model) -> Vec<Triangle> fails { Degenerate } {
+    let out: Vec<Triangle> = Vec.new()
+    for e in 0..model.elements() { out.push(triangle(model, e)?) }
+    out
+}
+
+fn at2c_single_tension() -> Model fails { fem.InputError } {
+    parse(
+        "thickness 1\nmaterial 1000 0.3\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\nfix 1 x 0\nfix 1 y 0\nfix 2 x 0.02\nfix 2 y 0\nfix 3 x 0\nfix 3 y -0.006\n",
+    )?
+}
+
+fn at2c_single_compression() -> Model fails { fem.InputError } {
+    parse(
+        "thickness 1\nmaterial 1000 0.3\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\nfix 1 x 0\nfix 1 y 0\nfix 2 x -0.02\nfix 2 y 0\nfix 3 x 0\nfix 3 y 0.006\n",
+    )?
+}
+
+fn at2c_single_fractions() -> Model fails { fem.InputError } {
+    parse(
+        "thickness 1\nmaterial 1000 0.3\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\nfractions 0.5 1 0.5\nfix 1 x 0\nfix 1 y 0\nfix 2 x 0.02\nfix 2 y 0\nfix 3 x 0\nfix 3 y -0.006\n",
+    )?
+}
+
+fn at2c_square_tension() -> Model fails { fem.InputError } {
+    parse(
+        "thickness 1\nmaterial 1000 0.3\nnode 1 0 0\nnode 2 1 0\nnode 3 1 1\nnode 4 0 1\nelement 1 1 2 3\nelement 2 1 3 4\nfix 1 x 0\nfix 1 y 0\nfix 2 x 0.02\nfix 3 x 0.02\nfix 4 x 0\n",
+    )?
+}
+
+fn at2c_damage_expectation(h: f64, fracture: f64, length: f64, eta: f64) -> f64 {
+    let drive = 2.0 * (1.0 - eta) * h
+    drive / (drive + fracture / length)
+}
+
+fn at2c_mean_g_expectation(d: f64, eta: f64) -> f64 {
+    let remaining = 1.0 - d
+    eta + (1.0 - eta) * remaining * remaining
+}
+
+test "at2 coupled homogeneous tension matches the exact staggered state" {
+    provide { std.tasks.PoolTasks } {
+        let model = at2c_single_tension()?
+        let triangles = at2c_triangles(model)?
+        let initial = Vec.new()
+        for _ in 0..3 { initial.push(0.0) }
+        let fracture = 1.0
+        let length = 0.5
+        let eta = 0.25
+        let result = at2c_run(
+            model, triangles.view_of(), fem.Method.Direct { limit: 1 << 20 },
+            fracture, length, eta, initial.view_of(),
+        )?
+        let h = 0.5 * 1000.0 * 0.02 * 0.02
+        let d_star = at2c_damage_expectation(h, fracture, length, eta)
+        let g_star = at2c_mean_g_expectation(d_star, eta)
+        assert result.fraction == 1.0
+        assert result.steps.len() == 1
+        assert result.iterations >= 1
+        assert result.residual <= 1e-9
+        assert result.damage_residual <= 1e-9
+        for node in 0..3u64 {
+            assert at2c_close(result.damage[node], d_star, d_star, 1e-9)
+            assert result.u[DIM * node] >= -1e-15
+        }
+        assert at2c_close(result.u[2], 0.02, 0.02, 1e-14)
+        assert at2c_close(result.u[5], -0.006, 0.006, 1e-14)
+        assert at2c_close(result.mean_g[0], g_star, g_star, 1e-9)
+        let want_elastic = 0.5 * g_star * h
+        let want_fracture = 0.5 * 0.5 * (d_star * d_star / length)
+        assert at2c_close(result.elastic_energy, want_elastic, want_elastic, 1e-9)
+        assert at2c_close(result.fracture_energy, want_fracture, want_fracture, 1e-9)
+        assert at2c_close(
+            result.total_energy, want_elastic + want_fracture,
+            want_elastic + want_fracture, 1e-9,
+        )
+        let sxx = g_star * 1000.0 * 0.02
+        assert at2c_close(result.stresses[0].xx, sxx, sxx, 1e-9)
+        assert std.f64.abs(result.stresses[0].yy) <= 1e-9 * sxx
+        assert std.f64.abs(result.stresses[0].xy) <= 1e-9 * sxx
+        assert at2c_close(result.stresses[0].von_mises, sxx, sxx, 1e-9)
+        let step = result.steps[0]
+        assert step.fraction == 1.0
+        assert step.iterations == result.iterations
+        assert step.mechanical_residual == result.residual
+        assert step.damage_residual == result.damage_residual
+        assert at2c_close(step.elastic_energy, want_elastic, want_elastic, 1e-9)
+        assert at2c_close(step.fracture_energy, want_fracture, want_fracture, 1e-9)
+        assert step.u.len() == 6
+        assert step.reactions.len() == 6
+        assert step.damage.len() == 3
+        assert step.mean_g.len() == 1
+        let sum_rx = step.reactions[0] + step.reactions[2] + step.reactions[4]
+        let sum_ry = step.reactions[1] + step.reactions[3] + step.reactions[5]
+        assert std.f64.abs(sum_rx) <= 1e-8 * sxx
+        assert std.f64.abs(sum_ry) <= 1e-8 * sxx
+    }
+}
+
+test "at2 coupled compression drives the same isotropic damage as tension" {
+    provide { std.tasks.PoolTasks } {
+        let tension_model = at2c_single_tension()?
+        let compression_model = at2c_single_compression()?
+        let tension_triangles = at2c_triangles(tension_model)?
+        let compression_triangles = at2c_triangles(compression_model)?
+        let initial = Vec.new()
+        for _ in 0..3 { initial.push(0.0) }
+        let method = fem.Method.Pcg
+        let tension = at2c_run(
+            tension_model, tension_triangles.view_of(), method, 1.0, 0.5, 0.25,
+            initial.view_of(),
+        )?
+        let compression = at2c_run(
+            compression_model, compression_triangles.view_of(), method, 1.0, 0.5, 0.25,
+            initial.view_of(),
+        )?
+        for node in 0..3u64 {
+            assert at2c_close(
+                compression.damage[node], tension.damage[node], tension.damage[node], 1e-9,
+            )
+        }
+        assert at2c_close(compression.elastic_energy, tension.elastic_energy, tension.elastic_energy, 1e-9)
+        assert at2c_close(compression.fracture_energy, tension.fracture_energy, tension.fracture_energy, 1e-9)
+        let magnitude = tension.stresses[0].xx
+        assert compression.stresses[0].xx < 0.0
+        assert at2c_close(compression.stresses[0].xx, 0.0 - magnitude, magnitude, 1e-9)
+        assert at2c_close(compression.stresses[0].von_mises, magnitude, magnitude, 1e-9)
+    }
+}
+
+test "at2 coupled fractions advance damage irreversibly and keep history" {
+    provide { std.tasks.PoolTasks } {
+        let model = at2c_single_fractions()?
+        let triangles = at2c_triangles(model)?
+        let initial = Vec.new()
+        for _ in 0..3 { initial.push(0.0) }
+        let result = at2c_run(
+            model, triangles.view_of(), fem.Method.Direct { limit: 1 << 20 },
+            1.0, 0.5, 0.25, initial.view_of(),
+        )?
+        assert result.steps.len() == 3
+        assert result.fraction == 0.5
+        let h_half = 0.5 * 1000.0 * 0.01 * 0.01
+        let h_full = 0.5 * 1000.0 * 0.02 * 0.02
+        let d_half = at2c_damage_expectation(h_half, 1.0, 0.5, 0.25)
+        let d_full = at2c_damage_expectation(h_full, 1.0, 0.5, 0.25)
+        let first = result.steps[0]
+        let second = result.steps[1]
+        let third = result.steps[2]
+        assert first.fraction == 0.5
+        assert second.fraction == 1.0
+        assert third.fraction == 0.5
+        assert at2c_close(first.damage[0], d_half, d_half, 1e-9)
+        assert at2c_close(second.damage[0], d_full, d_full, 1e-9)
+        assert second.damage[0] >= first.damage[0]
+        assert third.damage[0] == second.damage[0]
+        for node in 0..3u64 {
+            assert third.damage[node] == second.damage[node]
+            assert third.damage[node] >= second.damage[node]
+            assert third.damage[node] <= 1.0
+        }
+        assert third.elastic_energy < second.elastic_energy
+        assert at2c_close(third.fracture_energy, second.fracture_energy, second.fracture_energy, 1e-12)
+        assert at2c_close(third.elastic_energy, 0.25 * second.elastic_energy, second.elastic_energy, 1e-9)
+        assert result.steps[2].u[2] == 0.01
+        assert at2c_close(third.u[5], -0.003, 0.003, 1e-14)
+    }
+}
+
+test "at2 coupled square tension satisfies free equilibrium in both solvers" {
+    provide { std.tasks.PoolTasks } {
+        let model = at2c_square_tension()?
+        let triangles = at2c_triangles(model)?
+        let initial = Vec.new()
+        for _ in 0..4 { initial.push(0.0) }
+        let pcg = at2c_run(
+            model, triangles.view_of(), fem.Method.Pcg, 1.0, 0.5, 0.25,
+            initial.view_of(),
+        )?
+        let direct = at2c_run(
+            model, triangles.view_of(), fem.Method.Direct { limit: 1 << 20 },
+            1.0, 0.5, 0.25, initial.view_of(),
+        )?
+        let h = 0.5 * 1000.0 * 0.02 * 0.02
+        let d_star = at2c_damage_expectation(h, 1.0, 0.5, 0.25)
+        let g_star = at2c_mean_g_expectation(d_star, 0.25)
+        assert at2c_close(pcg.u[4], 0.02, 0.02, 1e-14)
+        assert pcg.u[0] == 0.0 && pcg.u[1] == 0.0
+        assert pcg.u[6] == 0.0
+        let nu = 0.3
+        let contraction = -nu * 0.02
+        for i in 0..pcg.u.len() {
+            assert at2c_close(pcg.u[i], direct.u[i], std.num.max(std.f64.abs(pcg.u[i]), 1.0), 1e-9)
+            assert at2c_close(pcg.reactions[i], direct.reactions[i], std.num.max(std.f64.abs(pcg.reactions[i]), 1.0), 1e-8)
+        }
+        for node in 0..4u64 {
+            assert at2c_close(pcg.damage[node], d_star, d_star, 1e-8)
+            assert at2c_close(direct.damage[node], d_star, d_star, 1e-8)
+        }
+        assert at2c_close(pcg.u[5], contraction, contraction, 1e-8)
+        assert at2c_close(pcg.u[7], contraction, contraction, 1e-8)
+        assert pcg.residual <= 1e-9
+        assert direct.residual <= 1e-9
+        assert pcg.damage_residual <= 1e-9
+        assert direct.damage_residual <= 1e-9
+        assert at2c_close(pcg.mean_g[0], g_star, g_star, 1e-8)
+        assert at2c_close(pcg.mean_g[1], g_star, g_star, 1e-8)
+        let sum_rx = pcg.reactions[0] + pcg.reactions[2] + pcg.reactions[4] + pcg.reactions[6]
+        let sum_ry = pcg.reactions[1] + pcg.reactions[3] + pcg.reactions[5] + pcg.reactions[7]
+        assert std.f64.abs(sum_rx) <= 1e-7 * 20.0
+        assert std.f64.abs(sum_ry) <= 1e-7 * 20.0
+        assert pcg.factor_bytes == 0
+        assert direct.factor_bytes > 0
+    }
+}
+
+test "at2 coupled keeps a non-uniform accepted lower bound fixed during a step" {
+    provide { std.tasks.PoolTasks } {
+        let model = at2c_square_tension()?
+        let triangles = at2c_triangles(model)?
+        let initial = Vec.new()
+        initial.push(0.5)
+        initial.push(0.0)
+        initial.push(0.0)
+        initial.push(0.0)
+        let result = at2c_run(
+            model, triangles.view_of(), fem.Method.Direct { limit: 1 << 20 },
+            1.0, 0.5, 0.25, initial.view_of(),
+        )?
+        assert result.iterations > 1
+        assert result.residual <= 1e-9
+        assert result.damage_residual <= 1e-9
+        assert result.damage[0] >= 0.5
+        for node in 0..4u64 {
+            assert result.damage[node] >= initial[node]
+            assert result.damage[node] <= 1.0
+            assert std.f64.is_finite(result.damage[node])
+        }
+        assert result.mean_g[0] > 0.25 && result.mean_g[0] < 1.0
+        assert result.mean_g[1] > 0.25 && result.mean_g[1] < 1.0
+        let sum_rx = result.reactions[0] + result.reactions[2] + result.reactions[4] + result.reactions[6]
+        let sum_ry = result.reactions[1] + result.reactions[3] + result.reactions[5] + result.reactions[7]
+        assert std.f64.abs(sum_rx) <= 1e-6
+        assert std.f64.abs(sum_ry) <= 1e-6
+        assert std.f64.is_finite(result.elastic_energy)
+        assert std.f64.is_finite(result.fracture_energy)
+        assert result.total_energy == result.elastic_energy + result.fracture_energy
+    }
+}
+
+test "at2 coupled rejects invalid parameters, state, fractions and model paths" {
+    provide { std.tasks.PoolTasks } {
+        let model = at2c_single_tension()?
+        let triangles = at2c_triangles(model)?
+        let initial = Vec.new()
+        for _ in 0..3 { initial.push(0.0) }
+        let method = fem.Method.Pcg
+
+        let bad_fracture = try {
+            let _ = at2c_run(model, triangles.view_of(), method, 0.0, 0.5, 0.25, initial.view_of())?
+            false
+        } catch {
+            At2CoupledError.Parameters { .. } => true,
+            err => fail err,
+        }
+        assert bad_fracture
+        let bad_length = try {
+            let _ = at2c_run(model, triangles.view_of(), method, 1.0, -1.0, 0.25, initial.view_of())?
+            false
+        } catch {
+            At2CoupledError.Parameters { .. } => true,
+            err => fail err,
+        }
+        assert bad_length
+        let bad_eta = try {
+            let _ = at2c_run(model, triangles.view_of(), method, 1.0, 0.5, 1.0, initial.view_of())?
+            false
+        } catch {
+            At2CoupledError.Parameters { .. } => true,
+            err => fail err,
+        }
+        assert bad_eta
+
+        let short_initial = Vec.new()
+        short_initial.push(0.0)
+        let bad_size = try {
+            let _ = at2c_run(model, triangles.view_of(), method, 1.0, 0.5, 0.25, short_initial.view_of())?
+            false
+        } catch {
+            At2CoupledError.Sizes { .. } => true,
+            err => fail err,
+        }
+        assert bad_size
+
+        let bad_field = Vec.new()
+        bad_field.push(0.0)
+        bad_field.push(1.01)
+        bad_field.push(0.0)
+        let rejected_field = try {
+            let _ = at2c_run(model, triangles.view_of(), method, 1.0, 0.5, 0.25, bad_field.view_of())?
+            false
+        } catch {
+            At2CoupledError.Field { node, .. } => {
+                assert node == 1
+                true
+            },
+            err => fail err,
+        }
+        assert rejected_field
+
+        let nan_field = Vec.new()
+        nan_field.push(std.f64.NAN)
+        nan_field.push(0.0)
+        nan_field.push(0.0)
+        let rejected_nan = try {
+            let _ = at2c_run(model, triangles.view_of(), method, 1.0, 0.5, 0.25, nan_field.view_of())?
+            false
+        } catch {
+            At2CoupledError.Field { node, .. } => {
+                assert node == 0
+                true
+            },
+            err => fail err,
+        }
+        assert rejected_nan
+
+        let two_triangles = at2c_triangles(at2c_square_tension()?)?
+        let bad_triangles = try {
+            let _ = at2c_run(
+                model, two_triangles.view_of(), method, 1.0, 0.5, 0.25,
+                initial.view_of(),
+            )?
+            false
+        } catch {
+            At2CoupledError.Sizes { .. } => true,
+            err => fail err,
+        }
+        assert bad_triangles
+
+        let bad_fraction_model = at2c_single_tension()?
+        bad_fraction_model.fractions.push(std.f64.NAN)
+        let bad_fraction = try {
+            let _ = at2c_run(
+                bad_fraction_model, triangles.view_of(), method, 1.0, 0.5, 0.25,
+                initial.view_of(),
+            )?
+            false
+        } catch {
+            At2CoupledError.Fraction { index, .. } => {
+                assert index == 0
+                true
+            },
+            err => fail err,
+        }
+        assert bad_fraction
+
+        let unsupported = parse(
+            "thickness 1\nmaterial 1000 0.3\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\nmazars 1e-4 0.5 2000 1.3 2500\nfix 1 x 0\nfix 1 y 0\nfix 2 x 0.02\nfix 2 y 0\nfix 3 x 0\nfix 3 y -0.006\n",
+        )?
+        let unsupported_triangles = at2c_triangles(unsupported)?
+        let rejected_model = try {
+            let _ = at2c_run(
+                unsupported, unsupported_triangles.view_of(), method, 1.0, 0.5, 0.25,
+                initial.view_of(),
+            )?
+            false
+        } catch {
+            At2CoupledError.Model { .. } => true,
+            err => fail err,
+        }
+        assert rejected_model
+    }
+}
+
+fn at2c_run(
+    model: Model, triangles: [Triangle], method: fem.Method, fracture: f64,
+    length: f64, eta: f64, initial: [f64],
+) -> At2CoupledResult needs { std.tasks.Tasks } fails { At2CoupledError } {
+    solve_at2_coupled(model, triangles, method, fracture, length, eta, initial, fem.sequential())?
+}

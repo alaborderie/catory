@@ -114,7 +114,7 @@ one dimension is refused instead of silently merging the groups.
 
 | Model | Methods |
 | --- | --- |
-| `PlaneModel(mesh, young, poisson, thickness, plastic=None, plastic_elements=None, fractions=None, hyperelastic=False, frictions=None, mazars=None)` (plane **stress**) | `fix(where, ux=, uy=)`, `clamp(where)`, `force(node, fx=, fy=)`, `traction(group, tx=, ty=)`, `assign_material(group, material)`, `thermal_expansion(result, alpha=None, reference, unit="K")`, `plastic_element(cell, (sy, H))`, `assign_plastic(group, (sy, H))`, `friction(where, gap_m=, mu=)`, `mazars` property |
+| `PlaneModel(mesh, young, poisson, thickness, plastic=None, plastic_elements=None, fractions=None, hyperelastic=False, frictions=None, mazars=None, at2=None, at2_cracks=None)` (plane **stress**) | `fix(where, ux=, uy=)`, `clamp(where)`, `force(node, fx=, fy=)`, `traction(group, tx=, ty=)`, `assign_material(group, material)`, `thermal_expansion(result, alpha=None, reference, unit="K")`, `plastic_element(cell, (sy, H))`, `assign_plastic(group, (sy, H))`, `friction(where, gap_m=, mu=)`, `mazars` property, `at2_crack(where)` |
 | `SolidModel(mesh, young, poisson, fractions=None, hyperelastic=False, frictions=None)` | `fix`, `clamp`, `force`, `traction` with `uz=`, `fz=`, `tz=`, `friction(where, gap_m=, mu=)` |
 | `ThermalModel(mesh, conductivity, thickness=None, temperature_unit="K")` | `temperature(where, T)`, `flux(group, q)`, `source(q, cells=None)`, `assign_material(group, material)` |
 
@@ -148,6 +148,10 @@ one dimension is refused instead of silently merging the groups.
   leaves the model unchanged. Repeating the same condition is idempotent,
   changing it raises, and at most 128 friction nodes are accepted. See
   [Solid nodal Coulomb friction results](#solid-nodal-coulomb-friction-results).
+- `PlaneModel(..., at2=(Gc, length, eta))` selects isotropic AT2 fracture.
+  Call `at2_crack(where)` to seed fully damaged nodes. The
+  [AT2 guide](AT2.md) describes the immutable step records, energy checks
+  and [JSON and VTU example](examples/at2_strip.py).
 - `PlaneModel(..., mazars=(K0, AT, BT, AC, BC))` enables local plane-stress
   Mazars damage with `K0 > 0` and `AT, BT, AC, BC >= 0` (`AC > 1` is accepted
   and branch values are clamped to `[0, 1]`). It composes with `fractions`,

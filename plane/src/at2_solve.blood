@@ -1,0 +1,375 @@
+namespace plane;
+
+// Global scalar AT2 phase-field solver at fixed displacement.
+//
+// The accepted nodal damage `d_old` is an irreversible lower bound. The
+// minimisation over the box d_old <= d <= 1 uses the elementary T3 kernel
+// `at2_element`, a sparse scalar CSR graph assembled from the T3 connectivity,
+// and projected Gauss-Seidel sweeps. No dense matrix is formed. Nodes with
+// d_old == 1 are locked at one. Convergence is tested after every complete
+// sweep with the projected KKT residual recomputed node by node from the
+// sparse matrix; reaching the strict sweep cap without convergence is an
+// error.
+
+const AT2_CSR_DIM: u64 = 1
+
+@derive(Show)
+pub enum At2SolveError {
+    Sizes { reason: str },
+    NodeIndex { element: u64, node: u64 },
+    Connectivity { element: u64, reason: str },
+    IsolatedNode { node: u64 },
+    Parameters { element: u64, reason: str },
+    Geometry { element: u64, reason: str },
+    Field { node: u64, reason: str },
+    Element { element: u64, reason: str },
+    Settings { reason: str },
+    Range { what: str },
+    NotConverged { iterations: u64, residual: f64 },
+}
+
+pub fn describe_at2_solve(error: At2SolveError) -> str {
+    match error {
+        .Sizes { reason } => "at2 solve sizes: $reason",
+        .NodeIndex { element, node } => {
+            "at2 solve connectivity: element $element references node $node"
+        },
+        .Connectivity { element, reason } => {
+            "at2 solve connectivity: element $element: $reason"
+        },
+        .IsolatedNode { node } => "at2 solve connectivity: node $node is isolated",
+        .Parameters { element, reason } => {
+            "at2 solve parameters: element $element: $reason"
+        },
+        .Geometry { element, reason } => {
+            "at2 solve geometry: element $element: $reason"
+        },
+        .Field { node, reason } => "at2 solve field: node $node: $reason",
+        .Element { element, reason } => "at2 solve element $element: $reason",
+        .Settings { reason } => "at2 solve settings: $reason",
+        .Range { what } => "at2 solve value out of the finite f64 range: $what",
+        .NotConverged { iterations, residual } => {
+            "at2 solve did not converge in $iterations sweeps: residual $residual"
+        },
+    }
+}
+
+/// Global final state. `residual` is the maximum over free nodes of the
+/// projected KKT violation divided by the node gradient term scale.
+pub struct At2SolveResult {
+    field: Vec<f64>,
+    iterations: u64,
+    residual: f64,
+    fracture_energy: f64,
+    elastic_energy: f64,
+    total_energy: f64,
+    element_fracture_energy: Vec<f64>,
+    element_elastic_energy: Vec<f64>,
+    mean_g: Vec<f64>,
+}
+
+fn at2_solve_element(
+    triangle: Triangle, parameters: At2Parameters, d: [f64; 3], element: u64,
+) -> At2Element fails { At2SolveError } {
+    try {
+        at2_element(triangle, parameters, d)?
+    } catch {
+        At2Error.Geometry { reason } => {
+            fail At2SolveError.Geometry { element, reason }
+        },
+        At2Error.Parameters { reason } => {
+            fail At2SolveError.Parameters { element, reason }
+        },
+        At2Error.Field { reason } => {
+            fail At2SolveError.Element { element, reason }
+        },
+        At2Error.Range { what } => fail At2SolveError.Range { what },
+    }
+}
+
+fn at2_solve_clamp(value: f64, lower: f64, upper: f64) -> f64 {
+    if value < lower { lower } else if value > upper { upper } else { value }
+}
+
+fn at2_solve_finite(value: f64, what: str) -> f64 fails { At2SolveError } {
+    if !std.f64.is_finite(value) {
+        fail At2SolveError.Range { what: what.clone() }
+    }
+    value
+}
+
+/// Evaluate Kd using the analytically assembled row sum S = K1.
+/// Keep B = S - b separately from b so fracture survives even at d = 1.
+/// g_i = B_i d_i - b_i (1 - d_i) + sum_{j != i} K_ij (d_j - d_i).
+/// Scaling by S_i d_i + b_i keeps a large gradient penalty from hiding
+/// a defect in the constant mode. At a bound only feasible descent counts.
+fn at2_solve_kkt_residual(
+    k: fem.Csr, rhs: [f64], d: [f64], lower_field: [f64], bulk_sum: [f64],
+) -> f64 fails { At2SolveError } {
+    let worst = 0.0
+    for node in 0..d.len() {
+        if lower_field[node] == 1.0 { continue }
+        let local = bulk_sum[node] * d[node]
+        if d[node] > 0.0 && local < std.f64.MIN_POSITIVE {
+            fail At2SolveError.Range { what: "AT2 KKT bulk underflow" }
+        }
+        let terms = at2_solve_finite(local + rhs[node] * (1.0 + d[node]), "AT2 KKT scale")?
+        let gradient = local - rhs[node] * (1.0 - d[node])
+        for at in k.start[node]..k.start[node + 1] {
+            let column = k.col[at]
+            if column == node { continue }
+            gradient = at2_solve_finite(
+                gradient + k.val[at] * (d[column] - d[node]), "AT2 KKT gradient",
+            )?
+        }
+        if d[node] == lower_field[node] && gradient >= 0.0 { continue }
+        if d[node] == 1.0 && gradient <= 0.0 { continue }
+        let absolute = std.f64.abs(gradient)
+        let relative = if terms > 0.0 {
+            at2_solve_finite(absolute / terms, "AT2 KKT relative residual")?
+        } else if absolute == 0.0 { 0.0 } else { 1.0 }
+        worst = std.num.max(worst, relative)
+    }
+    worst
+}
+
+/// Minimises the assembled quadratic AT2 energy over d_old <= d <= 1.
+///
+/// `conn` holds three node indices per element, `triangles` and `parameters`
+/// hold one entry per element, and `d_old` holds one previously accepted value
+/// per node. The solve stops after a complete projected Gauss-Seidel sweep when
+/// the recomputed max relative projected KKT residual is at most `tolerance`.
+/// It fails with `NotConverged` if `max_iterations` sweeps are reached first.
+pub fn at2_solve(
+    conn: [u64], triangles: [Triangle], parameters: [At2Parameters],
+    d_old: [f64], tolerance: f64, max_iterations: u64,
+) -> At2SolveResult fails { At2SolveError } {
+    let nodes = d_old.len()
+    if nodes == 0 { fail At2SolveError.Sizes { reason: "field is empty" } }
+    if conn.len() % 3 != 0 {
+        fail At2SolveError.Sizes {
+            reason: "connectivity length must be a multiple of three",
+        }
+    }
+    let elements = conn.len() / 3
+    if triangles.len() != elements {
+        fail At2SolveError.Sizes {
+            reason: "triangle count must match the element count",
+        }
+    }
+    if parameters.len() != elements {
+        fail At2SolveError.Sizes {
+            reason: "parameter count must match the element count",
+        }
+    }
+    if !std.f64.is_finite(tolerance) || !(tolerance > 0.0) {
+        fail At2SolveError.Settings {
+            reason: "tolerance must be finite and greater than zero",
+        }
+    }
+    if max_iterations == 0 {
+        fail At2SolveError.Settings {
+            reason: "max_iterations must be greater than zero",
+        }
+    }
+
+    for node in 0..nodes {
+        let value = d_old[node]
+        if !std.f64.is_finite(value) {
+            fail At2SolveError.Field {
+                node, reason: "accepted damage must be finite",
+            }
+        }
+        if value < 0.0 || value > 1.0 {
+            fail At2SolveError.Field {
+                node, reason: "accepted damage must lie in [0, 1]",
+            }
+        }
+    }
+
+    let used = Vec.new()
+    for _ in 0..nodes { used.push(false) }
+    for element in 0..elements {
+        let a = conn[3 * element]
+        let b = conn[3 * element + 1]
+        let c = conn[3 * element + 2]
+        if a >= nodes {
+            fail At2SolveError.NodeIndex { element, node: a }
+        }
+        if b >= nodes {
+            fail At2SolveError.NodeIndex { element, node: b }
+        }
+        if c >= nodes {
+            fail At2SolveError.NodeIndex { element, node: c }
+        }
+        if a == b || b == c || a == c {
+            fail At2SolveError.Connectivity {
+                element, reason: "element repeats a node index",
+            }
+        }
+        used[a] = true
+        used[b] = true
+        used[c] = true
+    }
+    for node in 0..nodes {
+        if !used[node] { fail At2SolveError.IsolatedNode { node } }
+    }
+
+    let k = fem.pattern(nodes, conn, 3, AT2_CSR_DIM)
+    let rhs = fem.zeros(nodes)
+    let bulk_sum = fem.zeros(nodes)
+    for element in 0..elements {
+        let a = conn[3 * element]
+        let b = conn[3 * element + 1]
+        let c = conn[3 * element + 2]
+        let local_d = [d_old[a], d_old[b], d_old[c]]
+        let e = at2_solve_element(
+            triangles[element], parameters[element], local_d, element,
+        )?
+        let local_nodes = [a, b, c]
+        for i in 0..3u64 {
+            let row = local_nodes[i]
+            bulk_sum[row] = at2_solve_finite(
+                bulk_sum[row] + e.bulk_row, "AT2 analytical row sum",
+            )?
+            rhs[row] = at2_solve_finite(
+                rhs[row] + e.rhs[i], "AT2 global right-hand side",
+            )?
+            for j in 0..3u64 {
+                let column = local_nodes[j]
+                let value = e.stiffness.m[3 * i + j]
+                k.add(row, column, value)
+            }
+        }
+    }
+
+    let diagonal = fem.zeros(nodes)
+    for row in 0..nodes {
+        let found = false
+        for at in k.start[row]..k.start[row + 1] {
+            if !std.f64.is_finite(k.val[at]) {
+                fail At2SolveError.Range { what: "AT2 global stiffness" }
+            }
+            if k.col[at] == row {
+                diagonal[row] = k.val[at]
+                found = true
+            }
+        }
+        if !found || !(diagonal[row] > 0.0)
+            || !std.f64.is_finite(diagonal[row]) {
+            fail At2SolveError.Range { what: "AT2 diagonal stiffness" }
+        }
+    }
+    for node in 0..nodes {
+        if !std.f64.is_finite(rhs[node]) {
+            fail At2SolveError.Range { what: "AT2 global right-hand side" }
+        }
+    }
+
+    let d = Vec.new()
+    for node in 0..nodes { d.push(d_old[node]) }
+    let residual = std.f64.INFINITY
+    let iterations: u64 = 0
+    loop {
+        // One projected Gauss-Seidel sweep over the sparse rows.
+        for row in 0..nodes {
+            if d_old[row] == 1.0 { continue }
+            let numerator = rhs[row]
+            for at in k.start[row]..k.start[row + 1] {
+                let column = k.col[at]
+                if column == row { continue }
+                let product = at2_solve_finite(
+                    k.val[at] * d[column], "AT2 Gauss-Seidel product",
+                )?
+                numerator = at2_solve_finite(
+                    numerator - product, "AT2 Gauss-Seidel numerator",
+                )?
+            }
+            let candidate = at2_solve_finite(
+                numerator / diagonal[row], "AT2 Gauss-Seidel update",
+            )?
+            d[row] = at2_solve_clamp(candidate, d_old[row], 1.0)
+        }
+        iterations = iterations + 1
+        residual = at2_solve_kkt_residual(
+            k, rhs.view_of(), d.view_of(), d_old, bulk_sum.view_of(),
+        )?
+        if residual <= tolerance { break }
+        if iterations >= max_iterations {
+            fail At2SolveError.NotConverged { iterations, residual }
+        }
+    }
+
+    // Recheck the accepted field before returning it. The assembled matrix
+    // can lose a small driving term when large fracture contributions cancel.
+    // Estimate the rounding scale before combining entries across elements.
+    let magnitude = fem.zeros(nodes)
+    let slope = fem.zeros(nodes)
+    let element_fracture_energy = Vec.new()
+    let element_elastic_energy = Vec.new()
+    let mean_g = Vec.new()
+    let fracture_energy = 0.0
+    let elastic_energy = 0.0
+    for element in 0..elements {
+        let a = conn[3 * element]
+        let b = conn[3 * element + 1]
+        let c = conn[3 * element + 2]
+        let local_d = [d[a], d[b], d[c]]
+        let e = at2_solve_element(
+            triangles[element], parameters[element], local_d, element,
+        )?
+        let indices = [a, b, c]
+        for i in 0..3u64 {
+            let row = indices[i]
+            if d_old[row] == 1.0 { continue }
+            for j in 0..3u64 {
+                if i == j { continue }
+                let delta = local_d[j] - local_d[i]
+                magnitude[row] = at2_solve_finite(
+                    magnitude[row] + e.stiffness_scale.m[3 * i + j] * std.f64.abs(delta),
+                    "AT2 uncancelled row scale",
+                )?
+                slope[row] = at2_solve_finite(
+                    slope[row] + e.stiffness.m[3 * i + j] * delta, "AT2 element slope",
+                )?
+            }
+        }
+        element_fracture_energy.push(e.fracture_energy)
+        element_elastic_energy.push(e.elastic_energy)
+        mean_g.push(at2_solve_finite(e.mean_g, "AT2 mean degradation")?)
+        fracture_energy = at2_solve_finite(
+            fracture_energy + e.fracture_energy, "AT2 total fracture energy",
+        )?
+        elastic_energy = at2_solve_finite(
+            elastic_energy + e.elastic_energy, "AT2 total elastic energy",
+        )?
+    }
+    for row in 0..nodes {
+        if d_old[row] == 1.0 { continue }
+        let local = bulk_sum[row] * d[row]
+        let scale = local + rhs[row] * (1.0 + d[row])
+        let gradient = at2_solve_finite(slope[row] + (local - rhs[row] * (1.0 - d[row])), "AT2 final slope")?
+        let uncertainty = 8e-15 * magnitude[row]
+        if d[row] == d_old[row] && gradient >= uncertainty { continue }
+        if d[row] == 1.0 && gradient <= -uncertainty { continue }
+        if uncertainty > tolerance * scale
+            || std.f64.abs(gradient) > tolerance * scale + uncertainty {
+            fail At2SolveError.Range { what: "AT2 unresolved cancellation in stationarity" }
+        }
+    }
+    let total_energy = at2_solve_finite(
+        fracture_energy + elastic_energy, "AT2 total energy",
+    )?
+
+    At2SolveResult {
+        field: d,
+        iterations,
+        residual,
+        fracture_energy,
+        elastic_energy,
+        total_energy,
+        element_fracture_energy,
+        element_elastic_energy,
+        mean_g,
+    }
+}

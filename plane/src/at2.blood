@@ -1,0 +1,253 @@
+namespace plane;
+
+// Elementary AT2 phase-field fracture kernel on a single T3 triangle.
+//
+// For an element of area A, thickness t and constant linear shape-function
+// gradients grad N_i = (t.gx[i], t.gy[i]) / t.size, the element functional is
+//
+//   Pi(d) = integral_T3 t * [ H g(d)
+//                            + (Gc / 2) (d^2 / ell + ell |grad d|^2) ] dA,
+//
+// with driving energy density H >= 0, fracture toughness Gc > 0, length
+// ell > 0, residual stiffness 0 < eta < 1 and
+//
+//   g(d) = eta + (1 - eta) (1 - d)^2.
+//
+// Nodal damage is bounded to [0, 1], with d = 0 intact. Since d is linear on
+// the triangle, the stationarity derivative yields the exact 3 by 3 linear
+// system K d = b with
+//
+//   K_ij = t * [ (2 (1 - eta) H + Gc / ell) M_ij + Gc ell G_ij ],
+//   M_ij = integral_T3 N_i N_j dA = A (1 + delta_ij) / 12,
+//   G_ij = integral_T3 grad N_i . grad N_j dA,
+//   b_i  = integral_T3 t * 2 (1 - eta) H N_i dA
+//        = t * A * 2 (1 - eta) H / 3.
+//
+// All integrals use the exact consistent T3 mass matrix; no reduced or nodal
+// quadrature is involved. This is an elementary local kernel only: it carries
+// no global assembly, boundary conditions, solver or CLI.
+
+@derive(Show)
+pub enum At2Error {
+    Geometry { reason: str },
+    Parameters { reason: str },
+    Field { reason: str },
+    Range { what: str },
+}
+
+pub fn describe_at2(error: At2Error) -> str {
+    match error {
+        .Geometry { reason } => "at2 geometry: $reason",
+        .Parameters { reason } => "at2 parameters: $reason",
+        .Field { reason } => "at2 field: $reason",
+        .Range { what } => "at2 value out of the finite f64 range: $what",
+    }
+}
+
+/// Element parameters. `thickness > 0`, `driving >= 0`, `fracture > 0`,
+/// `length > 0` and `0 < eta < 1`; all must be finite.
+@derive(Copy)
+pub struct At2Parameters {
+    thickness: f64,
+    driving: f64,
+    fracture: f64,
+    length: f64,
+    eta: f64,
+}
+
+/// 3 by 3 row-major matrix.
+pub struct At2Matrix {
+    m: [f64; 9],
+}
+
+/// Exact element result: stationarity matrix `stiffness` and right-hand side
+/// `rhs` of K d = b, average degradation `mean_g`, fracture energy and
+/// degraded elastic energy (both already integrated over thickness and area).
+pub struct At2Element {
+    stiffness: At2Matrix,
+    // Absolute contributions before cancellation in each stiffness entry.
+    stiffness_scale: At2Matrix,
+    rhs: [f64; 3],
+    bulk_row: f64,
+    mean_g: f64,
+    fracture_energy: f64,
+    elastic_energy: f64,
+}
+
+fn at2_parameters_reason(
+    thickness: f64, driving: f64, fracture: f64, length: f64, eta: f64,
+) -> Option<str> {
+    if !std.f64.is_finite(thickness) || !std.f64.is_finite(driving)
+        || !std.f64.is_finite(fracture) || !std.f64.is_finite(length)
+        || !std.f64.is_finite(eta) {
+        return .Some("thickness, H, Gc, ell and eta must be finite")
+    }
+    if !(thickness > 0.0) { return .Some("thickness must be greater than zero") }
+    if !(driving >= 0.0) { return .Some("H must be non-negative") }
+    if !(fracture > 0.0) { return .Some("Gc must be greater than zero") }
+    if !(length > 0.0) { return .Some("ell must be greater than zero") }
+    if !(eta > 0.0 && eta < 1.0) { return .Some("eta must satisfy 0 < eta < 1") }
+    .None
+}
+
+pub fn at2_parameters(
+    thickness: f64, driving: f64, fracture: f64, length: f64, eta: f64,
+) -> At2Parameters fails { At2Error } {
+    match at2_parameters_reason(thickness, driving, fracture, length, eta) {
+        .Some(reason) => fail At2Error.Parameters { reason },
+        .None => At2Parameters { thickness, driving, fracture, length, eta },
+    }
+}
+
+fn at2_geometry_reason(t: Triangle) -> Option<str> {
+    if !std.f64.is_finite(t.area) || !(t.area > 0.0) {
+        return .Some("area must be finite and positive")
+    }
+    if !std.f64.is_finite(t.size) || !(t.size > 0.0) {
+        return .Some("size must be finite and positive")
+    }
+    for i in 0..3u64 {
+        if !std.f64.is_finite(t.gx[i]) || !std.f64.is_finite(t.gy[i]) {
+            return .Some("shape-function gradients must be finite")
+        }
+    }
+    .None
+}
+
+fn at2_field_reason(d: [f64; 3]) -> Option<str> {
+    for value in d {
+        if !std.f64.is_finite(value) {
+            return .Some("nodal damage must be finite")
+        }
+        if value < 0.0 || value > 1.0 {
+            return .Some("nodal damage must lie in [0, 1]")
+        }
+    }
+    .None
+}
+
+fn at2_checked(value: f64, what: str) -> f64 fails { At2Error } {
+    if !std.f64.is_finite(value) { fail At2Error.Range { what: what.clone() } }
+    value
+}
+
+// Keep exponents until an assembled contribution has its final units.
+// Subnormal outputs lack a reliable relative precision for KKT checks.
+fn at2_output(x: fem.Wide, what: str) -> f64 fails { At2Error } {
+    let Some(value) = from_wide(x, x.mantissa != 0.0) else {
+        fail At2Error.Range { what: what.clone() }
+    }
+    value
+}
+
+fn at2_square(x: f64) -> fem.Wide {
+    fem.wide(x).times(fem.wide(x))
+}
+
+/// Evaluate the exact T3 AT2 element functional, K and b from `triangle`,
+/// validated parameters and nodal damage `d` in node order of the triangle.
+pub fn at2_element(
+    triangle: Triangle, parameters: At2Parameters, d: [f64; 3],
+) -> At2Element fails { At2Error } {
+    match at2_parameters_reason(
+        parameters.thickness, parameters.driving, parameters.fracture,
+        parameters.length, parameters.eta,
+    ) {
+        .Some(reason) => fail At2Error.Parameters { reason },
+        .None => {},
+    }
+    match at2_geometry_reason(triangle) {
+        .Some(reason) => fail At2Error.Geometry { reason },
+        .None => {},
+    }
+    match at2_field_reason(d) {
+        .Some(reason) => fail At2Error.Field { reason },
+        .None => {},
+    }
+
+    let thickness = parameters.thickness
+    let driving = parameters.driving
+    let fracture = parameters.fracture
+    let length = parameters.length
+    let eta = parameters.eta
+
+    let ax = [0.0f64; 3]
+    let ay = [0.0f64; 3]
+    for i in 0..3u64 {
+        ax[i] = at2_output(fem.wide(triangle.gx[i]).over(fem.wide(triangle.size)), "AT2 x gradient")?
+        ay[i] = at2_output(fem.wide(triangle.gy[i]).over(fem.wide(triangle.size)), "AT2 y gradient")?
+    }
+
+    let one_minus_eta = 1.0 - eta
+    let drive = fem.wide(2.0 * one_minus_eta).times(fem.wide(driving))
+    let bulk = fem.wide(fracture).over(fem.wide(length))
+    let gradient = fem.wide(fracture).times(fem.wide(length))
+    // Triangle stores area divided by the square of the element size.
+    let volume = fem.wide(thickness).times(fem.wide(triangle.area)).times(at2_square(triangle.size))
+    if !std.f64.is_finite(drive.value()) || !std.f64.is_finite(bulk.value())
+        || !std.f64.is_finite(gradient.value()) || !std.f64.is_finite(volume.value()) {
+        fail At2Error.Range { what: "AT2 coefficient overflow" }
+    }
+    let mass_unit = volume.times(wide_add(drive, bulk)).over(fem.wide(12.0))
+    let grad_scale = volume.times(gradient)
+    let bulk_scale = volume.times(bulk)
+    let d0 = d[0]
+    let d1 = d[1]
+    let d2 = d[2]
+    let sum_sq = wide_add(at2_square(d0), wide_add(at2_square(d1), at2_square(d2)))
+    let avg_d2 = wide_add(at2_square(d0 + d1 + d2), sum_sq).over(fem.wide(12.0))
+    // Integrate the square of the remaining field directly. Expanding
+    // around d = 0 loses the residual stiffness near complete fracture.
+    let r0 = 1.0 - d0
+    let r1 = 1.0 - d1
+    let r2 = 1.0 - d2
+    let remaining = r0 + r1 + r2
+    let mean_square = (remaining * remaining + r0 * r0 + r1 * r1 + r2 * r2) / 12.0
+    let mean_g = at2_checked(
+        eta + one_minus_eta * mean_square, "AT2 mean degradation",
+    )?
+
+    let gx = wide_add(fem.wide(d1 - d0).times(fem.wide(ax[1])),
+                      fem.wide(d2 - d0).times(fem.wide(ax[2])))
+    let gy = wide_add(fem.wide(d1 - d0).times(fem.wide(ay[1])),
+                      fem.wide(d2 - d0).times(fem.wide(ay[2])))
+    let grad2 = wide_add(gx.times(gx), gy.times(gy))
+    let fracture_energy = at2_output(
+        wide_add(bulk_scale.times(avg_d2), grad_scale.times(grad2)).times(fem.wide(0.5)),
+        "AT2 fracture energy",
+    )?
+    let elastic_energy = at2_output(
+        volume.times(fem.wide(mean_g)).times(fem.wide(driving)), "AT2 degraded elastic energy",
+    )?
+    let b_value = at2_output(volume.times(drive).over(fem.wide(3.0)), "AT2 load")?
+    let bulk_row = at2_output(bulk_scale.over(fem.wide(3.0)), "AT2 bulk row sum")?
+    let rhs = [b_value, b_value, b_value]
+
+    let entries = [0.0f64; 9]
+    let scales = [0.0f64; 9]
+    for i in 0..3u64 {
+        for j in 0..3u64 {
+            let mass = if i == j { mass_unit.times(fem.wide(2.0)) } else { mass_unit }
+            let xx = fem.wide(ax[i]).times(fem.wide(ax[j]))
+            let yy = fem.wide(ay[i]).times(fem.wide(ay[j]))
+            let dot = wide_add(xx, yy)
+            let magnitude = wide_add(wide_abs(xx), wide_abs(yy))
+            scales[3 * i + j] = at2_output(
+                wide_add(mass, grad_scale.times(magnitude)), "AT2 stiffness scale",
+            )?
+            entries[3 * i + j] = at2_output(
+                wide_add(mass, grad_scale.times(dot)), "AT2 stiffness entry",
+            )?
+        }
+    }
+
+    At2Element {
+        stiffness: At2Matrix { m: entries },
+        stiffness_scale: At2Matrix { m: scales },
+        rhs,
+        bulk_row,
+        mean_g,
+        fracture_energy,
+        elastic_energy,
+    }
+}

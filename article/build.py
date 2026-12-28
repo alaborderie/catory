@@ -3063,6 +3063,29 @@ au-delà du pic de charge. La localisation dépend du maillage car cette loi
 ne fixe aucune longueur de régularisation. Ces essais ne valident pas encore
 la rupture d’une poutre entaillée.</p></section>
 
+<section id="at2"><h2>Quelle énergie faut-il pour étendre une fissure ?</h2>
+<p>Dans le modèle de champ de phase <code>AT2</code>, la fissure est représentée par
+une bande où le matériau perd sa rigidité. Le champ de dommage est continu
+entre triangles. Une longueur interne fixe l’échelle de variation de ce
+champ. Une bande très étroite coûte de l’énergie parce que le dommage
+varie vite dans l’espace. Une bande très large en coûte aussi parce qu’un
+plus grand volume de matériau est endommagé.</p>
+<p>À chaque étape du chargement, le solveur alterne deux calculs. Il
+équilibre les déplacements à dommage fixé, puis minimise l’énergie par
+rapport au dommage à déplacements fixés. À chaque nœud, la borne inférieure
+reste le dommage atteint au dernier pas accepté. On peut ainsi décharger la
+bande sans effacer la fissure. Le contrôle final porte sur l’équilibre et
+sur les variations admissibles du dommage au même état. Il ne garantit
+pas que cet état soit le minimum global.</p>
+<p>Sur la bande de <code>plane/examples/at2_strip.txt</code>, la traction
+homogène donne une solution analytique. En imposant une amorce sur le bord
+inférieur, on peut aussi vérifier l’énergie de fissuration par une intégration
+indépendante sur les triangles. Le guide <code>plane/AT2.md</code> décrit
+ces contrôles et celui du profil d’une fissure droite. La loi isotrope
+dégrade aussi les zones comprimées et conserve une rigidité résiduelle
+dans la fissure. Ces limites comptent en flexion, notamment sous les appuis.
+La confrontation à une expérience de rupture reste à faire.</p></section>
+
 <section id="tetra-hyperelastique"><h2>Grande déformation sur tétraèdres</h2>
 <p>Un tétraèdre soumis à des étirements suivant ses arêtes peut ensuite tourner
 sans emmagasiner davantage d’énergie. Les contraintes et les forces tournent avec

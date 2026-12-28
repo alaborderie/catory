@@ -4,6 +4,7 @@ Python indices are 0-based; the text files and solver messages count from 1.
 """
 
 import math
+import operator
 from collections.abc import Set
 
 from . import _check, engine, results
@@ -77,6 +78,32 @@ def _mazars_law(value, name="mazars"):
             raise ModelError(
                 f"{name} {label} must be non-negative, got {value_!r}")
     return (k0, at, bt, ac, bc)
+
+
+def _at2_law(value, name="at2"):
+    """Validates a (Gc, length, eta) AT2 phase-field parameter tuple."""
+    if isinstance(value, (str, bytes, Set)):
+        raise ModelError(
+            f"{name} must be a (Gc, length, eta) tuple of numbers, got {value!r}")
+    try:
+        items = tuple(value)
+    except TypeError:
+        raise ModelError(
+            f"{name} must be a (Gc, length, eta) tuple of numbers, got {value!r}") from None
+    if len(items) != 3:
+        raise ModelError(
+            f"{name} must be a (Gc, length, eta) tuple, got {value!r}")
+    gc = _check.number(items[0], f"{name} Gc")
+    length = _check.number(items[1], f"{name} length")
+    eta = _check.number(items[2], f"{name} eta")
+    if not gc > 0.0:
+        raise ModelError(f"{name} Gc must be greater than zero, got {gc!r}")
+    if not length > 0.0:
+        raise ModelError(
+            f"{name} length must be greater than zero, got {length!r}")
+    if not 0.0 < eta < 1.0:
+        raise ModelError(f"{name} eta must satisfy 0 < eta < 1, got {eta!r}")
+    return (gc, length, eta)
 
 
 def _boolean(value, name):
@@ -265,7 +292,7 @@ class PlaneModel(_Mechanical):
 
     def __init__(self, mesh, young, poisson, thickness, plastic=None,
                  plastic_elements=None, fractions=None, hyperelastic=False,
-                 frictions=None, mazars=None):
+                 frictions=None, mazars=None, at2=None, at2_cracks=None):
         flag = _boolean(hyperelastic, "hyperelastic")
         if flag and (plastic is not None or plastic_elements is not None):
             raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
@@ -276,6 +303,15 @@ class PlaneModel(_Mechanical):
                 raise ModelError("'mazars' cannot be combined with 'hyperelastic'")
             if plastic is not None or plastic_elements is not None:
                 raise ModelError("'mazars' cannot be combined with 'plastic'")
+        at2_law = None
+        if at2 is not None:
+            at2_law = _at2_law(at2, "at2")
+            if mazars_law is not None:
+                raise ModelError("'at2' cannot be combined with 'mazars'")
+            if flag:
+                raise ModelError("'at2' cannot be combined with 'hyperelastic'")
+            if plastic is not None or plastic_elements is not None:
+                raise ModelError("'at2' cannot be combined with 'plastic'")
         super().__init__(mesh, young, poisson, 2)
         self.thickness = _check.number(thickness, "thickness")
         self._thermal = None
@@ -286,6 +322,8 @@ class PlaneModel(_Mechanical):
         self._hyperelastic = flag
         self._frictions = {}
         self._mazars = mazars_law
+        self._at2 = at2_law
+        self._at2_cracks = set()
         if plastic is not None:
             self._plastic = _plastic_law(plastic, "plastic")
         if plastic_elements is not None:
@@ -294,6 +332,11 @@ class PlaneModel(_Mechanical):
             self._plastic_elements = self._parse_plastic_elements(plastic_elements)
         if frictions is not None:
             self._add_friction_batch(self._parse_frictions(frictions))
+        if at2_cracks is not None:
+            nodes = self._parse_at2_selection(at2_cracks, "at2_cracks")
+            if at2_law is None:
+                raise ModelError("at2_crack requires at2")
+            self._at2_cracks = set(nodes)
         if fractions is not None:
             self._fractions = _fraction_values(fractions)
 
@@ -314,6 +357,8 @@ class PlaneModel(_Mechanical):
                 raise ModelError("'friction' cannot be combined with 'hyperelastic'")
             if self._mazars is not None:
                 raise ModelError("'hyperelastic' cannot be combined with 'mazars'")
+            if self._at2 is not None:
+                raise ModelError("'hyperelastic' cannot be combined with 'at2'")
         self._hyperelastic = flag
 
     @property
@@ -334,6 +379,8 @@ class PlaneModel(_Mechanical):
                 raise ModelError("'friction' cannot be combined with 'plastic'")
             if self._mazars is not None:
                 raise ModelError("'plastic' cannot be combined with 'mazars'")
+            if self._at2 is not None:
+                raise ModelError("'plastic' cannot be combined with 'at2'")
             self._plastic = _plastic_law(value, "plastic")
 
     @property
@@ -355,7 +402,126 @@ class PlaneModel(_Mechanical):
             raise ModelError("'mazars' cannot be combined with 'expansion'")
         if self._frictions:
             raise ModelError("'mazars' cannot be combined with 'friction'")
+        if self._at2 is not None:
+            raise ModelError("'mazars' cannot be combined with 'at2'")
         self._mazars = law
+
+    @property
+    def at2(self):
+        """Global `(Gc, length, eta)` AT2 phase-field parameters, or None."""
+        return self._at2
+
+    @at2.setter
+    def at2(self, value):
+        if value is None:
+            if self._at2_cracks:
+                raise ModelError(
+                    "cannot remove at2 while at2_crack nodes exist")
+            self._at2 = None
+            return
+        law = _at2_law(value, "at2")
+        if self._hyperelastic:
+            raise ModelError("'at2' cannot be combined with 'hyperelastic'")
+        if self._plastic is not None or self._plastic_elements:
+            raise ModelError("'at2' cannot be combined with 'plastic'")
+        if self._mazars is not None:
+            raise ModelError("'at2' cannot be combined with 'mazars'")
+        if self._thermal is not None:
+            raise ModelError("'at2' cannot be combined with 'expansion'")
+        if self._frictions:
+            raise ModelError("'at2' cannot be combined with 'friction'")
+        self._at2 = law
+
+    @property
+    def at2_gc(self):
+        """AT2 fracture toughness Gc in J/m2, or None when AT2 is inactive."""
+        return None if self._at2 is None else self._at2[0]
+
+    @property
+    def at2_length(self):
+        """AT2 internal length in m, or None when AT2 is inactive."""
+        return None if self._at2 is None else self._at2[1]
+
+    @property
+    def at2_eta(self):
+        """AT2 residual stiffness eta, or None when AT2 is inactive."""
+        return None if self._at2 is None else self._at2[2]
+
+    @property
+    def at2_cracks(self):
+        """Sorted tuple of 0-based nodes with initial damage one."""
+        return tuple(sorted(self._at2_cracks))
+
+    @property
+    def at2_crack_nodes(self):
+        """Alias of `at2_cracks`."""
+        return self.at2_cracks
+
+    @at2_crack_nodes.setter
+    def at2_crack_nodes(self, where):
+        self.at2_cracks = where
+
+    @at2_cracks.setter
+    def at2_cracks(self, where):
+        if where is None:
+            self._at2_cracks = set()
+            return
+        nodes = self._parse_at2_selection(where, "at2_cracks")
+        if self._at2 is None:
+            raise ModelError("at2_crack requires at2")
+        self._at2_cracks = set(nodes)
+
+    def _parse_at2_selection(self, where, name):
+        """Validates a group name, node index or iterable for at2_crack."""
+        if isinstance(where, (bytes, bool)):
+            raise ModelError(
+                f"{name} must be a group name, node index or iterable of nodes")
+        try:
+            scalar = operator.index(where)
+        except TypeError:
+            scalar = None
+        if scalar is not None:
+            return (_check.index(scalar, len(self.mesh.points), "node"),)
+        if isinstance(where, str):
+            return tuple(self.mesh.nodes(where))
+        if isinstance(where, Set):
+            raise ModelError(
+                f"{name} must be an ordered iterable of nodes or group names")
+        try:
+            items = tuple(where)
+        except TypeError:
+            raise ModelError(
+                f"{name} must be a group name, node index or iterable of nodes, "
+                f"got {where!r}") from None
+        if not items:
+            raise ModelError(f"{name} must select at least one node")
+        chosen = set()
+        for item in items:
+            if isinstance(item, bytes):
+                raise ModelError(
+                    f"{name} entries must be node indices or group names")
+            if isinstance(item, str):
+                chosen.update(self.mesh.nodes(item))
+            else:
+                chosen.add(_check.index(item, len(self.mesh.points), "node"))
+        return tuple(sorted(chosen))
+
+    def at2_crack(self, where):
+        """Declares nodes with initial AT2 damage d = 1.
+
+        `where` is a boundary group name (including Gmsh groups), a 0-based
+        node index or an ordered iterable of node indices or group names. The
+        AT2 model must already be selected. Repeating a node is idempotent and
+        the selection is stored sorted. Invalid input or a model without AT2
+        raises ModelError and leaves the model unchanged.
+        """
+        if self._at2 is None:
+            raise ModelError("at2_crack requires at2")
+        nodes = self._parse_at2_selection(where, "at2_crack")
+        self._at2_cracks.update(nodes)
+
+    add_at2_crack = at2_crack
+    crack = at2_crack
 
     @property
     def fractions(self):
@@ -429,6 +595,8 @@ class PlaneModel(_Mechanical):
             raise ModelError("'friction' cannot be combined with 'expansion'")
         if self._mazars is not None:
             raise ModelError("'friction' cannot be combined with 'mazars'")
+        if self._at2 is not None:
+            raise ModelError("'friction' cannot be combined with 'at2'")
         for node, pair in additions.items():
             if any(key[0] == node and key[1] in (0, 1) for key in self._fixed):
                 raise ModelError(
@@ -514,6 +682,8 @@ class PlaneModel(_Mechanical):
             raise ModelError("'friction' cannot be combined with 'plastic'")
         if self._mazars is not None:
             raise ModelError("'plastic' cannot be combined with 'mazars'")
+        if self._at2 is not None:
+            raise ModelError("'plastic' cannot be combined with 'at2'")
         if self._plastic is None:
             raise ModelError("plastic_element requires a global plastic law")
         index = _check.index(cell, len(self.mesh.cells), "cell")
@@ -533,6 +703,8 @@ class PlaneModel(_Mechanical):
             raise ModelError("'friction' cannot be combined with 'plastic'")
         if self._mazars is not None:
             raise ModelError("'plastic' cannot be combined with 'mazars'")
+        if self._at2 is not None:
+            raise ModelError("'plastic' cannot be combined with 'at2'")
         if self._plastic is None:
             raise ModelError("plastic_element requires a global plastic law")
         if not isinstance(group, CellGroup):
@@ -578,6 +750,8 @@ class PlaneModel(_Mechanical):
             raise ModelError("'hyperelastic' cannot be combined with 'expansion'")
         if self._mazars is not None:
             raise ModelError("'expansion' cannot be combined with 'mazars'")
+        if self._at2 is not None:
+            raise ModelError("'expansion' cannot be combined with 'at2'")
         if not isinstance(result, results.ThermalResult):
             raise ModelError("thermal_expansion needs the result of ThermalModel.solve()")
         if unit not in ("K", "degC"):
@@ -615,6 +789,41 @@ class PlaneModel(_Mechanical):
         self._thermal = (default_alpha, reference, tuple(field))
 
     def _read(self, output, method, stderr=""):
+        if self._at2 is not None:
+            expected = self._fractions if self._fractions is not None else (1.0,)
+            materials = []
+            for cell in range(len(self.mesh.cells)):
+                material = self._materials.get(cell)
+                if material is None:
+                    materials.append((self.young, self.poisson))
+                else:
+                    materials.append((material.young, material.poisson))
+            loads = {}
+            for load in self._loads:
+                for node, axis, value in self._nodal_forces(load):
+                    loads.setdefault((node, axis), []).append(value)
+            history, mechanics = results.parse_at2_output(
+                output, expected, mesh=self.mesh,
+                gc=self._at2[0], length=self._at2[1], eta=self._at2[2],
+                thickness=self.thickness, materials=tuple(materials),
+                fixed=self._fixed, cracks=tuple(sorted(self._at2_cracks)),
+                forces={key: math.fsum(values) for key, values in loads.items()})
+            result = results.read_mechanical(
+                self._solver, self.mesh, mechanics, method)
+            final = history[-1]
+            if (result.iterations != final.linear_iterations
+                    or result.residual != final.mechanical_residual):
+                raise OutputError(
+                    "final AT2 fraction disagrees with the solver line: "
+                    f"({final.linear_iterations!r}, {final.mechanical_residual!r}) "
+                    f"instead of ({result.iterations!r}, {result.residual!r})")
+            results.verify_at2_final(result, final, self.mesh, materials)
+            result.fraction_history = history
+            result.damage = [node.damage for node in final.nodes]
+            result.mean_g = [element.mean_g for element in final.elements]
+            result.kappa = []
+            self._check_final_balance(result, final, "AT2")
+            return result
         if self._mazars is not None:
             result = results.read_mechanical(self._solver, self.mesh, output, method)
             expected = self._fractions if self._fractions is not None else (1.0,)
@@ -684,6 +893,10 @@ class PlaneModel(_Mechanical):
 
     def _check_mazars_balance(self, result, final):
         """Checks final Mazars diagnostics against loads, reactions and equilibrium."""
+        self._check_final_balance(result, final, "Mazars")
+
+    def _check_final_balance(self, result, final, label):
+        """Checks final load fraction against loads, reactions and equilibrium."""
         nodes = len(self.mesh.points)
         raw = {}
         for load in self._loads:
@@ -728,7 +941,7 @@ class PlaneModel(_Mechanical):
             scale = max(abs(computed), abs(reported), terms, 1e-300)
             if abs(reported - computed) > 1e-7 * scale:
                 raise OutputError(
-                    f"Mazars equilibrium {name} {reported!r} disagrees with "
+                    f"{label} equilibrium {name} {reported!r} disagrees with "
                     f"solved loads and reactions {computed!r}")
 
     def _plastic_fields(self, result):
@@ -804,6 +1017,10 @@ class PlaneModel(_Mechanical):
             yield f"expansion {alpha!r} {reference!r}"
         if self._mazars is not None:
             yield "mazars " + " ".join(repr(value) for value in self._mazars)
+        if self._at2 is not None:
+            yield "at2 " + " ".join(repr(value) for value in self._at2)
+            for node in sorted(self._at2_cracks):
+                yield f"at2_crack {node + 1}"
         if self._plastic is not None:
             sy, hardening = self._plastic
             yield f"plastic {sy!r} {hardening!r}"

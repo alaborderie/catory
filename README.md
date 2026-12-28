@@ -6,7 +6,7 @@ Catory is a finite element solver written in Blood for linear elasticity, steady
 heat conduction, small-strain elastoplasticity, longitudinal vibrations and
 frictionless contact in bars. It also handles nodal Coulomb contact in 2D and 3D,
 finite-strain hyperelasticity in bars, plane-stress triangles and tetrahedra,
-local Mazars damage in plane stress and irreversible damage at a prescribed
+local Mazars damage and isotropic AT2 fracture in plane stress and irreversible damage at a prescribed
 cohesive interface.
 The [scientific article in French](article/catory.html) presents the
 equations, validation results and limitations. Download the HTML and open it locally
@@ -19,7 +19,7 @@ This repository publishes tested snapshots. There is no tagged release.
 | Program | Model |
 | --- | --- |
 | [bar](#1d-bar) | Uniform elastic bar clamped at one end |
-| [plane](plane/README.md) | Plane stress with linear triangles, von Mises plasticity, local Mazars damage, neo-Hookean hyperelasticity or dry friction |
+| [plane](plane/README.md) | Plane stress with linear triangles, von Mises plasticity, local Mazars damage, isotropic AT2 fracture, neo-Hookean hyperelasticity or dry friction |
 | [solid](solid/README.md) | 3D tetrahedra with linear elasticity, von Mises plasticity, neo-Hookean hyperelasticity or dry friction |
 | [thermal](thermal/README.md) | Steady conduction with triangles or tetrahedra |
 | [plastic](plastic/README.md) | Uniaxial small-strain elastoplastic point with linear isotropic hardening |
@@ -42,6 +42,11 @@ runs a plane-stress loading and unloading cycle and writes the reaction history
 and final plastic strain field. The 3D plastic solver currently takes text input.
 The [plane guide](plane/README.md) and [solid guide](solid/README.md) describe
 the nonlinear checks and limitations.
+
+The [AT2 strip](python/examples/at2_strip.py) records nodal damage,
+reactions and energies at each load step. The [AT2 guide](python/AT2.md)
+shows how to seed a crack and export the final field. The model degrades
+both tension and compression. The strip checks use synthetic material data.
 
 The [Mazars strip](python/examples/mazars_strip.py) loads, unloads and
 reloads a plane-stress mesh. Its JSON history records the maximum equivalent
@@ -294,6 +299,7 @@ PYTHONPATH=python python3 python/examples/solid_tension.py block.vtu
 PYTHONPATH=python python3 python/examples/thermal_plate.py plate.vtu
 PYTHONPATH=python python3 python/examples/plastic_cycle.py cycle.vtu
 PYTHONPATH=python python3 python/examples/plastic_curve.py curve.json strip.vtu
+PYTHONPATH=python python3 python/examples/at2_strip.py at2.json at2.vtu
 PYTHONPATH=python python3 python/examples/mazars_strip.py mazars.json mazars.vtu
 PYTHONPATH=python python3 python/examples/friction_cycle.py friction.json friction.vtu
 PYTHONPATH=python python3 python/examples/friction_solid_cycle.py solid-contact.json solid-contact.vtu

@@ -1,0 +1,392 @@
+namespace plane;
+
+fn at2_ref_triangle() -> Triangle {
+    Triangle {
+        gx: [-1.0, 1.0, 0.0],
+        gy: [-1.0, 0.0, 1.0],
+        area: 0.5,
+        size: 1.0,
+    }
+}
+
+fn at2_close(got: f64, want: f64, scale: f64, tol: f64) -> bool {
+    std.f64.abs(got - want) <= tol * std.num.max(std.f64.abs(scale), 1.0)
+}
+
+fn at2_energy(e: At2Element) -> f64 {
+    e.fracture_energy + e.elastic_energy
+}
+
+fn at2_residual(e: At2Element, d: [f64; 3]) -> [f64; 3] {
+    let r = [0.0f64; 3]
+    for i in 0..3u64 {
+        r[i] = e.stiffness.m[3 * i] * d[0]
+            + e.stiffness.m[3 * i + 1] * d[1]
+            + e.stiffness.m[3 * i + 2] * d[2]
+            - e.rhs[i]
+    }
+    r
+}
+
+fn at2_parameter_rejected(
+    thickness: f64, driving: f64, fracture: f64, length: f64, eta: f64,
+) -> bool fails { At2Error } {
+    try {
+        let _ = at2_parameters(thickness, driving, fracture, length, eta)?
+        false
+    } catch {
+        At2Error.Parameters { .. } => true,
+        err => fail err,
+    }
+}
+
+fn at2_geometry_rejected(t: Triangle, p: At2Parameters, d: [f64; 3]) -> bool fails { At2Error } {
+    try {
+        let _ = at2_element(t, p, d)?
+        false
+    } catch {
+        At2Error.Geometry { .. } => true,
+        err => fail err,
+    }
+}
+
+fn at2_field_rejected(t: Triangle, p: At2Parameters, d: [f64; 3]) -> bool fails { At2Error } {
+    try {
+        let _ = at2_element(t, p, d)?
+        false
+    } catch {
+        At2Error.Field { .. } => true,
+        err => fail err,
+    }
+}
+
+fn at2_range_rejected(t: Triangle, p: At2Parameters, d: [f64; 3]) -> bool fails { At2Error } {
+    try {
+        let _ = at2_element(t, p, d)?
+        false
+    } catch {
+        At2Error.Range { .. } => true,
+        err => fail err,
+    }
+}
+
+test "at2 homogeneous field matches exact integrals and stationarity" {
+    let t = at2_ref_triangle()
+    let p = at2_parameters(2.5, 3.0, 5.0, 0.7, 0.25)?
+    let d = [0.4f64, 0.4, 0.4]
+    let e = at2_element(t, p, d)?
+    let want_g = 0.25 + 0.75 * 0.6 * 0.6
+    assert at2_close(e.mean_g, want_g, want_g, 1e-13)
+    let want_fracture = 2.5 * (5.0 / 2.0) * (0.5 * 0.4 * 0.4 / 0.7)
+    assert at2_close(e.fracture_energy, want_fracture, want_fracture, 1e-13)
+    let want_elastic = 2.5 * 0.5 * 3.0 * want_g
+    assert at2_close(e.elastic_energy, want_elastic, want_elastic, 1e-13)
+
+    // The gradient term vanishes for uniform damage.
+    let drive = 2.0 * (1.0 - 0.25) * 3.0
+    let d_star = drive / (drive + 5.0 / 0.7)
+    let solved = at2_element(t, p, [d_star, d_star, d_star])?
+    let residual = at2_residual(solved, [d_star, d_star, d_star])
+    for i in 0..3u64 {
+        assert at2_close(residual[i], 0.0, solved.rhs[0], 1e-12)
+    }
+    let want_star_g = 0.25 + 0.75 * (1.0 - d_star) * (1.0 - d_star)
+    assert at2_close(solved.mean_g, want_star_g, want_star_g, 1e-13)
+}
+
+test "at2 affine field has exact constant gradient and energy integrals" {
+    let t = at2_ref_triangle()
+    let p = at2_parameters(2.5, 3.0, 5.0, 0.7, 0.25)?
+    // d(x, y) = 0.1 + 0.2 x + 0.3 y on nodes (0,0), (1,0), (0,1).
+    let d = [0.1f64, 0.3, 0.4]
+    let e = at2_element(t, p, d)?
+    let gx = 0.2
+    let gy = 0.3
+    let avg_d2 = (0.8 * 0.8 + (0.1 * 0.1 + 0.3 * 0.3 + 0.4 * 0.4)) / 12.0
+    let want_g = 0.25 + 0.75 * (1.0 - (2.0 / 3.0) * 0.8 + avg_d2)
+    let want_fracture = 2.5 * (5.0 / 2.0)
+        * (0.5 * avg_d2 / 0.7 + 0.7 * 0.5 * (gx * gx + gy * gy))
+    let want_elastic = 2.5 * 0.5 * 3.0 * want_g
+    assert at2_close(e.mean_g, want_g, want_g, 1e-13)
+    assert at2_close(e.fracture_energy, want_fracture, want_fracture, 1e-13)
+    assert at2_close(e.elastic_energy, want_elastic, want_elastic, 1e-13)
+    for i in 0..3u64 {
+        for j in 0..3u64 {
+            assert e.stiffness.m[3 * i + j] == e.stiffness.m[3 * j + i]
+        }
+    }
+
+    // Same nodal affine profile on the triangle scaled by two in size and
+    // area: t.size divides the stored scaled gradients, so the actual
+    // gradient halves and the d2 integral scales by area four.
+    let scaled = Triangle {
+        gx: [-1.0, 1.0, 0.0],
+        gy: [-1.0, 0.0, 1.0],
+        area: 0.5,
+        size: 2.0,
+    }
+    let e2 = at2_element(scaled, p, d)?
+    let sgx = 0.1
+    let sgy = 0.15
+    let want_fracture_scaled = 2.5 * (5.0 / 2.0)
+        * (2.0 * avg_d2 / 0.7 + 0.7 * 2.0 * (sgx * sgx + sgy * sgy))
+    let want_elastic_scaled = 4.0 * want_elastic
+    assert at2_close(
+        e2.fracture_energy, want_fracture_scaled, want_fracture_scaled, 1e-12,
+    )
+    assert at2_close(
+        e2.elastic_energy, want_elastic_scaled, want_elastic_scaled, 1e-12,
+    )
+    assert at2_close(e2.mean_g, want_g, want_g, 1e-12)
+}
+
+test "at2 element is invariant under all node permutations" {
+    let t = at2_ref_triangle()
+    let p = at2_parameters(1.7, 2.3, 3.1, 0.6, 0.2)?
+    let d = [0.15f64, 0.55, 0.95]
+    let base = at2_element(t, p, d)?
+    let permutations = [
+        [0u64, 1u64, 2u64],
+        [0u64, 2u64, 1u64],
+        [1u64, 0u64, 2u64],
+        [1u64, 2u64, 0u64],
+        [2u64, 0u64, 1u64],
+        [2u64, 1u64, 0u64],
+    ]
+    for perm in permutations {
+        let pt = Triangle {
+            gx: [t.gx[perm[0]], t.gx[perm[1]], t.gx[perm[2]]],
+            gy: [t.gy[perm[0]], t.gy[perm[1]], t.gy[perm[2]]],
+            area: t.area,
+            size: t.size,
+        }
+        let pd = [d[perm[0]], d[perm[1]], d[perm[2]]]
+        let e = at2_element(pt, p, pd)?
+        assert at2_close(e.mean_g, base.mean_g, base.mean_g, 1e-13)
+        assert at2_close(
+            e.fracture_energy, base.fracture_energy, base.fracture_energy, 1e-12,
+        )
+        assert at2_close(
+            e.elastic_energy, base.elastic_energy, base.elastic_energy, 1e-12,
+        )
+        for i in 0..3u64 {
+            assert at2_close(e.rhs[i], base.rhs[perm[i]], base.rhs[0], 1e-12)
+            for j in 0..3u64 {
+                let want = base.stiffness.m[3 * perm[i] + perm[j]]
+                assert at2_close(e.stiffness.m[3 * i + j], want, want, 1e-12)
+            }
+        }
+    }
+}
+
+test "at2 derivatives match finite differences of energy and residual" {
+    let t = at2_ref_triangle()
+    let p = at2_parameters(2.0, 1.5, 4.0, 0.8, 0.2)?
+    let d = [0.2f64, 0.5, 0.8]
+    let base = at2_element(t, p, d)?
+    let h = 1e-5
+    let r0 = at2_residual(base, d)
+    for i in 0..3u64 {
+        let dp = d
+        let dm = d
+        dp[i] = d[i] + h
+        dm[i] = d[i] - h
+        let ep = at2_element(t, p, dp)?
+        let em = at2_element(t, p, dm)?
+        let fd_energy = (at2_energy(ep) - at2_energy(em)) / (2.0 * h)
+        assert at2_close(fd_energy, r0[i], 1.0, 1e-8)
+        let rp = at2_residual(ep, dp)
+        let rm = at2_residual(em, dm)
+        for j in 0..3u64 {
+            let fd_k = (rp[j] - rm[j]) / (2.0 * h)
+            let want = base.stiffness.m[3 * j + i]
+            assert at2_close(fd_k, want, want, 1e-7)
+        }
+    }
+}
+
+test "at2 respects damage bounds, intact zero and H = 0" {
+    let t = at2_ref_triangle()
+    let p = at2_parameters(1.2, 2.0, 3.0, 0.5, 0.3)?
+    let zero = at2_element(t, p, [0.0, 0.0, 0.0])?
+    assert at2_close(zero.mean_g, 1.0, 1.0, 1e-14)
+    assert zero.fracture_energy == 0.0
+    assert at2_close(zero.elastic_energy, 1.2 * 0.5 * 2.0, 1.0, 1e-14)
+
+    let full = at2_element(t, p, [1.0, 1.0, 1.0])?
+    assert at2_close(full.mean_g, 0.3, 1.0, 1e-14)
+    let want_full_fracture = 1.2 * (3.0 / 2.0) * (0.5 * 1.0 / 0.5)
+    assert at2_close(full.fracture_energy, want_full_fracture, want_full_fracture, 1e-13)
+    assert at2_close(full.elastic_energy, 1.2 * 0.5 * 2.0 * 0.3, 1.0, 1e-14)
+
+    let mixed = at2_element(t, p, [0.0, 0.5, 1.0])?
+    assert mixed.mean_g >= 0.3 - 1e-14 && mixed.mean_g <= 1.0 + 1e-14
+    assert mixed.fracture_energy > 0.0 && mixed.elastic_energy > 0.0
+
+    let pH0 = at2_parameters(1.0, 0.0, 2.0, 0.4, 0.5)?
+    let h0 = at2_element(t, pH0, [0.2, 0.6, 0.9])?
+    assert h0.elastic_energy == 0.0
+    for i in 0..3u64 {
+        assert h0.rhs[i] == 0.0
+    }
+    assert h0.fracture_energy > 0.0
+}
+
+test "at2 rejects invalid parameters, geometry and fields" {
+    assert at2_parameter_rejected(0.0, 1.0, 1.0, 1.0, 0.5)?
+    assert at2_parameter_rejected(-1.0, 1.0, 1.0, 1.0, 0.5)?
+    assert at2_parameter_rejected(std.f64.NAN, 1.0, 1.0, 1.0, 0.5)?
+    assert at2_parameter_rejected(1.0, -1.0, 1.0, 1.0, 0.5)?
+    assert at2_parameter_rejected(1.0, std.f64.INFINITY, 1.0, 1.0, 0.5)?
+    assert at2_parameter_rejected(1.0, 1.0, 0.0, 1.0, 0.5)?
+    assert at2_parameter_rejected(1.0, 1.0, -1.0, 1.0, 0.5)?
+    assert at2_parameter_rejected(1.0, 1.0, std.f64.NAN, 1.0, 0.5)?
+    assert at2_parameter_rejected(1.0, 1.0, 1.0, 0.0, 0.5)?
+    assert at2_parameter_rejected(1.0, 1.0, 1.0, -1.0, 0.5)?
+    assert at2_parameter_rejected(1.0, 1.0, 1.0, std.f64.NAN, 0.5)?
+    assert at2_parameter_rejected(1.0, 1.0, 1.0, 1.0, 0.0)?
+    assert at2_parameter_rejected(1.0, 1.0, 1.0, 1.0, 1.0)?
+    assert at2_parameter_rejected(1.0, 1.0, 1.0, 1.0, -0.1)?
+    assert at2_parameter_rejected(1.0, 1.0, 1.0, 1.0, 1.1)?
+    assert at2_parameter_rejected(1.0, 1.0, 1.0, 1.0, std.f64.NAN)?
+
+    let p = at2_parameters(1.0, 1.0, 2.0, 0.5, 0.25)?
+    let d = [0.2f64, 0.4, 0.6]
+    let bad_area = Triangle {
+        gx: [-1.0, 1.0, 0.0],
+        gy: [-1.0, 0.0, 1.0],
+        area: 0.0,
+        size: 1.0,
+    }
+    assert at2_geometry_rejected(bad_area, p, d)?
+    let bad_size = Triangle {
+        gx: [-1.0, 1.0, 0.0],
+        gy: [-1.0, 0.0, 1.0],
+        area: 0.5,
+        size: 0.0,
+    }
+    assert at2_geometry_rejected(bad_size, p, d)?
+    let bad_grad = Triangle {
+        gx: [-1.0, std.f64.NAN, 0.0],
+        gy: [-1.0, 0.0, 1.0],
+        area: 0.5,
+        size: 1.0,
+    }
+    assert at2_geometry_rejected(bad_grad, p, d)?
+
+    let t = at2_ref_triangle()
+    assert at2_field_rejected(t, p, [-1e-12, 0.4, 0.6])?
+    assert at2_field_rejected(t, p, [0.2, 1.0 + 1e-12, 0.6])?
+    assert at2_field_rejected(t, p, [0.2, std.f64.NAN, 0.6])?
+    assert at2_field_rejected(t, p, [0.2, 0.4, std.f64.INFINITY])?
+}
+
+test "at2 rejects finite-input overflow" {
+    let t = at2_ref_triangle()
+    let d = [0.2f64, 0.4, 0.6]
+
+    // Gc / ell overflows although both parameters are finite.
+    let p_bulk = at2_parameters(1.0, 0.0, 1e200, 1e-200, 0.5)?
+    assert at2_range_rejected(t, p_bulk, d)?
+
+    // Gc * ell overflows.
+    let p_grad = at2_parameters(1.0, 0.0, 1e200, 1e200, 0.5)?
+    assert at2_range_rejected(t, p_grad, d)?
+
+    // Driving coefficient 2 (1 - eta) H overflows.
+    let p_drive = at2_parameters(1.0, 1e308, 1.0, 1.0, 1e-10)?
+    assert at2_range_rejected(t, p_drive, d)?
+
+    // Thickness times area overflows.
+    let big = Triangle {
+        gx: [-1.0, 1.0, 0.0],
+        gy: [-1.0, 0.0, 1.0],
+        area: 1e200,
+        size: 1.0,
+    }
+    let p_volume = at2_parameters(1e200, 0.0, 1.0, 1.0, 0.5)?
+    assert at2_range_rejected(big, p_volume, d)?
+
+    // Degraded elastic energy overflows for finite volume and H.
+    let p_energy = at2_parameters(1.0, 1e10, 1.0, 1.0, 0.5)?
+    let big_area = Triangle {
+        gx: [-1.0, 1.0, 0.0],
+        gy: [-1.0, 0.0, 1.0],
+        area: 1e300,
+        size: 1.0,
+    }
+    assert at2_range_rejected(big_area, p_energy, d)?
+
+    // A geometry gradient divided by size can overflow.
+    let thin = Triangle {
+        gx: [-1.0, 1.0, 0.0],
+        gy: [-1.0, 0.0, 1.0],
+        area: 1e-200,
+        size: 1e-300,
+    }
+    let p_thin = at2_parameters(1.0, 0.0, 1.0, 1.0, 0.5)?
+    assert at2_range_rejected(thin, p_thin, d)?
+}
+
+test "at2 residual stiffness survives nearly complete damage" {
+    let p = at2_parameters(2.0, 1.0, 1.0, 1.0, 1e-22)?
+    let q = 1.0 - 1e-9
+    let e = at2_element(at2_ref_triangle(), p, [q, q, q])?
+    let want = 1e-22 + (1.0 - q) * (1.0 - q)
+    assert std.f64.abs(e.mean_g / want - 1.0) < 1e-13
+    assert std.f64.abs(e.elastic_energy / want - 1.0) < 1e-13
+}
+
+// Unit width and thickness, Gc = ell = 1. On [-4,4] a straight crack
+// at x=0 with free outer boundaries has d=cosh(4-|x|)/cosh(4).
+// Integrate its nodal interpolant on two mirrored half-strips. This
+// checks element integration independently of the global phase solve.
+fn at2_strip_error(n: u64, h: f64) -> f64 fails { At2Error } {
+    let p = at2_parameters(1.0, 0.0, 1.0, 1.0, 1e-8)?
+    let t = Triangle {
+        gx: [-1.0 / h, 1.0 / h, 0.0], gy: [-1.0, 0.0, 1.0],
+        area: h / 2.0, size: 1.0,
+    }
+    let tail = std.f64.exp(-8.0)
+    let energy = 0.0
+    let left = 1.0
+    let x = 0.0
+    for _i in 0..n {
+        x = x + h
+        let right = (std.f64.exp(-x) + std.f64.exp(x - 8.0)) / (1.0 + tail)
+        let a = at2_element(t, p, [left, right, left])?
+        let b = at2_element(t, p, [right, left, right])?
+        energy = energy + 2.0 * (a.fracture_energy + b.fracture_energy)
+        left = right
+    }
+    energy - (1.0 - tail) / (1.0 + tail)
+}
+
+test "at2 straight crack interpolant approaches the exact energy from above" {
+    let coarse = at2_strip_error(8, 0.5)?
+    let medium = at2_strip_error(16, 0.25)?
+    let fine = at2_strip_error(32, 0.125)?
+    // Independent 1D integral on each mirrored pair of intervals [a,b]:
+    // h*(d_a^2 + d_a*d_b + d_b^2)/3 + (d_b - d_a)^2/h.
+    assert std.f64.abs(coarse - 0.010466556614980416) < 1e-13
+    assert std.f64.abs(medium - 0.0026164909501267264) < 1e-13
+    assert std.f64.abs(fine - 0.0006541041310907936) < 1e-13
+    assert coarse / medium > 3.9 && coarse / medium < 4.2
+    assert medium / fine > 3.9 && medium / fine < 4.2
+}
+
+test "at2 representable elastic energy with tiny thickness and residual stiffness" {
+    let p = at2_parameters(1e-200, 1e200, 1.0, 1.0, 1e-200)?
+    let e = at2_element(at2_ref_triangle(), p, [1.0, 1.0, 1.0])?
+    assert std.f64.abs(e.elastic_energy / 5e-201 - 1.0) < 1e-14
+}
+
+test "at2 fracture energy survives tiny scale and small squared damage" {
+    let t = at2_ref_triangle()
+    let p = at2_parameters(1e-200, 0.0, 1e-123, 1e-100, 0.5)?
+    let a = at2_element(t, p, [1.0, 1.0, 1.0])?
+    assert std.f64.abs(a.fracture_energy / 2.5e-224 - 1.0) < 1e-13
+    let q = at2_parameters(1e200, 0.0, 1.0, 1.0, 0.5)?
+    let b = at2_element(t, q, [2e-162, 2e-162, 2e-162])?
+    assert std.f64.abs(b.fracture_energy / 1e-124 - 1.0) < 1e-13
+}

@@ -6,6 +6,7 @@ expected mesh. Anything else raises OutputError.
 
 import math
 import re
+import sys
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from typing import NamedTuple
@@ -123,6 +124,123 @@ class MazarsFractionRecord:
     def secant_iterations(self):
         """Explicit alias of `iterations` (bounded secant corrections)."""
         return self.iterations
+
+
+@dataclass(frozen=True)
+class At2NodeRecord:
+    """Immutable AT2 nodal state of one load fraction.
+
+    `node` is the 0-based mesh node. `damage` is the nodal phase field in
+    `[0, 1]` (0 intact, 1 fully damaged), `ux_m`/`uy_m` are the nodal
+    displacements in m and `rx_N`/`ry_N` the support reactions in N.
+    """
+
+    node: int
+    damage: float
+    ux_m: float
+    uy_m: float
+    rx_N: float
+    ry_N: float
+
+    @property
+    def index(self):
+        """Alias of the 0-based node index."""
+        return self.node
+
+    @property
+    def displacement_m(self):
+        """Token pair `(ux_m, uy_m)` in m."""
+        return (self.ux_m, self.uy_m)
+
+    @property
+    def reaction_N(self):
+        """Token pair `(rx_N, ry_N)` in N."""
+        return (self.rx_N, self.ry_N)
+
+
+@dataclass(frozen=True)
+class At2ElementRecord:
+    """Immutable AT2 element mean degradation of one load fraction.
+
+    `element` is the 0-based mesh cell and `mean_g` is the exact element mean
+    of `g(d) = eta + (1 - eta) (1 - d)^2` over the T3 triangle.
+    """
+
+    element: int
+    mean_g: float
+
+    @property
+    def index(self):
+        """Alias of the 0-based element index."""
+        return self.element
+
+    @property
+    def degradation(self):
+        """Alias of `mean_g`."""
+        return self.mean_g
+
+
+@dataclass(frozen=True)
+class At2FractionRecord:
+    """Immutable AT2 history and energies of one accepted load fraction.
+
+    `fraction` is the requested load factor and `step` its 1-based position.
+    `alternations` counts mechanical/damage alternating iterations,
+    `linear_iterations` the last mechanical linear solve and `sweeps` the last
+    scalar projected Gauss-Seidel damage solve. `mechanical_residual` and
+    `damage_residual` are the accepted relative residuals. `elastic_energy_J`
+    is the degraded elastic energy, `fracture_energy_J` the AT2 fracture
+    energy and `total_energy_J` their sum, all in J. `nodes` and `elements`
+    hold one `At2NodeRecord` and one `At2ElementRecord` per mesh node and cell
+    in 0-based order.
+    """
+
+    fraction: float
+    step: int
+    alternations: int
+    linear_iterations: int
+    sweeps: int
+    mechanical_residual: float
+    damage_residual: float
+    elastic_energy_J: float
+    fracture_energy_J: float
+    total_energy_J: float
+    nodes: tuple = ()
+    elements: tuple = ()
+
+    def __post_init__(self):
+        object.__setattr__(self, "nodes", tuple(self.nodes))
+        object.__setattr__(self, "elements", tuple(self.elements))
+
+    @property
+    def iterations(self):
+        """Alias of `alternations` (alternating mechanical/damage iterations)."""
+        return self.alternations
+
+    @property
+    def damage_iterations(self):
+        """Alias of `sweeps` (projected Gauss-Seidel sweeps of the last damage solve)."""
+        return self.sweeps
+
+    @property
+    def accepted_residual_norm(self):
+        """Alias of `mechanical_residual`."""
+        return self.mechanical_residual
+
+    @property
+    def elastic_J(self):
+        """Alias of `elastic_energy_J` (J)."""
+        return self.elastic_energy_J
+
+    @property
+    def fracture_J(self):
+        """Alias of `fracture_energy_J` (J)."""
+        return self.fracture_energy_J
+
+    @property
+    def total_J(self):
+        """Alias of `total_energy_J` (J)."""
+        return self.total_energy_J
 
 
 class SolidFractionRecord(NamedTuple):
@@ -350,8 +468,9 @@ class MechanicalResult:
     fraction_history: tuple = ()  # One immutable record per load fraction
     plastic_strain: list = field(default_factory=list)  # per cell (ep_xx, ep_yy, ep_xy), tensor components
     equivalent_plastic_strain: list = field(default_factory=list)  # per cell p = sqrt(2/3 ep:ep)
-    damage: list = field(default_factory=list)  # per cell Mazars damage, dimensionless
+    damage: list = field(default_factory=list)  # per cell Mazars damage or per node AT2 damage, dimensionless
     kappa: list = field(default_factory=list)  # per cell irreversible Mazars history, dimensionless
+    mean_g: list = field(default_factory=list)  # per cell AT2 mean degradation, dimensionless
 
     @property
     def fractions(self):
@@ -376,6 +495,52 @@ class MechanicalResult:
             return self.fraction_history[-1].elements
         return ()
 
+    def _final_at2(self):
+        if (self.fraction_history
+                and isinstance(self.fraction_history[-1], At2FractionRecord)):
+            return self.fraction_history[-1]
+        return None
+
+    @property
+    def at2_damage(self):
+        """Alias of nodal `damage` on the AT2 path."""
+        return self.damage
+
+    @property
+    def at2_mean_g(self):
+        """Alias of per-cell `mean_g` on the AT2 path."""
+        return self.mean_g
+
+    @property
+    def at2_nodes(self):
+        """Final accepted `At2NodeRecord` tuple, or empty for other paths."""
+        final = self._final_at2()
+        return () if final is None else final.nodes
+
+    @property
+    def at2_elements(self):
+        """Final accepted `At2ElementRecord` tuple, or empty for other paths."""
+        final = self._final_at2()
+        return () if final is None else final.elements
+
+    @property
+    def elastic_energy_J(self):
+        """Final AT2 degraded elastic energy in J, or None on other paths."""
+        final = self._final_at2()
+        return None if final is None else final.elastic_energy_J
+
+    @property
+    def fracture_energy_J(self):
+        """Final AT2 fracture energy in J, or None on other paths."""
+        final = self._final_at2()
+        return None if final is None else final.fracture_energy_J
+
+    @property
+    def total_energy_J(self):
+        """Final AT2 total energy in J, or None on other paths."""
+        final = self._final_at2()
+        return None if final is None else final.total_energy_J
+
     def write_vtu(self, path):
         """VTK XML unstructured grid for ParaView."""
         stress = self.stress
@@ -390,15 +555,18 @@ class MechanicalResult:
                 ("equivalent_plastic_strain",
                  [(p,) for p in self.equivalent_plastic_strain], None),
             ]
-        if self.damage:
-            cell_data.append(("damage", [(v,) for v in self.damage], None))
-        if self.kappa:
-            cell_data.append(("kappa", [(v,) for v in self.kappa], None))
+        point_data = [("displacement_m", _pad(self.displacement), "XYZ"),
+                      ("reaction_N", _pad(self.reaction), "XYZ")]
+        if self.mean_g:
+            point_data.append(("damage", [(v,) for v in self.damage], None))
+            cell_data.append(("mean_g", [(v,) for v in self.mean_g], None))
+        else:
+            if self.damage:
+                cell_data.append(("damage", [(v,) for v in self.damage], None))
+            if self.kappa:
+                cell_data.append(("kappa", [(v,) for v in self.kappa], None))
         cell_data.append(("von_mises_Pa", [(v,) for v in self.von_mises], None))
-        _write_vtu(path, self.mesh,
-                   [("displacement_m", _pad(self.displacement), "XYZ"),
-                    ("reaction_N", _pad(self.reaction), "XYZ")],
-                   cell_data)
+        _write_vtu(path, self.mesh, point_data, cell_data)
 
 @dataclass
 class ThermalResult:
@@ -484,6 +652,21 @@ _FRICTION_REL = 1e-8
 _MAZARS_REL = 1e-9
 _MAZARS_HISTORY_REL = 1e-12
 _MAZARS_REACTION_REL = 1e-8
+_AT2_REL = 1e-7
+_AT2_KIN_REL = 1e-9
+_AT2_HISTORY_REL = 1e-12
+_AT2_FINAL_REL = 1e-12
+_AT2_ENERGY_REL = 1e-8
+_AT2_TOTAL_REL = 1e-12
+_AT2_MECHANICAL_BOUND = 1e-9
+_AT2_DAMAGE_BOUND = 1e-9
+_AT2_MAX_ALTERNATIONS = 500
+_AT2_MAX_SWEEPS = 100000
+_AT2_STEP_HEADER = (
+    "# at2_step id fraction alternations linear_iterations sweeps "
+    "mechanical_residual damage_residual elastic_J fracture_J total_J")
+_AT2_NODE_HEADER = "# at2_node step node damage ux_m uy_m rx_N ry_N"
+_AT2_ELEMENT_HEADER = "# at2_element step element mean_g"
 _TIMING_RE = re.compile(
     r"^timing tasks=[0-9]+ parse_ns=[0-9]+ assembly_ns=[0-9]+ supports_ns=[0-9]+ "
     r"solve_ns=[0-9]+ total_ns=[0-9]+$")
@@ -856,6 +1039,440 @@ def parse_mazars_history(stderr, expected_fractions, *, elements, parameters,
                 f"got ({last.sum_rx_N!r}, {last.sum_fy_N!r}) instead of "
                 f"({want_rx!r}, {want_fy!r})")
     return tuple(records)
+
+
+def _at2_mean_g_value(d0, d1, d2, eta):
+    """Exact T3 mean of g(d) = eta + (1 - eta) (1 - d)^2 from nodal values."""
+    r0 = 1.0 - d0
+    r1 = 1.0 - d1
+    r2 = 1.0 - d2
+    remaining = r0 + r1 + r2
+    mean_square = (remaining * remaining + r0 * r0 + r1 * r1 + r2 * r2) / 12.0
+    return eta + (1.0 - eta) * mean_square
+
+
+def _at2_product(*factors, divisor=1.0):
+    """Combine the exponents before rounding a physical force or energy."""
+    denominator, shift = math.frexp(divisor)
+    product, exponent = 1.0 / denominator, -shift
+    for value in factors:
+        mantissa, shift = math.frexp(value)
+        product *= mantissa
+        exponent += shift
+    try:
+        return math.ldexp(product, exponent)
+    except OverflowError as exc:
+        raise OutputError("AT2 physical product outside floating-point range") from exc
+
+
+def _at2_triangle_response(mesh, cell, u, young, poisson):
+    """Independent T3 strain, undegraded plane-stress stress and energy density H."""
+    a, b, c = cell
+    x0, y0 = mesh.points[a]
+    x1, y1 = mesh.points[b]
+    x2, y2 = mesh.points[c]
+    dx1, dy1 = x1 - x0, y1 - y0
+    dx2, dy2 = x2 - x0, y2 - y0
+    edges = (dx1, dy1, dx2, dy2, x2 - x1, y2 - y1)
+    size = max(map(abs, edges))
+    if not (math.isfinite(size) and size >= sys.float_info.min):
+        raise OutputError("invalid AT2 triangle geometry in reference mesh")
+    if any(v and abs(v / size) < sys.float_info.min for v in edges):
+        raise OutputError("AT2 normalized edge projection outside the normal range")
+    # All input floats are dyadic. Lift coordinates and displacements to
+    # a common integer grid before differencing, then divide once. The
+    # grid spacing cancels between numerator and determinant. This retains
+    # small extensions even in the presence of a much larger rigid motion.
+    ratios = [value.as_integer_ratio() for node in cell
+              for value in (*mesh.points[node], *u[node])]
+    denominator = max(q for _, q in ratios)
+    grid = [p * (denominator // q) for p, q in ratios]
+    x_b, y_b, u_b, v_b = (grid[i + 4] - grid[i] for i in range(4))
+    x_c, y_c, u_c, v_c = (grid[i + 8] - grid[i] for i in range(4))
+    det = x_b * y_c - y_b * x_c
+    if not det:
+        raise OutputError("degenerate AT2 triangle in reference mesh")
+    size_num, size_den = size.as_integer_ratio()
+    twice = abs(det) * size_den**2 / (denominator * size_num)**2
+    # Keep strain numerators on the integer grid. Even a strain below
+    # the smallest binary64 subnormal can give a normal stress after E.
+    xx = u_b * y_c - u_c * y_b
+    yy = x_b * v_c - x_c * v_b
+    xy = x_b * u_c - x_c * u_b + v_b * y_c - v_c * y_b
+
+    def gradients(projections):
+        values = tuple(v * denominator / det for v in projections)
+        if any(v and abs(g) < sys.float_info.min for v, g in zip(projections, values)):
+            raise OutputError("AT2 edge gradient outside the normal floating-point range")
+        return values
+
+    # Form the plane-stress law directly from the input ratios so
+    # the two normal coefficients are not independently rounded.
+    e, q = young.as_integer_ratio()
+    p, r = poisson.as_integer_ratio()
+    normal = q * (r - p) * (r + p) * det
+    try:
+        sxx = e * r * (r * xx + p * yy) / normal
+        syy = e * r * (p * xx + r * yy) / normal
+        sxy = e * r * xy / (2 * q * (r + p) * det)
+    except OverflowError as exc:
+        raise OutputError("AT2 stress outside the floating-point range") from exc
+    scale = max(abs(sxx), abs(syy), abs(sxy))
+    if scale == 0.0:
+        h = 0.0
+    else:
+        a_n = sxx / scale - poisson * (syy / scale)
+        b_n = syy / scale
+        c_n = sxy / scale
+        shape = (a_n * a_n + (1.0 - poisson * poisson) * b_n * b_n
+                 + 2.0 * (1.0 + poisson) * c_n * c_n)
+        h = _at2_product(0.5, shape, scale, scale, divisor=young)
+    values = (sxx, syy, sxy, h)
+    if not all(math.isfinite(value) for value in values):
+        raise OutputError("non-finite AT2 element kinematics in reference mesh")
+    return {
+        "sxx": sxx, "syy": syy, "sxy": sxy, "H": h,
+        "area_factors": (0.5 * twice, size, size),
+        "grad_x": gradients((y_b - y_c, y_c, -y_b)),
+        "grad_y": gradients((x_c - x_b, -x_c, x_b)),
+    }
+
+
+def _at2_close(got, want, label, line, rel=_AT2_REL, scale=0.0, abs_tol=0.0):
+    if (not math.isfinite(got) or not math.isfinite(want)
+            or not math.isfinite(scale) or not math.isfinite(abs_tol)):
+        raise OutputError(f"non-finite {label} in AT2 history: {line!r}")
+    size = max(abs(got), abs(want), abs(scale), 1e-300)
+    if abs(got - want) > max(rel * size, abs_tol):
+        raise OutputError(
+            f"inconsistent AT2 {label}: got {got!r}, expected {want!r}: {line!r}")
+
+
+def parse_at2_output(output, expected_fractions, *, mesh, gc, length, eta,
+                     thickness, materials, fixed=None, cracks=(), forces=None):
+    """Strictly parses the AT2 history prefix and returns `(history, mechanics)`.
+
+    The Blood AT2 path writes `at2_step`, `at2_node` and `at2_element` records
+    to stdout before the ordinary plane state. Every step is checked for
+    canonical ids, finite canonical numbers, exact expected fraction and node
+    and element counts and order, nodal damage bounds, initial crack values at
+    one and non-decreasing damage, fixed prescribed kinematics, exact element
+    mean degradation from nodal damage, residual bounds, energy non-negativity
+    and independent energy oracles from the mesh, material, displacement and
+    damage. The remaining stdout from `# catory plane:` onward is returned for
+    strict mechanical parsing.
+    """
+    try:
+        expected = tuple(float(value) for value in expected_fractions)
+    except (TypeError, ValueError):
+        raise OutputError("invalid expected AT2 fractions") from None
+    if not expected:
+        raise OutputError("AT2 history requires at least one fraction")
+    if any(not math.isfinite(value) or value < 0.0 for value in expected):
+        raise OutputError("invalid expected AT2 fractions")
+    if not isinstance(output, str) or not output.endswith("\n"):
+        raise OutputError("missing or truncated output of the plane solver")
+    marker = "# catory plane:"
+    if output.count(marker) != 1:
+        raise OutputError("missing or repeated plane state header after AT2 history")
+    index = output.index(marker)
+    head = output[:index]
+    mechanics = output[index:]
+    if not head.endswith("\n"):
+        raise OutputError("truncated AT2 history before the plane state")
+    lines = head.splitlines()
+    if (len(lines) < 3 or lines[0] != _AT2_STEP_HEADER
+            or lines[1] != _AT2_NODE_HEADER
+            or lines[2] != _AT2_ELEMENT_HEADER):
+        raise OutputError("missing or malformed AT2 history header")
+    lines = lines[3:]
+    node_count = len(mesh.points)
+    cell_count = len(mesh.cells)
+    if len(materials) != cell_count:
+        raise OutputError("AT2 materials must match the mesh element count")
+    material_list = []
+    for young, poisson in materials:
+        if (not math.isfinite(young) or not young > 0.0
+                or not math.isfinite(poisson) or not -1.0 < poisson < 0.5):
+            raise OutputError("invalid material for AT2 diagnostics")
+        material_list.append((young, poisson))
+    if (not math.isfinite(gc) or not gc > 0.0
+            or not math.isfinite(length) or not length > 0.0
+            or not math.isfinite(eta) or not 0.0 < eta < 1.0
+            or not math.isfinite(thickness) or not thickness > 0.0):
+        raise OutputError("invalid AT2 parameters for diagnostics")
+    crack_set = set()
+    for node in cracks:
+        if isinstance(node, bool) or not isinstance(node, int) or not 0 <= node < node_count:
+            raise OutputError(f"invalid AT2 crack node for diagnostics: {node!r}")
+        crack_set.add(node)
+    prescribed = dict(fixed or {})
+    records = []
+    previous_damage = [1.0 if node in crack_set else 0.0 for node in range(node_count)]
+    position = 0
+
+    def canonical_uint(text, label, line):
+        if (len(text) > 20 or not re.fullmatch(r"0|[1-9][0-9]*", text)
+                or int(text) >= 1 << 64):
+            raise OutputError(f"invalid AT2 {label}: {line!r}")
+        return int(text)
+
+    loads = forces or {}
+
+    def take(what):
+        nonlocal position
+        if position >= len(lines):
+            raise OutputError(f"missing {what} in AT2 history")
+        line = lines[position]
+        position += 1
+        return line
+
+    for step, want_fraction in enumerate(expected, 1):
+        line = take(f"at2_step record for step {step}")
+        fields = line.split()
+        if len(fields) != 11 or fields[0] != "at2_step":
+            raise OutputError(f"unexpected AT2 step record: {line!r}")
+        step_id = canonical_uint(fields[1], "step id", line)
+        if step_id != step:
+            raise OutputError(
+                f"AT2 step id {step_id} is out of order, expected {step}: {line!r}")
+        fraction = _number(fields[2], line)
+        if fraction != want_fraction:
+            raise OutputError(
+                f"AT2 step reports fraction {fraction!r} instead of "
+                f"{want_fraction!r}: {line!r}")
+        alternations = canonical_uint(fields[3], "alternation count", line)
+        linear_iterations = canonical_uint(fields[4], "linear iteration count", line)
+        sweeps = canonical_uint(fields[5], "sweep count", line)
+        if not 1 <= alternations <= _AT2_MAX_ALTERNATIONS:
+            raise OutputError(f"impossible AT2 alternation count: {line!r}")
+        if not 1 <= sweeps <= _AT2_MAX_SWEEPS:
+            raise OutputError(f"impossible AT2 sweep count: {line!r}")
+        mechanical, damage, elastic, fracture, total = (
+            _number(fields[index], line) for index in range(6, 11))
+        if (mechanical < 0.0
+                or mechanical > _AT2_MECHANICAL_BOUND * (1.0 + 1e-12)):
+            raise OutputError(f"invalid AT2 mechanical residual: {line!r}")
+        if damage < 0.0 or damage > _AT2_DAMAGE_BOUND * (1.0 + 1e-12):
+            raise OutputError(f"invalid AT2 damage residual: {line!r}")
+        if elastic < 0.0 or fracture < 0.0 or total < 0.0:
+            raise OutputError(f"negative AT2 energy: {line!r}")
+        total_scale = max(abs(total), abs(elastic), abs(fracture), 1e-300)
+        if abs(total - (elastic + fracture)) > _AT2_TOTAL_REL * total_scale:
+            raise OutputError(f"inconsistent AT2 total energy: {line!r}")
+
+        node_records = []
+        damage_values = []
+        displacement_values = []
+        for node in range(node_count):
+            line = take(f"at2_node record for step {step} node {node + 1}")
+            fields = line.split()
+            if len(fields) != 8 or fields[0] != "at2_node":
+                raise OutputError(f"unexpected AT2 node record: {line!r}")
+            step_field = canonical_uint(fields[1], "node step id", line)
+            if step_field != step:
+                raise OutputError(f"AT2 node step id out of order: {line!r}")
+            node_field = canonical_uint(fields[2], "node id", line)
+            if node_field != node + 1:
+                raise OutputError(
+                    f"AT2 node id {node_field} is out of order, expected "
+                    f"{node + 1}: {line!r}")
+            damage_value, ux, uy, rx, ry = (
+                _number(fields[index], line) for index in range(3, 8))
+            if not 0.0 <= damage_value <= 1.0:
+                raise OutputError(f"AT2 nodal damage outside [0, 1]: {line!r}")
+            previous = previous_damage[node]
+            if node in crack_set:
+                if damage_value != 1.0:
+                    raise OutputError(
+                        f"AT2 initial crack node {node + 1} lost full damage: {line!r}")
+            elif damage_value < previous:
+                raise OutputError(f"AT2 damage decreased at node {node + 1}: {line!r}")
+            for axis, value in ((0, ux), (1, uy)):
+                if (node, axis) in prescribed:
+                    raw = float(prescribed[(node, axis)])
+                    want = raw if fraction == 1.0 else raw * fraction
+                    _at2_close(value, want, f"prescribed displacement at node "
+                               f"{node + 1} axis {'xy'[axis]}", line, rel=_AT2_KIN_REL)
+            node_records.append(At2NodeRecord(
+                node=node, damage=damage_value, ux_m=ux, uy_m=uy,
+                rx_N=rx, ry_N=ry))
+            damage_values.append(damage_value)
+            displacement_values.append((ux, uy))
+
+        element_records = []
+        mean_g_values = []
+        for element in range(cell_count):
+            line = take(
+                f"at2_element record for step {step} element {element + 1}")
+            fields = line.split()
+            if len(fields) != 4 or fields[0] != "at2_element":
+                raise OutputError(f"unexpected AT2 element record: {line!r}")
+            step_field = canonical_uint(fields[1], "element step id", line)
+            if step_field != step:
+                raise OutputError(f"AT2 element step id out of order: {line!r}")
+            element_field = canonical_uint(fields[2], "element id", line)
+            if element_field != element + 1:
+                raise OutputError(
+                    f"AT2 element id {element_field} is out of order, expected "
+                    f"{element + 1}: {line!r}")
+            mean_g = _number(fields[3], line)
+            if not mean_g > 0.0 or mean_g > 1.0 + 64.0 * sys.float_info.epsilon:
+                raise OutputError(f"AT2 mean degradation outside (0, 1]: {line!r}")
+            cell = mesh.cells[element]
+            expected_mean_g = _at2_mean_g_value(
+                damage_values[cell[0]], damage_values[cell[1]],
+                damage_values[cell[2]], eta)
+            _at2_close(mean_g, expected_mean_g,
+                       f"element {element + 1} mean degradation", line,
+                       rel=_AT2_HISTORY_REL)
+            element_records.append(At2ElementRecord(
+                element=element, mean_g=mean_g))
+            mean_g_values.append(mean_g)
+
+        elastic_terms = []
+        fracture_terms = []
+        # Recover nodal forces directly from the stress integral at each
+        # accepted step, including the steps before the final state.
+        internal = [[[], []] for _ in range(node_count)]
+        rounding = [[0.0, 0.0] for _ in range(node_count)]
+        for element, cell in enumerate(mesh.cells):
+            young, poisson = material_list[element]
+            response = _at2_triangle_response(
+                mesh, cell, displacement_values, young, poisson)
+            d0 = damage_values[cell[0]]
+            d1 = damage_values[cell[1]]
+            d2 = damage_values[cell[2]]
+            g_value = mean_g_values[element]
+            grad_x = math.fsum((response["grad_x"][1] * (d1 - d0),
+                                response["grad_x"][2] * (d2 - d0)))
+            grad_y = math.fsum((response["grad_y"][1] * (d1 - d0),
+                                response["grad_y"][2] * (d2 - d0)))
+            volume = (thickness, *response["area_factors"])
+            sx, sy, tau = (g_value * response[key] for key in ("sxx", "syy", "sxy"))
+            # Cancellation in a normal stress involves the Poisson term
+            # from the other normal component. It vanishes when nu is zero.
+            # Include the rounding factor before restoring the exponent.
+            # The unscaled Poisson contribution need not fit in binary64.
+            ulps = 128 * sys.float_info.epsilon
+            coupled = abs(poisson) / (1 - poisson * poisson)
+            for node, gx, gy in zip(cell, response["grad_x"], response["grad_y"]):
+                rounding[node][0] += abs(_at2_product(*volume, sy, gx, coupled, ulps))
+                rounding[node][1] += abs(_at2_product(*volume, sx, gy, coupled, ulps))
+                internal[node][0].extend((_at2_product(*volume, sx, gx),
+                                          _at2_product(*volume, tau, gy)))
+                internal[node][1].extend((_at2_product(*volume, tau, gx),
+                                          _at2_product(*volume, sy, gy)))
+            fracture_element = math.fsum(
+                [_at2_product(*volume, gc, v, v, 1 / 24, divisor=length)
+                 for v in (d0 + d1 + d2, d0, d1, d2)]
+                + [_at2_product(*volume, 0.5, gc, length, v, v)
+                   for v in (grad_x, grad_y)])
+            elastic_element = _at2_product(*volume, g_value, response["H"])
+            if (not math.isfinite(fracture_element)
+                    or not math.isfinite(elastic_element)
+                    or fracture_element < 0.0 or elastic_element < 0.0):
+                raise OutputError("non-finite AT2 reference energy")
+            elastic_terms.append(elastic_element)
+            fracture_terms.append(fracture_element)
+        for node, record in enumerate(node_records):
+            for axis, reaction in enumerate((record.rx_N, record.ry_N)):
+                terms = internal[node][axis]
+                terms.append(-fraction * loads.get((node, axis), 0.0))
+                try:
+                    expected_force = math.fsum(terms)
+                    # Apply the relative tolerance before summing magnitudes
+                    # so cancelling large forces retain a finite bound.
+                    force_tol = math.fsum(_AT2_REL * abs(t) for t in terms)
+                except (OverflowError, ValueError) as exc:
+                    raise OutputError("AT2 nodal force outside floating-point range") from exc
+                force_tol += rounding[node][axis]
+                if (node, axis) not in prescribed:
+                    _at2_close(reaction, 0.0, f"step {step} free force at node {node + 1}",
+                               line, abs_tol=force_tol)
+                _at2_close(reaction, expected_force,
+                           f"step {step} node {node + 1} reaction {'xy'[axis]}",
+                           line, abs_tol=force_tol)
+        elastic_ref = math.fsum(elastic_terms)
+        fracture_ref = math.fsum(fracture_terms)
+        _at2_close(elastic, elastic_ref, "elastic energy", line,
+                   rel=_AT2_ENERGY_REL,
+                   scale=math.fsum(abs(term) for term in elastic_terms))
+        _at2_close(fracture, fracture_ref, "fracture energy", line,
+                   rel=_AT2_ENERGY_REL,
+                   scale=math.fsum(abs(term) for term in fracture_terms))
+
+        records.append(At2FractionRecord(
+            fraction=fraction, step=step, alternations=alternations,
+            linear_iterations=linear_iterations, sweeps=sweeps,
+            mechanical_residual=mechanical, damage_residual=damage,
+            elastic_energy_J=elastic, fracture_energy_J=fracture,
+            total_energy_J=total, nodes=tuple(node_records),
+            elements=tuple(element_records)))
+        previous_damage = damage_values
+
+    if position != len(lines):
+        raise OutputError(f"unexpected extra AT2 history line: {lines[position]!r}")
+    if any(not line.strip() for line in mechanics.splitlines()):
+        raise OutputError("blank line in plane solver output")
+    return tuple(records), mechanics
+
+
+def verify_at2_final(result, final, mesh, materials):
+    """Checks the final AT2 records against the solved mechanical stdout state."""
+    node_count = len(mesh.points)
+    cell_count = len(mesh.cells)
+    if (len(result.displacement) != node_count
+            or len(result.reaction) != node_count
+            or len(result.stress) != cell_count
+            or len(result.von_mises) != cell_count):
+        raise OutputError("AT2 mechanical state dimensions do not match the mesh")
+    if len(final.nodes) != node_count or len(final.elements) != cell_count:
+        raise OutputError("AT2 final record dimensions do not match the mesh")
+    for node, record in enumerate(final.nodes):
+        for got, want, label in (
+                (result.displacement[node][0], record.ux_m, "ux_m"),
+                (result.displacement[node][1], record.uy_m, "uy_m"),
+                (result.reaction[node][0], record.rx_N, "rx_N"),
+                (result.reaction[node][1], record.ry_N, "ry_N")):
+            _at2_close(got, want, f"final node {node + 1} {label}",
+                       f"node {node + 1}", rel=_AT2_FINAL_REL)
+    expected_stress = []
+    for element, cell in enumerate(mesh.cells):
+        young, poisson = materials[element]
+        response = _at2_triangle_response(
+            mesh, cell, result.displacement, young, poisson)
+        g_value = final.elements[element].mean_g
+        sxx = g_value * response["sxx"]
+        syy = g_value * response["syy"]
+        sxy = g_value * response["sxy"]
+        scale = max(abs(sxx), abs(syy), abs(sxy))
+        if scale == 0.0:
+            vm = 0.0
+        else:
+            a = sxx / scale
+            b = syy / scale
+            c = sxy / scale
+            vm = scale * math.sqrt(a * a - a * b + b * b + 3.0 * c * c)
+        expected_stress.append((sxx, syy, sxy, vm))
+    stress_scale = max(
+        [abs(component) for row in expected_stress for component in row[:3]]
+        + [abs(row[3]) for row in expected_stress] + [1e-300])
+    for element, row in enumerate(expected_stress):
+        expected = row[:3]
+        vm_expected = row[3]
+        got = result.stress[element]
+        if len(got) != 3:
+            raise OutputError("AT2 final stress does not have three components")
+        for value, want, label in zip(got, expected,
+                                      ("sxx_Pa", "syy_Pa", "sxy_Pa")):
+            _at2_close(value, want, f"final element {element + 1} {label}",
+                       f"element {element + 1}", rel=_AT2_REL,
+                       scale=stress_scale)
+        _at2_close(result.von_mises[element], vm_expected,
+                   f"final element {element + 1} von_mises_Pa",
+                   f"element {element + 1}", rel=_AT2_REL,
+                   scale=stress_scale)
 
 
 def parse_solid_fraction_history(stderr, expected_fractions, *, hyperelastic,
@@ -1495,7 +2112,10 @@ def _records(solver, mesh, output, method, node_values, cell_values, balance_key
         if fields[:2] == ["#", "solver"]:
             if diagnostic is not None:
                 raise OutputError(f"repeated solver line: {line!r}")
-            named = _named(line, *_SOLVER_LINES[method])
+            head, names = _SOLVER_LINES[method]
+            if fields[:len(head)] != list(head):
+                raise OutputError(f"unexpected solver diagnostic: {line!r}")
+            named = _named(line, head, names)
             counts = [named["iterations"], named.get("factor_bytes", 0.0)]
             if any(v < 0 or not v.is_integer() for v in counts) or named["relative_residual"] < 0:
                 raise OutputError(f"impossible solver diagnostic: {line!r}")

@@ -1,0 +1,29 @@
+# Isotropic AT2 strip under a prescribed tension cycle.
+thickness 0.1
+material 1000.0 0.3
+at2 0.00001 0.1 0.0001
+node 1 0.0 0.0
+node 2 0.5 0.0
+node 3 1.0 0.0
+node 4 0.0 0.1
+node 5 0.5 0.1
+node 6 1.0 0.1
+node 7 0.0 0.2
+node 8 0.5 0.2
+node 9 1.0 0.2
+element 1 1 2 5
+element 2 1 5 4
+element 3 2 3 6
+element 4 2 6 5
+element 5 4 5 8
+element 6 4 8 7
+element 7 5 6 9
+element 8 5 9 8
+fix 1 x 0.0
+fix 4 x 0.0
+fix 7 x 0.0
+fix 1 y 0.0
+fix 3 x 0.0003
+fix 6 x 0.0003
+fix 9 x 0.0003
+fractions 0.5 1.0 0.35 0.0 0.8

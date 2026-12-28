@@ -27,7 +27,14 @@ fn axis(line: u64, text: str) -> u64 fails { fem.InputError } {
 
 /// Reads the text format documented in the README.
 pub fn parse(text: str) -> Model fails { fem.InputError } {
+    let seeded: Map<u64, u64> = Map.new()
+    let cracks: Vec<u64> = Vec.new()
     let model = Model {
+        has_at2: false,
+        at2_gc: 0.0,
+        at2_length: 0.0,
+        at2_eta: 0.0,
+        at2_initial: Vec.new(),
         thickness: 0.0,
         young: 0.0,
         poisson: 0.0,
@@ -133,6 +140,26 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
             fem.expect(line, f, 1, "hyperelastic")?
             if model.has_hyperelastic { fail fem.InputError.Line { line, reason: "hyperelastic is given twice" } }
             model.has_hyperelastic = true
+        } else if f[0] == "at2" {
+            fem.expect(line, f, 4, "at2 GC_J_M2 LENGTH_M ETA")?
+            if model.has_at2 { fail fem.InputError.Line { line, reason: "at2 is given twice" } }
+            model.at2_gc = fem.number(line, f[1])?
+            model.at2_length = fem.number(line, f[2])?
+            model.at2_eta = fem.number(line, f[3])?
+            if !(model.at2_gc > 0.0 && model.at2_length > 0.0
+                && model.at2_eta > 0.0 && model.at2_eta < 1.0) {
+                fail fem.InputError.Line { line, reason: "at2 requires Gc > 0, length > 0 and 0 < eta < 1" }
+            }
+            model.has_at2 = true
+        } else if f[0] == "at2_crack" {
+            fem.expect(line, f, 2, "at2_crack NODE")?
+            let node = fem.id(line, f[1])?
+            let before = seeded.lookup(node) ?? 0u64
+            if before != 0 || node > MAX_NODES {
+                fail fem.InputError.Line { line, reason: "invalid or repeated at2_crack node $node" }
+            }
+            seeded.insert(node, line)
+            cracks.push(node)
         } else if f[0] == "mazars" {
             fem.expect(line, f, 6, "mazars K0 AT BT AC BC")?
             if model.has_mazars { fail fem.InputError.Line { line, reason: "mazars is given twice" } }
@@ -244,6 +271,21 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
     }
     if model.has_hyperelastic && model.has_expansion {
         fail fem.InputError.Model { reason: "'hyperelastic' cannot be combined with 'expansion'" }
+    }
+    if model.has_at2 {
+        if model.has_mazars || model.has_plastic || model.has_expansion
+            || model.has_hyperelastic || pending_friction.len() > 0 {
+            fail fem.InputError.Model { reason: "at2 cannot be combined with mazars, plastic, expansion, hyperelastic or friction" }
+        }
+        model.at2_initial = fem.zeros(model.nodes())
+        for node in cracks {
+            if node > model.nodes() {
+                fail fem.InputError.Model { reason: "at2_crack node $node does not exist" }
+            }
+            model.at2_initial[node - 1] = 1.0
+        }
+    } else if cracks.len() > 0 {
+        fail fem.InputError.Model { reason: "at2_crack requires at2" }
     }
     if model.has_mazars && model.has_plastic {
         fail fem.InputError.Model { reason: "'mazars' cannot be combined with 'plastic'" }
