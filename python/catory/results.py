@@ -9,6 +9,7 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
+from decimal import Context, Decimal, localcontext
 from typing import NamedTuple
 
 from .errors import OutputError
@@ -163,7 +164,8 @@ class At2ElementRecord:
     """Immutable AT2 element mean degradation of one load fraction.
 
     `element` is the 0-based mesh cell and `mean_g` is the exact element mean
-    of `g(d) = eta + (1 - eta) (1 - d)^2` over the T3 triangle.
+    of `g(d) = eta + (1 - eta) (1 - d)^2` over the T3 triangle. On the spectral
+    path it degrades only the positive split part.
     """
 
     element: int
@@ -189,7 +191,8 @@ class At2FractionRecord:
     `linear_iterations` the last mechanical linear solve and `sweeps` the last
     scalar projected Gauss-Seidel damage solve. `mechanical_residual` and
     `damage_residual` are the accepted relative residuals. `elastic_energy_J`
-    is the degraded elastic energy, `fracture_energy_J` the AT2 fracture
+    is the degraded elastic energy (`g H` on the isotropic path, `g psi_plus
+    + psi_minus` on the spectral path), `fracture_energy_J` the AT2 fracture
     energy and `total_energy_J` their sum, all in J. `nodes` and `elements`
     hold one `At2NodeRecord` and one `At2ElementRecord` per mesh node and cell
     in 0-based order.
@@ -1065,8 +1068,59 @@ def _at2_product(*factors, divisor=1.0):
         raise OutputError("AT2 physical product outside floating-point range") from exc
 
 
-def _at2_triangle_response(mesh, cell, u, young, poisson):
-    """Independent T3 strain, undegraded plane-stress stress and energy density H."""
+def _at2_spectral_split(young, poisson, xx, yy, xy, det):
+    """Split the integer-grid strain with independent decimal exponents.
+
+    Keep trace, deviator and determinant numerators exact before division.
+    A common binary64 scale could erase shear or the smaller principal mode.
+    """
+    with localcontext(Context(prec=50)):
+        e, nu = Decimal(young), Decimal(poisson)
+        lam = e * nu / (1 - nu * nu)
+        mu = e / (2 * (1 + nu))
+        trace = Decimal(xx + yy) / det
+        dev = Decimal(xx - yy) / (2 * det)
+        shear = Decimal(xy) / (2 * det)
+        radius = (dev * dev + shear * shear).sqrt()
+        product = Decimal(4 * xx * yy - xy * xy) / (4 * det * det)
+        if trace >= 0:
+            first = trace / 2 + radius
+            second = product / first if first else Decimal(0)
+        else:
+            second = trace / 2 - radius
+            first = product / second
+
+        def density(tr, v1, v2):
+            return float(lam * tr * tr / 2 + mu * (v1 * v1 + v2 * v2))
+
+        def stress(tr, x, y, z):
+            mean = lam * tr
+            return float(mean + 2 * mu * x), float(mean + 2 * mu * y), float(2 * mu * z)
+
+        tp, tn = max(trace, 0), min(trace, 0)
+        if second >= 0 or first <= 0:
+            full = stress(trace, Decimal(xx) / det, Decimal(yy) / det, shear)
+            zero = (0., 0., 0.)
+            plus, minus = (full, zero) if second >= 0 else (zero, full)
+        else:
+            large = (1 + abs(dev) / radius) / 2
+            off = shear / (2 * radius)
+            small = off * off / large
+            x, y = (large, small) if dev >= 0 else (small, large)
+            plus = stress(tp, first*x, first*y, first*off)
+            minus = stress(tn, second*y, second*x, -second*off)
+        return (density(tp, max(first, 0), max(second, 0)),
+                density(tn, min(first, 0), min(second, 0)), plus, minus)
+
+
+def _at2_triangle_response(mesh, cell, u, young, poisson, spectral=False):
+    """Independent T3 strain, stress and energy response.
+
+    The isotropic path returns the undegraded plane-stress stress and energy
+    density `H`. With `spectral=True`, it returns the undegraded 2D spectral
+    densities `positive`/`negative` and split stresses `stress_plus`/
+    `stress_minus` (degraded stress is `g * stress_plus + stress_minus`).
+    """
     a, b, c = cell
     x0, y0 = mesh.points[a]
     x1, y1 = mesh.points[b]
@@ -1106,6 +1160,25 @@ def _at2_triangle_response(mesh, cell, u, young, poisson):
             raise OutputError("AT2 edge gradient outside the normal floating-point range")
         return values
 
+    if spectral:
+        if (not math.isfinite(young) or not young > 0.0
+                or not math.isfinite(poisson) or not 0.0 <= poisson < 0.5):
+            raise OutputError("invalid material for AT2 spectral diagnostics")
+        area_factors = (0.5 * twice, size, size)
+        grad_x = gradients((y_b - y_c, y_c, -y_b))
+        grad_y = gradients((x_c - x_b, -x_c, x_b))
+        positive, negative, stress_plus, stress_minus = _at2_spectral_split(
+            young, poisson, xx, yy, xy, det)
+        values = (positive, negative, *stress_plus, *stress_minus)
+        if (not all(math.isfinite(value) for value in values)
+                or positive < 0.0 or negative < 0.0):
+            raise OutputError("non-finite AT2 spectral element response")
+        return {
+            "positive": positive, "negative": negative,
+            "stress_plus": stress_plus, "stress_minus": stress_minus,
+            "area_factors": area_factors, "grad_x": grad_x, "grad_y": grad_y,
+        }
+
     # Form the plane-stress law directly from the input ratios so
     # the two normal coefficients are not independently rounded.
     e, q = young.as_integer_ratio()
@@ -1138,6 +1211,41 @@ def _at2_triangle_response(mesh, cell, u, young, poisson):
     }
 
 
+def _at2_free_roundoff(mesh, elements, nodes, axis, u, reaction,
+                       materials, degradation, thickness):
+    """Probe a virtual translation of one or more free coordinates."""
+    direction = -math.copysign(math.inf, reaction)
+    bound = 0.0
+    for element in elements:
+        cell = mesh.cells[element]
+        local = {j: list(u[j]) for j in cell}
+        material = materials[element]
+        base = _at2_triangle_response(mesh, cell, local, *material, spectral=True)
+        corners = [k for k, j in enumerate(cell) if j in nodes]
+        if len(corners) == 3:
+            continue  # The resultant of all three internal forces is zero.
+        grad = tuple(math.fsum(base[key][k] for k in corners)
+                     for key in ("grad_x", "grad_y"))
+        volume = (thickness, *base["area_factors"])
+        for k in corners:
+            node = cell[k]
+            value = u[node][axis]
+            if value != 0.0:
+                neighbor = math.nextafter(value, direction)
+                if not math.isfinite(neighbor):
+                    return 0.0
+                local[node][axis] = neighbor
+        trial = _at2_triangle_response(mesh, cell, local, *material, spectral=True)
+        changes = []
+        for branch, weight in (("stress_plus", degradation[element]),
+                               ("stress_minus", 1.0)):
+            for component, slope in ((axis, grad[axis]), (2, grad[1 - axis])):
+                delta = trial[branch][component] - base[branch][component]
+                changes.append(_at2_product(*volume, slope, weight, delta, 0.75))
+        bound += abs(math.fsum(changes))
+    return bound
+
+
 def _at2_close(got, want, label, line, rel=_AT2_REL, scale=0.0, abs_tol=0.0):
     if (not math.isfinite(got) or not math.isfinite(want)
             or not math.isfinite(scale) or not math.isfinite(abs_tol)):
@@ -1149,7 +1257,8 @@ def _at2_close(got, want, label, line, rel=_AT2_REL, scale=0.0, abs_tol=0.0):
 
 
 def parse_at2_output(output, expected_fractions, *, mesh, gc, length, eta,
-                     thickness, materials, fixed=None, cracks=(), forces=None):
+                     thickness, materials, fixed=None, cracks=(), forces=None,
+                     spectral=False):
     """Strictly parses the AT2 history prefix and returns `(history, mechanics)`.
 
     The Blood AT2 path writes `at2_step`, `at2_node` and `at2_element` records
@@ -1159,9 +1268,13 @@ def parse_at2_output(output, expected_fractions, *, mesh, gc, length, eta,
     one and non-decreasing damage, fixed prescribed kinematics, exact element
     mean degradation from nodal damage, residual bounds, energy non-negativity
     and independent energy oracles from the mesh, material, displacement and
-    damage. The remaining stdout from `# catory plane:` onward is returned for
-    strict mechanical parsing.
+    damage. With `spectral=True`, the energy and stress oracles use the 2D
+    plane-stress spectral split (`g psi+ + psi-` and `g sigma+ + sigma-`) and
+    each material must satisfy `0 <= nu < 0.5`. The remaining stdout from
+    `# catory plane:` onward is returned for strict mechanical parsing.
     """
+    if not isinstance(spectral, bool):
+        raise OutputError(f"invalid AT2 spectral flag: {spectral!r}")
     try:
         expected = tuple(float(value) for value in expected_fractions)
     except (TypeError, ValueError):
@@ -1192,8 +1305,14 @@ def parse_at2_output(output, expected_fractions, *, mesh, gc, length, eta,
         raise OutputError("AT2 materials must match the mesh element count")
     material_list = []
     for young, poisson in materials:
-        if (not math.isfinite(young) or not young > 0.0
-                or not math.isfinite(poisson) or not -1.0 < poisson < 0.5):
+        if not math.isfinite(young) or not young > 0.0 or not math.isfinite(poisson):
+            raise OutputError("invalid material for AT2 diagnostics")
+        if spectral:
+            if not 0.0 <= poisson < 0.5:
+                raise OutputError(
+                    "invalid material for AT2 spectral diagnostics: "
+                    "poisson must satisfy 0 <= nu < 0.5")
+        elif not -1.0 < poisson < 0.5:
             raise OutputError("invalid material for AT2 diagnostics")
         material_list.append((young, poisson))
     if (not math.isfinite(gc) or not gc > 0.0
@@ -1227,6 +1346,7 @@ def parse_at2_output(output, expected_fractions, *, mesh, gc, length, eta,
         position += 1
         return line
 
+    incident = None
     for step, want_fraction in enumerate(expected, 1):
         line = take(f"at2_step record for step {step}")
         fields = line.split()
@@ -1339,7 +1459,8 @@ def parse_at2_output(output, expected_fractions, *, mesh, gc, length, eta,
         for element, cell in enumerate(mesh.cells):
             young, poisson = material_list[element]
             response = _at2_triangle_response(
-                mesh, cell, displacement_values, young, poisson)
+                mesh, cell, displacement_values, young, poisson,
+                spectral=spectral)
             d0 = damage_values[cell[0]]
             d1 = damage_values[cell[1]]
             d2 = damage_values[cell[2]]
@@ -1349,16 +1470,46 @@ def parse_at2_output(output, expected_fractions, *, mesh, gc, length, eta,
             grad_y = math.fsum((response["grad_y"][1] * (d1 - d0),
                                 response["grad_y"][2] * (d2 - d0)))
             volume = (thickness, *response["area_factors"])
-            sx, sy, tau = (g_value * response[key] for key in ("sxx", "syy", "sxy"))
             # Cancellation in a normal stress involves the Poisson term
             # from the other normal component. It vanishes when nu is zero.
             # Include the rounding factor before restoring the exponent.
             # The unscaled Poisson contribution need not fit in binary64.
             ulps = 128 * sys.float_info.epsilon
-            coupled = abs(poisson) / (1 - poisson * poisson)
+            if spectral:
+                positive = response["positive"]
+                negative = response["negative"]
+                stress_plus = response["stress_plus"]
+                stress_minus = response["stress_minus"]
+                sx = math.fsum((g_value * stress_plus[0], stress_minus[0]))
+                sy = math.fsum((g_value * stress_plus[1], stress_minus[1]))
+                tau = math.fsum((g_value * stress_plus[2], stress_minus[2]))
+                if not all(math.isfinite(value) for value in (sx, sy, tau)):
+                    raise OutputError("non-finite AT2 spectral stress")
+                sx_part = math.fsum((abs(g_value * stress_plus[0]),
+                                     abs(stress_minus[0])))
+                sy_part = math.fsum((abs(g_value * stress_plus[1]),
+                                     abs(stress_minus[1])))
+                tau_part = math.fsum((abs(g_value * stress_plus[2]),
+                                      abs(stress_minus[2])))
+                # Bound cancellation using the two parts of this component.
+                # An unrelated large normal stress must not hide a small one.
+            else:
+                sx, sy, tau = (
+                    g_value * response[key] for key in ("sxx", "syy", "sxy"))
+                coupled = abs(poisson) / (1 - poisson * poisson)
             for node, gx, gy in zip(cell, response["grad_x"], response["grad_y"]):
-                rounding[node][0] += abs(_at2_product(*volume, sy, gx, coupled, ulps))
-                rounding[node][1] += abs(_at2_product(*volume, sx, gy, coupled, ulps))
+                if spectral:
+                    rounding[node][0] += (
+                        abs(_at2_product(*volume, sx_part, gx, ulps))
+                        + abs(_at2_product(*volume, tau_part, gy, ulps)))
+                    rounding[node][1] += (
+                        abs(_at2_product(*volume, sy_part, gy, ulps))
+                        + abs(_at2_product(*volume, tau_part, gx, ulps)))
+                else:
+                    rounding[node][0] += abs(
+                        _at2_product(*volume, sy, gx, coupled, ulps))
+                    rounding[node][1] += abs(
+                        _at2_product(*volume, sx, gy, coupled, ulps))
                 internal[node][0].extend((_at2_product(*volume, sx, gx),
                                           _at2_product(*volume, tau, gy)))
                 internal[node][1].extend((_at2_product(*volume, tau, gx),
@@ -1368,13 +1519,21 @@ def parse_at2_output(output, expected_fractions, *, mesh, gc, length, eta,
                  for v in (d0 + d1 + d2, d0, d1, d2)]
                 + [_at2_product(*volume, 0.5, gc, length, v, v)
                    for v in (grad_x, grad_y)])
-            elastic_element = _at2_product(*volume, g_value, response["H"])
+            if spectral:
+                elastic_element = math.fsum((
+                    _at2_product(*volume, g_value, positive),
+                    _at2_product(*volume, negative)))
+            else:
+                elastic_element = _at2_product(*volume, g_value, response["H"])
             if (not math.isfinite(fracture_element)
                     or not math.isfinite(elastic_element)
                     or fracture_element < 0.0 or elastic_element < 0.0):
                 raise OutputError("non-finite AT2 reference energy")
             elastic_terms.append(elastic_element)
             fracture_terms.append(fracture_element)
+        free_rows = [{}, {}]
+        probes = [set(), set()]
+        unresolved_node = None
         for node, record in enumerate(node_records):
             for axis, reaction in enumerate((record.rx_N, record.ry_N)):
                 terms = internal[node][axis]
@@ -1388,11 +1547,64 @@ def parse_at2_output(output, expected_fractions, *, mesh, gc, length, eta,
                     raise OutputError("AT2 nodal force outside floating-point range") from exc
                 force_tol += rounding[node][axis]
                 if (node, axis) not in prescribed:
+                    # Opposing spectral branches can balance to within the
+                    # mechanical solve tolerance rather than machine epsilon.
+                    # Keep the independent reaction reconstruction stricter.
+                    free_tol = force_tol
+                    if spectral:
+                        free_tol += rounding[node][axis] * (_AT2_MECHANICAL_BOUND / ulps)
+                        free_rows[axis][node] = (reaction, free_tol)
+                        if abs(reaction) > free_tol:
+                            applied = fraction * loads.get((node, axis), 0.0)
+                            if applied and abs(reaction) >= abs(applied):
+                                unresolved_node = node
+                            probes[axis].add(node)
+                            if incident is None:
+                                incident = [[] for _ in range(node_count)]
+                                for e, triangle in enumerate(mesh.cells):
+                                    for j in triangle:
+                                        incident[j].append(e)
+                            free_tol += _at2_free_roundoff(
+                                mesh, incident[node], {node}, axis, displacement_values,
+                                reaction, material_list, mean_g_values, thickness)
                     _at2_close(reaction, 0.0, f"step {step} free force at node {node + 1}",
-                               line, abs_tol=force_tol)
+                               line, abs_tol=free_tol)
                 _at2_close(reaction, expected_force,
                            f"step {step} node {node + 1} reaction {'xy'[axis]}",
                            line, abs_tol=force_tol)
+        # A one-node perturbation may excite stiff shear that cancels
+        # when connected free nodes move together. Check the resultant
+        # independently for each such component, excluding fixed rows.
+        for axis, pending in enumerate(probes):
+            rows = free_rows[axis]
+            while pending:
+                stack = [pending.pop()]
+                group = set(stack)
+                elements = set()
+                while stack:
+                    for e in incident[stack.pop()]:
+                        if e in elements:
+                            continue
+                        elements.add(e)
+                        for j in mesh.cells[e]:
+                            if j in rows and j not in group:
+                                group.add(j)
+                                stack.append(j)
+                pending.difference_update(group)
+                if len(group) < 2:
+                    continue
+                resultant = math.fsum(rows[j][0] for j in group)
+                tolerance = math.fsum(rows[j][1] for j in group)
+                if abs(resultant) > tolerance:
+                    tolerance += _at2_free_roundoff(
+                        mesh, elements, group, axis, displacement_values, resultant,
+                        material_list, mean_g_values, thickness)
+                    _at2_close(resultant, 0., f"step {step} free resultant {'xy'[axis]}",
+                               line, abs_tol=tolerance)
+        if unresolved_node is not None:
+            raise OutputError(
+                f"step {step} free force at node {unresolved_node + 1} "
+                "does not resolve the applied nodal load")
         elastic_ref = math.fsum(elastic_terms)
         fracture_ref = math.fsum(fracture_terms)
         _at2_close(elastic, elastic_ref, "elastic energy", line,
@@ -1418,8 +1630,10 @@ def parse_at2_output(output, expected_fractions, *, mesh, gc, length, eta,
     return tuple(records), mechanics
 
 
-def verify_at2_final(result, final, mesh, materials):
+def verify_at2_final(result, final, mesh, materials, spectral=False):
     """Checks the final AT2 records against the solved mechanical stdout state."""
+    if not isinstance(spectral, bool):
+        raise OutputError(f"invalid AT2 spectral flag: {spectral!r}")
     node_count = len(mesh.points)
     cell_count = len(mesh.cells)
     if (len(result.displacement) != node_count
@@ -1438,14 +1652,29 @@ def verify_at2_final(result, final, mesh, materials):
             _at2_close(got, want, f"final node {node + 1} {label}",
                        f"node {node + 1}", rel=_AT2_FINAL_REL)
     expected_stress = []
+    spectral_tolerances = []
     for element, cell in enumerate(mesh.cells):
         young, poisson = materials[element]
         response = _at2_triangle_response(
-            mesh, cell, result.displacement, young, poisson)
+            mesh, cell, result.displacement, young, poisson,
+            spectral=spectral)
         g_value = final.elements[element].mean_g
-        sxx = g_value * response["sxx"]
-        syy = g_value * response["syy"]
-        sxy = g_value * response["sxy"]
+        if spectral:
+            stress_plus = response["stress_plus"]
+            stress_minus = response["stress_minus"]
+            sxx = math.fsum((g_value * stress_plus[0], stress_minus[0]))
+            syy = math.fsum((g_value * stress_plus[1], stress_minus[1]))
+            sxy = math.fsum((g_value * stress_plus[2], stress_minus[2]))
+            if not all(math.isfinite(value) for value in (sxx, syy, sxy)):
+                raise OutputError("non-finite AT2 spectral final stress")
+            ulps = 128 * sys.float_info.epsilon
+            spectral_tolerances.append(tuple(
+                ulps * abs(g_value * pos) + ulps * abs(neg)
+                for pos, neg in zip(stress_plus, stress_minus)))
+        else:
+            sxx = g_value * response["sxx"]
+            syy = g_value * response["syy"]
+            sxy = g_value * response["sxy"]
         scale = max(abs(sxx), abs(syy), abs(sxy))
         if scale == 0.0:
             vm = 0.0
@@ -1457,22 +1686,25 @@ def verify_at2_final(result, final, mesh, materials):
         expected_stress.append((sxx, syy, sxy, vm))
     stress_scale = max(
         [abs(component) for row in expected_stress for component in row[:3]]
-        + [abs(row[3]) for row in expected_stress] + [1e-300])
+        + [abs(row[3]) for row in expected_stress]
+        + [1e-300])
     for element, row in enumerate(expected_stress):
         expected = row[:3]
         vm_expected = row[3]
         got = result.stress[element]
         if len(got) != 3:
             raise OutputError("AT2 final stress does not have three components")
-        for value, want, label in zip(got, expected,
-                                      ("sxx_Pa", "syy_Pa", "sxy_Pa")):
+        tol = spectral_tolerances[element] if spectral else (0., 0., 0.)
+        for value, want, label, allowance in zip(
+                got, expected, ("sxx_Pa", "syy_Pa", "sxy_Pa"), tol):
             _at2_close(value, want, f"final element {element + 1} {label}",
                        f"element {element + 1}", rel=_AT2_REL,
-                       scale=stress_scale)
+                       scale=0. if spectral else stress_scale, abs_tol=allowance)
         _at2_close(result.von_mises[element], vm_expected,
                    f"final element {element + 1} von_mises_Pa",
                    f"element {element + 1}", rel=_AT2_REL,
-                   scale=stress_scale)
+                   scale=0. if spectral else stress_scale, abs_tol=2 * sum(tol))
+
 
 
 def parse_solid_fraction_history(stderr, expected_fractions, *, hyperelastic,

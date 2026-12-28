@@ -37,7 +37,7 @@ pub fn triangle(model: Model, element: u64) -> Triangle fails { Degenerate } {
     )
     // AT2 checks every projected edge against the normal f64 range.
     // Include the opposite edge so the scale is invariant under relabeling.
-    if model.has_at2 {
+    if model.has_at2 || model.has_at2_spectral {
         let x3 = model.coords[DIM * c] - model.coords[DIM * b]
         let y3 = model.coords[DIM * c + 1] - model.coords[DIM * b + 1]
         size = std.num.max(size, std.num.max(std.f64.abs(x3), std.f64.abs(y3)))
@@ -54,7 +54,7 @@ pub fn triangle(model: Model, element: u64) -> Triangle fails { Degenerate } {
     )
     let gx0 = uy - vy
     let gy0 = vx - ux
-    if model.has_at2 {
+    if model.has_at2 || model.has_at2_spectral {
         // Form all three edges directly, including tiny projections.
         gx0 = (model.coords[DIM * b + 1] - model.coords[DIM * c + 1]) / size
         gy0 = (model.coords[DIM * c] - model.coords[DIM * b]) / size

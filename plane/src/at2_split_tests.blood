@@ -1,0 +1,546 @@
+namespace plane;
+
+priv fn at2split_test_close(got: f64, want: f64, scale: f64, tol: f64) -> bool {
+    std.f64.abs(got - want) <= tol * std.num.max(std.f64.abs(scale), 1.0)
+}
+
+priv fn at2split_test_matvec(m: [f64; 9], v: [f64; 3]) -> [f64; 3] {
+    let out = [0.0f64; 3]
+    for i in 0..3u64 {
+        out[i] = m[3 * i] * v[0] + m[3 * i + 1] * v[1] + m[3 * i + 2] * v[2]
+    }
+    out
+}
+
+priv fn at2split_test_degraded_energy(result: At2Split, g: f64) -> f64 {
+    g * result.positive + result.negative
+}
+
+priv fn at2split_test_parameters_rejected(
+    young: f64, poisson: f64, strain: [f64; 3], g: f64,
+) -> bool fails { At2Error } {
+    try {
+        let _ = at2_split(young, poisson, strain, g)?
+        false
+    } catch {
+        At2Error.Parameters { .. } => true,
+        err => fail err,
+    }
+}
+
+priv fn at2split_test_field_rejected(
+    young: f64, poisson: f64, strain: [f64; 3], g: f64,
+) -> bool fails { At2Error } {
+    try {
+        let _ = at2_split(young, poisson, strain, g)?
+        false
+    } catch {
+        At2Error.Field { .. } => true,
+        err => fail err,
+    }
+}
+
+priv fn at2split_test_range_rejected(
+    young: f64, poisson: f64, strain: [f64; 3], g: f64,
+) -> bool fails { At2Error } {
+    try {
+        let _ = at2_split(young, poisson, strain, g)?
+        false
+    } catch {
+        At2Error.Range { .. } => true,
+        err => fail err,
+    }
+}
+
+priv fn at2split_test_fd_case(
+    young: f64, poisson: f64, strain: [f64; 3], g: f64, step: f64,
+) -> bool fails { At2Error } {
+    let base = at2_split(young, poisson, strain, g)?
+    let matrix_scale = 1.0
+    for i in 0..9u64 {
+        if std.f64.abs(base.tangent[i]) > matrix_scale {
+            matrix_scale = std.f64.abs(base.tangent[i])
+        }
+    }
+    let stress_scale = 1.0
+    for i in 0..3u64 {
+        if std.f64.abs(base.stress[i]) > stress_scale {
+            stress_scale = std.f64.abs(base.stress[i])
+        }
+    }
+    for i in 0..3u64 {
+        for j in 0..3u64 {
+            let asym = std.f64.abs(
+                base.tangent[3 * i + j] - base.tangent[3 * j + i],
+            )
+            if asym > 1e-10 * matrix_scale { return false }
+        }
+    }
+    let energy_scale = std.num.max(
+        std.f64.abs(at2split_test_degraded_energy(base, g)), 1.0,
+    )
+    let work = 0.5 * (
+        base.stress[0] * strain[0]
+        + base.stress[1] * strain[1]
+        + base.stress[2] * strain[2]
+    )
+    if std.f64.abs(work - at2split_test_degraded_energy(base, g))
+        > 1e-12 * energy_scale {
+        return false
+    }
+    for j in 0..3u64 {
+        let plus = strain
+        let minus = strain
+        plus[j] = strain[j] + step
+        minus[j] = strain[j] - step
+        let rp = at2_split(young, poisson, plus, g)?
+        let rm = at2_split(young, poisson, minus, g)?
+        for i in 0..3u64 {
+            let fd = (rp.stress[i] - rm.stress[i]) / (2.0 * step)
+            let want = base.tangent[3 * i + j]
+            if std.f64.abs(fd - want) > 1e-9 * matrix_scale { return false }
+        }
+        let fd_energy = (
+            at2split_test_degraded_energy(rp, g)
+            - at2split_test_degraded_energy(rm, g)
+        ) / (2.0 * step)
+        if std.f64.abs(fd_energy - base.stress[j])
+            > 1e-9 * stress_scale {
+            return false
+        }
+    }
+    true
+}
+
+priv fn at2split_test_g_one_case(
+    young: f64, poisson: f64, strain: [f64; 3],
+) -> bool fails { At2Error } {
+    let result = at2_split(young, poisson, strain, 1.0)?
+    let denom = 1.0 - poisson * poisson
+    let d11 = young / denom
+    let d12 = poisson * d11
+    let mu = young / (2.0 * (1.0 + poisson))
+    let want_stress = [
+        d11 * strain[0] + d12 * strain[1],
+        d12 * strain[0] + d11 * strain[1],
+        mu * strain[2],
+    ]
+    let want_tangent = [
+        d11, d12, 0.0,
+        d12, d11, 0.0,
+        0.0, 0.0, mu,
+    ]
+    let stress_scale = 1.0
+    for i in 0..3u64 {
+        if std.f64.abs(want_stress[i]) > stress_scale {
+            stress_scale = std.f64.abs(want_stress[i])
+        }
+        if std.f64.abs(result.stress[i] - want_stress[i])
+            > 1e-11 * stress_scale {
+            return false
+        }
+    }
+    let tangent_scale = 1.0
+    for i in 0..9u64 {
+        if std.f64.abs(want_tangent[i]) > tangent_scale {
+            tangent_scale = std.f64.abs(want_tangent[i])
+        }
+        if std.f64.abs(result.tangent[i] - want_tangent[i])
+            > 1e-11 * tangent_scale {
+            return false
+        }
+    }
+    let work = 0.5 * (
+        want_stress[0] * strain[0]
+        + want_stress[1] * strain[1]
+        + want_stress[2] * strain[2]
+    )
+    let energy = result.positive + result.negative
+    if std.f64.abs(energy - work)
+        > 1e-11 * std.num.max(std.f64.abs(work), 1.0) {
+        return false
+    }
+    true
+}
+
+test "at2 split uniaxial traction and compression match closed forms" {
+    let young = 210e9
+    let poisson = 0.3
+    let g = 0.7
+    let eps = 1e-3
+    let denom = 1.0 - poisson * poisson
+    let lambda2d = young * poisson / denom
+    let mu = young / (2.0 * (1.0 + poisson))
+
+    // Uniaxial stress traction: strain [eps, -nu eps, 0].
+    let traction = at2_split(young, poisson, [eps, -poisson * eps, 0.0], g)?
+    let trace_t = (1.0 - poisson) * eps
+    let pos_t = 0.5 * lambda2d * trace_t * trace_t + mu * eps * eps
+    let neg_t = mu * (poisson * eps) * (poisson * eps)
+    assert at2split_test_close(traction.positive, pos_t, pos_t, 1e-12)
+    assert at2split_test_close(traction.negative, neg_t, neg_t, 1e-12)
+    let want_txx = g * young * eps
+    let want_tyy = (g - 1.0) * young * poisson / (1.0 + poisson) * eps
+    assert at2split_test_close(traction.stress[0], want_txx, want_txx, 1e-12)
+    assert at2split_test_close(traction.stress[1], want_tyy, want_txx, 1e-12)
+    assert traction.stress[2] == 0.0
+    let work_t = at2split_test_degraded_energy(traction, g)
+    assert at2split_test_close(
+        work_t, 0.5 * (
+            traction.stress[0] * eps
+            + traction.stress[1] * (-poisson * eps)
+        ), work_t, 1e-12,
+    )
+
+    // Uniaxial stress compression: strain [-eps, nu eps, 0]. The axial
+    // negative principal strain remains undegraded.
+    let compression = at2_split(
+        young, poisson, [-eps, poisson * eps, 0.0], g,
+    )?
+    let trace_c = -(1.0 - poisson) * eps
+    let pos_c = mu * (poisson * eps) * (poisson * eps)
+    let neg_c = 0.5 * lambda2d * trace_c * trace_c + mu * eps * eps
+    assert at2split_test_close(compression.positive, pos_c, pos_c, 1e-12)
+    assert at2split_test_close(compression.negative, neg_c, neg_c, 1e-12)
+    let want_cxx = -young * eps
+    let want_cyy = (g - 1.0) * young * poisson / (1.0 + poisson) * eps
+    assert at2split_test_close(compression.stress[0], want_cxx, want_txx, 1e-12)
+    assert at2split_test_close(compression.stress[1], want_cyy, want_txx, 1e-12)
+    assert compression.stress[2] == 0.0
+    let work_c = at2split_test_degraded_energy(compression, g)
+    assert at2split_test_close(
+        work_c, 0.5 * (
+            compression.stress[0] * (-eps)
+            + compression.stress[1] * (poisson * eps)
+        ), work_c, 1e-12,
+    )
+}
+
+test "at2 split equibiaxial states handle repeated eigenvalues" {
+    let young = 120e9
+    let poisson = 0.25
+    let g = 0.4
+    let e = 1e-3
+    let denom = 1.0 - poisson * poisson
+    let lambda2d = young * poisson / denom
+    let mu = young / (2.0 * (1.0 + poisson))
+    let d11 = young / denom
+    let d12 = poisson * d11
+    let density = 2.0 * (lambda2d + mu) * e * e
+
+    let tension = at2_split(young, poisson, [e, e, 0.0], g)?
+    assert at2split_test_close(tension.positive, density, density, 1e-12)
+    assert tension.negative == 0.0
+    let stress_scale = g * d11 * e
+    assert at2split_test_close(
+        tension.stress[0], g * 2.0 * (lambda2d + mu) * e,
+        stress_scale, 1e-12,
+    )
+    assert at2split_test_close(
+        tension.stress[1], g * 2.0 * (lambda2d + mu) * e,
+        stress_scale, 1e-12,
+    )
+    assert tension.stress[2] == 0.0
+    let elastic = [
+        d11, d12, 0.0,
+        d12, d11, 0.0,
+        0.0, 0.0, mu,
+    ]
+    for i in 0..9u64 {
+        let want = g * elastic[i]
+        assert at2split_test_close(
+            tension.tangent[i], want, stress_scale, 1e-12,
+        )
+    }
+
+    let compression = at2_split(young, poisson, [-e, -e, 0.0], g)?
+    assert compression.positive == 0.0
+    assert at2split_test_close(
+        compression.negative, density, density, 1e-12,
+    )
+    assert at2split_test_close(
+        compression.stress[0], -2.0 * (lambda2d + mu) * e,
+        stress_scale, 1e-12,
+    )
+    assert at2split_test_close(
+        compression.stress[1], -2.0 * (lambda2d + mu) * e,
+        stress_scale, 1e-12,
+    )
+    assert compression.stress[2] == 0.0
+    for i in 0..9u64 {
+        assert at2split_test_close(
+            compression.tangent[i], elastic[i], stress_scale, 1e-12,
+        )
+    }
+}
+
+test "at2 split pure shear mixes branches on normal stresses" {
+    let young = 75e9
+    let poisson = 0.33
+    let g = 0.55
+    let gamma = 2e-3
+    let mu = young / (2.0 * (1.0 + poisson))
+    let result = at2_split(young, poisson, [0.0, 0.0, gamma], g)?
+    let density = mu * gamma * gamma / 4.0
+    assert at2split_test_close(result.positive, density, density, 1e-12)
+    assert at2split_test_close(result.negative, density, density, 1e-12)
+    let normal = (g - 1.0) * mu * gamma / 2.0
+    let shear = (g + 1.0) * mu * gamma / 2.0
+    assert at2split_test_close(result.stress[0], normal, shear, 1e-12)
+    assert at2split_test_close(result.stress[1], normal, shear, 1e-12)
+    assert at2split_test_close(result.stress[2], shear, shear, 1e-12)
+    let work = at2split_test_degraded_energy(result, g)
+    assert at2split_test_close(
+        work, 0.5 * result.stress[2] * gamma, work, 1e-12,
+    )
+    for i in 0..3u64 {
+        for j in 0..3u64 {
+            assert at2split_test_close(
+                result.tangent[3 * i + j],
+                result.tangent[3 * j + i],
+                std.f64.abs(shear) / gamma,
+                1e-10,
+            )
+        }
+    }
+}
+
+test "at2 split energy, stress and tangent rotate with the base" {
+    let young = 140e9
+    let poisson = 0.28
+    let g = 0.45
+    let strain = [1.2e-3f64, -0.35e-3, 0.8e-3]
+    let angle = 0.61
+    let s = std.f64.sin(angle)
+    let c = std.f64.cos(angle)
+    let q = [0.0f64; 9]
+    q[0] = c * c
+    q[1] = s * s
+    q[2] = 0.0 - c * s
+    q[3] = s * s
+    q[4] = c * c
+    q[5] = c * s
+    q[6] = 2.0 * c * s
+    q[7] = -2.0 * c * s
+    q[8] = c * c - s * s
+    let r = [0.0f64; 9]
+    r[0] = c * c
+    r[1] = s * s
+    r[2] = -2.0 * c * s
+    r[3] = s * s
+    r[4] = c * c
+    r[5] = 2.0 * c * s
+    r[6] = c * s
+    r[7] = 0.0 - c * s
+    r[8] = c * c - s * s
+
+    let base = at2_split(young, poisson, strain, g)?
+    let rotated_strain = at2split_test_matvec(q, strain)
+    let rotated = at2_split(young, poisson, rotated_strain, g)?
+    let density_scale = std.num.max(
+        std.f64.abs(base.positive), std.f64.abs(base.negative),
+    )
+    assert at2split_test_close(
+        rotated.positive, base.positive, density_scale, 1e-10,
+    )
+    assert at2split_test_close(
+        rotated.negative, base.negative, density_scale, 1e-10,
+    )
+    let want_stress = at2split_test_matvec(r, base.stress)
+    let stress_scale = std.num.max(
+        std.f64.abs(want_stress[0]), std.f64.abs(want_stress[1]),
+    )
+    let stress_scale_all = std.num.max(stress_scale, std.f64.abs(want_stress[2]))
+    for i in 0..3u64 {
+        assert at2split_test_close(
+            rotated.stress[i], want_stress[i], stress_scale_all, 1e-10,
+        )
+    }
+
+    let matrix_scale = 1.0
+    for i in 0..9u64 {
+        if std.f64.abs(base.tangent[i]) > matrix_scale {
+            matrix_scale = std.f64.abs(base.tangent[i])
+        }
+    }
+    for j in 0..3u64 {
+        let increment = [0.0f64; 3]
+        increment[j] = 1.0
+        let want_increment = at2split_test_matvec(
+            r, at2split_test_matvec(base.tangent, increment),
+        )
+        let rotated_increment = at2split_test_matvec(
+            rotated.tangent, at2split_test_matvec(q, increment),
+        )
+        for i in 0..3u64 {
+            assert at2split_test_close(
+                rotated_increment[i], want_increment[i],
+                matrix_scale, 1e-9,
+            )
+        }
+    }
+}
+
+test "at2 split tangent matches finite differences away from thresholds" {
+    let step = 1e-8
+    assert at2split_test_fd_case(
+        210e9, 0.3, [1.7e-3, -0.9e-3, 1.1e-3], 0.6, step,
+    )?
+    assert at2split_test_fd_case(
+        210e9, 0.3, [2.0e-3, 1.5e-3, 0.7e-3], 0.35, step,
+    )?
+    assert at2split_test_fd_case(
+        210e9, 0.3, [-2.0e-3, -1.5e-3, 0.7e-3], 0.8, step,
+    )?
+    assert at2split_test_fd_case(
+        70e9, 0.18, [0.9e-3, 0.2e-3, -1.3e-3], 0.9, step,
+    )?
+}
+
+test "at2 split at g = 1 equals the plane-stress elastic law" {
+    let young = 210e9
+    let poisson = 0.3
+    assert at2split_test_g_one_case(
+        young, poisson, [1.7e-3, -0.9e-3, 1.1e-3],
+    )?
+    assert at2split_test_g_one_case(
+        young, poisson, [1e-3, -poisson * 1e-3, 0.0],
+    )?
+    assert at2split_test_g_one_case(
+        young, poisson, [-1e-3, poisson * 1e-3, 0.0],
+    )?
+    assert at2split_test_g_one_case(young, poisson, [1e-3, 1e-3, 0.0])?
+    assert at2split_test_g_one_case(young, poisson, [-1e-3, -1e-3, 0.0])?
+    assert at2split_test_g_one_case(young, poisson, [0.0, 0.0, 2e-3])?
+    assert at2split_test_g_one_case(young, poisson, [0.0, 0.0, 0.0])?
+}
+
+test "at2 split documents its zero-eigenvalue tangent convention" {
+    let young = 100e9
+    let poisson = 0.2
+    let g = 0.6
+    let result = at2_split(young, poisson, [0.0, 0.0, 0.0], g)?
+    assert result.positive == 0.0
+    assert result.negative == 0.0
+    assert result.stress[0] == 0.0
+    assert result.stress[1] == 0.0
+    assert result.stress[2] == 0.0
+    let denom = 1.0 - poisson * poisson
+    let d11 = young / denom
+    let d12 = poisson * d11
+    let mu = young / (2.0 * (1.0 + poisson))
+    let elastic = [
+        d11, d12, 0.0,
+        d12, d11, 0.0,
+        0.0, 0.0, mu,
+    ]
+    let weight = 0.5 * (1.0 + g)
+    for i in 0..9u64 {
+        let want = weight * elastic[i]
+        assert at2split_test_close(result.tangent[i], want, want, 1e-12)
+    }
+}
+
+test "at2 split rejects invalid parameters, strains and ranges" {
+    assert at2split_test_parameters_rejected(
+        0.0, 0.3, [0.0, 0.0, 0.0], 0.5,
+    )?
+    assert at2split_test_parameters_rejected(
+        -1.0, 0.3, [0.0, 0.0, 0.0], 0.5,
+    )?
+    assert at2split_test_parameters_rejected(
+        std.f64.NAN, 0.3, [0.0, 0.0, 0.0], 0.5,
+    )?
+    assert at2split_test_parameters_rejected(
+        std.f64.INFINITY, 0.3, [0.0, 0.0, 0.0], 0.5,
+    )?
+    assert at2split_test_parameters_rejected(
+        1.0, -1e-12, [0.0, 0.0, 0.0], 0.5,
+    )?
+    assert at2split_test_parameters_rejected(
+        1.0, 0.5, [0.0, 0.0, 0.0], 0.5,
+    )?
+    assert at2split_test_parameters_rejected(
+        1.0, 0.7, [0.0, 0.0, 0.0], 0.5,
+    )?
+    assert at2split_test_parameters_rejected(
+        1.0, std.f64.NAN, [0.0, 0.0, 0.0], 0.5,
+    )?
+    assert at2split_test_parameters_rejected(
+        1.0, 0.3, [0.0, 0.0, 0.0], 0.0,
+    )?
+    assert at2split_test_parameters_rejected(
+        1.0, 0.3, [0.0, 0.0, 0.0], -0.2,
+    )?
+    assert at2split_test_parameters_rejected(
+        1.0, 0.3, [0.0, 0.0, 0.0], 1.0001,
+    )?
+    assert at2split_test_parameters_rejected(
+        1.0, 0.3, [0.0, 0.0, 0.0], std.f64.NAN,
+    )?
+    assert at2split_test_parameters_rejected(
+        1.0, 0.3, [0.0, 0.0, 0.0], std.f64.INFINITY,
+    )?
+
+    assert at2split_test_field_rejected(
+        1.0, 0.3, [std.f64.NAN, 0.0, 0.0], 0.5,
+    )?
+    assert at2split_test_field_rejected(
+        1.0, 0.3, [0.0, std.f64.INFINITY, 0.0], 0.5,
+    )?
+    assert at2split_test_field_rejected(
+        1.0, 0.3, [0.0, 0.0, 0.0 - std.f64.INFINITY], 0.5,
+    )?
+
+    assert at2split_test_range_rejected(
+        1.0, 0.3, [1e308, 1e308, 0.0], 0.5,
+    )?
+    assert at2split_test_range_rejected(
+        1e308, 0.0, [1e300, 0.0, 0.0], 0.5,
+    )?
+}
+
+test "at2 split resolves a weak opposite principal mode" {
+    let v = at2_split(2.0, 0.0, [1.0, -1e-20, 0.0], 0.25)?
+    assert std.f64.abs(v.negative / 1e-40 - 1.0) < 1e-12
+    assert std.f64.abs(v.stress[1] / -2e-20 - 1.0) < 1e-12
+    assert v.tangent[4] == 2.0
+}
+
+test "at2 split preserves representable energy after tiny strain squared" {
+    let v = at2_split(2e200, 0.0, [1e-200, 0.0, 0.0], 0.25)?
+    assert std.f64.abs(v.positive / 1e-200 - 1.0) < 1e-12
+}
+
+test "at2 split restores the modulus before rounding degraded stress" {
+    let v = at2_split(2e300, 0.0, [1e-230, -1e-230, 0.0], 1e-100)?
+    assert std.f64.abs(v.stress[0] / 2e-30 - 1.0) < 1e-12
+    assert std.f64.abs(v.stress[1] / -2e70 - 1.0) < 1e-12
+}
+
+test "at2 split keeps the small projector in the mixed tangent" {
+    // At leading order Qxx = 1e-20 and -e2/(e1-e2) = 2e-20.
+    // Cxxxx = 2 * (g + Qxx^2 + 2 * Qxx * 2e-20).
+    for sign in [-1.0f64, 1.0] {
+        let v = at2_split(2.0, 0.0, [1.0, -1e-20, sign * 2e-10], 1e-40)?
+        let w = at2_split(2.0, 0.0, [-1e-20, 1.0, sign * 2e-10], 1e-40)?
+        assert std.f64.abs(v.tangent[0] / 1.2e-39 - 1.0) < 1e-12
+        assert std.f64.abs(w.tangent[4] / 1.2e-39 - 1.0) < 1e-12
+        assert std.f64.abs(v.tangent[2] / (-6e-30 * sign) - 1.0) < 1e-12
+    }
+}
+
+test "at2 split tilted rank one uses the half derivative on the null space" {
+    // The null eigenvector is (2,-1)/sqrt(5) for both signs.
+    let q = [0.8f64, 0.2, -0.4]
+    let pos = at2_split(2.0, 0.0, [1.0, 4.0, 4.0], 0.25)?
+    let neg = at2_split(2.0, 0.0, [-1.0, -4.0, -4.0], 0.25)?
+    for i in 0..3u64 {
+        for j in 0..3u64 {
+            let unit = if i != j { 0.0 } else if i == 2 { 0.5 } else { 1.0 }
+            let change = 0.75 * q[i] * q[j]
+            assert std.f64.abs(pos.tangent[3 * i + j] - (0.5 * unit + change)) < 1e-14
+            assert std.f64.abs(neg.tangent[3 * i + j] - (2.0 * unit - change)) < 1e-14
+        }
+    }
+}

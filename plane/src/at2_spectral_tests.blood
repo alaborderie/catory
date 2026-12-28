@@ -1,0 +1,490 @@
+namespace plane;
+
+fn at2sp_close(got: f64, want: f64, scale: f64, tol: f64) -> bool {
+    std.f64.abs(got - want) <= tol * std.num.max(std.f64.abs(scale), 1.0)
+}
+
+fn at2sp_triangles(model: Model) -> Vec<Triangle> fails { Degenerate } {
+    let out: Vec<Triangle> = Vec.new()
+    for e in 0..model.elements() { out.push(triangle(model, e)?) }
+    out
+}
+
+fn at2sp_run(
+    model: Model, triangles: [Triangle], method: fem.Method, fracture: f64,
+    length: f64, eta: f64, initial: [f64],
+) -> At2CoupledResult needs { std.tasks.Tasks } fails { At2SpectralError } {
+    solve_at2_spectral(
+        model, triangles, method, fracture, length, eta, initial, fem.sequential(),
+    )?
+}
+
+fn at2sp_methods() -> [fem.Method; 2] {
+    [fem.Method.Pcg, fem.Method.Direct { limit: 1 << 20 }]
+}
+
+fn at2sp_parse_rejected(text: str) -> bool {
+    try {
+        let _ = parse(text)?
+        false
+    } catch {
+        fem.InputError.Line { .. } => true,
+        fem.InputError.Model { .. } => true,
+    }
+}
+
+fn at2sp_uniaxial_model(tension: bool) -> Model fails { fem.InputError } {
+    if tension {
+        parse(
+            "thickness 1\nmaterial 1000 0.3\nat2_spectral 1.0 0.5 0.25\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\nfix 1 x 0\nfix 1 y 0\nfix 2 x 0.02\nfix 2 y 0\nfix 3 x 0\nfix 3 y -0.006\n",
+        )?
+    } else {
+        parse(
+            "thickness 1\nmaterial 1000 0.3\nat2_spectral 1.0 0.5 0.25\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\nfix 1 x 0\nfix 1 y 0\nfix 2 x -0.02\nfix 2 y 0\nfix 3 x 0\nfix 3 y 0.006\n",
+        )?
+    }
+}
+
+fn at2sp_square_model() -> Model fails { fem.InputError } {
+    parse(
+        "thickness 1\nmaterial 1000 0.3\nat2_spectral 1.0 0.5 0.25\nnode 1 0 0\nnode 2 1 0\nnode 3 1 1\nnode 4 0 1\nelement 1 1 2 3\nelement 2 1 3 4\nfix 1 x 0\nfix 1 y 0\nfix 2 x 0.02\nfix 3 x 0.02\nfix 4 x 0\n",
+    )?
+}
+
+fn at2sp_uniaxial_check(tension: bool) needs { std.tasks.Tasks } fails { At2SpectralError, fem.InputError, Degenerate } {
+    let model = at2sp_uniaxial_model(tension)?
+    let triangles = at2sp_triangles(model)?
+    let initial = Vec.new()
+    for _ in 0..3 { initial.push(0.0) }
+    let young = 1000.0
+    let nu = 0.3
+    let eps = 0.02
+    let gc = 1.0
+    let ell = 0.5
+    let eta = 0.25
+    let strain_exx = if tension { eps } else { -eps }
+    let strain_eyy = if tension { -nu * eps } else { nu * eps }
+    let denom = 1.0 - nu * nu
+    let lambda2d = young * nu / denom
+    let mu = young / (2.0 * (1.0 + nu))
+    let trace = strain_exx + strain_eyy
+    let trace_pos = if trace > 0.0 { trace } else { 0.0 }
+    let trace_neg = if trace < 0.0 { trace } else { 0.0 }
+    let e1 = if strain_exx > strain_eyy { strain_exx } else { strain_eyy }
+    let e2 = if strain_exx > strain_eyy { strain_eyy } else { strain_exx }
+    let p1 = if e1 > 0.0 { e1 } else { 0.0 }
+    let p2 = if e2 > 0.0 { e2 } else { 0.0 }
+    let n1 = if e1 < 0.0 { e1 } else { 0.0 }
+    let n2 = if e2 < 0.0 { e2 } else { 0.0 }
+    let psi_plus = 0.5 * lambda2d * trace_pos * trace_pos
+        + mu * (p1 * p1 + p2 * p2)
+    let psi_minus = 0.5 * lambda2d * trace_neg * trace_neg
+        + mu * (n1 * n1 + n2 * n2)
+    let drive = 2.0 * (1.0 - eta) * psi_plus
+    let d_star = drive / (drive + gc / ell)
+    let g_star = eta + (1.0 - eta) * (1.0 - d_star) * (1.0 - d_star)
+    let sigma: [f64; 3] = if tension {
+        [g_star * young * eps,
+         (g_star - 1.0) * young * nu / (1.0 + nu) * eps, 0.0]
+    } else {
+        [-young * eps,
+         (g_star - 1.0) * young * nu / (1.0 + nu) * eps, 0.0]
+    }
+    let volume = 0.5
+    let elastic = volume * (g_star * psi_plus + psi_minus)
+    let fracture = volume * 0.5 * gc / ell * d_star * d_star
+    for method in at2sp_methods() {
+        let result = at2sp_run(
+            model, triangles.view_of(), method, gc, ell, eta, initial.view_of(),
+        )?
+        assert at2sp_close(result.damage[0], d_star, d_star, 1e-9)
+        assert at2sp_close(result.mean_g[0], g_star, g_star, 1e-9)
+        assert at2sp_close(result.elastic_energy, elastic, elastic, 1e-9)
+        assert at2sp_close(result.fracture_energy, fracture, fracture, 1e-9)
+        assert at2sp_close(result.total_energy, elastic + fracture, elastic + fracture, 1e-9)
+        assert result.stresses[0].xx == result.stresses[0].xx
+        assert at2sp_close(result.stresses[0].xx, sigma[0], sigma[0], 1e-9)
+        assert at2sp_close(result.stresses[0].yy, sigma[1], sigma[0], 1e-9)
+        assert at2sp_close(result.stresses[0].xy, 0.0, sigma[0], 1e-10)
+        assert result.residual <= 1e-9
+        assert result.damage_residual <= 1e-9
+        // Reactions are physical stresses times the consistent nodal areas.
+        assert at2sp_close(result.reactions[0], -0.5 * sigma[0], sigma[0], 1e-9)
+        assert at2sp_close(result.reactions[1], -0.5 * sigma[1], sigma[0], 1e-9)
+        assert at2sp_close(result.reactions[2], 0.5 * sigma[0], sigma[0], 1e-9)
+        assert at2sp_close(result.reactions[4], 0.0, sigma[0], 1e-10)
+        assert at2sp_close(result.reactions[5], 0.5 * sigma[1], sigma[0], 1e-9)
+    }
+}
+
+test "at2 spectral homogeneous traction and compression match closed forms" {
+    provide { std.tasks.PoolTasks } {
+        at2sp_uniaxial_check(true)?
+        at2sp_uniaxial_check(false)?
+    }
+}
+
+test "at2 spectral unloading retains damage and scales only the elastic part" {
+    provide { std.tasks.PoolTasks } {
+        let text = "thickness 1\nmaterial 1000 0.3\nat2_spectral 1.0 0.5 0.25\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\nfix 1 x 0\nfix 1 y 0\nfix 2 x 0.02\nfix 2 y 0\nfix 3 x 0\nfix 3 y -0.006\nfractions 0.5 1.0 0.5 0.0\n"
+        let model = parse(text)?
+        let triangles = at2sp_triangles(model)?
+        let initial = Vec.new()
+        for _ in 0..3 { initial.push(0.0) }
+        for method in at2sp_methods() {
+            let result = at2sp_run(
+                model, triangles.view_of(), method, 1.0, 0.5, 0.25,
+                initial.view_of(),
+            )?
+            assert result.steps.len() == 4
+            let first = result.steps[0]
+            let second = result.steps[1]
+            let third = result.steps[2]
+            let fourth = result.steps[3]
+            assert first.fraction == 0.5 && second.fraction == 1.0
+            assert third.fraction == 0.5 && fourth.fraction == 0.0
+            for node in 0..3u64 {
+                assert first.damage[node] <= second.damage[node] + 1e-14
+                assert third.damage[node] == second.damage[node]
+                assert fourth.damage[node] == second.damage[node]
+                assert result.steps[2].damage[node] <= 1.0
+            }
+            assert at2sp_close(
+                third.fracture_energy, second.fracture_energy,
+                second.fracture_energy, 1e-12,
+            )
+            assert at2sp_close(
+                fourth.fracture_energy, second.fracture_energy,
+                second.fracture_energy, 1e-12,
+            )
+            assert at2sp_close(
+                third.elastic_energy, 0.25 * second.elastic_energy,
+                second.elastic_energy, 1e-9,
+            )
+            assert fourth.elastic_energy == 0.0
+            assert at2sp_close(
+                third.total_energy,
+                third.elastic_energy + third.fracture_energy,
+                third.total_energy, 1e-12,
+            )
+            for node in 0..3u64 {
+                let x = DIM * node
+                assert at2sp_close(
+                    third.u[x], 0.5 * second.u[x], 0.02, 1e-12,
+                )
+                assert fourth.u[x] == 0.0 && fourth.u[x + 1] == 0.0
+                assert third.reactions[x] == 0.0 || fourth.reactions[x] == 0.0
+            }
+            // The elastic energy is not only the degraded positive part:
+            // the negative principal contribution remains intact.
+            let strain_exx = 0.02
+            let strain_eyy = -0.006
+            let nu = 0.3
+            let denom = 1.0 - nu * nu
+            let lambda2d = 1000.0 * nu / denom
+            let mu: f64 = 1000.0 / (2.0 * (1.0 + nu))
+            let trace: f64 = strain_exx + strain_eyy
+            let e2: f64 = -nu * strain_exx
+            let psi_plus: f64 = 0.5 * lambda2d * trace * trace + mu * strain_exx * strain_exx
+            let psi_minus: f64 = mu * e2 * e2
+            let g: f64 = second.mean_g[0]
+            assert psi_minus > 0.0
+            assert at2sp_close(
+                second.elastic_energy,
+                0.5 * (g * psi_plus + psi_minus),
+                0.5 * (g * psi_plus + psi_minus), 1e-9,
+            )
+            assert third.elastic_energy > 0.0
+            assert third.elastic_energy < 0.5 * (g * psi_plus + psi_minus)
+        }
+    }
+}
+
+test "at2 spectral pure shear matches the split stress and energy" {
+    provide { std.tasks.PoolTasks } {
+        let text = "thickness 1\nmaterial 75000 0.33\nat2_spectral 2.0 0.4 0.2\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\nfix 1 x 0\nfix 1 y 0\nfix 2 x 0\nfix 2 y 0\nfix 3 x 0.002\nfix 3 y 0\n"
+        let model = parse(text)?
+        let triangles = at2sp_triangles(model)?
+        let initial = Vec.new()
+        for _ in 0..3 { initial.push(0.0) }
+        let gamma = 0.002
+        let young = 75000.0
+        let nu = 0.33
+        let mu = young / (2.0 * (1.0 + nu))
+        let gc = 2.0
+        let ell = 0.4
+        let eta = 0.2
+        let psi_plus = mu * gamma * gamma / 4.0
+        let psi_minus = psi_plus
+        let drive = 2.0 * (1.0 - eta) * psi_plus
+        let d_star = drive / (drive + gc / ell)
+        let g_star = eta + (1.0 - eta) * (1.0 - d_star) * (1.0 - d_star)
+        let normal = (g_star - 1.0) * mu * gamma / 2.0
+        let shear = (g_star + 1.0) * mu * gamma / 2.0
+        let elastic = 0.5 * (g_star * psi_plus + psi_minus)
+        let fracture = 0.5 * 0.5 * gc / ell * d_star * d_star
+        for method in at2sp_methods() {
+            let result = at2sp_run(
+                model, triangles.view_of(), method, gc, ell, eta,
+                initial.view_of(),
+            )?
+            assert at2sp_close(result.damage[0], d_star, d_star, 1e-9)
+            assert at2sp_close(result.mean_g[0], g_star, g_star, 1e-9)
+            assert at2sp_close(result.stresses[0].xx, normal, shear, 1e-9)
+            assert at2sp_close(result.stresses[0].yy, normal, shear, 1e-9)
+            assert at2sp_close(result.stresses[0].xy, shear, shear, 1e-9)
+            assert at2sp_close(result.elastic_energy, elastic, elastic, 1e-9)
+            assert at2sp_close(result.fracture_energy, fracture, fracture, 1e-9)
+            assert at2sp_close(result.total_energy, elastic + fracture, elastic + fracture, 1e-9)
+            // Consistent reactions: node 2 x and node 3 y carry sigma_xx/yy
+            // from gy/gx gradient terms; node 3 x carries the shear.
+            let geom = 0.5
+            assert at2sp_close(
+                result.reactions[2], geom * normal, shear, 1e-9,
+            )
+            assert at2sp_close(result.reactions[4], geom * shear, shear, 1e-9)
+            assert at2sp_close(result.reactions[5], geom * normal, shear, 1e-9)
+        }
+    }
+}
+
+test "at2 spectral free nodes keep zero reactions and balance energy" {
+    provide { std.tasks.PoolTasks } {
+        let model = at2sp_square_model()?
+        let triangles = at2sp_triangles(model)?
+        let initial = Vec.new()
+        for _ in 0..4 { initial.push(0.0) }
+        let results: Vec<At2CoupledResult> = Vec.new()
+        for method in at2sp_methods() {
+            let result = at2sp_run(
+                model, triangles.view_of(), method, 1.0, 0.5, 0.25,
+                initial.view_of(),
+            )?
+            assert result.residual <= 1e-9
+            assert result.damage_residual <= 1e-9
+            for dof in [3u64, 5u64, 7u64] {
+                assert std.f64.abs(result.reactions[dof]) <= 1e-9
+            }
+            assert at2sp_close(result.u[2], 0.02, 0.02, 1e-12)
+            assert at2sp_close(result.u[4], 0.02, 0.02, 1e-12)
+            assert at2sp_close(result.u[7], result.u[5], 0.006, 1e-12)
+            assert result.u[5] < 0.0
+            assert result.damage[0] < 0.2 && result.damage[0] > 0.0
+            let work = result.u[0] * result.reactions[0]
+                + result.u[1] * result.reactions[1]
+                + result.u[2] * result.reactions[2]
+                + result.u[3] * result.reactions[3]
+                + result.u[4] * result.reactions[4]
+                + result.u[5] * result.reactions[5]
+                + result.u[6] * result.reactions[6]
+                + result.u[7] * result.reactions[7]
+            assert at2sp_close(work, 2.0 * result.elastic_energy, result.elastic_energy, 1e-9)
+            assert at2sp_close(
+                result.total_energy,
+                result.elastic_energy + result.fracture_energy,
+                result.total_energy, 1e-12,
+            )
+            results.push(result)
+        }
+        let pcg = results[0]
+        let direct = results[1]
+        for i in 0..8u64 {
+            assert at2sp_close(
+                pcg.u[i], direct.u[i],
+                std.num.max(std.f64.abs(pcg.u[i]), 1.0), 1e-9,
+            )
+            assert at2sp_close(
+                pcg.reactions[i], direct.reactions[i],
+                std.num.max(std.f64.abs(pcg.reactions[i]), 1.0), 1e-8,
+            )
+        }
+        for node in 0..4u64 {
+            assert at2sp_close(
+                pcg.damage[node], direct.damage[node],
+                pcg.damage[node], 1e-8,
+            )
+        }
+        assert pcg.factor_bytes == 0
+        assert direct.factor_bytes > 0
+    }
+}
+
+test "at2 spectral force-driven free node satisfies equilibrium and energy balance" {
+    provide { std.tasks.PoolTasks } {
+        let text = "thickness 0.1\nmaterial 1000 0\nat2_spectral 1 0.1 0.001\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\nfix 1 x 0\nfix 1 y 0\nfix 2 y 0\nfix 3 x 0\nfix 3 y 0\nforce 2 x 0.05\n"
+        let model = parse(text)?
+        let triangles = at2sp_triangles(model)?
+        let initial = Vec.new()
+        for _ in 0..3 { initial.push(0.0) }
+        let eta = 0.001
+        let gc = 1.0
+        let ell = 0.1
+        let young = 1000.0
+        for method in at2sp_methods() {
+            let result = at2sp_run(
+                model, triangles.view_of(), method, gc, ell, eta,
+                initial.view_of(),
+            )?
+            assert result.residual <= 1e-9
+            assert result.damage_residual <= 1e-9
+            let eps = result.u[2]
+            assert eps > 0.0
+            let psi_plus = 0.5 * young * eps * eps
+            let drive = 2.0 * (1.0 - eta) * psi_plus
+            let d_star = drive / (drive + gc / ell)
+            let g_star = eta + (1.0 - eta) * (1.0 - d_star) * (1.0 - d_star)
+            assert at2sp_close(result.damage[0], d_star, d_star, 1e-9)
+            assert at2sp_close(result.mean_g[0], g_star, g_star, 1e-9)
+            assert at2sp_close(50.0 * g_star * eps, 0.05, 0.05, 1e-9)
+            assert at2sp_close(result.reactions[0], -0.05, 0.05, 1e-9)
+            assert std.f64.abs(result.reactions[2]) <= 1e-9
+            assert at2sp_close(
+                result.stresses[0].xx, g_star * young * eps,
+                g_star * young * eps, 1e-9,
+            )
+            let elastic = 0.05 * g_star * psi_plus
+            let fracture = 0.05 * 0.5 * gc / ell * d_star * d_star
+            assert at2sp_close(result.elastic_energy, elastic, elastic, 1e-9)
+            assert at2sp_close(result.fracture_energy, fracture, fracture, 1e-9)
+            assert at2sp_close(
+                result.total_energy, elastic + fracture, elastic + fracture, 1e-9,
+            )
+        }
+    }
+}
+
+test "at2 spectral strip history keeps energy balance on every step" {
+    provide { std.tasks.PoolTasks } {
+        let text = "thickness 0.1\nmaterial 1000.0 0.3\nat2_spectral 0.00001 0.1 0.0001\nnode 1 0.0 0.0\nnode 2 0.5 0.0\nnode 3 1.0 0.0\nnode 4 0.0 0.1\nnode 5 0.5 0.1\nnode 6 1.0 0.1\nnode 7 0.0 0.2\nnode 8 0.5 0.2\nnode 9 1.0 0.2\nelement 1 1 2 5\nelement 2 1 5 4\nelement 3 2 3 6\nelement 4 2 6 5\nelement 5 4 5 8\nelement 6 4 8 7\nelement 7 5 6 9\nelement 8 5 9 8\nfix 1 x 0.0\nfix 4 x 0.0\nfix 7 x 0.0\nfix 1 y 0.0\nfix 3 x 0.0003\nfix 6 x 0.0003\nfix 9 x 0.0003\nfractions 0.5 1.0 0.35 0.0 0.8\nat2_crack 2\n"
+        let model = parse(text)?
+        let triangles = at2sp_triangles(model)?
+        let initial: Vec<f64> = Vec.new()
+        for _ in 0..9 { initial.push(0.0) }
+        initial[1] = 1.0
+        for method in at2sp_methods() {
+            let old: Vec<f64> = Vec.new()
+            for node in 0..9u64 { old.push(initial[node]) }
+            let result = at2sp_run(
+                model, triangles.view_of(), method, 0.00001, 0.1, 0.0001,
+                initial.view_of(),
+            )?
+            assert result.steps.len() == 5
+            for index in 0..5u64 {
+                let step = result.steps[index]
+                assert step.fraction == [0.5f64, 1.0, 0.35, 0.0, 0.8][index]
+                assert step.mechanical_residual <= 1e-9
+                assert step.damage_residual <= 1e-9
+                assert step.damage[1] == 1.0
+                for node in 0..9u64 {
+                    assert step.damage[node] >= old[node] - 1e-14
+                    assert step.damage[node] <= 1.0
+                }
+                let work = 0.0
+                for node in 0..9u64 {
+                    let x = DIM * node
+                    work = work + step.u[x] * step.reactions[x]
+                        + step.u[x + 1] * step.reactions[x + 1]
+                }
+                assert at2sp_close(
+                    work, 2.0 * step.elastic_energy, step.elastic_energy, 1e-8,
+                )
+                assert at2sp_close(
+                    step.total_energy,
+                    step.elastic_energy + step.fracture_energy,
+                    step.total_energy, 1e-12,
+                )
+                for node in 0..9u64 { old[node] = step.damage[node] }
+            }
+        }
+    }
+}
+
+test "at2 spectral rejects invalid laws, combinations and Poisson ratios" {
+    let base = "thickness 1\nmaterial 1000 0.3\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\nfix 1 x 0\nfix 1 y 0\nfix 2 x 0.02\nfix 2 y 0\nfix 3 x 0\nfix 3 y -0.006\n"
+    for law in [
+        "at2_spectral 0 1 0.1",
+        "at2_spectral 1 -1 0.1",
+        "at2_spectral 1 1 0",
+        "at2_spectral 1 1 1",
+        "at2_spectral 1 1",
+        "at2_spectral 1 1 0.1\nat2_spectral 1 1 0.1",
+        "at2_spectral 1 1 0.1\nat2 1 1 0.1",
+        "at2 1 1 0.1\nat2_spectral 1 1 0.1",
+        "at2_spectral 1 1 0.1\nplastic 2 3",
+        "at2_spectral 1 1 0.1\nhyperelastic",
+        "at2_spectral 1 1 0.1\nmazars 1 1 1 1 1",
+        "at2_spectral 1 1 0.1\nexpansion 1 0",
+        "at2_spectral 1 1 0.1\nfriction 2 0 0.5",
+        "at2_spectral 1 1 0.1\nat2_crack 10",
+        "at2_spectral 1 1 0.1\nat2_crack 1\nat2_crack 1",
+    ] {
+        assert at2sp_parse_rejected("${law}\n${base}")
+    }
+    assert at2sp_parse_rejected(
+        "thickness 1\nmaterial 1000 -0.1\nat2_spectral 1 1 0.1\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\nfix 1 x 0\nfix 1 y 0\nfix 2 x 0.02\nfix 2 y 0\nfix 3 x 0\nfix 3 y -0.006\n",
+    )
+    assert at2sp_parse_rejected(
+        "thickness 1\nmaterial 1000 0.5\nat2_spectral 1 1 0.1\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\nfix 1 x 0\nfix 1 y 0\nfix 2 x 0.02\nfix 2 y 0\nfix 3 x 0\nfix 3 y -0.006\n",
+    )
+    assert at2sp_parse_rejected(
+        "thickness 1\nmaterial 1000 0.3\nmaterial_element 1 1000 -0.2\nat2_spectral 1 1 0.1\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\nfix 1 x 0\nfix 1 y 0\nfix 2 x 0.02\nfix 2 y 0\nfix 3 x 0\nfix 3 y -0.006\n",
+    )
+
+    provide { std.tasks.PoolTasks } {
+        let model = at2sp_uniaxial_model(true)?
+        let triangles = at2sp_triangles(model)?
+        let initial = Vec.new()
+        for _ in 0..3 { initial.push(0.0) }
+        let method = fem.Method.Pcg
+        let bad_field = Vec.new()
+        bad_field.push(0.0)
+        bad_field.push(std.f64.NAN)
+        bad_field.push(0.0)
+        let rejected = try {
+            let _ = at2sp_run(
+                model, triangles.view_of(), method, 1.0, 0.5, 0.25,
+                bad_field.view_of(),
+            )?
+            false
+        } catch {
+            At2SpectralError.Field { node, .. } => {
+                assert node == 1
+                true
+            },
+            err => fail err,
+        }
+        assert rejected
+        let bad_nu = parse(
+            "thickness 1\nmaterial 1000 0.3\nat2_spectral 1 1 0.1\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\nfix 1 x 0\nfix 1 y 0\nfix 2 x 0.02\nfix 2 y 0\nfix 3 x 0\nfix 3 y -0.006\n",
+        )?
+        bad_nu.element_poisson[0] = -0.2
+        let bad_nu_triangles = at2sp_triangles(bad_nu)?
+        let rejected_nu = try {
+            let _ = at2sp_run(
+                bad_nu, bad_nu_triangles.view_of(), method, 1.0, 0.5, 0.25,
+                initial.view_of(),
+            )?
+            false
+        } catch {
+            At2SpectralError.ParameterElement { element, .. } => {
+                assert element == 0
+                true
+            },
+            err => fail err,
+        }
+        assert rejected_nu
+        let bad_model = at2sp_uniaxial_model(true)?
+        bad_model.has_plastic = true
+        let rejected_model = try {
+            let _ = at2sp_run(
+                bad_model, triangles.view_of(), method, 1.0, 0.5, 0.25,
+                initial.view_of(),
+            )?
+            false
+        } catch {
+            At2SpectralError.Model { .. } => true,
+            err => fail err,
+        }
+        assert rejected_model
+    }
+}

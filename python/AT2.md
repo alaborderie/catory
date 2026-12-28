@@ -1,14 +1,16 @@
-# Isotropic plane-stress AT2 phase field (`PlaneModel`, English guide)
+# Isotropic and spectral plane-stress AT2 phase field (`PlaneModel`, English guide)
 
-The Python package exposes the small-strain isotropic AT2 phase-field path of
-the Blood `plane` solver on 3-node triangles (T3). Python only validates
-arguments, writes the documented text model, runs the binary and reads its
-stdout and stderr strictly. All finite-element assembly, linear solves, the
-nodal AT2 scalar solve, the alternating minimisation and the accepted history
-live in the binary. The degradation is isotropic in traction and compression:
-there is no tension/compression split, no crack closure and no experimental
-validation. This is a phase-field regularization, not a calibrated fracture
-criterion for a beam.
+The Python package exposes the small-strain AT2 phase-field path of the Blood
+`plane` solver on 3-node triangles (T3). Python only validates arguments,
+writes the documented text model, runs the binary and reads its stdout and
+stderr strictly. All finite-element assembly, linear solves, the nodal AT2
+scalar solve, the alternating minimisation and the accepted history live in
+the binary.
+
+The default isotropic path degrades tension and compression equally.
+With `at2_spectral=True`, only the positive part of the reduced in-plane
+energy drives damage. Both laws retain residual stiffness. Neither
+includes contact between crack faces or calibration to beam data.
 
 SI units: m, N, Pa; `Gc` is in J/m2, the internal length in m, `eta` is
 dimensionless (`0 < eta < 1`), nodal `damage` is dimensionless in `[0, 1]`,
@@ -44,9 +46,51 @@ print(element.mean_g)
 `0 < eta < 1`, all finite; booleans, strings and sets are refused. The
 properties `model.at2` (validated tuple or `None`) and the read-only
 `model.at2_gc`, `model.at2_length`, `model.at2_eta` expose it. Assigning
-`model.at2 = None` removes the law, unless initial cracks exist; assigning an
-invalid tuple or a conflicting law raises `ModelError` and leaves the model
-unchanged.
+`model.at2 = None` removes the law, unless initial cracks exist or
+`at2_spectral` is active; assigning an invalid tuple or a conflicting law
+raises `ModelError` and leaves the model unchanged.
+
+`at2_spectral` is a strict boolean keyword argument of `PlaneModel`, default
+`False`, also exposed as the read/write property `model.at2_spectral`. It is
+`False` on the isotropic path. Setting it to `True` requires an active `at2`
+tuple and `0 <= poisson < 0.5` for the global material and for every
+`Material` assigned with `assign_material`; an invalid value, missing `at2`,
+negative Poisson ratio or `poisson >= 0.5` raises `ModelError` atomically and
+leaves the model unchanged. While `at2_spectral` is active, `assign_material`
+rejects a material outside `0 <= poisson < 0.5` before changing any cell.
+`to_text()` then emits exactly `at2_spectral GC LENGTH ETA` instead of
+`at2 GC LENGTH ETA`; initial `at2_crack` lines, fractions, material overrides,
+supports and loads compose unchanged, and toggling the option back to `False`
+restores the `at2` line with the rest of the model preserved.
+
+In the spectral path the reduced plane-stress energy density
+(`lambda2D = E nu / (1 - nu^2)`, `mu = E / (2 (1 + nu))`) is split in two
+dimensions from the in-plane strain `[exx, eyy, gamma_xy]` with engineering
+shear `gamma_xy = 2 eps_xy`:
+
+```
+psi_plus  = lambda2D / 2 <trace eps>_+^2 + mu sum_i <eps_i>_+^2
+psi_minus = lambda2D / 2 <trace eps>_-^2 + mu sum_i <eps_i>_-^2
+```
+
+where `<x>_+ = max(x, 0)`, `<x>_- = min(x, 0)` and `eps_i` are the two
+in-plane eigenvalues, following `plane/src/at2_split.blood`. The returned
+energy densities `psi_plus` and `psi_minus` are undegraded; the degraded
+elastic energy density is `g psi_plus + psi_minus` and the degraded stress is
+`g sigma_plus + sigma_minus`, so `mean_g` only degrades the positive part and
+the negative part remains undegraded in energies and forces.
+
+For a strip in uniform axial tension with free transverse edges, the
+transverse strain changes as damage grows. With positive axial strain
+and negative transverse strain, zero transverse stress requires
+
+```
+eyy = -g lambda2D exx / (2 mu + g lambda2D)
+```
+
+The traction test solves this equation together with the scalar damage
+condition at each fraction, keeping the previous damage as a lower bound.
+The elastic relation `eyy = -nu exx` holds at `g = 1`.
 
 `model.at2_cracks` is the sorted tuple of 0-based nodes whose initial damage
 is one; `model.at2_crack_nodes` is an alias. Nodes can be declared with the
@@ -56,7 +100,7 @@ boundary groups), a 0-based node index or an ordered iterable mixing node
 indices and group names. Repeating a node is idempotent; an invalid selection
 or a call without `at2` raises `ModelError` without changing the model.
 `model.at2_cracks = None` clears the cracks. `to_text()` emits one
-`at2 GC LENGTH ETA` line and one sorted `at2_crack NODE` line per cracked node
+law line and one sorted `at2_crack NODE` line per cracked node
 (numbered from one), so the binary receives repeated `at2_crack` statements
 with initial nodal damage `d = 1`.
 
@@ -99,11 +143,14 @@ Gauss-Seidel sweeps of the last scalar damage solve),
 `mechanical_residual` (alias `accepted_residual_norm`), `damage_residual`,
 `elastic_energy_J`, `fracture_energy_J`, `total_energy_J` (aliases `elastic_J`,
 `fracture_J`, `total_J`), and `nodes`/`elements`, tuples of frozen records in
-0-based order. The degraded elastic energy is `integral g(d) H dA` over the
-thickness, where `H = 1/2 sigma : epsilon` uses the undegraded plane-stress
-elasticity in traction and compression alike; the fracture energy is the AT2
-functional `Gc/2 integral (d^2/length + length |grad d|^2) dA`, integrated
-over the thickness. `total_energy_J = elastic_energy_J + fracture_energy_J`.
+0-based order. For the isotropic default the degraded elastic energy is `integral g(d) H dA`
+over the thickness, where `H = 1/2 sigma : epsilon` uses the undegraded
+plane-stress elasticity in traction and compression alike. For the spectral
+path it is `integral (g(d) psi_plus + psi_minus) dA` over the thickness with
+the undegraded 2D spectral densities above. In both cases the fracture energy
+is the AT2 functional `Gc/2 integral (d^2/length + length |grad d|^2) dA`,
+integrated over the thickness, and
+`total_energy_J = elastic_energy_J + fracture_energy_J`.
 
 Each frozen `At2NodeRecord` has `node` (alias `index`), `damage`, `ux_m`,
 `uy_m`, `rx_N`, `ry_N`, and the token-pair properties `displacement_m` and
@@ -165,13 +212,18 @@ raises `OutputError` on any violation:
   non-negative energies with `total_energy_J = elastic_energy_J +
   fracture_energy_J`, and independent per-fraction energy oracles recomputed
   from the mesh, material overrides, displacements, nodal damage, thickness and
-  AT2 parameters;
+  AT2 parameters. The oracle computes strain numerators on the common integer
+  grid and then applies the 2D spectral split; on the spectral path it checks
+  `g psi_plus + psi_minus` and `g sigma_plus + sigma_minus` (with `psi_plus`
+  and `psi_minus` undegraded) instead of the isotropic `g H` and `g sigma`.
+  Nodes reactions are also checked against `g sigma_plus + sigma_minus`, and a
+  spectral material outside `0 <= nu < 0.5` is rejected;
 - the final fraction's `linear_iterations` and `mechanical_residual` equal the
   stdout `# solver` line; every final node displacement and reaction equals the
   ordinary stdout node line; the final degraded stresses and von Mises values
-  are recomputed from the final displacement and `mean_g`; and the stdout
-  equilibrium resultants and moment agree with the final scaled loads and
-  reactions.
+  are recomputed from the final displacement and `mean_g` (isotropic `g sigma`
+  or spectral `g sigma_plus + sigma_minus`); and the stdout equilibrium
+  resultants and moment agree with the final scaled loads and reactions.
 
 Model input rejection raises `InputRejected` (status 2); a failed solve,
 non-convergence or failed range/validation check raises `SolveFailed`
@@ -205,8 +257,8 @@ other paths do not emit `mean_g` or nodal `damage`.
 
 ## Tests and limits
 
-The tests are bounded end-to-end runs of the real binary, including both PCG
-and sparse direct (`--direct`) solves:
+The isotropic tests are bounded end-to-end runs of the real binary, including
+both PCG and sparse direct (`--direct`) solves:
 
 ```sh
 PYTHONPATH=python python3 -m unittest python.tests.test_at2_plane -v
@@ -221,14 +273,34 @@ diagnostics (ids, dimensions, kinematics, mean_g, residuals, energy oracles,
 final solver/stress/reaction/equilibrium consistency and crack
 irreversibility).
 
+The spectral Python tests are in `python/tests/test_at2_spectral.py`:
+
+```sh
+PYTHONPATH=python python3 -m unittest python.tests.test_at2_spectral -v
+```
+
+Their validation, independent-oracle and synthetic-diagnostics tests need no
+solver and check the strict boolean and `at2_spectral` text composition,
+`at2_spectral` required with `at2`, `0 <= nu < 0.5` for every material
+(including later material assignments and atomic failures), closed-form
+tension, compression, shear and rotated states, weak principal compression,
+tiny-strain energy retention, a synthetic spectral history replay, and
+rejection of isotropic energies/stresses, altered reactions, altered `mean_g`
+and truncated or inconsistent output. The `SpectralEndToEnd` class checks PCG and direct
+traction cycles, compression, shear, immutable history and VTU export.
+At 0.15 mm travel the strip follows the homogeneous solution. At
+0.30 mm damage can localize, so the high-load test checks work,
+irreversibility and energy against the homogeneous comparison state.
+
 Limits: small-strain plane stress on T3 with one continuous nodal damage field
-and isotropic degradation `eta + (1 - eta)(1 - d)^2` in traction and
-compression; no tension/compression split or unilateral closure, no
-regularization beyond the AT2 length, no plasticity, thermal expansion, contact,
-friction, finite strain or dynamics coupling. The alternating minimisation is
-strictly bounded (500 alternations, 100000 Gauss-Seidel sweeps, `1e-9` accepted
-residuals) and may fail explicitly on difficult meshes or conditioning. Only
-explicit `fractions` are solved, with no automatic stepping or arc-length
-control. No experimental validation of a beam or structural failure follows
-from the elementary strip and triangle checks. See
+and degradation `eta + (1 - eta)(1 - d)^2`. The default isotropic path has no
+tension/compression split; the optional spectral path splits only the reduced
+2D plane-stress energy, not a 3D spectral reduction. There is no unilateral
+contact closure, regularization beyond the AT2 length, plasticity, thermal
+expansion, contact, friction, finite strain or dynamics coupling. The
+alternating minimisation is strictly bounded (500 alternations, 100000
+Gauss-Seidel sweeps, `1e-9` accepted residuals) and may fail explicitly on
+difficult meshes or conditioning. Only explicit `fractions` are solved, with
+no automatic stepping or arc-length control. These strip and triangle checks do not validate structural failure
+against experiment. See
 [plane/README.md](../plane/README.md) for the Blood AT2 kernel and coupling.

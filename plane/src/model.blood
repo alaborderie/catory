@@ -38,6 +38,7 @@ pub struct Model {
     element_alpha: Vec<f64>,
     has_hyperelastic: bool,
     has_at2: bool,
+    has_at2_spectral: bool,
     at2_gc: f64,
     at2_length: f64,
     at2_eta: f64,

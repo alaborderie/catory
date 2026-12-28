@@ -1,0 +1,231 @@
+namespace plane;
+
+// Local spectral split of the reduced two-dimensional plane-stress strain
+// energy for AT2, with no global assembly or solver integration.
+//
+// The input strain vector is [exx, eyy, gamma_xy], where gamma_xy is the
+// engineering shear strain and the in-plane tensor has eps_xy = gamma_xy / 2.
+// The reduced plane-stress energy density is split explicitly in two
+// dimensions, not derived from a three-dimensional spectral reduction:
+//
+//   lambda2D = E nu / (1 - nu^2),   mu = E / (2 (1 + nu)),
+//   psi_plus  = lambda2D / 2 <trace eps>_+^2 + mu sum_i <eps_i>_+^2,
+//   psi_minus = lambda2D / 2 <trace eps>_-^2 + mu sum_i <eps_i>_-^2.
+//
+// Here <x>_+ = max(x, 0), <x>_- = min(x, 0), and eps_i are the two
+// eigenvalues of the in-plane strain tensor. The degraded energy density is
+// g psi_plus + psi_minus with 0 < g <= 1. The returned positive and negative
+// fields are the undegraded densities psi_plus and psi_minus. The stress is
+// [sxx, syy, sxy], conjugate to [exx, eyy, gamma_xy], and tangent is the
+// row-major 3 by 3 derivative of stress with respect to strain.
+//
+// The split is continuous in stress but its tangent is discontinuous where an
+// eigenvalue or the trace crosses zero. At exactly zero the derivative of
+// both the positive and the negative part is assigned the symmetric average
+// 1/2. Thus at a repeated zero eigenvalue, and at zero trace or zero strain,
+// the plus and minus tangents each receive half of their branch contribution.
+// Repeated nonzero eigenvalues use the ordinary one-sided branch derivative.
+// Away from those thresholds the tangent is the exact derivative of the
+// piecewise-quadratic energy. The two-dimensional projectors and divided
+// differences avoid 0/0 division at repeated eigenvalues and avoid cancelling
+// differences across the eigenvalue sign branches.
+
+/// Spectral split result. Densities are undegraded; stress is [sxx, syy, sxy];
+/// tangent is row-major [d stress / d strain] with strain [exx, eyy, gamma].
+pub struct At2Split {
+    pub positive: f64,
+    pub negative: f64,
+    pub stress: [f64; 3],
+    pub tangent: [f64; 9],
+}
+
+priv fn at2_split_parameters_reason(young: f64, poisson: f64, g: f64) -> Option<str> {
+    if !std.f64.is_finite(young) || !std.f64.is_finite(poisson)
+        || !std.f64.is_finite(g) {
+        return .Some("E, nu and g must be finite")
+    }
+    if !(young > 0.0) { return .Some("E must be greater than zero") }
+    if !(poisson >= 0.0 && poisson < 0.5) {
+        return .Some("nu must satisfy 0 <= nu < 0.5")
+    }
+    if !(g > 0.0 && g <= 1.0) { return .Some("g must satisfy 0 < g <= 1") }
+    .None
+}
+
+priv fn at2_split_checked(value: f64, what: str) -> f64 fails { At2Error } {
+    if !std.f64.is_finite(value) {
+        fail At2Error.Range { what: what.clone() }
+    }
+    value
+}
+
+priv fn at2_split_hypot(x: f64, y: f64) -> f64 {
+    let ax = std.f64.abs(x)
+    let ay = std.f64.abs(y)
+    let top = std.num.max(ax, ay)
+    if top == 0.0 { return 0.0 }
+    let low = std.num.min(ax, ay) / top
+    top * std.f64.sqrt(1.0 + low * low)
+}
+
+priv fn at2_split_negative_derivative(x: f64) -> f64 {
+    if x < 0.0 { 1.0 } else if x > 0.0 { 0.0 } else { 0.5 }
+}
+
+priv fn at2_split_density(
+    lambda2d: f64, mu: f64, trace: f64, first: f64, second: f64,
+) -> f64 fails { At2Error } {
+    let volumetric = fem.wide(lambda2d).times(fem.wide(0.5)).times(at2_square(trace))
+    let principal = fem.wide(mu).times(wide_add(at2_square(first), at2_square(second)))
+    at2_output(wide_add(volumetric, principal), "AT2 split density")?
+}
+
+/// Evaluate the local plane-stress spectral split and its analytic tangent.
+///
+/// `strain` is [exx, eyy, gamma_xy] with engineering shear, `stress` is
+/// [sxx, syy, sxy], and `tangent` is row-major. `E`, `nu` and `g` are
+/// validated for 0 < E, 0 <= nu < 0.5 and 0 < g <= 1; non-finite inputs and
+/// any non-finite intermediate or result fail explicitly instead of returning
+/// NaN or infinity.
+pub fn at2_split(
+    young: f64, poisson: f64, strain: [f64; 3], g: f64,
+) -> At2Split fails { At2Error } {
+    match at2_split_parameters_reason(young, poisson, g) {
+        .Some(reason) => fail At2Error.Parameters { reason },
+        .None => {},
+    }
+    for value in strain {
+        if !std.f64.is_finite(value) {
+            fail At2Error.Field { reason: "strain must be finite" }
+        }
+        if value != 0.0 && std.f64.abs(value) < 2.0 * std.f64.MIN_POSITIVE {
+            fail At2Error.Range { what: "AT2 split half strain" }
+        }
+    }
+
+    let denom = 1.0 - poisson * poisson
+    let lambda2d = at2_split_checked(
+        young * poisson / denom, "AT2 split lambda2D",
+    )?
+    let mu = at2_split_checked(
+        young / (2.0 * (1.0 + poisson)), "AT2 split shear modulus",
+    )?
+    if !(mu >= std.f64.MIN_POSITIVE) || (poisson > 0.0 && lambda2d < std.f64.MIN_POSITIVE) {
+        fail At2Error.Range { what: "AT2 split modulus underflow" }
+    }
+
+    let exx = strain[0]
+    let eyy = strain[1]
+    let gamma = strain[2]
+    let trace = at2_split_checked(exx + eyy, "AT2 split strain trace")?
+    let m = 0.5 * trace
+    let a = at2_split_checked(0.5 * exx - 0.5 * eyy, "AT2 split strain deviator")?
+    let b = 0.5 * gamma
+    let r = at2_split_checked(at2_split_hypot(a, b), "AT2 split principal radius")?
+    let e1 = at2_split_checked(m + r, "AT2 split principal strain")?
+    let e2 = at2_split_checked(m - r, "AT2 split principal strain")?
+
+    // Recover the smaller eigenvalue from the compensated determinant
+    // instead of subtracting nearly equal mean and radius.
+    if r > 0.0 {
+        let zero = [0.0f64; 3]
+        let det = at2_determinants([0.0, exx, b], [0.0, b, eyy], zero, zero, false)
+        if m >= 0.0 {
+            e2 = at2_output(det.over(fem.wide(e1)), "AT2 split minor principal strain")?
+        } else {
+            e1 = at2_output(det.over(fem.wide(e2)), "AT2 split minor principal strain")?
+        }
+    }
+
+    let p1 = if e1 > 0.0 { e1 } else { 0.0 }
+    let p2 = if e2 > 0.0 { e2 } else { 0.0 }
+    let n1 = if e1 < 0.0 { e1 } else { 0.0 }
+    let n2 = if e2 < 0.0 { e2 } else { 0.0 }
+    let trace_positive = if trace > 0.0 { trace } else { 0.0 }
+    let trace_negative = if trace < 0.0 { trace } else { 0.0 }
+
+    let positive = at2_split_density(lambda2d, mu, trace_positive, p1, p2)?
+    let negative = at2_split_density(lambda2d, mu, trace_negative, n1, n2)?
+
+    // Work in engineering coordinates. The strain derivative of the
+    // negative part is N, so the degraded derivative is g I + (1-g) N.
+    // Carry exponents through the final multiplication by the moduli.
+    let zero = fem.wide(0.0)
+    let half = fem.wide(0.5)
+    let two = fem.wide(2.0)
+    let gw = fem.wide(g)
+    let intact = fem.wide(1.0 - g)
+    let shear = fem.wide(mu).times(two)
+    let bulk = fem.wide(lambda2d)
+    let volumetric = bulk.times(wide_add(gw.times(fem.wide(trace_positive)), fem.wide(trace_negative)))
+    let weighted = [zero; 3]
+    let n = [zero; 9]
+    if r == 0.0 || e2 > 0.0 || e1 < 0.0 || g == 1.0 {
+        let factor = if m > 0.0 { gw } else { fem.wide(1.0) }
+        weighted[0] = factor.times(fem.wide(exx))
+        weighted[1] = factor.times(fem.wide(eyy))
+        weighted[2] = factor.times(fem.wide(b))
+        n[0] = fem.wide(at2_split_negative_derivative(m))
+        n[4] = n[0]
+        n[8] = half.times(n[0])
+    } else {
+        // P = [[x,z],[z,y]] projects onto e1, Q = I-P onto e2.
+        // Recover the smaller diagonal from xy=z² even when |a|/r
+        // rounds to one. The gap is 2r and may exceed binary64.
+        let gap = two.times(fem.wide(r))
+        let z = fem.wide(b).over(gap)
+        let zz = z.times(z)
+        let large = fem.wide(0.5 * (1.0 + std.f64.abs(a) / r))
+        let small = zz.over(large)
+        let x = if a >= 0.0 { large } else { small }
+        let y = if a >= 0.0 { small } else { large }
+        let first = fem.wide(e1)
+        let second = fem.wide(e2)
+        let dp = first.over(gap)
+        let dn = wide_neg(second).over(gap)
+        // g eps + (1-g) eps_minus avoids cancellation of the two
+        // projectors when the original Cartesian component is tiny.
+        weighted[0] = wide_add(gw.times(fem.wide(exx)), intact.times(second).times(y))
+        weighted[1] = wide_add(gw.times(fem.wide(eyy)), intact.times(second).times(x))
+        weighted[2] = wide_add(gw, intact.times(dn)).times(fem.wide(b))
+
+        // N = f1 P⊗P + f2 Q⊗Q + dn/2 T⊗T, T = (-2z,2z,x-y).
+        // Combine the cross terms algebraically before rounding.
+        let f1 = fem.wide(at2_split_negative_derivative(e1))
+        let f2 = fem.wide(at2_split_negative_derivative(e2))
+        let cross = two.times(dn).times(zz)
+        n[0] = wide_add(wide_add(f1.times(x).times(x), f2.times(y).times(y)), cross)
+        n[4] = wide_add(wide_add(f1.times(y).times(y), f2.times(x).times(x)), cross)
+        let c = fem.wide(a).over(fem.wide(r))
+        n[8] = wide_add(zz.times(wide_add(f1, f2)), half.times(dn).times(c).times(c))
+        if e1 == 0.0 || e2 == 0.0 {
+            let sign = if e1 == 0.0 { wide_neg(half) } else { half }
+            n[1] = sign.times(zz)
+            n[2] = wide_neg(half.times(z).times(if e1 == 0.0 { x } else { y }))
+            n[5] = wide_neg(half.times(z).times(if e1 == 0.0 { y } else { x }))
+        } else {
+            n[1] = zz.times(fem.wide(trace)).over(gap)
+            n[2] = wide_neg(z.times(wide_add(y.times(dp), x.times(dn))))
+            n[5] = wide_neg(z.times(wide_add(x.times(dp), y.times(dn))))
+        }
+        n[3] = n[1]
+        n[6] = n[2]
+        n[7] = n[5]
+    }
+    let stress = [0.0f64; 3]
+    let tangent = [0.0f64; 9]
+    let vol_derivative = bulk.times(wide_add(gw, intact.times(fem.wide(at2_split_negative_derivative(trace)))))
+    for i in 0..3u64 {
+        let normal = if i < 2 { volumetric } else { zero }
+        stress[i] = at2_output(wide_add(normal, shear.times(weighted[i])), "AT2 split stress")?
+        for j in 0..3u64 {
+            let k = 3 * i + j
+            let identity = if i != j { zero } else if i == 2 { half } else { fem.wide(1.0) }
+            let dev = shear.times(wide_add(gw.times(identity), intact.times(n[k])))
+            let vol = if i < 2 && j < 2 { vol_derivative } else { zero }
+            tangent[k] = at2_output(wide_add(vol, dev), "AT2 split tangent")?
+        }
+    }
+
+    At2Split { positive, negative, stress, tangent }
+}

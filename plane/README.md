@@ -2,7 +2,7 @@
 
 2D linear isotropic elasticity in **plane stress**, 3-node triangles (T3), written in Blood.
 It also provides small-strain plane-stress von Mises plasticity, local
-plane-stress Mazars damage, [isotropic AT2 fracture](AT2.md), a finite-strain plane-stress compressible
+plane-stress Mazars damage, [isotropic or spectral AT2 fracture](AT2.md), a finite-strain plane-stress compressible
 neo-Hookean hyperelastic path, and a small-strain nodal unilateral Coulomb
 friction contact path against a horizontal rigid plane on the same T3 mesh and
 sparse engine. Independent of the 1D bar at the repository root. The sparse matrix, solver,
@@ -38,7 +38,8 @@ Statements may come in any order. SI units: m, N, Pa.
 | `plastic sy H` | optional, once; enables small-strain plane-stress von Mises plasticity for every element by default, `sy > 0` Pa, `H >= 0` Pa |
 | `plastic_element id sy H` | optional, once per element; overrides `sy` and `H` for the T3 element `id`; requires a `plastic` line |
 | `at2 Gc ell eta` | [Isotropic AT2 fracture](AT2.md), Gc > 0 in J/m², ell > 0 in m, 0 < eta < 1 |
-| `at2_crack NODE` | optional fully damaged seed, once per node, requires `at2` |
+| `at2_spectral Gc ell eta` | [Spectral AT2 fracture](AT2.md), same parameters as `at2`, requires 0 ≤ ν < 0.5 in every element. Choose one AT2 law. |
+| `at2_crack NODE` | optional fully damaged seed, once per node, requires either AT2 law |
 | `mazars K0 AT BT AC BC` | optional, once; enables local plane-stress Mazars damage for every element, `K0 > 0`, `AT, BT, AC, BC >= 0`; `AC` may exceed 1; cannot be combined with `plastic`, `hyperelastic`, `expansion` or `friction` |
 | `friction NODE GAP_M MU` | optional, once per node; nodal unilateral Coulomb contact against the horizontal rigid plane at `y = y_node - GAP_M`, `GAP_M >= 0`, `MU >= 0`; enables the friction contact path |
 | `fractions v1 v2 ...` | optional, once; solve the load history at the load/displacement fractions `v_k`, each finite and `>= 0` |
@@ -950,12 +951,12 @@ convergence order.
 
 Measured with `blood build` of the sources listed in `results.json`: `workspace.blood`,
 `fem/` and `plane/src/`, with the direct solver and the parallel PCG merged (SHA-256 of
-paths, lengths and contents `90c29fcc3033245d...`; executable `6a325f5fc2fab4e1...`).
+paths, lengths and contents `8830433fa8545273...`; executable `c08b001d68a0899c...`).
 A test fails when the sources no longer match the recorded hash. Both reports record
 `requested_thread_environment`; this field records the requested settings, not the
-active thread count. The previous [six-level study](validation/history/results-10659bcf.json)
-and [combined run](../perf/pcg/results/history/bending-integrated-ny512-t4-10659bcf.json)
-predate the isotropic AT2 solver. The physical indicators are unchanged.
+active thread count. The previous [six-level study](validation/history/results-90c29fcc.json)
+and [combined run](../perf/pcg/results/history/bending-integrated-ny512-t4-90c29fcc.json)
+predate the spectral AT2 solver. The physical indicators are unchanged.
 Full data, hardware and versions are in
 [`validation/results.json`](validation/results.json) and
 [`../perf/pcg/results/bending-integrated-ny512-t4.json`](../perf/pcg/results/bending-integrated-ny512-t4.json).
@@ -991,12 +992,12 @@ from 0.9502 to 0.99995 of the exact value.
 
 | dofs | CG iterations | solver residual | global residual (Python) | wall s, median (min to max) | CPU s | peak MiB |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 306 | 173 | 3.8e-11 | 3.8e-11 | below 0.01 | below 0.01 | 3.0 |
-| 1,122 | 369 | 4.6e-11 | 4.6e-11 | below 0.01 (below 0.01 to 0.01) | below 0.01 | 3.5 |
-| 4,290 | 763 | 5.0e-11 | 5.0e-11 | 0.05 (0.05 to 0.05) | 0.05 | 5.5 |
-| 16,770 | 1,545 | 4.9e-11 | 4.9e-11 | 0.42 (0.42 to 0.42) | 0.42 | 14.0 |
-| 66,306 | 3,107 | 5.8e-11 | 5.8e-11 | 4.31 (4.24 to 4.41) | 4.31 | 44.7 |
-| 263,682 | 6,239 | 1.3e-10 | 1.3e-10 | 36.82 (36.68 to 39.21) | 36.81 | 159.4 |
+| 306 | 173 | 3.8e-11 | 3.8e-11 | below 0.01 | below 0.01 | 3.1 |
+| 1,122 | 369 | 4.6e-11 | 4.6e-11 | below 0.01 | below 0.01 | 3.6 |
+| 4,290 | 763 | 5.0e-11 | 5.0e-11 | 0.05 (0.05 to 0.05) | 0.05 | 5.6 |
+| 16,770 | 1,545 | 4.9e-11 | 4.9e-11 | 0.43 (0.43 to 0.45) | 0.42 | 13.9 |
+| 66,306 | 3,107 | 5.8e-11 | 5.8e-11 | 4.45 (4.38 to 4.54) | 4.44 | 44.8 |
+| 263,682 | 6,239 | 1.3e-10 | 1.3e-10 | 36.92 (36.57 to 37.40) | 36.91 | 159.5 |
 
 On the largest mesh the residual is above the `1e-10` target and below the accepted
 `1e-8`. GNU time reports hundredths of a second: "below 0.01" means under its resolution,
@@ -1014,14 +1015,14 @@ cover the solver process only: reading the model, solving and writing results.
   diagonal mesh family. It says nothing about distorted meshes, singularities, `nu`
   near 0.5, slender parts or mixed-material costs.
 - The machine was shared. Load averages over 1, 5 and 15 minutes were
-  3.7, 3.4, 3.0 before and 6.3, 4.4, 3.4 after the six-level run,
-  and 4.0, 4.4, 3.8 before and 5.6, 5.8, 4.6 after the combined run.
+  5.2, 5.3, 4.4 before and 4.6, 5.1, 4.5 after the six-level run,
+  and 4.0, 4.4, 4.4 before and 6.1, 5.8, 5.0 after the combined run.
   These timings do not establish a speedup.
 - The combined [256 and 512 run](../perf/pcg/results/bending-integrated-ny512-t4.json) requested
   `CATORY_THREADS=4` and `BLOOD_THREADS=4`, one run per mesh. At 263,682 dofs its
   physical indicators agree with the six-level run. At 1,051,650 dofs (1,051,647
   free) it reached a recomputed relative residual of 4.63e-10 in 12,508 iterations,
-  with wall time 198.55 s, CPU time 734.66 s and peak RSS 599.7 MiB. The executable
+  with wall time 191.61 s, CPU time 714.79 s and peak RSS 599.8 MiB. The executable
   and source hashes were the same as in the six-level run at that time. The record
   states requested settings only; it does not establish the active thread count.
 - The earlier [four-thread regression](validation/bending-ny512-t4.json)

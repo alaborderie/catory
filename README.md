@@ -6,8 +6,8 @@ Catory is a finite element solver written in Blood for linear elasticity, steady
 heat conduction, small-strain elastoplasticity, longitudinal vibrations and
 frictionless contact in bars. It also handles nodal Coulomb contact in 2D and 3D,
 finite-strain hyperelasticity in bars, plane-stress triangles and tetrahedra,
-local Mazars damage and isotropic AT2 fracture in plane stress and irreversible damage at a prescribed
-cohesive interface.
+local Mazars damage and AT2 fracture in plane stress, and irreversible damage
+at a prescribed cohesive interface.
 The [scientific article in French](article/catory.html) presents the
 equations, validation results and limitations. Download the HTML and open it locally
 to view its figures and tables offline.
@@ -19,7 +19,7 @@ This repository publishes tested snapshots. There is no tagged release.
 | Program | Model |
 | --- | --- |
 | [bar](#1d-bar) | Uniform elastic bar clamped at one end |
-| [plane](plane/README.md) | Plane stress with linear triangles, von Mises plasticity, local Mazars damage, isotropic AT2 fracture, neo-Hookean hyperelasticity or dry friction |
+| [plane](plane/README.md) | Plane stress with linear triangles, von Mises plasticity, local Mazars damage, isotropic or spectral AT2 fracture, neo-Hookean hyperelasticity or dry friction |
 | [solid](solid/README.md) | 3D tetrahedra with linear elasticity, von Mises plasticity, neo-Hookean hyperelasticity or dry friction |
 | [thermal](thermal/README.md) | Steady conduction with triangles or tetrahedra |
 | [plastic](plastic/README.md) | Uniaxial small-strain elastoplastic point with linear isotropic hardening |
@@ -45,8 +45,16 @@ the nonlinear checks and limitations.
 
 The [AT2 strip](python/examples/at2_strip.py) records nodal damage,
 reactions and energies at each load step. The [AT2 guide](python/AT2.md)
-shows how to seed a crack and export the final field. The model degrades
-both tension and compression. The strip checks use synthetic material data.
+shows how to seed a crack and export the final field. The isotropic law
+degrades both tension and compression. The spectral option degrades
+only the positive part of the strain energy.
+
+The [notched beam study](python/studies/notched_beam/README.md) compares
+both laws in three-point bending using the geometry of specimen Ep134.
+At 10 µm of imposed travel, the spectral model places the highest damage
+at the notch crown for all three loading widths. The fracture parameters
+are illustrative. These early steps do not establish peak load or crack
+propagation.
 
 The [Mazars strip](python/examples/mazars_strip.py) loads, unloads and
 reloads a plane-stress mesh. Its JSON history records the maximum equivalent

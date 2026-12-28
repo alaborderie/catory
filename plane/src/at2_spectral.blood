@@ -1,0 +1,1490 @@
+namespace plane;
+
+// Small-strain AT2 phase-field coupling with the plane-stress spectral strain
+// split of `at2_split.blood` on T3 triangles.
+//
+// For an element strain eps, `at2_split` gives
+//
+//   psi+(eps) = lambda2D / 2 <trace eps>_+^2 + mu sum_i <eps_i>_+^2,
+//   psi-(eps) = lambda2D / 2 <trace eps>_-^2 + mu sum_i <eps_i>_-^2,
+//
+// and the physical energy density is g psi+(eps) + psi-(eps) for
+// 0 < g <= 1. The nodal damage field is linear on each triangle, so the
+// exact element mean degradation is the same integral `mean_g` computed by
+// `at2_element`; the positive part is constant over the element, and
+//
+//   integral_T3 [g(d) psi+(eps) + psi-(eps)] dA
+//       = A [mean_g psi+(eps) + psi-(eps)].
+//
+// Mechanics therefore uses `at2_split` with the scalar element `mean_g`; its
+// stress and tangent are exact for the element energy at fixed damage. The
+// phase-field scalar problem is driven only by psi+ and is solved by the
+// existing `at2_solve` over the accepted damage lower bound and one. The two
+// fields are alternated until both free mechanical equilibrium and the
+// projected damage KKT conditions hold on the same state. No accepted history
+// is changed before both checks pass.
+
+/// Strict alternating-iteration cap for one load fraction.
+const AT2_SPECTRAL_MAX_ITERATIONS: u64 = 500
+
+/// Strict Newton-correction cap for one fixed-damage mechanical solve.
+const AT2_SPECTRAL_MAX_NEWTON: u64 = 50
+
+/// Strict backtracking cap per Newton correction.
+const AT2_SPECTRAL_MAX_LINE: u64 = 40
+
+/// Strict projected Gauss-Seidel sweep cap of each scalar damage solve.
+const AT2_SPECTRAL_MAX_SWEEPS: u64 = 100000
+
+/// Relative projected KKT tolerance passed to `at2_solve`.
+const AT2_SPECTRAL_DAMAGE_TOL: f64 = 1e-10
+
+/// Largest accepted change of any nodal damage between alternating iterations.
+const AT2_SPECTRAL_FIELD_TOL: f64 = 1e-10
+
+/// Target of the relative free force residual inside a fixed-damage Newton.
+const AT2_SPECTRAL_NEWTON_TOL: f64 = 1e-11
+
+/// Largest accepted relative free mechanical residual on the final state.
+const AT2_SPECTRAL_MECHANICAL_TOL: f64 = 1e-10
+
+/// Largest accepted independently recomputed damage KKT residual.
+const AT2_SPECTRAL_DAMAGE_VERIFY_TOL: f64 = 1e-9
+
+@derive(Show)
+pub enum At2SpectralError {
+    Model { reason: str },
+    Sizes { reason: str },
+    Parameters { reason: str },
+    ParameterElement { element: u64, reason: str },
+    Fraction { index: u64, reason: str },
+    Connectivity { element: u64, reason: str },
+    IsolatedNode { node: u64 },
+    Geometry { element: u64, reason: str },
+    Field { node: u64, reason: str },
+    Element { element: u64, reason: str },
+    Range { what: str },
+    Linear { fraction: f64, iteration: u64, reason: str },
+    Mechanical { fraction: f64, iteration: u64, newton: u64, reason: str },
+    Damage { fraction: f64, iteration: u64, reason: str },
+    DamageNotConverged { fraction: f64, iteration: u64, sweeps: u64, residual: f64 },
+    Equilibrium { fraction: f64, iteration: u64, reason: str },
+    Validation { fraction: f64, reason: str },
+    NotConverged {
+        fraction: f64,
+        iterations: u64,
+        mechanical_residual: f64,
+        damage_residual: f64,
+    },
+}
+
+pub fn describe_at2_spectral(error: At2SpectralError) -> str {
+    match error {
+        .Model { reason } => "at2 spectral model: $reason",
+        .Sizes { reason } => "at2 spectral sizes: $reason",
+        .Parameters { reason } => "at2 spectral parameters: $reason",
+        .ParameterElement { element, reason } => {
+            "at2 spectral element $element material: $reason"
+        },
+        .Fraction { index, reason } => "at2 spectral fraction $index: $reason",
+        .Connectivity { element, reason } => {
+            "at2 spectral connectivity: element $element: $reason"
+        },
+        .IsolatedNode { node } => "at2 spectral connectivity: node $node is isolated",
+        .Geometry { element, reason } => "at2 spectral geometry: element $element: $reason",
+        .Field { node, reason } => "at2 spectral field: node $node: $reason",
+        .Element { element, reason } => "at2 spectral element $element: $reason",
+        .Range { what } => "at2 spectral value out of the finite f64 range: $what",
+        .Linear { fraction, iteration, reason } => {
+            "at2 spectral fraction $fraction: iteration $iteration: linear solve failed: $reason"
+        },
+        .Mechanical { fraction, iteration, newton, reason } => {
+            "at2 spectral fraction $fraction: iteration $iteration: Newton $newton: $reason"
+        },
+        .Damage { fraction, iteration, reason } => {
+            "at2 spectral fraction $fraction: iteration $iteration: damage solve failed: $reason"
+        },
+        .DamageNotConverged { fraction, iteration, sweeps, residual } => {
+            "at2 spectral fraction $fraction: iteration $iteration: damage solve did not converge in $sweeps sweeps: residual $residual"
+        },
+        .Equilibrium { fraction, iteration, reason } => {
+            "at2 spectral fraction $fraction: iteration $iteration: final equilibrium check failed: $reason"
+        },
+        .Validation { fraction, reason } => {
+            "at2 spectral fraction $fraction: state validation failed: $reason"
+        },
+        .NotConverged { fraction, iterations, mechanical_residual, damage_residual } => {
+            "at2 spectral fraction $fraction did not converge in $iterations iterations: mechanical residual $mechanical_residual, damage residual $damage_residual"
+        },
+    }
+}
+
+fn at2_spectral_finite(value: f64) -> bool {
+    std.f64.is_finite(value)
+}
+
+fn at2_spectral_checked(value: f64, what: str) -> f64 fails { At2SpectralError } {
+    if !at2_spectral_finite(value) {
+        fail At2SpectralError.Range { what: what.clone() }
+    }
+    value
+}
+
+fn at2_spectral_output(x: fem.Wide, what: str) -> f64 fails { At2SpectralError } {
+    let Some(value) = from_wide(x, x.mantissa != 0.0) else {
+        fail At2SpectralError.Range { what: what.clone() }
+    }
+    value
+}
+
+fn at2_spectral_describe_support(error: SupportError) -> str {
+    match error {
+        .Orphan { node } => {
+            let shown = node + 1
+            "node $shown belongs to no element"
+        },
+        .TooManyParts { parts } => "mesh has $parts parts not joined by edges; too many to check the supports",
+        .Mechanism => "the supports leave a rigid or hinge motion free",
+    }
+}
+
+fn at2_spectral_check_supports(model: Model) -> () fails { At2SpectralError } {
+    let error: Option<SupportError> = try {
+        check_supports(model)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    match error {
+        .None => (),
+        .Some(e) => fail At2SpectralError.Model {
+            reason: at2_spectral_describe_support(e),
+        },
+    }
+}
+
+fn at2_spectral_validate(
+    model: Model, triangles: [Triangle], fracture: f64, length: f64, eta: f64,
+    initial: [f64],
+) -> () fails { At2SpectralError } {
+    if model.has_at2 {
+        fail At2SpectralError.Model {
+            reason: "isotropic at2 is not supported by the spectral AT2 coupling",
+        }
+    }
+    if model.has_plastic {
+        fail At2SpectralError.Model { reason: "plasticity is not supported by the spectral AT2 coupling" }
+    }
+    if model.has_hyperelastic {
+        fail At2SpectralError.Model { reason: "hyperelasticity is not supported by the spectral AT2 coupling" }
+    }
+    if model.has_mazars {
+        fail At2SpectralError.Model { reason: "Mazars damage is not supported by the spectral AT2 coupling" }
+    }
+    if model.has_expansion {
+        fail At2SpectralError.Model { reason: "thermal expansion is not supported by the spectral AT2 coupling" }
+    }
+    if !model.friction_nodes.is_empty() {
+        fail At2SpectralError.Model { reason: "contact friction is not supported by the spectral AT2 coupling" }
+    }
+    if model.coords.len() % DIM != 0 {
+        fail At2SpectralError.Sizes { reason: "coordinate count must be a multiple of DIM" }
+    }
+    let nodes = model.nodes()
+    if nodes == 0 { fail At2SpectralError.Sizes { reason: "the mesh has no node" } }
+    if model.conn.len() % 3 != 0 {
+        fail At2SpectralError.Sizes { reason: "connectivity length must be a multiple of three" }
+    }
+    let elements = model.elements()
+    if elements == 0 { fail At2SpectralError.Sizes { reason: "the mesh has no element" } }
+    if triangles.len() != elements {
+        fail At2SpectralError.Sizes { reason: "triangle count must match the element count" }
+    }
+    if initial.len() != nodes {
+        fail At2SpectralError.Sizes { reason: "initial damage count must match the node count" }
+    }
+    let dofs = nodes * DIM
+    if model.fixed.len() != dofs || model.prescribed.len() != dofs || model.force.len() != dofs {
+        fail At2SpectralError.Sizes {
+            reason: "fixed, prescribed and force arrays must match the dof count",
+        }
+    }
+    if model.element_young.len() != elements || model.element_poisson.len() != elements {
+        fail At2SpectralError.Sizes {
+            reason: "element material arrays must match the element count",
+        }
+    }
+    if !at2_spectral_finite(model.thickness) || !(model.thickness > 0.0) {
+        fail At2SpectralError.Parameters { reason: "thickness must be finite and greater than zero" }
+    }
+    if !at2_spectral_finite(model.reference_young) || !(model.reference_young > 0.0) {
+        fail At2SpectralError.Model { reason: "reference Young modulus must be finite and positive" }
+    }
+    try {
+        let _ = at2_parameters(model.thickness, 0.0, fracture, length, eta)?
+    } catch {
+        At2Error.Parameters { reason } => fail At2SpectralError.Parameters { reason },
+        err => fail At2SpectralError.Parameters { reason: describe_at2(err) },
+    }
+    let reference_wide = fem.wide(model.reference_young)
+    for e in 0..elements {
+        let young = model.element_young[e]
+        let poisson = model.element_poisson[e]
+        if !at2_spectral_finite(young) || !(young > 0.0) {
+            fail At2SpectralError.ParameterElement { element: e, reason: "E must be finite and greater than zero" }
+        }
+        if !at2_spectral_finite(poisson) || !(poisson >= 0.0 && poisson < 0.5) {
+            fail At2SpectralError.ParameterElement { element: e, reason: "nu must satisfy 0 <= nu < 0.5" }
+        }
+        let ratio = fem.wide(young).over(reference_wide).value()
+        if !at2_spectral_finite(ratio) || !(ratio >= std.f64.MIN_POSITIVE) {
+            fail At2SpectralError.ParameterElement { element: e, reason: "E over reference_young is outside the f64 range" }
+        }
+    }
+    for f in 0..model.fractions.len() {
+        let fraction = model.fractions[f]
+        if !at2_spectral_finite(fraction) {
+            fail At2SpectralError.Fraction { index: f, reason: "fraction must be finite" }
+        }
+        if !(fraction >= 0.0) {
+            fail At2SpectralError.Fraction { index: f, reason: "fraction must be non-negative" }
+        }
+    }
+    for node in 0..nodes {
+        let value = initial[node]
+        if !at2_spectral_finite(value) {
+            fail At2SpectralError.Field { node, reason: "initial damage must be finite" }
+        }
+        if value < 0.0 || value > 1.0 {
+            fail At2SpectralError.Field { node, reason: "initial damage must lie in [0, 1]" }
+        }
+    }
+    for i in 0..dofs {
+        if !at2_spectral_finite(model.force[i]) {
+            fail At2SpectralError.Range { what: "applied nodal force" }
+        }
+        if model.fixed[i] && !at2_spectral_finite(model.prescribed[i]) {
+            fail At2SpectralError.Range { what: "prescribed displacement" }
+        }
+    }
+    for e in 0..elements {
+        match at2_geometry_reason(triangles[e]) {
+            .Some(reason) => fail At2SpectralError.Geometry { element: e, reason },
+            .None => {},
+        }
+    }
+    let used = Vec.new()
+    for _ in 0..nodes { used.push(false) }
+    for e in 0..elements {
+        let a = model.conn[3 * e]
+        let b = model.conn[3 * e + 1]
+        let c = model.conn[3 * e + 2]
+        if a >= nodes {
+            fail At2SpectralError.Connectivity { element: e, reason: "node index $a is out of range" }
+        }
+        if b >= nodes {
+            fail At2SpectralError.Connectivity { element: e, reason: "node index $b is out of range" }
+        }
+        if c >= nodes {
+            fail At2SpectralError.Connectivity { element: e, reason: "node index $c is out of range" }
+        }
+        if a == b || b == c || a == c {
+            fail At2SpectralError.Connectivity { element: e, reason: "element repeats a node index" }
+        }
+        let t = triangles[e]
+        for j in 0..3u64 {
+            let from = DIM * model.conn[3 * e + (j + 1) % 3]
+            let to = DIM * model.conn[3 * e + (j + 2) % 3]
+            for axis in 0..DIM {
+                let delta = model.coords[to + axis] - model.coords[from + axis]
+                if delta == 0.0 { continue }
+                let projected = delta / t.size
+                let gradient = if axis == 0 { t.gy[j] } else { t.gx[j] }
+                if !std.f64.is_finite(projected) || std.f64.abs(projected) < std.f64.MIN_POSITIVE
+                    || std.f64.abs(gradient) < std.f64.MIN_POSITIVE {
+                    fail At2SpectralError.Range { what: "AT2 spectral normalized edge projection" }
+                }
+                if std.f64.abs(gradient) / t.size < 1.0001 * std.f64.MIN_POSITIVE {
+                    fail At2SpectralError.Range { what: "AT2 spectral physical gradient near underflow" }
+                }
+            }
+        }
+        used[a] = true
+        used[b] = true
+        used[c] = true
+    }
+    for node in 0..nodes {
+        if !used[node] { fail At2SpectralError.IsolatedNode { node } }
+    }
+    at2_spectral_check_supports(model)?
+}
+
+// A load, prescribed motion or stress is stored in physical units. Do
+// not silently round a nonzero product to zero before later rescaling.
+fn at2_spectral_physical_product(a: f64, b: f64, what: str) -> f64 fails { At2SpectralError } {
+    let value = a * b
+    if !std.f64.is_finite(value)
+        || (a != 0.0 && b != 0.0 && std.f64.abs(value) < std.f64.MIN_POSITIVE) {
+        fail At2SpectralError.Range { what: what.clone() }
+    }
+    value
+}
+
+fn at2_spectral_loads(
+    model: Model, fraction: f64,
+) -> (Vec<f64>, Vec<f64>) fails { At2SpectralError } {
+    let dofs = model.nodes() * DIM
+    let external = fem.zeros(dofs)
+    let prescribed = fem.zeros(dofs)
+    for i in 0..dofs {
+        external[i] = at2_spectral_physical_product(model.force[i], fraction, "scaled applied force")?
+        if model.fixed[i] {
+            prescribed[i] = at2_spectral_physical_product(
+                model.prescribed[i], fraction, "scaled prescribed displacement",
+            )?
+        }
+    }
+    (external, prescribed)
+}
+
+fn at2_spectral_mean_g(
+    model: Model, triangles: [Triangle], eta: f64, d: [f64],
+) -> Vec<f64> fails { At2SpectralError } {
+    let nodes = model.nodes()
+    if d.len() != nodes {
+        fail At2SpectralError.Sizes { reason: "damage count must match the node count" }
+    }
+    for node in 0..nodes {
+        let value = d[node]
+        if !at2_spectral_finite(value) {
+            fail At2SpectralError.Field { node, reason: "damage must be finite" }
+        }
+        if value < 0.0 || value > 1.0 {
+            fail At2SpectralError.Field { node, reason: "damage must lie in [0, 1]" }
+        }
+    }
+    let elements = model.elements()
+    let out: Vec<f64> = Vec.with_capacity(elements)
+    let one_minus_eta = 1.0 - eta
+    for e in 0..elements {
+        let a = model.conn[3 * e]
+        let b = model.conn[3 * e + 1]
+        let c = model.conn[3 * e + 2]
+        let r0 = 1.0 - d[a]
+        let r1 = 1.0 - d[b]
+        let r2 = 1.0 - d[c]
+        let remaining = r0 + r1 + r2
+        let mean_square = (
+            remaining * remaining + r0 * r0 + r1 * r1 + r2 * r2
+        ) / 12.0
+        let g = at2_spectral_checked(
+            eta + one_minus_eta * mean_square, "AT2 spectral mean degradation",
+        )?
+        if !(g > 0.0) {
+            fail At2SpectralError.Range { what: "AT2 spectral mean degradation" }
+        }
+        out.push(g)
+    }
+    out
+}
+
+// Strain of one element from compensated determinants. `area2` and every
+// numerator share the same node ordering, so either orientation cancels.
+fn at2_spectral_strain(model: Model, e: u64, u: [f64]) -> [f64; 3] fails { At2SpectralError } {
+    let x = [0.0f64; 3]
+    let y = [0.0f64; 3]
+    let ux = [0.0f64; 3]
+    let uy = [0.0f64; 3]
+    for i in 0..3u64 {
+        let offset = DIM * model.conn[3 * e + i]
+        x[i] = model.coords[offset]
+        y[i] = model.coords[offset + 1]
+        ux[i] = u[offset]
+        uy[i] = u[offset + 1]
+    }
+    let zero = [0.0f64; 3]
+    let area2 = at2_determinants(x, y, zero, zero, false)
+    if area2.mantissa == 0.0 {
+        fail At2SpectralError.Range { what: "AT2 spectral element area" }
+    }
+    let exx_w = at2_determinants(ux, y, zero, zero, false).over(area2)
+    let eyy_w = at2_determinants(x, uy, zero, zero, false).over(area2)
+    let gamma_w = at2_determinants(x, ux, uy, y, true).over(area2)
+    let values = [exx_w, eyy_w, gamma_w]
+    let strain = [0.0f64; 3]
+    let names = ["AT2 spectral strain xx", "AT2 spectral strain yy",
+                 "AT2 spectral strain xy"]
+    for i in 0..3u64 {
+        let Some(value) = from_wide(values[i], values[i].mantissa != 0.0) else {
+            fail At2SpectralError.Range { what: names[i].clone() }
+        }
+        strain[i] = value
+    }
+    strain
+}
+
+fn at2_spectral_split(
+    young: f64, poisson: f64, strain: [f64; 3], g: f64, element: u64,
+) -> At2Split fails { At2SpectralError } {
+    try {
+        at2_split(young, poisson, strain, g)?
+    } catch {
+        At2Error.Parameters { reason } => {
+            fail At2SpectralError.ParameterElement { element, reason }
+        },
+        At2Error.Field { reason } => {
+            fail At2SpectralError.Element { element, reason: "strain field: $reason" }
+        },
+        At2Error.Geometry { reason } => {
+            fail At2SpectralError.Geometry { element, reason }
+        },
+        At2Error.Range { what } => fail At2SpectralError.Range { what },
+    }
+}
+
+fn at2_spectral_parameters(
+    model: Model, driving: [f64], fracture: f64, length: f64, eta: f64,
+) -> Vec<At2Parameters> fails { At2SpectralError } {
+    let out: Vec<At2Parameters> = Vec.with_capacity(driving.len())
+    for e in 0..driving.len() {
+        let h = driving[e]
+        if !at2_spectral_finite(h) || h < 0.0 {
+            fail At2SpectralError.Range { what: "AT2 spectral positive driving energy density" }
+        }
+        let parameters = try {
+            at2_parameters(model.thickness, h, fracture, length, eta)?
+        } catch {
+            At2Error.Parameters { reason } => fail At2SpectralError.Parameters { reason },
+            err => fail At2SpectralError.Parameters { reason: describe_at2(err) },
+        }
+        out.push(parameters)
+    }
+    out
+}
+
+fn at2_spectral_element_energy(
+    model: Model, t: Triangle, g: f64, positive: f64, negative: f64,
+) -> f64 fails { At2SpectralError } {
+    if !at2_spectral_finite(positive) || positive < 0.0
+        || !at2_spectral_finite(negative) || negative < 0.0 {
+        fail At2SpectralError.Range { what: "AT2 spectral split density" }
+    }
+    let volume = fem.wide(model.thickness)
+        .times(fem.wide(t.area))
+        .times(at2_square(t.size))
+    let density = wide_add(
+        fem.wide(g).times(fem.wide(positive)), fem.wide(negative),
+    )
+    at2_spectral_output(
+        volume.times(density), "AT2 spectral elastic energy",
+    )?
+}
+
+struct At2SpectralEvaluation {
+    stresses: Vec<Stress>,
+    positive: Vec<f64>,
+    negative: Vec<f64>,
+    tangents: Vec<[f64; 9]>,
+    residual: Vec<f64>,
+    worst: f64,
+    needs_correction_check: bool,
+    neighbor_dof: u64,
+    candidates: Vec<u64>,
+    residual_sum: f64,
+    unresolved_load: bool,
+    elastic_energy: f64,
+}
+
+// A midpoint tangent at a branch boundary can overestimate the
+// stiffness in the direction needed to restore equilibrium.
+fn at2_spectral_nudge(value: f64, direction: f64) -> f64 {
+    let magnitude = 2.220446049250313e-16 * std.f64.abs(value)
+    let step = if direction > 0.0 { magnitude } else { -magnitude }
+    let near = value + 0.5 * step
+    if near == value { value + step } else { near }
+}
+
+fn at2_spectral_evaluate(
+    model: Model, triangles: [Triangle], mean_g: [f64], u: [f64], external: [f64],
+) -> At2SpectralEvaluation fails { At2SpectralError } {
+    let nodes = model.nodes()
+    let elements = model.elements()
+    let dofs = nodes * DIM
+    if mean_g.len() != elements {
+        fail At2SpectralError.Sizes {
+            reason: "mean degradation count must match the element count",
+        }
+    }
+    let stresses: Vec<Stress> = Vec.with_capacity(elements)
+    let positive: Vec<f64> = Vec.with_capacity(elements)
+    let negative: Vec<f64> = Vec.with_capacity(elements)
+    let tangents: Vec<[f64; 9]> = Vec.with_capacity(elements)
+    let internal: Vec<fem.Wide> = Vec.new()
+    let terms: Vec<fem.Wide> = Vec.new()
+    let forces: Vec<fem.Wide> = Vec.new()
+    for _ in 0..dofs {
+        internal.push(fem.wide(0.0))
+        terms.push(fem.wide(0.0))
+        forces.push(fem.wide(0.0))
+    }
+    let elastic_energy = 0.0
+    for e in 0..elements {
+        let t = triangles[e]
+        let g = mean_g[e]
+        if !at2_spectral_finite(g) || !(g > 0.0) {
+            fail At2SpectralError.Range { what: "AT2 spectral mean degradation" }
+        }
+        let g_kernel = if g > 1.0 { 1.0 } else { g }
+        let strain = at2_spectral_strain(model, e, u)?
+        let split = at2_spectral_split(
+            model.element_young[e], model.element_poisson[e], strain, g_kernel, e,
+        )?
+        for i in 0..3u64 {
+            if !at2_spectral_finite(split.stress[i]) {
+                fail At2SpectralError.Range { what: "AT2 spectral stress" }
+            }
+        }
+        let vm = von_mises(split.stress)
+        if !at2_spectral_finite(vm) {
+            fail At2SpectralError.Range { what: "AT2 spectral von Mises stress" }
+        }
+        let s = Stress {
+            xx: split.stress[0], yy: split.stress[1], xy: split.stress[2],
+            von_mises: vm,
+        }
+        let energy = at2_spectral_element_energy(
+            model, t, g_kernel, split.positive, split.negative,
+        )?
+        elastic_energy = at2_spectral_checked(
+            elastic_energy + energy, "AT2 spectral total elastic energy",
+        )?
+        positive.push(split.positive)
+        negative.push(split.negative)
+        tangents.push(split.tangent)
+        stresses.push(s)
+        let geom = fem.wide(model.thickness)
+            .times(fem.wide(t.area))
+            .times(fem.wide(t.size))
+        // A homogeneous stress branch satisfies sigma = C(eps) eps.
+        // Bound cancellation within each component using its own row,
+        // never the magnitude of an unrelated stress or previous load.
+        // A rounded free displacement can leave a nonzero strain
+        // even with exact determinants (e.g. cancelling a rigid spin
+        // that requires a displacement of -0.001/3). Propagate |B_free|
+        // |u_free| through the same tangent rows, excluding prescribed data.
+        let motion = [fem.wide(0.0); 3]
+        for j in 0..3u64 {
+            let dx = DIM * model.conn[3 * e + j]
+            let dy = dx + 1
+            let gx = fem.wide(std.f64.abs(t.gx[j]))
+            let gy = fem.wide(std.f64.abs(t.gy[j]))
+            if !model.fixed[dx] {
+                let x = fem.wide(std.f64.abs(u[dx])).over(fem.wide(t.size))
+                motion[0] = wide_add(motion[0], gx.times(x))
+                motion[2] = wide_add(motion[2], gy.times(x))
+            }
+            if !model.fixed[dy] {
+                let y = fem.wide(std.f64.abs(u[dy])).over(fem.wide(t.size))
+                motion[1] = wide_add(motion[1], gy.times(y))
+                motion[2] = wide_add(motion[2], gx.times(y))
+            }
+        }
+        let noise = [fem.wide(0.0); 3]
+        let strain_noise = [fem.wide(0.0); 3]
+        let eps = fem.wide(2.220446049250313e-16 / AT2_SPECTRAL_MECHANICAL_TOL)
+        for row in 0..3u64 {
+            for col in 0..3u64 {
+                let base_scale = fem.wide(128.0).times(fem.wide(std.f64.abs(strain[col])))
+                let stiffness = fem.wide(std.f64.abs(split.tangent[3 * row + col]))
+                strain_noise[row] = wide_add(strain_noise[row], stiffness.times(base_scale))
+                let scale = wide_add(
+                    base_scale,
+                    fem.wide(8.0).times(motion[col]),
+                )
+                let part = stiffness.times(scale)
+                noise[row] = wide_add(noise[row], part)
+            }
+            noise[row] = noise[row].times(eps)
+            strain_noise[row] = strain_noise[row].times(eps)
+        }
+        for corner in 0..3u64 {
+            let node = model.conn[3 * e + corner]
+            let gx = fem.wide(t.gx[corner])
+            let gy = fem.wide(t.gy[corner])
+            let tx = gx.times(fem.wide(s.xx)).times(geom)
+            let ty = gy.times(fem.wide(s.xy)).times(geom)
+            let fx = wide_add(tx, ty)
+            let ux = gy.times(fem.wide(s.yy)).times(geom)
+            let uy = gx.times(fem.wide(s.xy)).times(geom)
+            let fy = wide_add(ux, uy)
+            let dx = DIM * node
+            let dy = dx + 1
+            internal[dx] = wide_add(internal[dx], fx)
+            internal[dy] = wide_add(internal[dy], fy)
+            let tx_mag = wide_abs(tx)
+            let ty_mag = wide_abs(ty)
+            let ux_mag = wide_abs(ux)
+            let uy_mag = wide_abs(uy)
+            let round_x = geom.times(wide_add(wide_abs(gx).times(noise[0]), wide_abs(gy).times(noise[2])))
+            let round_y = geom.times(wide_add(wide_abs(gy).times(noise[1]), wide_abs(gx).times(noise[2])))
+            let sx = geom.times(wide_add(wide_abs(gx).times(strain_noise[0]), wide_abs(gy).times(strain_noise[2])))
+            let sy = geom.times(wide_add(wide_abs(gy).times(strain_noise[1]), wide_abs(gx).times(strain_noise[2])))
+            forces[dx] = wide_add(forces[dx], wide_add(wide_add(tx_mag, ty_mag), sx))
+            forces[dy] = wide_add(forces[dy], wide_add(wide_add(ux_mag, uy_mag), sy))
+            terms[dx] = wide_add(terms[dx], wide_add(wide_add(tx_mag, ty_mag), round_x))
+            terms[dy] = wide_add(terms[dy], wide_add(wide_add(ux_mag, uy_mag), round_y))
+        }
+    }
+    let residual = fem.zeros(dofs)
+    let probe = fem.zeros(dofs)
+    let needed = false
+    let unresolved = false
+    let worst = 0.0
+    let residual_sum = 0.0
+    for i in 0..dofs {
+        if model.fixed[i] { continue }
+        let load = fem.wide(external[i])
+        let diff = wide_add(load, wide_neg(internal[i]))
+        if diff.mantissa == 0.0 { continue }
+        let Some(value) = from_wide(diff, true) else {
+            fail At2SpectralError.Range { what: "AT2 spectral free force defect" }
+        }
+        residual[i] = value
+        let scale = wide_add(terms[i], wide_abs(load))
+        if scale.mantissa == 0.0 {
+            fail At2SpectralError.Range { what: "AT2 spectral mechanical residual scale" }
+        }
+        let relative = wide_abs(diff).over(scale).value()
+        if !at2_spectral_finite(relative) {
+            fail At2SpectralError.Range { what: "AT2 spectral mechanical residual" }
+        }
+        let force = wide_add(forces[i], wide_abs(load))
+        if relative <= AT2_SPECTRAL_MECHANICAL_TOL
+            && wide_abs(diff).over(force).value() > AT2_SPECTRAL_NEWTON_TOL {
+            if external[i] != 0.0 && std.f64.abs(value) >= std.f64.abs(external[i]) {
+                unresolved = true
+            }
+            probe[i] = value
+            needed = true
+        } else {
+            residual_sum = residual_sum + relative
+        }
+        worst = std.num.max(worst, relative)
+    }
+    // Only revisit equations that rely on the roundoff allowance.
+    // Probe the actual constitutive branch, one free coordinate at a time.
+    let candidates: Vec<u64> = Vec.new()
+    let neighbor_dof = dofs
+    let best_ratio = 1.0
+    if needed {
+        // The assembled force is no longer needed. Reuse its buffer
+        // for the signed change of each probed diagonal force.
+        for i in 0..dofs { internal[i] = fem.wide(0.0) }
+        let shifted = fem.zeros(dofs)
+        for i in 0..dofs { shifted[i] = u[i] }
+        for e in 0..elements {
+            let t = triangles[e]
+            for j in 0..3u64 {
+                for axis in 0..2u64 {
+                    let i = DIM * model.conn[3 * e + j] + axis
+                    if probe[i] == 0.0 { continue }
+                    shifted[i] = at2_spectral_nudge(u[i], probe[i])
+                    let strain = at2_spectral_strain(model, e, shifted.view_of())?
+                    shifted[i] = u[i]
+                    let trial = at2_spectral_split(
+                        model.element_young[e], model.element_poisson[e], strain,
+                        std.num.min(1.0, mean_g[e]), e,
+                    )?
+                    let base = stresses[e]
+                    let normal = if axis == 0 { base.xx } else { base.yy }
+                    let gn = if axis == 0 { t.gx[j] } else { t.gy[j] }
+                    let gs = if axis == 0 { t.gy[j] } else { t.gx[j] }
+                    let dn = fem.wide(trial.stress[axis] - normal).times(fem.wide(gn))
+                    let ds = fem.wide(trial.stress[2] - base.xy).times(fem.wide(gs))
+                    let change = fem.wide(model.thickness).times(fem.wide(t.area))
+                        .times(fem.wide(t.size)).times(wide_add(dn, ds))
+                    internal[i] = wide_add(internal[i], change)
+                    let scale = fem.wide(0.75 / AT2_SPECTRAL_NEWTON_TOL)
+                    forces[i] = wide_add(forces[i], wide_abs(change).times(scale))
+                }
+            }
+        }
+        for i in 0..dofs {
+            if probe[i] == 0.0 { continue }
+            let ratio = std.f64.abs(1.0 - internal[i].over(fem.wide(residual[i])).value())
+            if ratio < 1.0 { candidates.push(i) }
+            if ratio < best_ratio {
+                best_ratio = ratio
+                neighbor_dof = i
+            }
+            let scale = wide_add(forces[i], fem.wide(std.f64.abs(external[i])))
+            let relative = fem.wide(std.f64.abs(residual[i])).over(scale).value()
+            // A looser final tolerance must not multiply the number
+            // of representable displacement steps accepted as noise.
+            let checked = if relative > AT2_SPECTRAL_NEWTON_TOL {
+                relative * (AT2_SPECTRAL_MECHANICAL_TOL / AT2_SPECTRAL_NEWTON_TOL)
+            } else { relative }
+            residual_sum = residual_sum + std.num.max(checked, fem.wide(std.f64.abs(residual[i])).over(
+                wide_add(terms[i], fem.wide(std.f64.abs(external[i]))),
+            ).value())
+            worst = std.num.max(worst, checked)
+        }
+    }
+    At2SpectralEvaluation {
+        stresses,
+        positive,
+        negative,
+        tangents,
+        residual,
+        worst,
+        needs_correction_check: needed,
+        neighbor_dof,
+        candidates,
+        residual_sum,
+        unresolved_load: unresolved,
+        elastic_energy,
+    }
+}
+
+fn at2_spectral_assemble_tangent(
+    model: Model, triangles: [Triangle], mean_g: [f64], tangents: [[f64; 9]],
+) -> fem.Csr fails { At2SpectralError } {
+    let nodes = model.nodes()
+    let elements = model.elements()
+    let k = fem.pattern(nodes, model.conn.view_of(), 3, DIM)
+    let reference = model.reference_young
+    if !at2_spectral_finite(reference) || !(reference > 0.0) {
+        fail At2SpectralError.Model { reason: "reference Young modulus must be finite and positive" }
+    }
+    let reference_wide = fem.wide(reference)
+    for e in 0..elements {
+        let t = triangles[e]
+        let g = mean_g[e]
+        if !at2_spectral_finite(g) || !(g > 0.0) {
+            fail At2SpectralError.Range { what: "AT2 spectral mean degradation" }
+        }
+        let weight = fem.wide(model.element_young[e])
+            .over(reference_wide)
+            .times(fem.wide(g))
+            .value()
+        if !at2_spectral_finite(weight) || !(weight >= std.f64.MIN_POSITIVE) {
+            fail At2SpectralError.Range { what: "AT2 spectral weighted stiffness scale" }
+        }
+        let c = tangents[e]
+        let ce = [0.0f64; 9]
+        for i in 0..9u64 {
+            if c[i] == 0.0 { continue }
+            let scaled = fem.wide(c[i]).over(reference_wide).value()
+            if !at2_spectral_finite(scaled)
+                || std.f64.abs(scaled) < std.f64.MIN_POSITIVE {
+                fail At2SpectralError.Range { what: "AT2 spectral tangent entry" }
+            }
+            ce[i] = scaled
+        }
+        for p in 0..3 * DIM {
+            let corner_p = p / DIM
+            let axis_p = p % DIM
+            let bp = if axis_p == 0 {
+                [t.gx[corner_p], 0.0, t.gy[corner_p]]
+            } else {
+                [0.0f64, t.gy[corner_p], t.gx[corner_p]]
+            }
+            let row = DIM * model.conn[3 * e + corner_p] + axis_p
+            for q in 0..3 * DIM {
+                let corner_q = q / DIM
+                let axis_q = q % DIM
+                let bq = if axis_q == 0 {
+                    [t.gx[corner_q], 0.0, t.gy[corner_q]]
+                } else {
+                    [0.0f64, t.gy[corner_q], t.gx[corner_q]]
+                }
+                let column = DIM * model.conn[3 * e + corner_q] + axis_q
+                let sum = 0.0
+                for a in 0..3u64 {
+                    for b in 0..3u64 {
+                        sum = sum + bp[a] * ce[3 * a + b] * bq[b]
+                    }
+                }
+                let entry = t.area * sum
+                if !at2_spectral_finite(entry)
+                    || (entry != 0.0 && std.f64.abs(entry) < std.f64.MIN_POSITIVE) {
+                    fail At2SpectralError.Range { what: "AT2 spectral tangent entry" }
+                }
+                k.add(row, column, entry)
+            }
+        }
+    }
+    k
+}
+
+struct At2SpectralMechanics {
+    u: Vec<f64>,
+    eval: At2SpectralEvaluation,
+    linear_iterations: u64,
+    factor_bytes: u64,
+}
+
+fn at2_spectral_mechanics(
+    model: Model, triangles: [Triangle], mean_g: [f64], external: [f64],
+    prescribed: [f64], method: fem.Method, plan: fem.Plan,
+    initial_u: [f64], stiffness_factor: fem.Wide, fraction: f64,
+    outer_iteration: u64,
+) -> At2SpectralMechanics needs { std.tasks.Tasks } fails { At2SpectralError } {
+    let nodes = model.nodes()
+    let dofs = nodes * DIM
+    if initial_u.len() != dofs {
+        fail At2SpectralError.Sizes {
+            reason: "initial displacement count must match the dof count",
+        }
+    }
+    let u: Vec<f64> = Vec.with_capacity(dofs)
+    for i in 0..dofs {
+        if model.fixed[i] {
+            u.push(prescribed[i])
+        } else {
+            u.push(initial_u[i])
+        }
+    }
+    // With positive residual stiffness the zero load and zero prescribed
+    // motion fraction has the unique stress-free solution u = 0.
+    let zero_target = true
+    for i in 0..dofs {
+        if external[i] != 0.0 || (model.fixed[i] && prescribed[i] != 0.0) {
+            zero_target = false
+        }
+    }
+    if zero_target {
+        for i in 0..dofs { u[i] = 0.0 }
+    }
+    let zero = fem.zeros(dofs)
+    let linear_iterations = 0u64
+    let factor_bytes = 0u64
+    let eval = at2_spectral_evaluate(
+        model, triangles, mean_g, u.view_of(), external,
+    )?
+    for newton in 0..(AT2_SPECTRAL_MAX_NEWTON + 1) {
+        if eval.worst <= AT2_SPECTRAL_NEWTON_TOL && !eval.needs_correction_check {
+            return At2SpectralMechanics {
+                u, eval, linear_iterations, factor_bytes,
+            }
+        }
+        if newton == AT2_SPECTRAL_MAX_NEWTON {
+            fail At2SpectralError.Mechanical {
+                fraction,
+                iteration: outer_iteration,
+                newton,
+                reason: "fixed-damage Newton did not converge (residual ${eval.worst})",
+            }
+        }
+        let k = at2_spectral_assemble_tangent(
+            model, triangles, mean_g, eval.tangents.view_of(),
+        )?
+        let solution = try {
+            fem.solve_planned(
+                k, model.fixed.view_of(), zero.view_of(), eval.residual.view_of(),
+                stiffness_factor, method, plan,
+            )?
+        } catch {
+            err => fail At2SpectralError.Linear {
+                fraction,
+                iteration: outer_iteration,
+                reason: "Newton ${newton + 1}: ${fem.describe_solve(err)}",
+            },
+        }
+        linear_iterations = linear_iterations + solution.iterations
+        factor_bytes = solution.factor_bytes
+        // The diagonal probe can excite a stiff shear mode absent from
+        // a collective correction. Test the actual coupled increment
+        // before declaring a displacement-limited equilibrium.
+        let limited = eval.needs_correction_check && eval.worst <= AT2_SPECTRAL_NEWTON_TOL
+        let rounded = true
+        let adjacent = true
+        let peak_force = 0.0
+        for i in 0..dofs {
+            if model.fixed[i] { continue }
+            peak_force = std.num.max(peak_force, std.f64.abs(eval.residual[i]))
+            let next = u[i] + solution.u[i]
+            if next != u[i] {
+                rounded = false
+                if next != at2_spectral_nudge(u[i], solution.u[i]) { adjacent = false }
+            }
+        }
+        // Try all improving neighbors together so independent tied
+        // defects do not consume one Newton iteration per equation.
+        // If they interfere, retry just the best diagonal correction.
+        if adjacent && eval.neighbor_dof < dofs {
+            let advanced = false
+            let attempts = if eval.candidates.len() > 1 { 2u64 } else { 1u64 }
+            for attempt in 0..attempts {
+                let trial = fem.zeros(dofs)
+                for i in 0..dofs { trial[i] = u[i] }
+                for j in 0..eval.candidates.len() {
+                    let i = eval.candidates[j]
+                    if attempt == 0 || i == eval.neighbor_dof {
+                        trial[i] = at2_spectral_nudge(u[i], eval.residual[i])
+                    }
+                }
+                let neighbor = at2_spectral_evaluate(
+                    model, triangles, mean_g, trial.view_of(), external,
+                )?
+                if neighbor.worst < eval.worst || (neighbor.worst == eval.worst
+                    && neighbor.residual_sum < eval.residual_sum) {
+                    for i in 0..dofs { u[i] = trial[i] }
+                    eval = neighbor
+                    advanced = true
+                    break
+                }
+            }
+            if advanced { continue }
+        }
+        // A rigid translation must use the same increment even across
+        // a binary exponent boundary. Independent one-ulp nudges can
+        // introduce spurious shear and hide the soft tensile mode.
+        if limited && rounded {
+            let advanced = false
+            for axis in 0..DIM {
+                let resultant = fem.wide(0.0)
+                for j in 0..nodes {
+                    let i = DIM * j + axis
+                    if !model.fixed[i] {
+                        resultant = wide_add(resultant, fem.wide(eval.residual[i]))
+                    }
+                }
+                if resultant.mantissa == 0.0 { continue }
+                let spacing = 0.0
+                for j in 0..nodes {
+                    let i = DIM * j + axis
+                    if model.fixed[i] { continue }
+                    let neighbor = at2_spectral_nudge(u[i], resultant.mantissa)
+                    spacing = std.num.max(spacing, std.f64.abs(neighbor - u[i]))
+                }
+                if spacing == 0.0 { continue }
+                let step = if resultant.mantissa > 0.0 { spacing } else { -spacing }
+                let trial = fem.zeros(dofs)
+                for i in 0..dofs { trial[i] = u[i] }
+                for j in 0..nodes {
+                    let i = DIM * j + axis
+                    if !model.fixed[i] { trial[i] = u[i] + step }
+                }
+                let shifted = at2_spectral_evaluate(
+                    model, triangles, mean_g, trial.view_of(), external,
+                )?
+                let remaining = fem.wide(0.0)
+                for j in 0..nodes {
+                    let i = DIM * j + axis
+                    if !model.fixed[i] {
+                        remaining = wide_add(remaining, fem.wide(shifted.residual[i]))
+                    }
+                }
+                let ratio = remaining.over(resultant).value()
+                if ratio > -1.0 && ratio < 1.0 {
+                    for i in 0..dofs { u[i] = trial[i] }
+                    eval = shifted
+                    advanced = true
+                    break
+                }
+            }
+            if advanced { continue }
+        }
+        let current_worst = eval.worst
+        let alpha = 1.0
+        let tries = 0u64
+        let accepted = false
+        let last_trial_worst = std.f64.INFINITY
+        let chosen: Option<At2SpectralEvaluation> = .None
+        let reason = "Newton line search failed to reduce the free force residual"
+        while !accepted && tries < AT2_SPECTRAL_MAX_LINE {
+            let trial: Vec<f64> = Vec.with_capacity(dofs)
+            let finite = true
+            for i in 0..dofs {
+                if model.fixed[i] {
+                    trial.push(prescribed[i])
+                } else {
+                    let next = u[i] + alpha * solution.u[i]
+                    if rounded && solution.u[i] != 0.0 && tries == 0 {
+                        next = at2_spectral_nudge(u[i], solution.u[i])
+                    }
+                    if !at2_spectral_finite(next) {
+                        finite = false
+                        reason = "displacement update leaves the f64 range"
+                        trial.push(u[i])
+                    } else {
+                        trial.push(next)
+                    }
+                }
+            }
+            if finite {
+                let attempt: Option<At2SpectralEvaluation> = try {
+                    .Some(at2_spectral_evaluate(
+                        model, triangles, mean_g, trial.view_of(), external,
+                    )?)
+                } catch {
+                    e => {
+                        reason = describe_at2_spectral(e)
+                        .None
+                    },
+                }
+                match attempt {
+                    .Some(trial_eval) => {
+                        last_trial_worst = trial_eval.worst
+                        // At a branch change the midpoint tangent may be
+                        // much stiffer than the active tensile branch. A
+                        // positive residual work still means the convex
+                        // fixed-damage energy decreases along this step.
+                        let work = fem.wide(0.0)
+                        let trial_peak = 0.0
+                        for i in 0..dofs {
+                            trial_peak = std.num.max(trial_peak, std.f64.abs(trial_eval.residual[i]))
+                            let part = fem.wide(trial_eval.residual[i]).times(fem.wide(solution.u[i]))
+                            work = wide_add(work, part)
+                        }
+                        if limited && rounded && work.mantissa <= 0.0 && trial_eval.worst >= eval.worst {
+                            return At2SpectralMechanics {
+                                u, eval, linear_iterations, factor_bytes,
+                            }
+                        }
+                        // Normalization changes with the stress state. A
+                        // full step can remove nearly all force imbalance
+                        // while a vanishing denominator hides the gain.
+                        let improves = work.mantissa > 0.0 || trial_eval.worst <= AT2_SPECTRAL_NEWTON_TOL
+                            || (tries == 0 && trial_peak < 0.1 * peak_force)
+                            || trial_eval.worst
+                                <= current_worst * (1.0 - 1e-4 * alpha)
+                        if improves {
+                            for i in 0..dofs { u[i] = trial[i] }
+                            chosen = .Some(move trial_eval)
+                            accepted = true
+                        } else {
+                            alpha = 0.5 * alpha
+                            tries = tries + 1
+                        }
+                    },
+                    .None => {
+                        alpha = 0.5 * alpha
+                        tries = tries + 1
+                    },
+                }
+            } else {
+                alpha = 0.5 * alpha
+                tries = tries + 1
+            }
+        }
+        if !accepted {
+            if eval.worst <= AT2_SPECTRAL_MECHANICAL_TOL {
+                return At2SpectralMechanics {
+                    u, eval, linear_iterations, factor_bytes,
+                }
+            }
+            fail At2SpectralError.Mechanical {
+                fraction,
+                iteration: outer_iteration,
+                newton: newton + 1,
+                reason: "$reason (residual $current_worst, last trial $last_trial_worst)",
+            }
+        }
+        let next_eval = match chosen {
+            .Some(value) => value,
+            .None => fail At2SpectralError.Mechanical {
+                fraction,
+                iteration: outer_iteration,
+                newton: newton + 1,
+                reason: "$reason",
+            },
+        }
+        eval = next_eval
+    }
+    fail At2SpectralError.Mechanical {
+        fraction,
+        iteration: outer_iteration,
+        newton: AT2_SPECTRAL_MAX_NEWTON,
+        reason: "fixed-damage Newton did not converge",
+    }
+}
+
+fn at2_spectral_element(
+    triangle: Triangle, parameters: At2Parameters, d: [f64; 3], element: u64,
+) -> At2Element fails { At2SpectralError } {
+    try {
+        at2_element(triangle, parameters, d)?
+    } catch {
+        At2Error.Geometry { reason } => {
+            fail At2SpectralError.Geometry { element, reason }
+        },
+        At2Error.Parameters { reason } => {
+            fail At2SpectralError.Parameters { reason }
+        },
+        At2Error.Field { reason } => {
+            fail At2SpectralError.Element { element, reason: "damage field: $reason" }
+        },
+        At2Error.Range { what } => fail At2SpectralError.Range { what },
+    }
+}
+
+fn at2_spectral_clamp(value: f64, lower: f64, upper: f64) -> f64 {
+    if value < lower { lower } else if value > upper { upper } else { value }
+}
+
+/// Independent projected KKT residual of the final damage field at the same
+/// displacement state, recomputed from `at2_element` and its psi+ driving.
+fn at2_spectral_verify_damage(
+    model: Model, triangles: [Triangle], parameters: [At2Parameters],
+    lower: [f64], d: [f64], fraction: f64,
+) -> f64 fails { At2SpectralError } {
+    let nodes = model.nodes()
+    let elements = model.elements()
+    for node in 0..nodes {
+        let value = d[node]
+        if !at2_spectral_finite(value) {
+            fail At2SpectralError.Validation { fraction, reason: "final damage is not finite" }
+        }
+        if value < lower[node] {
+            fail At2SpectralError.Validation { fraction, reason: "damage decreased below the accepted lower bound" }
+        }
+        if value > 1.0 {
+            fail At2SpectralError.Validation { fraction, reason: "damage exceeds one" }
+        }
+    }
+    let gradient = fem.zeros(nodes)
+    let terms = fem.zeros(nodes)
+    let diagonal = fem.zeros(nodes)
+    for e in 0..elements {
+        let a = model.conn[3 * e]
+        let b = model.conn[3 * e + 1]
+        let c = model.conn[3 * e + 2]
+        let local_nodes = [a, b, c]
+        let local_d = [d[a], d[b], d[c]]
+        let element = at2_spectral_element(
+            triangles[e], parameters[e], local_d, e,
+        )?
+        for i in 0..3u64 {
+            let row = local_nodes[i]
+            let diag = element.stiffness.m[3 * i + i]
+            diagonal[row] = at2_spectral_checked(
+                diagonal[row] + diag, "AT2 spectral damage KKT diagonal",
+            )?
+            let value = 0.0
+            let scale = std.f64.abs(element.rhs[i])
+            for j in 0..3u64 {
+                let product = at2_spectral_checked(
+                    element.stiffness.m[3 * i + j] * local_d[j],
+                    "AT2 spectral damage KKT product",
+                )?
+                value = at2_spectral_checked(
+                    value + product, "AT2 spectral damage KKT gradient",
+                )?
+                scale = at2_spectral_checked(
+                    scale + std.f64.abs(product), "AT2 spectral damage KKT gradient scale",
+                )?
+            }
+            let term = at2_spectral_checked(
+                value - element.rhs[i], "AT2 spectral damage KKT term",
+            )?
+            gradient[row] = at2_spectral_checked(
+                gradient[row] + term, "AT2 spectral damage KKT sum",
+            )?
+            terms[row] = at2_spectral_checked(
+                terms[row] + scale, "AT2 spectral damage KKT total scale",
+            )?
+        }
+    }
+    let worst = 0.0
+    for node in 0..nodes {
+        if lower[node] == 1.0 {
+            if d[node] != 1.0 {
+                fail At2SpectralError.Validation {
+                    fraction, reason: "locked full damage changed from one",
+                }
+            }
+            continue
+        }
+        let diag = diagonal[node]
+        if !at2_spectral_finite(diag) || !(diag > 0.0) {
+            fail At2SpectralError.Range { what: "AT2 spectral damage KKT diagonal" }
+        }
+        let trial = at2_spectral_checked(
+            d[node] - gradient[node] / diag, "AT2 spectral damage KKT projected trial",
+        )?
+        let projected = at2_spectral_clamp(trial, lower[node], 1.0)
+        let violation = at2_spectral_checked(
+            std.f64.abs(diag * (d[node] - projected)),
+            "AT2 spectral damage KKT violation",
+        )?
+        let scale = terms[node]
+        let relative = if scale > 0.0 {
+            at2_spectral_checked(
+                violation / scale, "AT2 spectral relative damage KKT residual",
+            )?
+        } else if violation == 0.0 {
+            0.0
+        } else {
+            fail At2SpectralError.Range { what: "AT2 spectral damage KKT residual scale" }
+        }
+        worst = std.num.max(worst, relative)
+    }
+    worst
+}
+
+/// Solve the small-strain spectral AT2 phase-field model by alternating
+/// fixed-damage semismooth Newton mechanics and the existing scalar damage
+/// solver over all load fractions of `model` (or one fraction 1 when
+/// `fractions` is empty).
+///
+/// `initial` is the accepted nodal damage before the first fraction. Each
+/// fraction keeps the previous accepted damage as its irreversible lower
+/// bound throughout all alternating iterations. The driver for damage is
+/// only the positive spectral energy density psi+. Mechanics uses `at2_split`
+/// with the exact element mean degradation and the intact spectral negative
+/// part. A fraction is accepted only after the free mechanical residual and
+/// the independently recomputed damage KKT residual both pass on the same
+/// state; no accepted or returned history is changed on failure.
+pub fn solve_at2_spectral(
+    model: Model, triangles: [Triangle], method: fem.Method, fracture: f64,
+    length: f64, eta: f64, initial: [f64], plan: fem.Plan,
+) -> At2CoupledResult needs { std.tasks.Tasks } fails { At2SpectralError } {
+    at2_spectral_validate(model, triangles, fracture, length, eta, initial)?
+    let nodes = model.nodes()
+    let elements = model.elements()
+    let dofs = nodes * DIM
+    let stiffness_factor = fem.wide(model.reference_young).times(fem.wide(model.thickness))
+    let accepted: Vec<f64> = Vec.with_capacity(nodes)
+    for node in 0..nodes { accepted.push(initial[node]) }
+    let accepted_mean_g = at2_spectral_mean_g(
+        model, triangles, eta, accepted.view_of(),
+    )?
+    let accepted_u = fem.zeros(dofs)
+
+    let fraction_count = if model.fractions.is_empty() { 1u64 } else { model.fractions.len() }
+    let final_u: Vec<f64> = Vec.new()
+    let final_stresses: Vec<Stress> = Vec.new()
+    let final_reactions: Vec<f64> = Vec.new()
+    let final_balance = Balance { fx: 0.0, fy: 0.0, mz: 0.0 }
+    let final_damage: Vec<f64> = Vec.new()
+    let final_mean_g: Vec<f64> = Vec.new()
+    let steps: Vec<At2CoupledStep> = Vec.new()
+    let final_fraction = if model.fractions.is_empty() { 1.0 } else { model.fractions[fraction_count - 1] }
+    let final_iterations = 0u64
+    let final_residual = 0.0
+    let final_damage_residual = 0.0
+    let final_factor_bytes = 0u64
+    let final_elastic = 0.0
+    let final_fracture = 0.0
+    let final_total = 0.0
+
+    for f in 0..fraction_count {
+        let fraction = if model.fractions.is_empty() { 1.0 } else { model.fractions[f] }
+        let (external, prescribed) = at2_spectral_loads(model, fraction)?
+        let lower: Vec<f64> = Vec.with_capacity(nodes)
+        let current: Vec<f64> = Vec.with_capacity(nodes)
+        for node in 0..nodes {
+            lower.push(accepted[node])
+            current.push(accepted[node])
+        }
+        let current_mean_g: Vec<f64> = Vec.with_capacity(elements)
+        for e in 0..elements { current_mean_g.push(accepted_mean_g[e]) }
+        let u_guess: Vec<f64> = Vec.with_capacity(dofs)
+        for i in 0..dofs {
+            let start = if model.fixed[i] { prescribed[i] } else { accepted_u[i] }
+            u_guess.push(start)
+        }
+        let accepted_step = false
+        let last_mechanical_residual = std.f64.INFINITY
+        let last_damage_residual = std.f64.INFINITY
+        let step_iterations = 0u64
+        let step_linear_iterations = 0u64
+        let step_damage_iterations = 0u64
+        let step_u: Vec<f64> = Vec.new()
+        let step_reactions: Vec<f64> = Vec.new()
+        let step_damage: Vec<f64> = Vec.new()
+        let step_mean_g: Vec<f64> = Vec.new()
+        let step_stresses: Vec<Stress> = Vec.new()
+        let step_balance = Balance { fx: 0.0, fy: 0.0, mz: 0.0 }
+        let step_factor_bytes = 0u64
+        let step_elastic = 0.0
+        let step_fracture = 0.0
+        let step_total = 0.0
+        let step_mechanical = 0.0
+        let step_damage_residual = 0.0
+
+        for iteration in 1..(AT2_SPECTRAL_MAX_ITERATIONS + 1) {
+            let mechanics = at2_spectral_mechanics(
+                model, triangles, current_mean_g.view_of(), external.view_of(),
+                prescribed.view_of(), method, plan,
+                u_guess.view_of(), stiffness_factor, fraction, iteration,
+            )?
+            let parameters = at2_spectral_parameters(
+                model, mechanics.eval.positive.view_of(), fracture, length, eta,
+            )?
+            let damage_result = try {
+                at2_solve(
+                    model.conn.view_of(), triangles, parameters.view_of(),
+                    lower.view_of(), AT2_SPECTRAL_DAMAGE_TOL,
+                    AT2_SPECTRAL_MAX_SWEEPS,
+                )?
+            } catch {
+                At2SolveError.NotConverged { iterations, residual } => {
+                    fail At2SpectralError.DamageNotConverged {
+                        fraction, iteration, sweeps: iterations, residual,
+                    }
+                },
+                err => fail At2SpectralError.Damage {
+                    fraction, iteration, reason: describe_at2_solve(err),
+                },
+            }
+            let next = damage_result.field
+            let delta = 0.0
+            for node in 0..nodes {
+                if !at2_spectral_finite(next[node]) {
+                    fail At2SpectralError.Range { what: "AT2 spectral damage field" }
+                }
+                delta = std.num.max(delta, std.f64.abs(next[node] - current[node]))
+            }
+            let damage_residual = damage_result.residual
+            last_damage_residual = damage_residual
+            if delta <= AT2_SPECTRAL_FIELD_TOL {
+                let final_eval = at2_spectral_evaluate(
+                    model, triangles, damage_result.mean_g.view_of(),
+                    mechanics.u.view_of(), external.view_of(),
+                )?
+                let mechanical_residual = final_eval.worst
+                last_mechanical_residual = mechanical_residual
+                // The coupled correction was checked at current_mean_g.
+                // Recheck after a damage update if roundoff matters.
+                let checked = true
+                if final_eval.needs_correction_check {
+                    for e in 0..elements {
+                        if current_mean_g[e] != damage_result.mean_g[e] { checked = false }
+                    }
+                }
+                if checked && mechanical_residual <= AT2_SPECTRAL_MECHANICAL_TOL {
+                    // A zero resultant does not exclude equal and opposite
+                    // nodal defects. Never spend the displacement roundoff
+                    // budget on an entire applied force.
+                    if final_eval.unresolved_load {
+                        fail At2SpectralError.Validation {
+                            fraction,
+                            reason: "free displacement precision cannot resolve the applied nodal load",
+                        }
+                    }
+                    let final_parameters = at2_spectral_parameters(
+                        model, final_eval.positive.view_of(), fracture, length, eta,
+                    )?
+                    let verified = at2_spectral_verify_damage(
+                        model, triangles, final_parameters.view_of(),
+                        lower.view_of(), next.view_of(), fraction,
+                    )?
+                    if verified > AT2_SPECTRAL_DAMAGE_VERIFY_TOL {
+                        fail At2SpectralError.Validation {
+                            fraction,
+                            reason: "damage stationarity residual $verified exceeds $AT2_SPECTRAL_DAMAGE_VERIFY_TOL",
+                        }
+                    }
+                    let k_final = at2_spectral_assemble_tangent(
+                        model, triangles, damage_result.mean_g.view_of(),
+                        final_eval.tangents.view_of(),
+                    )?
+                    let (reactions, balance) = try {
+                        equilibrium_final(
+                            model, triangles, final_eval.stresses.view_of(),
+                            external.view_of(), k_final,
+                            mechanics.u.view_of(), stiffness_factor,
+                            .None,
+                        )?
+                    } catch {
+                        err => fail At2SpectralError.Equilibrium {
+                            fraction, iteration, reason: fem.describe_balance(err),
+                        },
+                    }
+                    let elastic_energy = at2_spectral_checked(
+                        final_eval.elastic_energy, "AT2 spectral elastic energy",
+                    )?
+                    let fracture_energy = at2_spectral_checked(
+                        damage_result.fracture_energy, "AT2 spectral fracture energy",
+                    )?
+                    let total_energy = at2_spectral_checked(
+                        elastic_energy + fracture_energy, "AT2 spectral total energy",
+                    )?
+                    step_iterations = iteration
+                    step_linear_iterations = mechanics.linear_iterations
+                    step_damage_iterations = damage_result.iterations
+                    for i in 0..dofs { step_u.push(mechanics.u[i]) }
+                    for value in reactions { step_reactions.push(value) }
+                    for node in 0..nodes { step_damage.push(next[node]) }
+                    for e in 0..elements { step_mean_g.push(damage_result.mean_g[e]) }
+                    for e in 0..elements { step_stresses.push(final_eval.stresses[e]) }
+                    step_balance = balance
+                    step_factor_bytes = mechanics.factor_bytes
+                    step_elastic = elastic_energy
+                    step_fracture = fracture_energy
+                    step_total = total_energy
+                    step_mechanical = mechanical_residual
+                    step_damage_residual = std.num.max(verified, damage_residual)
+                    accepted_step = true
+                    break
+                }
+            }
+            for node in 0..nodes { current[node] = next[node] }
+            for e in 0..elements { current_mean_g[e] = damage_result.mean_g[e] }
+            for i in 0..dofs { u_guess[i] = mechanics.u[i] }
+        }
+        if !accepted_step {
+            fail At2SpectralError.NotConverged {
+                fraction,
+                iterations: AT2_SPECTRAL_MAX_ITERATIONS,
+                mechanical_residual: last_mechanical_residual,
+                damage_residual: last_damage_residual,
+            }
+        }
+        for node in 0..nodes { accepted[node] = step_damage[node] }
+        for e in 0..elements { accepted_mean_g[e] = step_mean_g[e] }
+        for i in 0..dofs { accepted_u[i] = step_u[i] }
+        if f + 1 == fraction_count {
+            for i in 0..dofs { final_u.push(step_u[i]) }
+            for e in 0..elements { final_stresses.push(step_stresses[e]) }
+            for i in 0..step_reactions.len() { final_reactions.push(step_reactions[i]) }
+            for node in 0..nodes { final_damage.push(step_damage[node]) }
+            for e in 0..elements { final_mean_g.push(step_mean_g[e]) }
+            final_balance = step_balance
+            final_iterations = step_iterations
+            final_residual = step_mechanical
+            final_damage_residual = step_damage_residual
+            final_factor_bytes = step_factor_bytes
+            final_elastic = step_elastic
+            final_fracture = step_fracture
+            final_total = step_total
+        }
+        let step = At2CoupledStep {
+            fraction,
+            iterations: step_iterations,
+            linear_iterations: step_linear_iterations,
+            damage_iterations: step_damage_iterations,
+            mechanical_residual: step_mechanical,
+            damage_residual: step_damage_residual,
+            elastic_energy: step_elastic,
+            fracture_energy: step_fracture,
+            total_energy: step_total,
+            u: step_u,
+            reactions: step_reactions,
+            damage: step_damage,
+            mean_g: step_mean_g,
+        }
+        steps.push(move step)
+    }
+
+    At2CoupledResult {
+        u: final_u,
+        iterations: final_iterations,
+        residual: final_residual,
+        damage_residual: final_damage_residual,
+        factor_bytes: final_factor_bytes,
+        stresses: final_stresses,
+        reactions: final_reactions,
+        balance: final_balance,
+        fraction: final_fraction,
+        damage: final_damage,
+        mean_g: final_mean_g,
+        elastic_energy: final_elastic,
+        fracture_energy: final_fracture,
+        total_energy: final_total,
+        steps,
+    }
+}

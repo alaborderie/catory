@@ -31,6 +31,7 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
     let cracks: Vec<u64> = Vec.new()
     let model = Model {
         has_at2: false,
+        has_at2_spectral: false,
         at2_gc: 0.0,
         at2_length: 0.0,
         at2_eta: 0.0,
@@ -151,6 +152,17 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
                 fail fem.InputError.Line { line, reason: "at2 requires Gc > 0, length > 0 and 0 < eta < 1" }
             }
             model.has_at2 = true
+        } else if f[0] == "at2_spectral" {
+            fem.expect(line, f, 4, "at2_spectral GC_J_M2 LENGTH_M ETA")?
+            if model.has_at2_spectral { fail fem.InputError.Line { line, reason: "at2_spectral is given twice" } }
+            model.at2_gc = fem.number(line, f[1])?
+            model.at2_length = fem.number(line, f[2])?
+            model.at2_eta = fem.number(line, f[3])?
+            if !(model.at2_gc > 0.0 && model.at2_length > 0.0
+                && model.at2_eta > 0.0 && model.at2_eta < 1.0) {
+                fail fem.InputError.Line { line, reason: "at2_spectral requires Gc > 0, length > 0 and 0 < eta < 1" }
+            }
+            model.has_at2_spectral = true
         } else if f[0] == "at2_crack" {
             fem.expect(line, f, 2, "at2_crack NODE")?
             let node = fem.id(line, f[1])?
@@ -272,10 +284,14 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
     if model.has_hyperelastic && model.has_expansion {
         fail fem.InputError.Model { reason: "'hyperelastic' cannot be combined with 'expansion'" }
     }
-    if model.has_at2 {
+    if model.has_at2 && model.has_at2_spectral {
+        fail fem.InputError.Model { reason: "'at2' cannot be combined with 'at2_spectral'" }
+    }
+    if model.has_at2 || model.has_at2_spectral {
+        let label = if model.has_at2_spectral { "at2_spectral" } else { "at2" }
         if model.has_mazars || model.has_plastic || model.has_expansion
             || model.has_hyperelastic || pending_friction.len() > 0 {
-            fail fem.InputError.Model { reason: "at2 cannot be combined with mazars, plastic, expansion, hyperelastic or friction" }
+            fail fem.InputError.Model { reason: "$label cannot be combined with mazars, plastic, expansion, hyperelastic or friction" }
         }
         model.at2_initial = fem.zeros(model.nodes())
         for node in cracks {
@@ -336,6 +352,14 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
         model.element_hardening[p.element] = p.hardening
     }
     for e in 0..elements { model.reference_young = std.num.max(model.reference_young, model.element_young[e]) }
+    if model.has_at2_spectral {
+        for e in 0..elements {
+            let nu = model.element_poisson[e]
+            if !(nu >= 0.0 && nu < 0.5) {
+                fail fem.InputError.Model { reason: "at2_spectral requires 0 <= nu < 0.5" }
+            }
+        }
+    }
 
     let nodes = model.nodes()
     if model.has_expansion {

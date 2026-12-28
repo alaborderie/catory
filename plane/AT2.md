@@ -1,4 +1,4 @@
-# Isotropic AT2 fracture in plane stress
+# Isotropic and spectral AT2 fracture in plane stress
 
 From the plane directory, run the prescribed displacement cycle with
 
@@ -40,6 +40,64 @@ damage in compressed zones. Residual stiffness transmits some force even
 at d = 1. The energy sum excludes external work. A seed contributes
 fracture energy from the first equilibrium state.
 
+## Spectral option
+
+Replace the isotropic law line with `at2_spectral Gc ell eta`. Each
+material must satisfy 0 ≤ ν < 0.5. The [Python guide](../python/AT2.md)
+defines the split of the reduced two-dimensional plane-stress energy.
+The elastic density becomes `g psi_plus + psi_minus`. Only `psi_plus`
+drives the damage solve. Negative principal strains can coexist with
+positive ones, so a compressive load need not imply zero damage.
+
+The spectral solver uses a semismooth Newton iteration at fixed damage
+with up to 50 corrections and 40 backtracking trials per correction.
+At a zero eigenvalue or trace, the tangent uses the average of both
+one-sided derivatives. The relative Newton target is 1e-11. The
+coupled state must satisfy the mechanical tolerance 1e-10 and the
+projected damage tolerance 1e-9. A failed step aborts the history.
+Each free equation uses the magnitudes of its current force terms and
+applied load. Only the matching tangent rows contribute a roundoff
+allowance for cancellation within a stress component. This includes the effect of
+rounding free displacements when strains nearly cancel. When this
+allowance determines acceptance, the solver probes the free coordinate
+in the direction of the force defect. The additional allowance is capped
+at 0.75 times the force change for that floating-point step. This avoids
+using compressive stiffness to accept a missing tensile increment at a
+branch boundary. Python repeats the directional check with `nextafter`.
+A single-coordinate probe can also excite a stiff shear mode that is
+absent from a joint translation. Before accepting a state that needs
+the allowance, Newton checks the coupled displacement correction.
+This includes zero displacement coordinates whose error bound depends
+on neighboring nodes. When every corrected coordinate rounds to its
+current value or an adjacent float, the solver tries all neighboring
+displacements that reduce their own force defects
+individually. If they interfere, it retries the best individual change.
+The maximum normalized residual must decrease, or stay equal while the
+sum of normalized residuals decreases. The stopping tolerance still
+applies to the maximum.
+If the entire correction rounds away within the Newton tolerance, the
+solver also tests a common shift along each free axis using the largest
+local floating-point spacing. This preserves relative displacements across
+a change of exponent. Python checks the resultant on each connected
+group of free nodes along the same axis.
+
+Even a balanced resultant can hide opposite nodal defects. If accepting
+a free equation requires the displacement roundoff allowance and the
+defect reaches the magnitude of the nonzero applied nodal load, both
+the solver and the reader reject the state. This can occur when a
+large rigid motion makes a small shear strain unrepresentable.
+The check against reconstructed reactions keeps its original tolerance.
+
+The scale of each equation changes with the stress state. The line
+search accepts a full Newton step when it reduces the largest absolute
+free force defect by more than 90%, even if a shrinking denominator
+masks that decrease. At a change of spectral branch a Newton trial
+can also be accepted when the residual
+work along the correction is still positive, indicating a downhill
+direction for the convex fixed-damage energy. The final equilibrium
+and damage checks still apply.
+The same records are emitted for both laws.
+
 ## Solution and output
 
 Each fraction scales applied forces and prescribed displacements.
@@ -50,7 +108,7 @@ Its lower bound is the previous accepted nodal damage throughout the
 fraction. The upper bound is one. Free phase-field boundaries have
 zero normal flux.
 
-The mechanical check reconstructs nodal forces from the degraded element
+The isotropic mechanical check reconstructs nodal forces from the degraded element
 stresses independently of the assembled stiffness matrix. A rigid rotation
 can otherwise hide a small extension in the matrix product. At fixed
 damage the solver makes up to three linear corrections with zero prescribed

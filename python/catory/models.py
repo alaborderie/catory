@@ -13,7 +13,7 @@ from .material import Material
 from .mesh import CellGroup, Mesh
 
 
-def _assign_material(mesh, table, group, material, required, label):
+def _assign_material(mesh, table, group, material, required, label, check=None):
     """Validates a group/material assignment, then records it all at once."""
     if not isinstance(group, CellGroup):
         raise ModelError("group must be a catory.CellGroup")
@@ -24,6 +24,8 @@ def _assign_material(mesh, table, group, material, required, label):
     missing = [name for name in required if getattr(material, name) is None]
     if missing:
         raise ModelError(f"{label} material lacks " + ", ".join(missing))
+    if check is not None:
+        check(material)
     for cell in group.cells:
         old = table.get(cell)
         if old is not None and old != material:
@@ -292,8 +294,10 @@ class PlaneModel(_Mechanical):
 
     def __init__(self, mesh, young, poisson, thickness, plastic=None,
                  plastic_elements=None, fractions=None, hyperelastic=False,
-                 frictions=None, mazars=None, at2=None, at2_cracks=None):
+                 frictions=None, mazars=None, at2=None, at2_cracks=None, *,
+                 at2_spectral=False):
         flag = _boolean(hyperelastic, "hyperelastic")
+        spectral = _boolean(at2_spectral, "at2_spectral")
         if flag and (plastic is not None or plastic_elements is not None):
             raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
         mazars_law = None
@@ -312,6 +316,8 @@ class PlaneModel(_Mechanical):
                 raise ModelError("'at2' cannot be combined with 'hyperelastic'")
             if plastic is not None or plastic_elements is not None:
                 raise ModelError("'at2' cannot be combined with 'plastic'")
+        if spectral and at2_law is None:
+            raise ModelError("at2_spectral requires at2")
         super().__init__(mesh, young, poisson, 2)
         self.thickness = _check.number(thickness, "thickness")
         self._thermal = None
@@ -323,7 +329,11 @@ class PlaneModel(_Mechanical):
         self._frictions = {}
         self._mazars = mazars_law
         self._at2 = at2_law
+        self._at2_spectral = False
         self._at2_cracks = set()
+        if spectral:
+            self._check_at2_spectral_materials()
+            self._at2_spectral = True
         if plastic is not None:
             self._plastic = _plastic_law(plastic, "plastic")
         if plastic_elements is not None:
@@ -417,6 +427,9 @@ class PlaneModel(_Mechanical):
             if self._at2_cracks:
                 raise ModelError(
                     "cannot remove at2 while at2_crack nodes exist")
+            if self._at2_spectral:
+                raise ModelError(
+                    "cannot remove at2 while at2_spectral is active")
             self._at2 = None
             return
         law = _at2_law(value, "at2")
@@ -431,6 +444,41 @@ class PlaneModel(_Mechanical):
         if self._frictions:
             raise ModelError("'at2' cannot be combined with 'friction'")
         self._at2 = law
+
+    def _check_at2_spectral_materials(self):
+        """Requires 0 <= nu < 0.5 for the global and every assigned plane material."""
+        materials = [("global", self.young, self.poisson)]
+        for cell in sorted(self._materials):
+            material = self._materials[cell]
+            materials.append(
+                (f"cell {cell} (solver element {cell + 1})",
+                 material.young, material.poisson))
+        for label, _young, poisson in materials:
+            if not 0.0 <= poisson < 0.5:
+                raise ModelError(
+                    "at2_spectral requires 0 <= poisson < 0.5 for every material, "
+                    f"got {poisson!r} for {label}")
+
+    def _check_at2_spectral_material(self, material):
+        """Validates one material assigned while at2_spectral is active."""
+        if not 0.0 <= material.poisson < 0.5:
+            raise ModelError(
+                "at2_spectral requires 0 <= poisson < 0.5 for every material, "
+                f"got {material.poisson!r}")
+
+    @property
+    def at2_spectral(self):
+        """True when AT2 uses the plane-stress spectral strain split."""
+        return self._at2_spectral
+
+    @at2_spectral.setter
+    def at2_spectral(self, value):
+        flag = _boolean(value, "at2_spectral")
+        if flag:
+            if self._at2 is None:
+                raise ModelError("at2_spectral requires at2")
+            self._check_at2_spectral_materials()
+        self._at2_spectral = flag
 
     @property
     def at2_gc(self):
@@ -730,8 +778,11 @@ class PlaneModel(_Mechanical):
         allowed; a different material on an already assigned cell raises
         ModelError and leaves the model unchanged.
         """
-        _assign_material(self.mesh, self._materials, group, material,
-                         ("young", "poisson"), "plane")
+        _assign_material(
+            self.mesh, self._materials, group, material,
+            ("young", "poisson"), "plane",
+            check=self._check_at2_spectral_material
+            if self._at2_spectral else None)
 
     def thermal_expansion(self, result, *, alpha=None, reference, unit="K"):
         """Adds isotropic thermal strain alpha * (T - reference) to the solve.
@@ -807,7 +858,8 @@ class PlaneModel(_Mechanical):
                 gc=self._at2[0], length=self._at2[1], eta=self._at2[2],
                 thickness=self.thickness, materials=tuple(materials),
                 fixed=self._fixed, cracks=tuple(sorted(self._at2_cracks)),
-                forces={key: math.fsum(values) for key, values in loads.items()})
+                forces={key: math.fsum(values) for key, values in loads.items()},
+                spectral=self._at2_spectral)
             result = results.read_mechanical(
                 self._solver, self.mesh, mechanics, method)
             final = history[-1]
@@ -817,7 +869,9 @@ class PlaneModel(_Mechanical):
                     "final AT2 fraction disagrees with the solver line: "
                     f"({final.linear_iterations!r}, {final.mechanical_residual!r}) "
                     f"instead of ({result.iterations!r}, {result.residual!r})")
-            results.verify_at2_final(result, final, self.mesh, materials)
+            results.verify_at2_final(
+                result, final, self.mesh, materials,
+                spectral=self._at2_spectral)
             result.fraction_history = history
             result.damage = [node.damage for node in final.nodes]
             result.mean_g = [element.mean_g for element in final.elements]
@@ -1008,6 +1062,8 @@ class PlaneModel(_Mechanical):
         return plastic, equivalent
 
     def _lines(self):
+        if self._at2_spectral:
+            self._check_at2_spectral_materials()
         yield f"thickness {self.thickness!r}"
         yield f"material {self.young!r} {self.poisson!r}"
         if self._hyperelastic:
@@ -1018,7 +1074,8 @@ class PlaneModel(_Mechanical):
         if self._mazars is not None:
             yield "mazars " + " ".join(repr(value) for value in self._mazars)
         if self._at2 is not None:
-            yield "at2 " + " ".join(repr(value) for value in self._at2)
+            keyword = "at2_spectral" if self._at2_spectral else "at2"
+            yield keyword + " " + " ".join(repr(value) for value in self._at2)
             for node in sorted(self._at2_cracks):
                 yield f"at2_crack {node + 1}"
         if self._plastic is not None:
