@@ -181,6 +181,19 @@ compilé sous `flock /tmp/catory-heavy.lock make -C solid solid`, commande
   différé : le verrou partagé `/tmp/catory-heavy.lock` était détenu par un
   calcul concurrent (attente bornée sans contournement ni nouvelle prise).
 
+## Campagne `e3d01d9` du 28 décembre 2026
+
+```sh
+python3 ui/glb/run.py --output ui/glb/out/e3d01d9
+```
+
+Binaire `solid` compilé à `e3d01d9`, SHA-256
+`1bd6da17dd0a6f733fd990edb8904417521e77716cfd2224f3479348ae6225db`. Les trois
+GLB statiques et le GLB animé sont égaux octet pour octet à ceux de `ba421d3`
+(`89ff7628…`, `da0ff58b…`, `c6f06a22…`, `b87fcf64…`). Les 14 tests passent,
+dont les 2 calculs réels. Non-régression de l'exemple élastique seulement : il
+n'exerce pas la plasticité.
+
 ## Limites
 
 - Exemple linéaire élastique 3D à maillage grossier ; aucune estimation

@@ -484,8 +484,34 @@ pub fn plastic_trial(material: PlasticMaterial, previous: PlasticState, strain: 
             if !plastic_finite(eps_p_new[i]) { fail PlasticError.Range { what: "plastic strain" } }
         }
         let p_new = previous.p + multiplier
-        if !plastic_finite(p_new) || !(p_new > previous.p) {
-            fail PlasticError.Range { what: "accumulated plastic strain" }
+        if !plastic_finite(p_new) { fail PlasticError.Range { what: "accumulated plastic strain" } }
+        if !(p_new > previous.p) {
+            // Positive multiplier below half an ulp of p: p cannot advance.
+            // Accept as a rounding plateau only if the projected stress is
+            // within the validation tolerance of the elastic trial, scaled by
+            // the smaller of stress scale and current yield so hydrostatic
+            // pressure cannot inflate the allowance. Larger mismatches with
+            // unchanged p remain real inconsistencies.
+            let stress_diff = 0.0
+            let stress_scale = 0.0
+            for i in 0..6u64 {
+                stress_diff = std.num.max(stress_diff, std.f64.abs(sigma[i] - base[i]))
+                stress_scale = std.num.max(stress_scale, std.f64.abs(sigma[i]))
+            }
+            if !(multiplier > 0.0) || !plastic_finite(multiplier)
+                || !(stress_diff <= PLASTIC_TOL * std.num.min(stress_scale, yield_old)) {
+                fail PlasticError.Range { what: "accumulated plastic strain" }
+            }
+            let state = PlasticState { eps_p: previous.eps_p, p: previous.p }
+            return PlasticTrial {
+                previous,
+                strain,
+                state,
+                stress: sigma,
+                yield_value: yield_old,
+                tangent: d,
+                plastic: false,
+            }
         }
         let yield_new = material.sy + material.hardening * p_new
         if !plastic_finite(yield_new) { fail PlasticError.Range { what: "current yield stress" } }

@@ -1,0 +1,458 @@
+{
+  "schema": "catory-phase5-scale-v1",
+  "kind": "trial",
+  "case": {
+    "name": "pure bending, plane stress, T3, exact pcg stencil",
+    "ny": 256,
+    "nx": 512,
+    "nodes": 131841,
+    "elements": 262144,
+    "dofs": 263682,
+    "free_dofs": 263679,
+    "nnz": 3679236,
+    "target": "recursive PCG_TARGET=5e-11",
+    "accept": "PCG_ACCEPT=1e-10",
+    "rounds": 1,
+    "witness_analytic_tolerance": 0.005
+  },
+  "provenance": {
+    "pcg_source_sha256": "5054d80986b5169db1f624be91a33ad6db335c0515271885f336982dc29ec025",
+    "pcg_source_expected_sha256": "5054d80986b5169db1f624be91a33ad6db335c0515271885f336982dc29ec025",
+    "pcg_source_unchanged": true,
+    "generated_source_sha256": "a99f1508c446f72f1e6afffaddde47c90ec828ad89a6cb15d0794a3679fb7624",
+    "scale_binary_sha256": "77e04cc17fea1abed41716c74896d3a881949c3af36205c3c820bdec2e47613b",
+    "harness_files_sha256": {
+      "gen_scale.py": "16d3d9eb88aa804ac4c2b5eed19b3387b7219f4451c98967d82d8ef488b6fc1f",
+      "src/command_tail.blood": "c308ba979b01f2aff53a55e3d1aa734e5e98f0d05a83a71a1c184c62d7ade733",
+      "src/package.blood": "3ba7baa47e0962887303417eda732093e7fc00198174a9b89f9cd42bcf5d6769",
+      "Makefile": "9608bd1f9f007ab2002c0a7b631fb5d7a3e5792a2b5f83175ddcc1f5d4cec285",
+      "scale_preflight.py": "41d2024389f5bdfd1e31663a9aa1a93331da7b8c572a59ba9fccf5f605b79770",
+      "bench_scale.py": "62f75802ce68c3dd38803733abe59391953329a41cdcf760af951b75d8dbaefa",
+      "test_scale.py": "5a637819901100ca71e942c75f4488a3e2bb22f3c494e94ef1098b654881aad4"
+    },
+    "blood_version": "blood 0.0.22 (#22a8a91f, store vintage #97d9c993)",
+    "git_head": "f5bb7ae880eabf9daac4acd9e16a84ef739192e1",
+    "source_generation": "gen_scale.py verifies pcg/src/main.blood SHA-256 then reuses its solver core verbatim"
+  },
+  "environment": {
+    "cpu": "AMD Ryzen 7 3700X 8-Core Processor",
+    "physical_cores": 8,
+    "logical_cpus": 16,
+    "kernel": "Linux 7.0.0-48-generic x86_64",
+    "python": "3.15.3",
+    "blood_threads": "1",
+    "catory_threads": "1",
+    "load_average_before": [
+      1.79,
+      2.27,
+      2.51
+    ],
+    "load_average_after": [
+      1.48,
+      2.14,
+      2.46
+    ]
+  },
+  "preflight": {
+    "host": {
+      "memtotal_bytes": 32480301056,
+      "memavailable_bytes": 18467930112
+    },
+    "cgroup": {
+      "cgroup_v2_verified": true,
+      "levels": [
+        {
+          "level": 0,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 3636281344,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 7311794176,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 1,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 6139793408,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 8627740672,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 2,
+          "memory_max_bytes": 28185333760,
+          "memory_high_bytes": 26037850112,
+          "memory_current_bytes": 6517825536,
+          "headroom_max_bytes": 21667508224,
+          "headroom_high_bytes": 19520024576,
+          "swap_current_bytes": 8671059968,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 3,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 6517956608,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 8671059968,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 4,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 12746870784,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 13784784896,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 5,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 13109719040,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 14173319168,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 6,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 13111291904,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 14175002624,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 7,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 13174554624,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 14365274112,
+          "swap_max_bytes": null
+        }
+      ],
+      "mount_root_memory_interface": false,
+      "effective_headroom_bytes": 19520024576,
+      "limiting_constraint": {
+        "level": 2,
+        "field": "memory.high",
+        "headroom_bytes": 19520024576
+      },
+      "finite_limit_present": true,
+      "swap_excluded": true
+    },
+    "effective_available_bytes": 18467930112,
+    "swap_excluded": true,
+    "estimated_peak_bytes": 44101712,
+    "allocated_vector_bytes": 10547280,
+    "safety_factor": 2,
+    "reserve_bytes": 1073741824,
+    "required_bytes": 1161945248,
+    "margin_bytes": 17305984864,
+    "margin_ok": true,
+    "estimate_basis": "5 length-dof f64 vectors (10547280 bytes) + 33554432 bytes runtime base; no parser or matrix",
+    "lock": {
+      "path": "/tmp/catory-heavy.lock",
+      "held": "caller must hold exclusive flock for the load/build"
+    }
+  },
+  "build_preflight": {
+    "host": {
+      "memtotal_bytes": 32480301056,
+      "memavailable_bytes": 18467930112
+    },
+    "cgroup": {
+      "cgroup_v2_verified": true,
+      "levels": [
+        {
+          "level": 0,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 3638652928,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 7311794176,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 1,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 6141718528,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 8627740672,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 2,
+          "memory_max_bytes": 28185333760,
+          "memory_high_bytes": 26037850112,
+          "memory_current_bytes": 6519754752,
+          "headroom_max_bytes": 21665579008,
+          "headroom_high_bytes": 19518095360,
+          "swap_current_bytes": 8671059968,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 3,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 6520053760,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 8671059968,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 4,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 12748353536,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 13784784896,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 5,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 13107720192,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 14173319168,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 6,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 13108391936,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 14175002624,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 7,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 13170683904,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 14365274112,
+          "swap_max_bytes": null
+        }
+      ],
+      "mount_root_memory_interface": false,
+      "effective_headroom_bytes": 19518095360,
+      "limiting_constraint": {
+        "level": 2,
+        "field": "memory.high",
+        "headroom_bytes": 19518095360
+      },
+      "finite_limit_present": true,
+      "swap_excluded": true
+    },
+    "effective_available_bytes": 18467930112,
+    "swap_excluded": true,
+    "estimated_peak_bytes": 67108864,
+    "safety_factor": 2,
+    "reserve_bytes": 1073741824,
+    "required_bytes": 1207959552,
+    "margin_bytes": 17259970560,
+    "margin_ok": true,
+    "estimate_basis": "build path: compiler/runtime base estimate, no parser or matrix"
+  },
+  "hard_guard": {
+    "address_space_limit_bytes": 310624576,
+    "timeout_s": 273.777,
+    "allocated_vector_bytes": 10547280,
+    "timeout_reference_ny": 256,
+    "timeout_safety_factor": 8.0,
+    "timeout_base_s": 120.0,
+    "timeout_max_s": 43200.0
+  },
+  "samples": [
+    {
+      "stdout_path": "/tmp/tmpj_xk59e9/scale.out",
+      "stderr_path": "/tmp/tmpj_xk59e9/scale.err",
+      "wall_s": 17.45,
+      "user_s": 17.44,
+      "system_s": 0.0,
+      "cpu_s": 17.44,
+      "peak_rss_kib": 12228,
+      "peak_rss_MiB": 11.9,
+      "guarded_monotonic_s": 17.457,
+      "address_space_limit_bytes": 310624576,
+      "timeout_s": 273.777,
+      "mode": "stencil",
+      "ny": 256,
+      "nodes": 131841,
+      "elements": 262144,
+      "dofs": 263682,
+      "free": 263679,
+      "iterations": 6242,
+      "reported_relative_residual": 3.518492820683615e-11,
+      "true_relative_residual": 3.532308119202219e-11,
+      "passes": [
+        {
+          "index": 1,
+          "pass_iterations": 6240,
+          "total_iterations": 6240,
+          "reported_relative_residual": 4.983119708019019e-11,
+          "true_relative_residual": 1.2855862359714802e-10,
+          "best_true_relative_residual": 1.2855862359714802e-10,
+          "status": "restart"
+        },
+        {
+          "index": 2,
+          "pass_iterations": 2,
+          "total_iterations": 6242,
+          "reported_relative_residual": 3.518492820683615e-11,
+          "true_relative_residual": 3.532308119202219e-11,
+          "best_true_relative_residual": 3.532308119202219e-11,
+          "status": "accept"
+        }
+      ],
+      "setup_ns": 2360,
+      "assembly_ns": 8486644,
+      "solve_ns": 17440287101,
+      "residual_ns": 1349890,
+      "write_ns": 21771,
+      "total_ns": 17450147795,
+      "output_sha256": "c81306131a4f7a62857099d56573c11fa64959c3b44bb2b233f085fa83e598f0",
+      "hard_guard": {
+        "address_space_limit_bytes": 310624576,
+        "timeout_s": 273.777,
+        "allocated_vector_bytes": 10547280,
+        "timeout_reference_ny": 256,
+        "timeout_safety_factor": 8.0,
+        "timeout_base_s": 120.0,
+        "timeout_max_s": 43200.0
+      }
+    }
+  ],
+  "parsed_last": {
+    "header": {
+      "mode": "stencil",
+      "ny": 256,
+      "nodes": 131841,
+      "elements": 262144,
+      "dofs": 263682,
+      "free": 263679
+    },
+    "iterations": 6242,
+    "reported_relative_residual": 3.518492820683615e-11,
+    "true_relative_residual": 3.532308119202219e-11,
+    "external_work_J": 317.4436055665624,
+    "strain_energy_J": 158.72180279151416,
+    "strain_energy_over_exact": 0.9999473575865392,
+    "reaction": {
+      "rx_middle_N": 4.573930309348384e-05,
+      "ry_middle_N": 2.058320352604781e-05,
+      "rx_top_N": -4.474518573260866e-05
+    },
+    "balance": {
+      "total_fx_N": -2.913316166086588e-08,
+      "total_fy_N": 2.9220936781371165e-08,
+      "total_mz_Nm": 4.136984443903202e-08
+    },
+    "witnesses": {
+      "left_mid": {
+        "node": 65664,
+        "x_m": 0.0,
+        "y_m": 0.0,
+        "ux_m": 0.0,
+        "uy_m": 0.0
+      },
+      "right_mid": {
+        "node": 66176,
+        "x_m": 2.0,
+        "y_m": 0.0,
+        "ux_m": -8.834950484831254e-14,
+        "uy_m": -0.0019045888227073747
+      },
+      "left_bottom": {
+        "node": 0,
+        "x_m": 0.0,
+        "y_m": -0.5,
+        "ux_m": -3.5113235571375846e-08,
+        "uy_m": -3.5660692652842255e-05
+      },
+      "right_top": {
+        "node": 131840,
+        "x_m": 2.0,
+        "y_m": 0.5,
+        "ux_m": 0.0009522592980894696,
+        "uy_m": -0.001940249515337498
+      },
+      "center": {
+        "node": 65920,
+        "x_m": 1.0,
+        "y_m": 0.0,
+        "ux_m": -7.373633481302254e-10,
+        "uy_m": -0.0004761291707090998
+      }
+    }
+  },
+  "passes_last": [
+    {
+      "index": 1,
+      "pass_iterations": 6240,
+      "total_iterations": 6240,
+      "reported_relative_residual": 4.983119708019019e-11,
+      "true_relative_residual": 1.2855862359714802e-10,
+      "best_true_relative_residual": 1.2855862359714802e-10,
+      "status": "restart"
+    },
+    {
+      "index": 2,
+      "pass_iterations": 2,
+      "total_iterations": 6242,
+      "reported_relative_residual": 3.518492820683615e-11,
+      "true_relative_residual": 3.532308119202219e-11,
+      "best_true_relative_residual": 3.532308119202219e-11,
+      "status": "accept"
+    }
+  ],
+  "validation_last": {
+    "checks": {
+      "iterations_positive": true,
+      "reported_residual_within_accept": true,
+      "true_residual_within_accept": true,
+      "support_reaction_middle_x": true,
+      "support_reaction_middle_y": true,
+      "support_reaction_top_x": true,
+      "balance_fx": true,
+      "balance_fy": true,
+      "balance_mz": true,
+      "work_positive": true,
+      "energy_positive": true,
+      "work_equals_twice_energy": true,
+      "energy_not_above_exact": true,
+      "energy_ratio_matches_values": true,
+      "energy_ratio_reasonable": true,
+      "fixed_witness_middle_exact_zero": true,
+      "witness_matches_analytic": true
+    },
+    "witness_analytic_max_relative_gap": 0.001500605720416732,
+    "failures": [],
+    "passed": true
+  },
+  "determinism_stdout_sha_equal": true,
+  "failures": [],
+  "passed": true
+}

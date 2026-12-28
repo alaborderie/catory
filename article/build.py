@@ -99,6 +99,33 @@ SOURCES = {
     "m2di": ("perf/pcg/results/bending-integrated-ny512-t4.json",
              "make -C plane plane && CATORY_THREADS=4 BLOOD_THREADS=4 nice -n 10 "
              "python3 -I plane/validation/bending.py --ny 256 512 --repeat 1 --json linux-4.json"),
+    "m2di_old": ("perf/pcg/results/history/bending-integrated-ny512-t4-12a6dd34.json",
+                 "archive du rapport antérieur au correctif J2, non rejoué"),
+    "bend_old": ("plane/validation/history/results-12a6dd34.json",
+                 "archive du rapport antérieur au correctif J2, non rejoué"),
+    "le1_old": ("plane/validation/history/le1-replay-12a6dd34.json",
+                "archive du rapport antérieur au correctif J2, non rejoué"),
+    "bilayer_old": ("plane/validation/history/bilayer-d3306bb5.json",
+                    "archive du rapport antérieur au correctif J2, non rejoué"),
+    "thermo_old": ("plane/validation/history/thermoelastic-d3306bb5.json",
+                   "archive du rapport antérieur au correctif J2, non rejoué"),
+    "spatial": ("python/studies/notched_beam/mesh_refinement/results.json",
+                "PYTHONPATH=python python3 -I python/studies/notched_beam/mesh_refinement/"
+                "mesh_refinement.py summarize --case baseline=WORK/baseline.json "
+                "--case h-0.020=WORK/h-0.020.json --case h-0.015=WORK/h-0.015.json "
+                "--case h-0.0125=WORK/h-0.0125.json "
+                "--output python/studies/notched_beam/mesh_refinement/results.json"),
+    "spatial_note": ("python/studies/notched_beam/mesh_refinement/README.md",
+                     "PYTHONPATH=python python3 -m unittest discover -s "
+                     "python/studies/notched_beam/mesh_refinement -p \"test_*.py\" -v"),
+    "ny384": ("perf/phase5/scale/results/ny384-trial-traced.json",
+              "python3 -I perf/phase5/scale/bench_scale.py --ny 384 --repeat 1 "
+              "--out perf/phase5/scale/results/ny384-trial-traced-replay.json"),
+    "ny512": ("perf/phase5/scale/results/ny512-trial-traced.json",
+              "python3 -I perf/phase5/scale/bench_scale.py --ny 512 --repeat 1 "
+              "--out perf/phase5/scale/results/ny512-trial-traced-replay.json"),
+    "scale_note": ("perf/phase5/scale/README.md",
+                   "python3 -m unittest discover -s perf/phase5/scale -v"),
     "t256": ("perf/pcg/results/ny256.json",
              "python3 -I perf/pcg/bench.py --ny 256 --rounds 3 --witness $W --out new-ny256.json"),
     "thr": ("perf/pcg/results/threshold.json",
@@ -129,6 +156,8 @@ ASKED = {1: "une", 2: "deux", 4: "quatre", 8: "huit", 16: "seize"}
 SUP = str.maketrans("-0123456789", "⁻⁰¹²³⁴⁵⁶⁷⁸⁹")
 NNBSP = "\u202f"
 SOLVER_SOURCE_PATTERNS = ("workspace.blood", "fem/*.blood", "plane/src/*.blood")
+THERMAL_SOURCE_PATTERNS = ("workspace.blood", "fem/*.blood", "thermal/src/*.blood")
+ALL_SOURCE_PATTERNS = ("workspace.blood", "fem/*.blood", "plane/src/*.blood", "thermal/src/*.blood")
 
 
 def esc(text):
@@ -140,24 +169,46 @@ def claim(condition, sentence):
         raise SystemExit("les résultats ne soutiennent plus cette phrase : " + sentence)
 
 
-def solver_source_files(root):
-    """Chemins relatifs des sources du moteur, dans l'ordre de bending.py."""
+def source_files(root, patterns):
+    """Chemins relatifs des sources du moteur pour une liste de motifs."""
     root = Path(root)
     files = []
-    for pattern in SOLVER_SOURCE_PATTERNS:
+    for pattern in patterns:
         found = sorted(p.relative_to(root).as_posix() for p in root.glob(pattern) if p.is_file())
         claim(found, f"les sources publiées existent pour {pattern}")
         files += found
     return files
 
 
-def solver_sources_sha256(root):
-    """Empreinte identique à plane/validation/bending.py : chemin, longueur, contenu."""
+def sources_sha256(root, patterns):
+    """Empreinte chemin, longueur, contenu identique aux bancs de validation."""
     digest = hashlib.sha256()
-    for name in solver_source_files(root):
+    for name in source_files(root, patterns):
         content = (Path(root) / name).read_bytes()
         digest.update(f"{name}\0{len(content)}\0".encode() + content)
     return digest.hexdigest()
+
+
+def solver_source_files(root):
+    """Chemins relatifs des sources du moteur, dans l'ordre de bending.py."""
+    return source_files(root, SOLVER_SOURCE_PATTERNS)
+
+
+def solver_sources_sha256(root):
+    """Empreinte identique à plane/validation/bending.py : chemin, longueur, contenu."""
+    return sources_sha256(root, SOLVER_SOURCE_PATTERNS)
+
+
+def thermal_sources_sha256(root):
+    return sources_sha256(root, THERMAL_SOURCE_PATTERNS)
+
+
+def all_sources_sha256(root):
+    return sources_sha256(root, ALL_SOURCE_PATTERNS)
+
+
+def all_source_files(root):
+    return source_files(root, ALL_SOURCE_PATTERNS)
 
 
 def fmt(value, kind):
@@ -490,6 +541,11 @@ def convergence(d):
     levels = d.get("bend", "levels")
     claim(d.get("bend", "passed") is True and d.get("bend", "failures") == [] and len(levels) == 6,
           "la validation en flexion 2D réussit sur ses six maillages")
+    claim(d.get("bend", "environment/solver_sources_sha256") == solver_sources_sha256(d.root),
+          "l'empreinte des sources de flexion correspond aux fichiers plane et fem publiés")
+    bend_binary = d.get("bend", "environment/solver_binary_sha256")
+    claim(isinstance(bend_binary, str) and re.fullmatch("[0-9a-f]{64}", bend_binary)
+          and bend_binary != "0" * 64, "empreinte binaire de flexion valide")
     last = len(levels) - 1
     o = levels[last]
     claim(1.8 <= o["order_u_strain_part"] <= 2.2 and 0.9 <= o["order_stress"] <= 1.1,
@@ -584,6 +640,12 @@ convergence : le solveur ne fournit aucun estimateur d'erreur.</p>
 def thermoelastic(d):
     claim(d.get("thermo", "passed") is True and d.get("thermo", "failures") == [],
           "la mesure thermoélastique couplée réussit tous ses contrôles")
+    claim(d.get("thermo", "environment/plane_sources_sha256") == solver_sources_sha256(d.root)
+          and d.get("thermo", "environment/thermal_sources_sha256")
+          == thermal_sources_sha256(d.root)
+          and d.get("thermo", "environment/solver_sources_sha256")
+          == all_sources_sha256(d.root),
+          "les empreintes des sources thermoélastiques correspondent aux fichiers publiés")
     claim(d.get("thermo", "case/level_count") == 4,
           "la mesure thermoélastique couvre quatre niveaux")
     limits = d.get("thermo", "thresholds/uniform")
@@ -889,6 +951,10 @@ def bilayer(d):
           "le fichier décrit le bicouche thermoélastique T3")
     claim(d.get(key, "passed") is True and d.get(key, "failures") == [],
           "la validation bicouche thermoélastique réussit tous ses contrôles")
+    claim(d.get(key, "environment/plane_sources_sha256") == solver_sources_sha256(d.root)
+          and d.get(key, "environment/thermal_sources_sha256") == thermal_sources_sha256(d.root)
+          and d.get(key, "environment/solver_sources_sha256") == all_sources_sha256(d.root),
+          "les empreintes des sources bicouche correspondent aux fichiers publiés")
     levels = d.get(key, "levels")
     claim(len(levels) == 4 and [l["ny"] for l in levels] == [4, 8, 16, 32]
           and d.get(key, "parameters/levels_ny") == [4, 8, 16, 32],
@@ -2603,7 +2669,82 @@ def check_integrated_bending(d):
               f"{sorted(changes ^ expected_changes)}")
 
 
+def check_isolated_scale(d):
+    rows = []
+    for key, ny in (("ny384", 384), ("ny512", 512)):
+        raw = d.data(key)
+        claim(isinstance(raw, dict) and raw.get("schema") == "catory-phase5-scale-v1"
+              and raw.get("kind") == "trial",
+              f"{key} : rapport d'essai PCG isolé reconnu")
+        claim(raw.get("passed") is True and raw.get("failures") == [],
+              f"{key} : l'essai PCG isolé réussit sans échec")
+        env = raw.get("environment")
+        claim(isinstance(env, dict) and env.get("blood_threads") == "1"
+              and env.get("catory_threads") == "1"
+              and isinstance(env.get("kernel"), str) and env["kernel"].startswith("Linux "),
+              f"{key} : essai Linux séquentiel à un fil Blood")
+        case = raw.get("case")
+        claim(isinstance(case, dict) and case.get("ny") == ny,
+              f"{key} : maillage attendu")
+        nodes = (2 * ny + 1) * (ny + 1)
+        elements = 2 * (2 * ny) * ny
+        dofs = 2 * nodes
+        claim(case.get("nx") == 2 * ny and case.get("nodes") == nodes
+              and case.get("elements") == elements and case.get("dofs") == dofs
+              and case.get("free_dofs") == dofs - 3 and case.get("rounds") == 1,
+              f"{key} : géométrie, DDL libres et essai unique cohérents")
+        samples = raw.get("samples")
+        claim(isinstance(samples, list) and len(samples) == 1
+              and isinstance(samples[0], dict), f"{key} : un seul échantillon")
+        sample = samples[0]
+        claim(sample.get("mode") == "stencil" and sample.get("ny") == ny
+              and sample.get("nodes") == nodes and sample.get("elements") == elements
+              and sample.get("dofs") == dofs and sample.get("free") == dofs - 3,
+              f"{key} : échantillon conforme au cas")
+        iterations = sample.get("iterations")
+        claim(type(iterations) is int and iterations > 0, f"{key} : itérations positives")
+        for field in ("wall_s", "cpu_s", "peak_rss_MiB"):
+            value = sample.get(field)
+            claim(type(value) in (int, float) and math.isfinite(value) and value > 0,
+                  f"{key} : {field} positif et fini")
+        true_residual = sample.get("true_relative_residual")
+        reported = sample.get("reported_relative_residual")
+        claim(type(true_residual) in (int, float) and math.isfinite(true_residual)
+              and 0 < true_residual <= 1e-10
+              and type(reported) in (int, float) and math.isfinite(reported)
+              and 0 < reported <= 1e-10,
+              f"{key} : résidus vrai et récursif sous 1e-10")
+        last = raw.get("parsed_last")
+        validation = raw.get("validation_last")
+        claim(isinstance(last, dict) and isinstance(validation, dict)
+              and last.get("iterations") == iterations
+              and last.get("true_relative_residual") == true_residual
+              and validation.get("passed") is True and validation.get("failures") == []
+              and validation.get("checks", {}).get("witness_matches_analytic") is True,
+              f"{key} : résultat analysé et validation indépendante cohérents")
+        gap = validation.get("witness_analytic_max_relative_gap")
+        claim(type(gap) in (int, float) and math.isfinite(gap) and 0 <= gap <= 0.005,
+              f"{key} : témoins analytiques sous tolérance")
+        prov = raw.get("provenance")
+        claim(isinstance(prov, dict) and prov.get("pcg_source_unchanged") is True
+              and prov.get("pcg_source_sha256") == prov.get("pcg_source_expected_sha256")
+              and all(isinstance(prov.get(field), str)
+                      and re.fullmatch("[0-9a-f]{64}", prov[field]) is not None
+                      and prov[field] != "0" * 64
+                      for field in ("pcg_source_sha256", "generated_source_sha256",
+                                    "scale_binary_sha256")),
+              f"{key} : source PCG inchangée et empreintes valides")
+        rows.append([d.n(key, "case/ny"), d.n(key, "case/free_dofs"),
+                     d.n(key, "samples/0/iterations"), d.n(key, "samples/0/wall_s", "f2"),
+                     d.n(key, "samples/0/cpu_s", "f2"), d.n(key, "samples/0/peak_rss_MiB", "f1"),
+                     d.n(key, "samples/0/true_relative_residual", "s3"),
+                     d.n(key, "validation_last/witness_analytic_max_relative_gap", "s2"),
+                     d.s(key, "environment/blood_threads")])
+    return rows
+
+
 def scale(d):
+    isolated_rows = check_isolated_scale(d)
     stages = d.get("s3d", "stages")
     before = d.get("s3dh", "stages")
     last = len(stages) - 1
@@ -2760,6 +2901,23 @@ avant la fusion ; seuls les temps, la mémoire et l'écart de réaction rapport�
 pas une étude d'accélération : un seul essai a été fait sur le moteur intégré, à une seule demande
 de tâches, sur une machine partagée, et l'essai historique à huit tâches précède la fusion avec le
 solveur direct. Aucune accélération n'en est extrapolée.</p>
+<h3>PCG sans matrice isolé, paliers séquentiels</h3>
+<p>Un second banc, distinct du moteur <code>plane</code> intégré, mesure un prototype PCG sans matrice
+(stencil) dans <code>perf/phase5/scale/</code>. Ses deux essais sont séquentiels, à un fil
+Blood demandé, et portent sur la même flexion pure T3 avec sortie compacte et cinq témoins
+analytiques, sans oracle nodal complet. Ils réussissent tous leurs contrôles internes.</p>
+{table("PCG sans matrice isolé, un essai séquentiel par palier, machine partagée",
+       ["ny", "DDL libres", "itérations", "total (s)", "CPU (s)", "pic RSS (Mio)",
+        "résidu vrai", "écart témoin max.", "fils Blood"],
+       isolated_rows, d.ref("ny384") + d.ref("ny512") + d.ref("scale_note"))}
+<p>Le palier {d.n("ny512", "case/ny")} du PCG isolé n'est pas comparable terme à terme au palier
+{d.n("m2di", "levels/1/ny")} du moteur intégré mesuré plus haut : le solveur et le code diffèrent
+(stencil sans matrice contre assemblage creux du moteur <code>plane</code>), le premier demande un
+fil Blood et le second en demande quatre (<code>CATORY_THREADS</code> et
+<code>BLOOD_THREADS</code>), les critères d'arrêt, les sorties, la mémoire et la charge machine ne
+sont pas les mêmes, et chaque essai est unique. Les écarts de temps, de mémoire ou de résidu entre
+ces séries ne démontrent donc ni accélération, ni loi d'échelle ; aucun calcul au-delà de
+<code>ny=512</code> ni aucune mesure à dix millions de DDL ne sont revendiqués.</p>
 </section>""")
     return "".join(out)
 
@@ -2951,6 +3109,12 @@ def public_cases(d):
         levels = d.get(key, result["levels"])
         claim(levels, f"{case['title']} : au moins un niveau calculé")
         if result["file"].startswith("plane/validation/le1/"):
+            claim(d.get(key, "environment/solver_sources_sha256")
+                  == solver_sources_sha256(d.root),
+                  "l'empreinte des sources LE1 correspond aux fichiers plane et fem publiés")
+            le1_binary = d.get(key, "environment/solver_binary_sha256")
+            claim(isinstance(le1_binary, str) and re.fullmatch("[0-9a-f]{64}", le1_binary)
+                  and le1_binary != "0" * 64, "empreinte binaire LE1 valide")
             ref = d.get(key, "case/reference_sigma_yy_D_Pa")
             claim(ref == case["quantities"][0]["value"] * 1e6, "référence LE1 cohérente")
             claim([r["n_across"] for r in levels] == [4, 8, 16, 32, 64, 128, 256, 512],
@@ -3148,6 +3312,152 @@ def check_notched_beam(d):
           and any("No convergence threshold" in item for item in limitations)
           and any("remain outside the repository" in item for item in limitations),
           "le rapport refuse convergence et données brutes")
+
+
+def spatial_study(d):
+    key = "spatial"
+    raw = d.data(key)
+    claim(isinstance(raw, dict) and raw.get("specimen") == "Ep121"
+          and raw.get("simulated_aggregates_only") is True
+          and raw.get("refinement_axis") == "spatial_mesh_h",
+          "le rapport spatial Ep121 est reconnu")
+    protocol = raw.get("protocol")
+    claim(isinstance(protocol, dict) and protocol.get("solver") == "direct"
+          and protocol.get("unilateral") is True and protocol.get("align_pad") is True
+          and protocol.get("steps") == 20 and len(protocol.get("fractions") or []) == 20
+          and protocol.get("reference_commit", "").startswith("ba421d3"),
+          "le protocole spatial fixe les paramètres et le binaire historique pré-J2")
+    cases = raw.get("cases")
+    expected = {"h-0.020": 0.02, "h-0.015": 0.015, "h-0.0125": 0.0125, "baseline": 0.01}
+    claim(isinstance(cases, dict) and set(cases) == set(expected),
+          "les quatre niveaux spatiaux retenus sont présents")
+    for name, h_m in expected.items():
+        c = cases[name]
+        claim(isinstance(c, dict) and math.isclose(c.get("h_m", -1), h_m, abs_tol=1e-12)
+              and c.get("n_steps") == 20 and c.get("fractions") == protocol["fractions"],
+              f"niveau spatial {name} : maille et fractions figées")
+        peak, final, acc = c["peak"], c["final"], c["acceptance"]
+        stored = final["elastic_J"] + final["fracture_J"]
+        claim(math.isclose(final["work_gap_J"],
+                           final["work_trapezoid_J"] - stored, rel_tol=1e-12, abs_tol=1e-15),
+              f"niveau spatial {name} : écart travail moins énergies")
+        claim(math.isclose(final["gap_rel_stored"], final["work_gap_J"] / stored,
+                           rel_tol=1e-12, abs_tol=0.0)
+              and math.isclose(final["gap_rel_work"], final["work_gap_J"]
+                               / final["work_trapezoid_J"], rel_tol=1e-12, abs_tol=0.0),
+              f"niveau spatial {name} : écarts relatifs cohérents")
+        claim(math.isclose(acc["max_gap_rel_stored_before_or_at_peak"],
+                           abs(acc["max_gap_rel_stored_before_or_at_peak_signed"]),
+                           rel_tol=1e-12, abs_tol=0.0)
+              and acc["prepeak_gap_within_0_1pct"]
+              is (acc["max_gap_rel_stored_before_or_at_peak"] <= 0.001),
+              f"niveau spatial {name} : critère avant pic cohérent")
+        claim(acc["global_gap_within_5pct"]
+              is (acc["max_gap_rel_stored_over_path"] <= 0.05),
+              f"niveau spatial {name} : critère global cohérent")
+    base = cases["baseline"]
+    claim(base["peak"]["at_boundary"] is False
+          and base["acceptance"]["global_gap_within_5pct"] is True
+          and base["acceptance"]["prepeak_gap_within_0_1pct"] is True
+          and math.isclose(base["acceptance"]["max_gap_rel_stored_over_path"],
+                           base["final"]["gap_rel_stored"], rel_tol=1e-12, abs_tol=0.0),
+          "le niveau de référence h = 10 mm reste sous le critère global")
+    coarse = cases["h-0.020"]
+    claim(coarse["peak"]["at_boundary"] is True
+          and coarse["peak"]["fraction"] == 1.0 and coarse["final"]["fraction"] == 1.0
+          and math.isclose(coarse["peak"]["force_N"], coarse["final"]["force_N"],
+                           rel_tol=1e-12, abs_tol=0.0)
+          and coarse["acceptance"]["global_gap_within_5pct"] is True,
+          "au niveau h = 20 mm le pic échantillonné à la borne finale est une borne inférieure")
+    fine = cases["h-0.015"]
+    claim(fine["peak"]["at_boundary"] is False
+          and fine["acceptance"]["global_gap_within_5pct"] is False
+          and fine["acceptance"]["max_gap_rel_stored_over_path"] > 0.05
+          and fine["acceptance"]["prepeak_gap_within_0_1pct"] is True,
+          "au niveau h = 15 mm l'écart global dépasse cinq pour cent")
+    mid = cases["h-0.0125"]
+    claim(mid["peak"]["at_boundary"] is False
+          and mid["acceptance"]["global_gap_within_5pct"] is False
+          and mid["acceptance"]["max_gap_rel_stored_over_path"] > 0.05
+          and mid["acceptance"]["max_gap_rel_stored_fraction"] == 0.95
+          and mid["final"]["gap_rel_stored"] < mid["acceptance"]["max_gap_rel_stored_over_path"]
+          and mid["acceptance"]["prepeak_gap_within_0_1pct"] is True,
+          "au niveau h = 12,5 mm le maximum énergétique dépasse cinq pour cent près de la chute")
+    comparisons = raw.get("comparisons_vs_baseline")
+    claim(isinstance(comparisons, dict) and set(comparisons) == {"h-0.020", "h-0.015", "h-0.0125"},
+          "les comparaisons au niveau de référence sont présentes")
+    for name in ("h-0.020", "h-0.015", "h-0.0125"):
+        comp = comparisons[name]
+        claim(math.isclose(comp["peak"]["force_difference_N"],
+                           cases[name]["peak"]["force_N"] - base["peak"]["force_N"],
+                           rel_tol=1e-12, abs_tol=1e-12)
+              and math.isclose(comp["final"]["force_difference_N"],
+                               cases[name]["final"]["force_N"] - base["final"]["force_N"],
+                               rel_tol=1e-12, abs_tol=1e-12),
+              f"comparaison spatiale {name} : écarts de force recalculés")
+    limitations = raw.get("limitations")
+    claim(isinstance(limitations, list) and len(limitations) == 10
+          and any("Only the mesh size h changes" in item for item in limitations)
+          and any("not nested" in item for item in limitations)
+          and any("At h = 20 mm" in item for item in limitations)
+          and any("No convergence order" in item for item in limitations)
+          and any("recomputed fracture/elastic energies" in item for item in limitations),
+          "le rapport spatial refuse convergence et maille emboîtée")
+    note = d.text("spatial_note")
+    claim("`h = 8 mm`" in note and "failed at fraction 0.95" in note
+          and "no partial history was accepted" in note,
+          "le niveau h = 8 mm reste exclu après échec à la fraction 0,95")
+    rows = []
+    for name in ("h-0.020", "h-0.015", "h-0.0125", "baseline"):
+        p = f"cases/{name}/"
+        rows.append([
+            d.n(key, p + "h_m", "g", "mm"),
+            d.n(key, p + "triangles"),
+            d.n(key, p + "peak/force_N", "f2"),
+            d.n(key, p + "peak/fraction", "f2"),
+            d.n(key, p + "final/force_N", "f2"),
+            d.n(key, p + "final/gap_rel_stored", "f3", "pct"),
+            d.n(key, p + "acceptance/max_gap_rel_stored_over_path", "f3", "pct"),
+            d.n(key, p + "acceptance/max_gap_rel_stored_before_or_at_peak", "f3", "pct"),
+        ])
+    return f"""
+<h3>Raffinement spatial du maillage sur le spécimen entaillé</h3>
+<p>Une étude distincte fait varier la seule taille maximale d'arête <em>h</em> du maillage du
+contrôle direct <code>Ep121</code>, à géométrie, entaille, appuis, plateau unilatéral aligné de
+{d.n(key, "protocol/requested_width_m", "g", "mm")}&nbsp;mm, {d.n(key, "protocol/steps")} pas de
+chargement, course finale, paramètres <code>AT2</code> spectraux et tolérances figés. Ce n'est pas l'étude de
+sensibilité au pas de chargement décrite plus haut sur la maille de référence. Les maillages ne
+sont pas emboîtés et la longueur interne reste fixe : le rapport <em>h</em>/ℓ change et la bande
+de dommage localisée est résolue différemment. Seuls des agrégats scalaires sont comparés, jamais
+les champs nodaux de dommage.</p>
+{table("Spécimen entaillé : quatre maillages à paramètres figés, sans conclusion de convergence",
+       ["h (mm)", "triangles", "force au pic (N)", "fraction du pic", "force finale (N)",
+        "écart final / stockée (%)", "écart max / stockée (%)", "écart max avant pic (%)"],
+       rows, d.ref(key))}
+<p>À {d.lit("spatial_note", "h = 10 mm")} — maille de référence de cette étude — l'écart
+énergétique maximal vaut {d.n(key, "cases/baseline/acceptance/max_gap_rel_stored_over_path", "f3", "pct")}&nbsp;%
+de l'énergie stockée, atteint au point final, et l'écart avant ou au pic reste sous
+{d.n(key, "cases/baseline/acceptance/max_gap_rel_stored_before_or_at_peak", "f3", "pct")}&nbsp;%.
+Au maillage grossier {d.lit("spatial_note", "h = 20 mm")}, le maximum échantillonné se situe à la
+borne finale : c'est seulement une borne inférieure du pic, pas un pic intérieur, et le dommage
+maximal reste partiel. À {d.lit("spatial_note", "h = 15 mm")} l'écart maximal atteint
+{d.n(key, "cases/h-0.015/acceptance/max_gap_rel_stored_over_path", "f3", "pct")}&nbsp;%, et à
+{d.lit("spatial_note", "h = 12.5 mm")} il vaut
+{d.n(key, "cases/h-0.0125/acceptance/max_gap_rel_stored_over_path", "f3", "pct")}&nbsp;% à la
+fraction {d.n(key, "cases/h-0.0125/acceptance/max_gap_rel_stored_fraction", "f2")} ; tous deux
+dépassent le critère global de {d.lit("spatial_note", "5%")}, alors que l'écart avant pic
+reste sous le critère pré-pic de {d.lit("spatial_note", "0.1%")}. Le niveau
+{d.lit("spatial_note", "h = 8 mm")} a été tenté puis exclu : le calcul direct échoue à la
+{d.lit("spatial_note", "fraction 0.95")} et aucun historique partiel n'est accepté.
+Aucune convergence en maillage, aucune majoration d'erreur, aucun bilan énergétique fermé et aucune validation prédictive ne sont revendiqués.</p>
+<p>Cette étude spatiale <code>Ep121</code> est une mesure historique pré-J2 : elle repose sur le
+binaire direct historique sous le commit <code>ba421d3</code>, conservé sans reconstruction ni
+nouveau calcul après le correctif de plasticité J2. Elle doit être distinguée des mesures
+linéaires courantes de flexion, LE1, bicouche et thermoélastique, rejouées après ce correctif sur
+le binaire et les sources courants dont les empreintes figurent dans la section des
+constructions. Aucune de ces reprises ne réactualise <code>Ep121</code>.
+La commande <code>summarize</code> requiert les quatre historiques bruts <code>WORK/*.json</code>.
+Ces fichiers ne sont pas publiés. Le protocole de maillage décrit comment les générer avant de recalculer la synthèse.</p>"""
 
 
 def outlook(d):
@@ -3391,11 +3701,13 @@ contrôle les historiques sans solveur ni réseau. Ses seuils d’écart
 −{d.lit("external", "3.88 %")}. Les résidus déclarés restent bornés
 séparément à {d.lit("external", "1e-10")} en mécanique et
 {d.lit("external", "1e-9")} en dommage, sans preuve que le solveur ait
-tourné. Le contrôle complet actuel d’<code>Ep121</code> est résolu et
-audité ; l’échec historique et le calcul partiel plus court restent des
+tourné. Le contrôle complet enregistré d’<code>Ep121</code> est résolu et
+audité ; c’est une mesure historique pré-J2, non rejouée après le correctif de
+plasticité. L’échec historique et le calcul partiel plus court restent des
 enregistrements distincts. Aucune validation expérimentale ni externe
 n’est acquise : le kit n’a pas été envoyé et ses tests synthétiques ne
-valident que le kit.</p></section>
+valident que le kit.</p>
+{spatial_study(d)}</section>
 
 <section id="tetra-hyperelastique"><h2>Grande déformation sur tétraèdres</h2>
 <p>Un tétraèdre soumis à des étirements suivant ses arêtes peut ensuite tourner
@@ -3444,7 +3756,16 @@ Ces contrôles locaux ne bornent pas l’erreur globale de la solution.</p></sec
 <li>La plasticité de von Mises avec écrouissage isotrope est disponible en petites
 déformations sur triangles en contraintes planes et sur tétraèdres. Les études de plasticité
 chiffrées dans cet article portent sur le point matériel et la barre. Le pilotage Python
-permet aussi d’importer des maillages Gmsh ASCII.</li>
+permet aussi d’importer des maillages Gmsh ASCII. En régime cyclique J2, un incrément
+plastique positif trop petit pour faire progresser la déformation plastique cumulée est
+accepté comme plateau d’arrondi seulement si la contrainte projetée reste dans la tolérance
+d’essai élastique, à l’échelle du minimum de la contrainte et de la limite courante ; il
+conserve l’état, projette la contrainte sur la surface de charge et reprend l’écoulement dès
+que l’incrément devient représentable, sinon le moteur refuse. La variable <code>p</code> désigne la déformation plastique équivalente cumulée, sans dimension, et non une pression.
+Dans les essais à <code>p ≥ 10</code>, les refus <code>Validation</code>, observés même sans pression hydrostatique,
+sont sporadiques à <code>p = 10</code> et plus fréquents aux valeurs supérieures testées.
+Dans l’essai à <code>p ≈ 1</code> avec des incréments de <code>2e-18</code>, l’arrondi surestime la dissipation cumulée.
+Ces deux effets préexistent au correctif. L’effet de la tangente élastique au plateau sur la convergence globale de Newton reste à mesurer.</li>
 <li>Couplage thermique stationnaire unidirectionnel limité aux T3 en contraintes planes, avec un ou plusieurs matériaux isotropes par élément et leur propre dilatation α ; rien en 3D, en transitoire ni en retour thermique.</li>
 <li>T3 et T4 rigides en flexion et proches du verrouillage quand ν approche un demi ; aucun estimateur d'erreur.</li>
 <li>Maillages structurés pour les études de convergence ; rien sur les singularités ni les maillages très distordus.</li>
@@ -3460,7 +3781,7 @@ Le modèle néo-hookéen compressible sur triangles en contraintes planes et sur
 Il exclut plasticité, endommagement, thermique, dynamique et contact.</li>
 <li>Endommagement cohésif : barre unidimensionnelle en petites déformations avec une seule interface fixe en mode I, loi bilinéaire adoucissante et décharges sécantes ; stabilité sous déplacement seulement avec rejet du snap-back, aucune propagation spatiale, aucun champ d'endommagement réparti, ni plasticité, viscosité, dynamique ou thermique.</li>
 <li>Dynamique : vibration longitudinale du premier mode libre d'une barre homogène sans amortissement ni force extérieure ; rien sur les modes supérieurs ni la réponse forcée.</li>
-<li>La plupart des jeux de résultats proviennent de constructions différentes des sources ; la mesure de flexion 2D sur le moteur intégré utilise les sources publiées.</li>
+<li>La plupart des jeux de résultats proviennent de constructions différentes des sources ; la mesure de flexion 2D sur le moteur intégré utilise les sources publiées. Les mesures linéaires rejouées après le correctif J2 sont distinguées de leurs archives pré-J2 et des études <code>Ep121</code> historiques, antérieures à ce correctif.</li>
 </ul>
 </section>""")
     return "".join(out)
@@ -3485,6 +3806,21 @@ def reproduce(d):
         ("s3dh", "source/binary_sha256"),
         ("m2d", "environment/solver_sources_sha256"), ("m2dv", "environment/solver_sources_sha256"),
         ("m2di", "environment/solver_sources_sha256"), ("m2di", "environment/solver_binary_sha256"),
+        ("bend_old", "environment/solver_sources_sha256"),
+        ("bend_old", "environment/solver_binary_sha256"),
+        ("le1_old", "environment/solver_sources_sha256"),
+        ("le1_old", "environment/solver_binary_sha256"),
+        ("bilayer_old", "environment/solver_sources_sha256"),
+        ("bilayer_old", "environment/plane_sources_sha256"),
+        ("bilayer_old", "environment/plane_binary_sha256"),
+        ("thermo_old", "environment/solver_sources_sha256"),
+        ("thermo_old", "environment/plane_sources_sha256"),
+        ("thermo_old", "environment/plane_binary_sha256"),
+        ("m2di_old", "environment/solver_sources_sha256"),
+        ("m2di_old", "environment/solver_binary_sha256"),
+        ("spatial", "protocol/historical_binary_sha256"),
+        ("ny384", "provenance/scale_binary_sha256"),
+        ("ny512", "provenance/scale_binary_sha256"),
         ("t256", "environment/solver_sources_sha256"), ("thr", "environment/solver_sources_sha256"),
         ("port", "versions/sources_sha256"), ("bar", "meta/binary_sha256"),
         ("plastic", "provenance/point_sources_sha256"),
@@ -3508,7 +3844,10 @@ def reproduce(d):
                      ("chain", "provenance/binary_sha256"): "binaire barre",
                      ("contact", "binary_sha256"): "binaire contact",
                      ("finite", "binary_sha256"): "binaire barre hyperélastique",
-                     ("cohesive", "binary_sha256"): "binaire cohésif"}
+                     ("cohesive", "binary_sha256"): "binaire cohésif",
+                     ("spatial", "protocol/historical_binary_sha256"): "binaire historique pré-J2",
+                     ("ny384", "provenance/scale_binary_sha256"): "binaire PCG isolé",
+                     ("ny512", "provenance/scale_binary_sha256"): "binaire PCG isolé"}
     rows = [[f"<code>{esc(SOURCES[k][0])}</code>",
              labels_by_key.get((k, p), labels.get(p, p)),
              f'<code><data value="{esc(d.get(k, p))}" data-s="{k}" data-p="{p}" data-op="str">'
@@ -3524,6 +3863,11 @@ les chiffres ; il faut alors revoir le texte et le générateur.</p>
 <pre>python3 -I article/build.py
 python3 -m unittest discover -s article -v</pre>"""
     head = ('<section id="reproduction"><h2>Constructions et environnement</h2>'
+            '<p>Après le correctif de plasticité J2, les mesures linéaires de flexion, LE1,'
+            ' bicouche et thermoélastique ont été rejouées sur les sources et binaires courants ;'
+            ' leurs rapports antérieurs sont archivés et conservés comme documents historiques.'
+            ' L’étude spatiale <code>Ep121</code> reste, elle, une mesure historique pré-J2,'
+            ' rattachée au binaire historique indiqué ci-dessous.</p>'
             + table("Empreinte (début) de la construction mesurée", ["fichier", "nature", "SHA"], rows)
             + table("Environnement de l'échelle 3D", ["élément", "version"], env, d.ref("s3d")) + refresh
             + "</section>")

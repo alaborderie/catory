@@ -17,7 +17,7 @@ import build  # noqa: E402
 VOID = {"meta", "br", "line", "img", "input", "hr"}
 DIGITS = str.maketrans("⁻⁰¹²³⁴⁵⁶⁷⁸⁹", "-0123456789")
 # Noms qui contiennent un chiffre sans être un résultat.
-NAMES = r"T3|T4|LE1|[123]D|L²|x86-64|arm64|Cast3M|binary64|x = 0"
+NAMES = r"T3|T4|LE1|J2|[123]D|L²|x86-64|arm64|Cast3M|binary64|x = 0"
 
 
 class Page(HTMLParser):
@@ -265,6 +265,36 @@ class Article(unittest.TestCase):
                 "sans amortissement ni force extérieure ; rien sur les modes supérieurs"):
             self.assertIn(text, self.text)
 
+    def test_spatial_study_and_isolated_pcg_are_distinguished(self):
+        for text in (
+                "python/studies/notched_beam/mesh_refinement/results.json",
+                "python/studies/notched_beam/mesh_refinement/README.md",
+                "Raffinement spatial du maillage sur le spécimen entaillé",
+                "borne inférieure du pic", "aucune validation prédictive",
+                "mesure historique pré-J2", "h = 8 mm",
+                "perf/phase5/scale/results/ny384-trial-traced.json",
+                "perf/phase5/scale/results/ny512-trial-traced.json",
+                "perf/phase5/scale/README.md",
+                "PCG sans matrice isolé, paliers séquentiels",
+                "prototype PCG sans matrice", "ni accélération, ni loi d'échelle",
+                "plateau d’arrondi", "déformation", "sans dimension",
+                "tangente élastique au plateau",
+                "plane/validation/history/results-12a6dd34.json",
+                "perf/pcg/results/history/bending-integrated-ny512-t4-12a6dd34.json"):
+            self.assertIn(text, self.text)
+
+    def test_j2_definition_and_high_p_limits_are_not_hydrostatic_pressure(self):
+        self.assertIn("déformation plastique équivalente cumulée", self.text)
+        self.assertIn("sans dimension", self.text)
+        self.assertIn("et non une pression", self.text)
+        self.assertIn("observés même sans pression hydrostatique", self.text)
+        self.assertIn("surestime la dissipation cumulée", self.text)
+        self.assertIn("sporadiques", self.text)
+        self.assertIn("p ≈ 1", self.text)
+        self.assertNotRegex(self.text, r"%\s*%")
+        self.assertNotIn("pression hydrostatique élevée", self.text)
+        self.assertNotIn("pression hydrostatique élevée", build.render())
+
 
 class Update(unittest.TestCase):
     """Régénération des résultats et ajout d'un cas public, sur une copie des sources."""
@@ -276,7 +306,7 @@ class Update(unittest.TestCase):
         entries = json.loads((ROOT / build.CASES).read_text(encoding="utf-8"))
         paths = [v[0] for k, v in build.SOURCES.items() if not k.startswith("public")]
         paths.extend(c["result"]["file"] for c in entries if c.get("result"))
-        paths.extend(build.solver_source_files(ROOT))
+        paths.extend(build.all_source_files(ROOT))
         for path in paths:
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / path, self.root / path)
@@ -359,6 +389,130 @@ class Update(unittest.TestCase):
             median=123.45, min=123.45, max=123.45))
         page = build.render(self.root)
         self.assertIn("123,45</data>", page)
+
+    def test_measured_source_fingerprints_are_checked(self):
+        build.render(self.root)
+        for key, field in (
+                ("public0", "solver_sources_sha256"),
+                ("bend", "solver_sources_sha256"),
+                ("thermo", "plane_sources_sha256"),
+                ("thermo", "thermal_sources_sha256"),
+                ("thermo", "solver_sources_sha256"),
+                ("bilayer", "plane_sources_sha256"),
+                ("bilayer", "thermal_sources_sha256"),
+                ("bilayer", "solver_sources_sha256")):
+            with self.subTest(key=key, field=field):
+                self.refused(key, lambda d, field=field: d["environment"].update(
+                    {field: "a" * 64}))
+        self.refused("bend", lambda d: d["environment"].update(
+            solver_binary_sha256="0" * 64))
+        build.render(self.root)
+        self.refused("public0", lambda d: d["environment"].update(
+            solver_binary_sha256="0" * 64))
+
+    def test_spatial_refinement_mutations_stop_the_build(self):
+        changes = [
+            lambda d: d.update(specimen="Ep134"),
+            lambda d: d.update(simulated_aggregates_only=False),
+            lambda d: d.update(refinement_axis="temporal"),
+            lambda d: d["protocol"].update(solver="cg"),
+            lambda d: d["protocol"].update(unilateral=False),
+            lambda d: d["protocol"].update(align_pad=False),
+            lambda d: d["protocol"].update(steps=19),
+            lambda d: d["protocol"]["fractions"].pop(),
+            lambda d: d["cases"].pop("baseline"),
+            lambda d: d["cases"]["baseline"].update(n_steps=19),
+            lambda d: d["cases"]["baseline"].update(h_m=0.011),
+            lambda d: d["cases"]["baseline"]["peak"].update(at_boundary=True),
+            lambda d: d["cases"]["baseline"]["acceptance"].update(
+                global_gap_within_5pct=False),
+            lambda d: d["cases"]["baseline"]["acceptance"].update(
+                max_gap_rel_stored_over_path=0.04),
+            lambda d: d["cases"]["baseline"]["final"].update(gap_rel_stored=0.04),
+            lambda d: d["cases"]["h-0.020"]["peak"].update(at_boundary=False),
+            lambda d: d["cases"]["h-0.020"]["peak"].update(fraction=0.95),
+            lambda d: d["cases"]["h-0.020"]["acceptance"].update(
+                prepeak_gap_within_0_1pct=False),
+            lambda d: d["cases"]["h-0.015"]["acceptance"].update(
+                global_gap_within_5pct=True),
+            lambda d: d["cases"]["h-0.015"]["acceptance"].update(
+                max_gap_rel_stored_over_path=0.04),
+            lambda d: d["cases"]["h-0.0125"]["acceptance"].update(
+                global_gap_within_5pct=True),
+            lambda d: d["cases"]["h-0.0125"]["acceptance"].update(
+                max_gap_rel_stored_fraction=0.9),
+            lambda d: d["cases"]["h-0.0125"]["final"].update(gap_rel_stored=0.051),
+            lambda d: d["comparisons_vs_baseline"]["h-0.020"]["peak"].update(
+                force_difference_N=0.0),
+            lambda d: d["limitations"].pop(),
+            lambda d: d["limitations"].__setitem__(
+                0, "Something else changes too"),
+        ]
+        for index, change in enumerate(changes):
+            with self.subTest(mutation=index):
+                self.refused("spatial", change)
+        path = self.root / build.SOURCES["spatial_note"][0]
+        original = path.read_bytes()
+        try:
+            path.write_bytes(original.replace(b"failed at fraction 0.95", b"passed"))
+            with self.assertRaisesRegex(SystemExit, "ne soutiennent plus"):
+                build.render(self.root)
+        finally:
+            path.write_bytes(original)
+        (self.root / build.SOURCES["spatial"][0]).unlink()
+        with self.assertRaisesRegex(SystemExit, "résultat absent"):
+            build.render(self.root)
+
+    def test_isolated_pcg_mutations_stop_the_build(self):
+        changes = [
+            lambda d: d.update(passed=False),
+            lambda d: d.update(failures=["controle"]),
+            lambda d: d.update(kind="campaign"),
+            lambda d: d["environment"].update(blood_threads="2"),
+            lambda d: d["environment"].update(kernel="Darwin 25.0 arm64"),
+            lambda d: d["case"].update(ny=511),
+            lambda d: d["case"].update(free_dofs=1),
+            lambda d: d["case"].update(rounds=2),
+            lambda d: d["samples"].pop(),
+            lambda d: d["samples"].append(dict(d["samples"][0])),
+            lambda d: d["samples"][0].update(mode="witness"),
+            lambda d: d["samples"][0].update(iterations=0),
+            lambda d: d["samples"][0].update(wall_s=0.0),
+            lambda d: d["samples"][0].update(true_relative_residual=1e-9),
+            lambda d: d["parsed_last"].update(iterations=1),
+            lambda d: d["validation_last"].update(passed=False),
+            lambda d: d["validation_last"].update(failures=["controle"]),
+            lambda d: d["validation_last"].update(
+                witness_analytic_max_relative_gap=0.01),
+            lambda d: d["validation_last"]["checks"].update(
+                witness_matches_analytic=False),
+            lambda d: d["provenance"].update(pcg_source_unchanged=False),
+            lambda d: d["provenance"].update(scale_binary_sha256="0" * 64),
+            lambda d: d["provenance"].update(generated_source_sha256="x"),
+        ]
+        for key in ("ny384", "ny512"):
+            for index, change in enumerate(changes):
+                with self.subTest(key=key, mutation=index):
+                    self.refused(key, change)
+        (self.root / build.SOURCES["ny512"][0]).unlink()
+        with self.assertRaisesRegex(SystemExit, "résultat absent"):
+            build.render(self.root)
+
+    def test_refreshed_records_and_archives_are_rendered(self):
+        page = build.render(self.root)
+        for text in (
+                "plane/validation/history/results-12a6dd34.json",
+                "plane/validation/history/le1-replay-12a6dd34.json",
+                "plane/validation/history/bilayer-d3306bb5.json",
+                "plane/validation/history/thermoelastic-d3306bb5.json",
+                "perf/pcg/results/history/bending-integrated-ny512-t4-12a6dd34.json",
+                "4be46a69a5c1fa5d", "8335398af79ecc7a",
+                "12a6dd34fcb960c7", "fcf858a4fd4cbca6",
+                "critère initial de convergence d’ordre deux a échoué"):
+            self.assertIn(text, page)
+        (self.root / build.SOURCES["bilayer_old"][0]).unlink()
+        with self.assertRaisesRegex(SystemExit, "résultat absent"):
+            build.render(self.root)
 
     def test_dynamic_dispersion(self):
         self.assertIn('id="dynamique"', build.render(self.root))

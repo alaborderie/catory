@@ -99,7 +99,9 @@ either symmetry support.
 [The new run](replay.json) repeats all eight levels on the current sources; it is
 re-recorded whenever the hashed solver sources change. Every measured physical
 quantity is unchanged. The largest gap between a printed free component and its
-reconstructed value, divided by the norm of the pressure resultant, is 5.45e-15.
+reconstructed value, divided by the norm of the pressure resultant, is 1.69e-15.
+The previous replay on sources `12a6dd34...` is archived as
+[`history/le1-replay-12a6dd34.json`](../history/le1-replay-12a6dd34.json).
 The final mesh has 1,050,624 free DOFs. The only failed criterion remains the
 order of the extrapolated estimate. Reaction residual keys
 (`reaction_resultant_error`, `reported_reaction_gap`, `free_reaction_gap`)

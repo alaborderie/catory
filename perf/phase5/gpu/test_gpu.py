@@ -266,14 +266,18 @@ class DeterminismAndProvenance(Base):
 
 
 class ProvenanceBiVersion(Base):
-    def test_both_campaigns_accepted_and_campaign_mismatch_refused(self):
+    def test_all_campaigns_accepted_and_campaign_mismatch_refused(self):
         bench = bench_gpu.bench
         names = sorted(bench.SOLVER_VERSIONS)
-        self.assertEqual(len(names), 2)
-        self.assertNotEqual(
-            bench.SOLVER_VERSIONS[names[0]]["sources_sha256"],
-            bench.SOLVER_VERSIONS[names[1]]["sources_sha256"],
-        )
+        self.assertEqual(len(names), 3)
+        sources = {
+            bench.SOLVER_VERSIONS[name]["sources_sha256"] for name in names
+        }
+        binaries = {
+            bench.SOLVER_VERSIONS[name]["binary_sha256"] for name in names
+        }
+        self.assertEqual(len(sources), 3)
+        self.assertEqual(len(binaries), 3)
         campaign, entry = current_solver_campaign()
         env, prov = bench_gpu.build_provenance(REFERENCE, SHADER, SCRIPT)
         self.assertEqual(prov["campaign"], campaign)
@@ -307,17 +311,17 @@ class ProvenanceBiVersion(Base):
                     self.assertTrue(
                         inspected["solver_sources_hash_matches_campaign"])
                     bench.validate_solver_provenance(inspected)
-        other = next(name for name in names if name != campaign)
-        with tempfile.TemporaryDirectory() as folder:
-            mismatch = bench.inspect_solver_provenance(
-                bench.SOLVER_VERSIONS[other]["sources_sha256"],
-                repository=folder, campaign=campaign,
-            )
-            self.assertFalse(mismatch["solver_sources_verified"])
-            self.assertEqual(mismatch["solver_sources_verification"],
-                             "divergence_sources_hash")
-            with self.assertRaisesRegex(bench.HarnessError, "diverge"):
-                bench.validate_solver_provenance(mismatch)
+        for other in (name for name in names if name != campaign):
+            with self.subTest(other=other), tempfile.TemporaryDirectory() as folder:
+                mismatch = bench.inspect_solver_provenance(
+                    bench.SOLVER_VERSIONS[other]["sources_sha256"],
+                    repository=folder, campaign=campaign,
+                )
+                self.assertFalse(mismatch["solver_sources_verified"])
+                self.assertEqual(mismatch["solver_sources_verification"],
+                                 "divergence_sources_hash")
+                with self.assertRaisesRegex(bench.HarnessError, "diverge"):
+                    bench.validate_solver_provenance(mismatch)
 
     def test_gpu_provenance_without_git_and_mutated_sources_refused(self):
         campaign, entry = current_solver_campaign()

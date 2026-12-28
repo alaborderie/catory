@@ -1,0 +1,5 @@
+Package {
+    name: "p5scale"
+    version: "0.1.0"
+    entry: "p5scale.main"
+}

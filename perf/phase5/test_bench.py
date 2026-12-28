@@ -714,7 +714,26 @@ class ProvenanceWithoutPrivateHistory(unittest.TestCase):
 
 
 class CampaignIdentityAndFingerprints(unittest.TestCase):
-    def test_both_campaigns_accepted_by_exact_hash_without_git(self):
+    def test_registered_campaigns_are_unique_and_include_j2(self):
+        entries = bench.SOLVER_VERSIONS
+        self.assertEqual(sorted(entries), ["70f71081", "ba421d34", "e3d01d94"])
+        self.assertEqual(len({entry["commit"] for entry in entries.values()}), 3)
+        self.assertEqual(len({entry["sources_sha256"] for entry in entries.values()}), 3)
+        self.assertEqual(len({entry["binary_sha256"] for entry in entries.values()}), 3)
+        j2 = entries["e3d01d94"]
+        self.assertEqual(
+            j2["commit"], "e3d01d94ca76d236807e5902ee0047744b5d65b2"
+        )
+        self.assertEqual(
+            j2["sources_sha256"],
+            "4be46a69a5c1fa5d48a83738dfd3055f5ffa4d20c1dbdbc45fe71037d031438b",
+        )
+        self.assertEqual(
+            j2["binary_sha256"],
+            "8335398af79ecc7a434833748e65ac0550a0319722804a185e140aee935ee9f1",
+        )
+
+    def test_all_campaigns_accepted_by_exact_hash_without_git(self):
         for name, entry in sorted(bench.SOLVER_VERSIONS.items()):
             for requested in (name, None):
                 with self.subTest(campaign=name, requested=requested), \
@@ -772,7 +791,7 @@ class CampaignIdentityAndFingerprints(unittest.TestCase):
                     "0" * 64, repository=folder, campaign="unknown",
                 )
 
-    def test_both_campaigns_hash_only_when_git_lacks_private_object(self):
+    def test_all_campaigns_hash_only_when_git_lacks_private_object(self):
         with tempfile.TemporaryDirectory() as folder:
             repo = Path(folder)
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
@@ -804,25 +823,29 @@ class CampaignIdentityAndFingerprints(unittest.TestCase):
 
 
 class CampaignReportIntegrity(unittest.TestCase):
-    REPORT = HERE / "results" / "bending-ny128-ba421d34.json"
-
-    def test_new_campaign_report_records_explicit_identity(self):
-        report = json.loads(self.REPORT.read_text())
-        entry = bench.SOLVER_VERSIONS["ba421d34"]
-        prov = report["provenance"]
-        self.assertEqual(report["schema"], "catory-phase5-profile-v1")
-        self.assertTrue(report["passed"])
-        self.assertEqual(report["failures"], [])
-        self.assertEqual(prov["campaign"], "ba421d34")
-        self.assertEqual(prov["pinned_base_commit"], entry["commit"])
-        self.assertEqual(prov["solver_sources_sha256"], entry["sources_sha256"])
-        self.assertEqual(prov["solver_binary_sha256"], entry["binary_sha256"])
-        self.assertTrue(prov["solver_sources_verified"])
-        self.assertTrue(prov["solver_binary_matches_campaign"])
-        self.assertEqual(report["rounds"], 3)
-        self.assertEqual(sorted(report["configurations"], key=int),
-                         ["1", "2", "4", "8", "16"])
-        self.assertTrue(report["all_outputs_identical"])
+    def test_new_campaign_reports_record_explicit_identity(self):
+        expected_reports = {
+            "ba421d34": HERE / "results" / "bending-ny128-ba421d34.json",
+            "e3d01d94": HERE / "results" / "bending-ny128-e3d01d94.json",
+        }
+        for campaign, path in sorted(expected_reports.items()):
+            with self.subTest(campaign=campaign):
+                report = json.loads(path.read_text())
+                entry = bench.SOLVER_VERSIONS[campaign]
+                prov = report["provenance"]
+                self.assertEqual(report["schema"], "catory-phase5-profile-v1")
+                self.assertTrue(report["passed"])
+                self.assertEqual(report["failures"], [])
+                self.assertEqual(prov["campaign"], campaign)
+                self.assertEqual(prov["pinned_base_commit"], entry["commit"])
+                self.assertEqual(prov["solver_sources_sha256"], entry["sources_sha256"])
+                self.assertEqual(prov["solver_binary_sha256"], entry["binary_sha256"])
+                self.assertTrue(prov["solver_sources_verified"])
+                self.assertTrue(prov["solver_binary_matches_campaign"])
+                self.assertEqual(report["rounds"], 3)
+                self.assertEqual(sorted(report["configurations"], key=int),
+                                 ["1", "2", "4", "8", "16"])
+                self.assertTrue(report["all_outputs_identical"])
 
 
 class HistoricalReportIntegrity(unittest.TestCase):
@@ -901,6 +924,19 @@ class RealSolverIntegration(unittest.TestCase):
                             "post_and_write_ns", "output_sha256"):
                     self.assertIn(key, sample)
                 self.assertTrue(math.isfinite(sample["wall_s"]))
+
+    def test_mutated_binary_is_refused_before_launch(self):
+        if not PLANE.is_file():
+            self.fail(f"plane binary is missing: {PLANE}; run make -C plane plane")
+        with tempfile.TemporaryDirectory() as folder:
+            mutated = Path(folder) / "plane"
+            mutated.write_bytes(PLANE.read_bytes() + b"x")
+            mutated.chmod(0o755)
+            with self.assertRaisesRegex(bench.HarnessError, "does not match campaign"):
+                bench.measure_case(
+                    ny=32, threads=(1,), repeats=1, parallel_min=0,
+                    binary=mutated,
+                )
 
     def test_large_case_is_refused_before_launch(self):
         with tempfile.TemporaryDirectory() as folder:

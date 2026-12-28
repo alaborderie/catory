@@ -1,0 +1,152 @@
+{
+  "specimen": "Ep121",
+  "geometry_m": {
+    "length": 0.7,
+    "height": 0.2011,
+    "span": 0.5,
+    "thickness": 0.0531,
+    "notch_width": 0.002,
+    "notch_depth": 0.0996
+  },
+  "shared_protocol": {
+    "gc_J_m2": 9.51638246386917,
+    "ell_m": 0.01,
+    "eta": 1e-05,
+    "final_travel_m": 3.084863443309796e-05,
+    "requested_width_m": 0.02,
+    "steps": 20,
+    "fractions": [
+      0.05,
+      0.1,
+      0.15,
+      0.2,
+      0.25,
+      0.3,
+      0.35,
+      0.4,
+      0.45,
+      0.5,
+      0.55,
+      0.6,
+      0.65,
+      0.7,
+      0.75,
+      0.8,
+      0.85,
+      0.9,
+      0.95,
+      1.0
+    ],
+    "unilateral": true,
+    "align_pad": true,
+    "solver": "direct"
+  },
+  "levels": {
+    "h-0.020": {
+      "h_m": 0.02,
+      "nodes": 927,
+      "triangles": 1696,
+      "max_edge_m": 0.01898105936789381,
+      "area_m2": 0.1405707999999981,
+      "driven_nodes": 5,
+      "driven_span_m": 0.02,
+      "platen_nodes": [
+        897,
+        898,
+        899,
+        900,
+        901
+      ],
+      "points_sha256": "0617a059e6b108d7b820421c6fac1bc52e1782d9b4fc60233bb6cb1e79349537",
+      "cells_sha256": "35d07d5e5d6d88f882b042fa318cef6b57db8b48e7073b8b80c0eda654a5b6a4",
+      "file": "meshes/h-0.020.msh",
+      "bytes": 80063
+    },
+    "h-0.015": {
+      "h_m": 0.015,
+      "nodes": 1481,
+      "triangles": 2760,
+      "max_edge_m": 0.014557032255605475,
+      "area_m2": 0.14057079999999814,
+      "driven_nodes": 5,
+      "driven_span_m": 0.02,
+      "platen_nodes": [
+        1443,
+        1444,
+        1445,
+        1446,
+        1447
+      ],
+      "points_sha256": "38eaa5ac5c578e62941a270b3b067123dcedb4d36cf65c8a341f3b7b66dc340a",
+      "cells_sha256": "d8ccf2fd19b147f781d12ebb2f4c3ad71b827282038aee0a391444a369bfd67a",
+      "file": "meshes/h-0.015.msh",
+      "bytes": 133047
+    },
+    "h-0.0125": {
+      "h_m": 0.0125,
+      "nodes": 2163,
+      "triangles": 4080,
+      "max_edge_m": 0.012042125665051036,
+      "area_m2": 0.14057079999999325,
+      "driven_nodes": 7,
+      "driven_span_m": 0.02,
+      "platen_nodes": [
+        2116,
+        2117,
+        2118,
+        2119,
+        2120,
+        2121,
+        2122
+      ],
+      "points_sha256": "a6f54318e0dd5ecd173e53d7d8be2ace67a35eb7f19272a90948e7bf7f0c7eea",
+      "cells_sha256": "cc46131caf4c7b6c7dd14867fb0ef4a6d54fffa80279e1335d5024ef6634b23c",
+      "file": "meshes/h-0.0125.msh",
+      "bytes": 209237
+    },
+    "baseline": {
+      "h_m": 0.01,
+      "nodes": 3240,
+      "triangles": 6180,
+      "max_edge_m": 0.009778280390598117,
+      "area_m2": 0.14057080000000421,
+      "driven_nodes": 7,
+      "driven_span_m": 0.02,
+      "platen_nodes": [
+        3184,
+        3185,
+        3186,
+        3187,
+        3188,
+        3189,
+        3190
+      ],
+      "points_sha256": "65ad5dec4cba50c5f37b128b3f3aa26e1ff541331e53fba3544906d35170e72b",
+      "cells_sha256": "0c34a7aeff41576121acf91db24dc3411dcb83216d9ffdb9271ce4592a81a378",
+      "file": "meshes/baseline.msh",
+      "bytes": 321001
+    },
+    "h-0.008": {
+      "h_m": 0.008,
+      "nodes": 4755,
+      "triangles": 9144,
+      "max_edge_m": 0.007934043227841444,
+      "area_m2": 0.14057079999999728,
+      "driven_nodes": 7,
+      "driven_span_m": 0.02,
+      "platen_nodes": [
+        4687,
+        4688,
+        4689,
+        4690,
+        4691,
+        4692,
+        4693
+      ],
+      "points_sha256": "891164e549f09f68c5818ccd657bb422c94dfc741da7e603b9d45fa11a70f41e",
+      "cells_sha256": "9c8fefe0463447dfbda8405cf091852f15b36545ff56073f476e5f934084a482",
+      "file": "meshes/h-0.008.msh",
+      "bytes": 494191
+    }
+  }
+}

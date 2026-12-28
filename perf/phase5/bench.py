@@ -2,8 +2,8 @@
 """Phase 5 milestone 1: profile the existing linear plane bending solve.
 
 This is a profiling harness, not an optimization.  It profiles one of the
-explicitly registered source campaigns (70f71081 or ba421d34) on one small
-pure-bending case, with a strict host/cgroup memory preflight, an exclusive
+explicitly registered source campaigns (70f71081, ba421d34 or e3d01d94) on
+one small pure-bending case, with a strict host/cgroup memory preflight, an exclusive
 flock around every heavy solver process, three complete solves per requested
 thread count, and an independent recomputation of the residual and of the
 solution differences.
@@ -52,7 +52,7 @@ HISTORICAL_BINARY_SHA256 = (
 
 # Each campaign identity is fixed by its exact commit, solver source digest and
 # observed clean-build binary digest.  The historical JSON keeps the 70f71081
-# identity; the 28 December 2026 measurement targets ba421d34.
+# identity; ba421d34 is the Newton campaign and e3d01d94 is the J2 campaign.
 SOLVER_VERSIONS = {
     "70f71081": {
         "commit": PINNED_BASE_COMMIT,
@@ -66,6 +66,15 @@ SOLVER_VERSIONS = {
         ),
         "binary_sha256": (
             "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b"
+        ),
+    },
+    "e3d01d94": {
+        "commit": "e3d01d94ca76d236807e5902ee0047744b5d65b2",
+        "sources_sha256": (
+            "4be46a69a5c1fa5d48a83738dfd3055f5ffa4d20c1dbdbc45fe71037d031438b"
+        ),
+        "binary_sha256": (
+            "8335398af79ecc7a434833748e65ac0550a0319722804a185e140aee935ee9f1"
         ),
     },
 }

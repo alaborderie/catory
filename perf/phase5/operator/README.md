@@ -100,8 +100,8 @@ uniquement le produit projeté `P K x`. Il ne fournit ni PCG ni résolution.
 
 ## Commandes de reproduction
 
-Depuis la racine de l'archive publique actuelle, construire et vérifier
-proprement sous un seul `flock /tmp/catory-heavy.lock` avec le préflight
+Depuis une copie isolée des sources J2 `e3d01d94` (sans dépendance
+`solid`), construire et vérifier proprement sous un seul `flock /tmp/catory-heavy.lock` avec le préflight
 mémoire strict sous ce même verrou. Les tests ne sont pas enveloppés dans un
 `flock` externe : l'intégration lourde de `test_operator.py` lance
 `bench_operator.py`, qui prend lui-même le verrou et refait le préflight sous
@@ -130,17 +130,20 @@ chacune des 6 exécutions. Il plafonne ce jalon à `ny ≤ 128` et
 
 - Le harnais interroge la provenance des sources solveur via les fonctions
   partagées de `perf/phase5/bench.py` (`inspect_solver_provenance` et
-  `validate_solver_provenance`) : deux campagnes sont admises, avec identité
+  `validate_solver_provenance`) : trois campagnes sont admises, avec identité
   explicite par campagne et SHA-256 exact des sources — `70f71081` :
-  `7192d8b46245eaf1472a5477cfcc1f22353d6d2a8c4e37845175048fea7e2c13` et
+  `7192d8b46245eaf1472a5477cfcc1f22353d6d2a8c4e37845175048fea7e2c13`,
   `ba421d34` :
-  `12a6dd34fcb960c752f5c2b56359730d6dda3d1d5d653b7c2080aca1715cda37`.
+  `12a6dd34fcb960c752f5c2b56359730d6dda3d1d5d653b7c2080aca1715cda37` et
+  `e3d01d94` (J2) :
+  `4be46a69a5c1fa5d48a83738dfd3055f5ffa4d20c1dbdbc45fe71037d031438b`.
   Le contrôle Git n'est fait que quand le dépôt propre est disponible. Une copie
   sans `.git`, un dépôt Git sans l'objet privé de la campagne ou une copie non
   suivie dans un dépôt parent sont acceptés par empreinte
-  (`hash_only_no_git` ou `hash_only_commit_unavailable`), sur les deux versions ;
+  (`hash_only_no_git` ou `hash_only_commit_unavailable`), sur les trois versions ;
   toute source mutée, divergence ou campagne incohérente est refusée avant toute
-  exécution.
+  exécution. Le prototype opérateur reste autonome : il ne reconstruit ni
+  n'utilise le binaire `plane`, et n'a aucune dépendance aux sources `solid`.
 - Le JSON historique `results/ny128.json` est **inchangé** (SHA-256
   `0e367a1c20350aa4f709a2f2bc609941270ab7140d8b89cd12d2b6427cf56b33`) et garde
   l'empreinte de l'ancien harnais `34be56ad66a2ca3f217f46855357739e6debcf04a413b08cc3dc811fe499a1bb`,
@@ -172,7 +175,7 @@ les bords et appuis, unité sur un appui, coins). **16 cas**, seuil `1e-12` :
   répétitions → code 2, stdout vide, diagnostic stderr court sans
   `blood trap` ni backtrace ;
 - sortie et checksum finis vérifiés avant écriture ; 13 tests Python OK
-  (dont provenance bi-version hors Git et rejets de mutations).
+  (dont provenance trois campagnes hors Git et rejets de mutations).
 
 La commande unittest imprime le détail des 16 cas (erreurs L2 et max de chaque
 opérateur).

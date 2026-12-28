@@ -17,6 +17,30 @@ fn update_material(material: PlasticMaterial, previous: PlasticState, strain: [f
     plastic_validate(material, candidate)?
 }
 
+fn five_cycle_plateau(material: PlasticMaterial) -> PlasticState fails { PlasticError } {
+    // Five uniaxial stress cycles [0.0111, -0.026] in plane stress, followed
+    // by the axial-zero plateau. Lateral strains keep sigma_yy = 0.
+    let prefix = [
+        [0.0111f64, -0.005057358490566038, 0.0],
+        [-0.026, 0.012446653613385547, 0.0],
+        [0.0111, -0.004937094111246196, 0.0],
+        [-0.026, 0.012328658373298152, 0.0],
+        [0.0111, -0.004821325196443473, 0.0],
+        [-0.026, 0.012215073777642655, 0.0],
+        [0.0111, -0.004709883706366378, 0.0],
+        [-0.026, 0.01210573495718965, 0.0],
+        [0.0111, -0.0046026078825257, 0.0],
+        [-0.026, 0.012000483205496909, 0.0],
+        [0.0, 0.0010297145908332213, 0.0],
+    ]
+    let state = initial_plastic_state()
+    for strain in prefix {
+        let step = update_material(material, state, strain)?
+        state = step.state
+    }
+    state
+}
+
 test "uniaxial tension and compression yield at sy and harden linearly with lateral -p/2" {
     let E = 1000.0
     let nu = 0.3
@@ -148,6 +172,262 @@ test "yield roundoff band keeps elastic flow inside and yields on a real oversho
     assert candidate.plastic
     assert candidate.state.p > yielded.p
     assert close_abs(von_mises(candidate.stress), 100.0, 100.0, 1e-9)
+}
+
+test "cyclic plateau rounding multipliers keep state, project J2 stress and resume flow" {
+    let E = 210e9
+    let nu = 0.3
+    let sy = 500e6
+    let H = 2e9
+    let material = PlasticMaterial.new(E, nu, sy, H)?
+    let plateau = five_cycle_plateau(material)?
+    // Independent scalar uniaxial J2 oracle for the same strain cycle: trial
+    // s = E (eps - eps_p), consistency q = sy + H p.
+    let oracle_p = 0.0
+    let oracle_ep = 0.0
+    let axials = [
+        0.0111f64, -0.026, 0.0111, -0.026, 0.0111,
+        -0.026, 0.0111, -0.026, 0.0111, -0.026, 0.0,
+    ]
+    for axial in axials {
+        let trial = E * (axial - oracle_ep)
+        let yield_old = sy + H * oracle_p
+        if std.f64.abs(trial) > yield_old {
+            let dl = (std.f64.abs(trial) - yield_old) / (E + H)
+            let sign = if trial > 0.0 { 1.0 } else { 0.0 - 1.0 }
+            oracle_ep = oracle_ep + sign * dl
+            oracle_p = oracle_p + dl
+        }
+    }
+    assert close_abs(plateau.p, oracle_p, oracle_p, 1e-9)
+    assert close_abs(plateau.eps_p[0], oracle_ep, oracle_p, 1e-9)
+    assert close_abs(plateau.eps_p[1], 0.0 - oracle_ep / 2.0, oracle_p, 1e-9)
+    assert plateau.eps_p[2] == 0.0
+
+    let ey0 = 0.0010297145908332213
+    let k = -0.49811320754716987
+    let d11 = E / (1.0 - nu * nu)
+    let d12 = nu * d11
+    let G = E / (2.0 * (1.0 + nu))
+    let yield_old = sy + H * plateau.p
+    // Exact plateau, unloading and positive sub-ulp increments of p. The
+    // positive increments used to fail with a Range error; they are rounding
+    // plateaus: no plastic evolution, projected stress, elastic D tangent.
+    for delta in [0.0f64, -1e-17, 1e-17, 1.5e-17, 2e-17] {
+        let strain = [delta, ey0 + k * delta, 0.0]
+        let step = update_material(material, plateau, strain)?
+        assert !step.plastic
+        let state = step.state
+        assert state.p == plateau.p
+        for i in 0..3u64 { assert state.eps_p[i] == plateau.eps_p[i] }
+        assert step.yield_value == yield_old
+        let q = von_mises(step.stress)
+        assert close_abs(q, yield_old, yield_old, 1e-12)
+        let t = step.tangent
+        assert close_abs(t.m[0], d11, d11, 1e-14)
+        assert close_abs(t.m[1], d12, d11, 1e-14)
+        assert close_abs(t.m[3], d12, d11, 1e-14)
+        assert close_abs(t.m[4], d11, d11, 1e-14)
+        assert close_abs(t.m[8], G, G, 1e-14)
+        for i in [2u64, 5, 6, 7] { assert t.m[i] == 0.0 }
+        // Independent elastic trial stress and roundoff band.
+        let elastic = [
+            strain[0] - plateau.eps_p[0],
+            strain[1] - plateau.eps_p[1],
+            strain[2] - plateau.eps_p[2],
+        ]
+        let trial = [
+            d11 * elastic[0] + d12 * elastic[1],
+            d12 * elastic[0] + d11 * elastic[1],
+            G * elastic[2],
+        ]
+        let strain_scale = std.num.max(
+            std.num.max(std.f64.abs(strain[0]) + std.f64.abs(plateau.eps_p[0]),
+                        std.f64.abs(strain[1]) + std.f64.abs(plateau.eps_p[1])),
+            std.f64.abs(strain[2]) + std.f64.abs(plateau.eps_p[2]),
+        )
+        let tscale = std.num.max(std.num.max(std.f64.abs(trial[0]), std.f64.abs(trial[1])), std.f64.abs(trial[2]))
+        let q_tr = if tscale == 0.0 {
+            0.0
+        } else {
+            let a = trial[0] / tscale
+            let b = trial[1] / tscale
+            let c = trial[2] / tscale
+            tscale * std.f64.sqrt(a * a - a * b + b * b + 3.0 * c * c)
+        }
+        let d_norm = d11 + d12
+        let roundoff = 4.0 * 2.220446049250313e-16
+            * std.num.max(std.num.max(d_norm * strain_scale, q_tr), yield_old)
+        let corr = std.num.max(
+            std.num.max(std.f64.abs(step.stress[0] - trial[0]), std.f64.abs(step.stress[1] - trial[1])),
+            std.f64.abs(step.stress[2] - trial[2]),
+        )
+        assert corr <= 4.0 * roundoff
+        assert corr <= 1e-9 * std.num.max(std.num.max(std.f64.abs(step.stress[0]), std.f64.abs(step.stress[1])), std.f64.abs(step.stress[2]))
+        if delta > 0.0 {
+            // The projected stress is strictly closer to the yield surface
+            // than the elastic trial, so the rounding step really projects.
+            assert q_tr > yield_old
+            assert q < q_tr
+        }
+    }
+    // Sub-ulp rounded away, but representable increment resumes ordinary
+    // plastic flow and hardening.
+    let strain9 = [1e-9f64, ey0 + k * 1e-9, 0.0]
+    let resumed = update_material(material, plateau, strain9)?
+    assert resumed.plastic
+    let dp = resumed.state.p - plateau.p
+    let dp_oracle = 1e-9 / (1.0 + H / E)
+    assert close_abs(dp, dp_oracle, dp_oracle, 1e-6)
+    let stress_oracle = sy + H * resumed.state.p
+    assert close_abs(resumed.stress[0], stress_oracle, stress_oracle, 1e-9)
+    assert close_abs(resumed.stress[1], 0.0, stress_oracle, 1e-6)
+    assert close_abs(resumed.stress[2], 0.0, stress_oracle, 1e-9)
+    assert close_abs(resumed.state.eps_p[0], plateau.eps_p[0] + dp, dp, 1e-8)
+    assert close_abs(resumed.state.eps_p[1], plateau.eps_p[1] - dp / 2.0, dp, 1e-8)
+    assert resumed.state.eps_p[2] == plateau.eps_p[2]
+    assert close_abs(von_mises(resumed.stress), stress_oracle, stress_oracle, 1e-12)
+    assert close_abs(resumed.yield_value, stress_oracle, stress_oracle, 1e-12)
+    // Condensed consistent tangent along the uniaxial total-strain direction
+    // [1, k, 0] must equal the independent uniaxial hardening slope E H/(E+H).
+    let t = resumed.tangent
+    let slope = t.m[0] + k * t.m[1]
+    let want = E * H / (E + H)
+    assert close_abs(slope, want, want, 1e-9)
+    assert close_abs(t.m[8], G, G, 1e-5)
+}
+
+test "large p with zero or weak hardening rejects non-negligible stress correction" {
+    let E = 210e9
+    let nu = 0.3
+    let sy = 500e6
+    let G = E / (2.0 * (1.0 + nu))
+    let p = 1e6
+    // With dl = 1e-11, p + dl == p, but 3G dl is a measurable stress
+    // correction far above the yield-roundoff band, so it must stay a Range
+    // error even when H = 0 or is weak.
+    for H in [0.0f64, 1e3] {
+        let material = PlasticMaterial.new(E, nu, sy, H)?
+        let state = PlasticState { eps_p: [0.0, 0.0, 0.0], p }
+        let dl = 1e-11
+        assert p + dl == p
+        let yield_old = sy + H * p
+        let excess = (3.0 * G + H) * dl
+        let tau = (yield_old + excess) / std.f64.sqrt(3.0)
+        let strain = [0.0f64, 0.0, tau / G]
+        let rejected = try {
+            let _ = plastic_trial(material, state, strain)?
+            false
+        } catch {
+            PlasticError.Range { .. } => true,
+            err => fail err,
+        }
+        assert rejected
+    }
+}
+
+test "pure shear rounding plateau preserves shear and condensed tangent" {
+    let E = 210e9
+    let nu = 0.3
+    let sy = 500e6
+    let G = E / (2.0 * (1.0 + nu))
+    let p = 0.29060016018744084
+    let eps_p = [0.0f64, 0.0, 0.0 - std.f64.sqrt(3.0) * 0.005]
+    let state = PlasticState { eps_p, p }
+    let d11 = E / (1.0 - nu * nu)
+    let d12 = nu * d11
+    // Both hardening and perfect plasticity (H = 0) accept the same
+    // roundoff plateau when the stress correction stays tiny.
+    for H in [2e9f64, 0.0] {
+        let material = PlasticMaterial.new(E, nu, sy, H)?
+        let yield_old = sy + H * p
+        let excess = 5e-6
+        let dl = excess / (3.0 * G + H)
+        assert p + dl == p
+        let tau_tr = (yield_old + excess) / std.f64.sqrt(3.0)
+        let gamma = eps_p[2] + tau_tr / G
+        let strain = [0.0f64, 0.0, gamma]
+        let step = update_material(material, state, strain)?
+        assert !step.plastic
+        assert step.state.p == p
+        for i in 0..3u64 { assert step.state.eps_p[i] == eps_p[i] }
+        let stress = step.stress
+        let tau_want = yield_old / std.f64.sqrt(3.0)
+        assert close_abs(stress[0], 0.0, tau_want, 1e-12)
+        assert close_abs(stress[1], 0.0, tau_want, 1e-12)
+        assert close_abs(stress[2], tau_want, tau_want, 1e-9)
+        assert stress[2] < tau_tr
+        assert close_abs(von_mises(stress), yield_old, yield_old, 1e-12)
+        // Plane-stress condensation: sigma_zz = 0 is implicit in this Voigt
+        // space and the elastic plateau tangent keeps its condensed shear entry.
+        let t = step.tangent
+        assert close_abs(t.m[0], d11, d11, 1e-14)
+        assert close_abs(t.m[1], d12, d11, 1e-14)
+        assert close_abs(t.m[3], d12, d11, 1e-14)
+        assert close_abs(t.m[4], d11, d11, 1e-14)
+        assert close_abs(t.m[8], G, G, 1e-14)
+        for i in [2u64, 5, 6, 7] { assert t.m[i] == 0.0 }
+    }
+}
+
+test "50-cycle plateaus accept sub-ulp increments for zero, weak and strong hardening" {
+    let E = 210e9
+    let nu = 0.3
+    let sy = 500e6
+    for H in [0.0f64, 1e3, 2e9] {
+        let material = PlasticMaterial.new(E, nu, sy, H)?
+        let state = initial_plastic_state()
+        let op = 0.0
+        let oe = 0.0
+        for c in 0..50u64 {
+            for axial in [0.005f64, -0.005] {
+                let trial = E * (axial - oe)
+                let y = sy + H * op
+                if std.f64.abs(trial) > y {
+                    let dl = (std.f64.abs(trial) - y) / (E + H)
+                    let sign = if trial > 0.0 { 1.0 } else { 0.0 - 1.0 }
+                    oe = oe + sign * dl
+                    op = op + dl
+                }
+                let l = -nu * (axial - oe) - oe / 2.0
+                let step = update_material(material, state, [axial, l, 0.0])?
+                state = step.state
+            }
+        }
+        assert close_abs(state.p, op, op, 1e-9)
+        let a0 = -0.005
+        let l0 = -nu * (a0 - oe) - oe / 2.0
+        let k = -0.49811320754716987
+        let h = std.num.max(state.p, 0.05) * 2e-18
+        let elastic = elastic_matrix(material)
+        let y0 = sy + H * state.p
+        // These sub-ulp increments were rejected before the plateau fix,
+        // notably for H=0 at 50 cycles (p about 0.521).
+        for i in 35..60u64 {
+            let delta = 0.0 - h * i.to_f64()
+            let strain = [a0 + delta, l0 + k * delta, 0.0]
+            let step = update_material(material, state, strain)?
+            assert step.state.p >= state.p
+            if step.state.p == state.p {
+                assert !step.plastic
+                for j in 0..3u64 { assert step.state.eps_p[j] == state.eps_p[j] }
+                assert close_abs(von_mises(step.stress), y0, y0, 1e-9)
+                for j in 0..9u64 { assert step.tangent.m[j] == elastic.m[j] }
+            } else {
+                assert step.plastic
+            }
+        }
+        // A representable increment resumes plastic flow and p advances.
+        let k0 = (0.0 - (nu * H / E + 0.5)) / (1.0 + H / E)
+        let delta = -1e-9
+        let rstep = update_material(material, state, [a0 + delta, l0 + k0 * delta, 0.0])?
+        assert rstep.plastic
+        assert rstep.state.p > state.p
+        assert rstep.state.eps_p[0] < state.eps_p[0]
+        assert rstep.state.eps_p[1] > state.eps_p[1]
+        assert rstep.state.eps_p[2] == state.eps_p[2]
+        assert close_abs(von_mises(rstep.stress), sy + H * rstep.state.p, sy + H * rstep.state.p, 1e-9)
+    }
 }
 
 test "consistent tangent matches forward differences on five plastic strain increments" {

@@ -10,7 +10,7 @@ ce n'est pas une validation.
 ## Commandes (depuis la racine du ZIP extrait ou du dépôt)
 
 Ni `.git`, ni `tools/`, ni états calculés ne sont nécessaires : les commandes
-produisent les entrées du jeu `ba421d3`, puis le rendu. Linux x86_64 avec
+produisent les entrées du jeu `e3d01d9`, puis le rendu. Linux x86_64 avec
 Blood 0.0.22 dans `~/.local/bin/blood` (sinon `make ... BLOOD=/chemin/blood`),
 Python 3 (essayé : 3.15.3), `flock`, `make`, Clang avec C23, `glslc`, `ffmpeg`,
 `git`, `curl`, `unzip`, `rsync`, `apt-get`, `dpkg-deb`, `/usr/bin/time`,
@@ -21,19 +21,19 @@ Python 3 (essayé : 3.15.3), `flock`, `make`, Clang avec C23, `glslc`, `ffmpeg`,
 chmod +x ui/bloodshot/scripts/*.sh               # si l'extraction a perdu les droits
 flock /tmp/catory-heavy.lock make -C solid solid
 flock /tmp/catory-heavy.lock make -C plane plane
-python3 ui/glb/run.py --output ui/glb/out/ba421d3
-python3 ui/bridge/run.py at2-strip 300 ui/bridge/out/ba421d3/at2.txt
+python3 ui/glb/run.py --output ui/glb/out/e3d01d9
+python3 ui/bridge/run.py at2-strip 300 ui/bridge/out/e3d01d9/at2.txt
 ui/bloodshot/scripts/setup.sh                    # dépendances, réseau requis une fois
-ui/bloodshot/scripts/render.sh ba421d3 stills    # 7 PNG 1920×1080 dans ui/bloodshot/out/ba421d3/stills
-ui/bloodshot/scripts/render.sh ba421d3 movie     # ui/bloodshot/out/ba421d3/catory.mp4
-ui/bloodshot/scripts/verify.sh ba421d3           # tests + deux rendus identiques au bit près
+ui/bloodshot/scripts/render.sh e3d01d9 stills    # 7 PNG 1920×1080 dans ui/bloodshot/out/e3d01d9/stills
+ui/bloodshot/scripts/render.sh e3d01d9 movie     # ui/bloodshot/out/e3d01d9/catory.mp4
+ui/bloodshot/scripts/verify.sh e3d01d9           # tests + deux rendus identiques au bit près
 ```
 
 `ui/glb/run.py` et `ui/bridge/run.py` prennent le verrou eux-mêmes : ne pas les
 préfixer par `flock`. S'ils le signalent occupé, les relancer.
 
 Le premier argument, obligatoire, nomme un manifeste suivi `data/<nom>.json`
-(`ba421d3` ou `historique`) ; les sorties vont dans `ui/bloodshot/out/<nom>/`.
+(`e3d01d9`, `ba421d3` ou `historique`) ; les sorties vont dans `ui/bloodshot/out/<nom>/`.
 Le jeu `historique` est facultatif et n'est pas fourni. Dans le worktree
 d'origine, le film rendu avec `7d3913b` reste dans `out/catory.mp4` et
 `out/scene.glb`, qu'aucun script n'écrit plus.
@@ -70,13 +70,14 @@ Un manifeste fixe les chemins, les empreintes SHA-256, l'amplification, le
 contexte AT2 et le libellé affiché à chaque état. Rien n'est déduit d'un nom de
 dossier ni choisi selon les fichiers présents.
 
-- **Attestation.** Le libellé (révision, binaires `644fc5da` et `fcf858a4`,
-  égalité avec l'historique) décrit la campagne du 28 décembre 2026 consignée
-  par les auteurs dans le champ `attestation` du manifeste. Ce n'est
-  pas une preuve cryptographique du code ou du binaire.
+- **Attestation.** Le libellé (révision, binaire, égalité d'octets) décrit la
+  campagne du 28 décembre 2026 consignée par les auteurs dans le champ
+  `attestation` du manifeste : binaires `1bd6da17` et `8335398a` pour
+  `e3d01d9`, `644fc5da` et `fcf858a4` pour `ba421d3`. Ce n'est pas une preuve
+  cryptographique du code ou du binaire.
 - **Reproduction.** Les commandes ci-dessus recalculent les entrées avec vos
   sources et votre compilateur. Une empreinte égale prouve que les octets sont
-  ceux du manifeste, pas que vous avez compilé `ba421d3` ni obtenu les mêmes
+  ceux du manifeste, pas que vous avez compilé la révision nommée ni obtenu les mêmes
   binaires. Le libellé affiché reste celui de la campagne d'origine.
 
 `render.sh <nom>` est strict : entrée absente ou empreinte différente du jeu
@@ -85,6 +86,7 @@ nouveau manifeste). Les tests, eux, vérifient chaque campagne présente et
 signalent comme ignorés une campagne non disponible et le filtre de publication
 privé (`tools/`) absent : un test ignoré n'est pas une preuve.
 
+- `e3d01d9` : `ui/glb/out/e3d01d9/` et `ui/bridge/out/e3d01d9/at2.txt`.
 - `ba421d3` : `ui/glb/out/ba421d3/` et `ui/bridge/out/ba421d3/at2.txt`.
 - `historique` : `ui/glb/out/` et `ui/bridge/out/at2.txt`.
 
@@ -111,9 +113,25 @@ La suite compte 14 tests depuis `f1969ed` : 14 réussis avec les deux
 campagnes et `tools/`. En archive avec les deux campagnes, seul le filtre privé
 est ignoré ; chaque campagne absente est signalée par test ou sous-test ignoré.
 Vérifié le 28 décembre 2026 sur une archive sans `.git` ni `tools/`, avec les
-commandes ci-dessus : 14 tests, 5 ignorés (`historique` et filtre privé), sept
+commandes de la section « Commandes » appliquées alors au jeu `ba421d3` : 14 tests, 5 ignorés (`historique` et filtre privé), sept
 PNG et `scene.glb` identiques à ceux du worktree sur la même machine. Le binaire
 `plane` recompilé y différait de `fcf858a4` alors que `at2.txt` était identique.
+
+## Mesures du 28 décembre 2026 (jeu `e3d01d9`)
+
+Sources `e3d01d9`, binaires `solid` `1bd6da17` et `plane` `8335398a`. Les trois
+GLB statiques, le GLB animé et `at2.txt` sont égaux octet pour octet à ceux de
+`ba421d3` ; `proof.json` est propre à chaque exécution. Même machine, copie sans
+cache de compilation, dépendances déjà présentes, réseau coupé.
+`verify.sh e3d01d9` complet : 56,8 s, 7 images distinctes, deux rendus
+identiques. Durées par étape : reconstruction du film à chaud 2,5 s (311 Mo),
+7 images fixes 2,2 s (304 Mo), film 420 images 7,1 s (565 Mo).
+Le 28 décembre 2026, avec le code et les manifestes de `b96a4fe`, en archive sans
+`tools/` avec les données des trois campagnes : 14 tests dont 1 ignoré (filtre
+privé). Avec les données d'une seule campagne, davantage de tests ou de
+sous-tests sont ignorés, faute des autres données.
+Empreintes : `scene.glb` `b8a8b392…f1af`, `catory.mp4` `d5db4383…3090` ; elles
+diffèrent de celles de `ba421d3`, dont le libellé de provenance est autre.
 
 ## Limites
 

@@ -1,0 +1,28 @@
+{
+  "name": "e3d01d9",
+  "attestation": "ui/JOURNAL.md au commit 9ff893b, campagne e3d01d9 du 28 décembre 2026 (solid 1bd6da17, plane 8335398a)",
+  "solid": {
+    "dir": "ui/glb/out/e3d01d9",
+    "label": "GLB solide calculé à e3d01d9, solid 1bd6da17 (octets égaux à ba421d3)",
+    "amplification": 100.0,
+    "sha256": {
+      "solid-tension-animation.glb": "b87fcf6433d1abae471645bc8f2aa29d6c78ded73196a03ef6ac8145c92ae157",
+      "solid-tension-state-025.glb": "89ff7628336d968400c9e4ba239f439e4fd89dba0ff3a647013f5e1d4f07139f",
+      "solid-tension-state-050.glb": "da0ff58bebe9036be31703f74f0e5bb3c85526fa66d6c0fe27a8b061779dfca2",
+      "solid-tension-state-100.glb": "c6f06a22a18bbb571fc3607028a9d27ad3c35327f3d05d19a01af23a343f5fa4"
+    }
+  },
+  "at2": {
+    "path": "ui/bridge/out/e3d01d9/at2.txt",
+    "label": "AT2 recalculé par plane à e3d01d9, binaire 8335398a (octets égaux à ba421d3)",
+    "sha256": "9c7b026f8ba8cc4759b23b886f54840cc80164f779c4e2cb1fdebab4ce03e083",
+    "material": {
+      "young_pa": 1000.0,
+      "poisson": 0.3,
+      "thickness_m": 0.1,
+      "gc_j_m2": 1e-05,
+      "length_m": 0.1,
+      "eta": 0.0001
+    }
+  }
+}

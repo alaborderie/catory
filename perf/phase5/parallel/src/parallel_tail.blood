@@ -1,0 +1,947 @@
+// Parallel accelerator around the verified scale/pcg solver core.
+// Loads, Jacobi, recursive target 5e-11, strict true-residual recomputation,
+// restart/refusal and the stencil arithmetic are reused unchanged from the
+// sequential core.  Parallel kernels partition disjoint output rows/entries,
+// use fixed 4096-term reduction blocks combined in order (bit-identical for
+// every task count > 1), keep small cases and 1 requested thread on the
+// exact sequential path, and reuse one preallocated reduction workspace.
+
+const REDUCTION_BLOCK: u64 = 4096
+const DEFAULT_THREADS: u64 = 1
+const MAX_THREADS: u64 = 4096
+const DEFAULT_PARALLEL_MIN: u64 = 50000
+const MAX_PASSES: u64 = 16
+const MAX_STAGNANT_PASSES: u64 = 2
+
+@derive(Copy)
+struct Plan {
+    threads: u64,
+    min_dofs: u64,
+}
+
+enum ConfigError {
+    Setting { name: str, text: str },
+}
+
+fn describe_config(error: ConfigError) -> str {
+    match error {
+        .Setting { name, text } => "$name '$text' is not an accepted integer",
+    }
+}
+
+fn env_u64(name: str, default: u64, low: u64, high: u64) -> u64
+    needs { std.sys.Env }
+    fails { ConfigError }
+{
+    let text = std.sys.Env.var(name) ?? return default
+    let value = try { std.num.parse_u64(text)? } catch {
+        std.Malformed { .. } => fail ConfigError.Setting { name: name.clone(), text: text.clone() },
+        std.Overflow { .. } => fail ConfigError.Setting { name: name.clone(), text: text.clone() },
+    }
+    if value < low || value > high {
+        fail ConfigError.Setting { name: name.clone(), text: text.clone() }
+    }
+    value
+}
+
+fn load_plan() -> Plan needs { std.sys.Env } fails { ConfigError } {
+    Plan {
+        threads: env_u64("CATORY_THREADS", DEFAULT_THREADS, 1, MAX_THREADS)?,
+        min_dofs: env_u64("CATORY_PARALLEL_MIN", DEFAULT_PARALLEL_MIN, 0, std.u64.MAX)?,
+    }
+}
+
+fn effective_tasks(plan: Plan, width: u64, dofs: u64) -> u64 {
+    if plan.threads <= 1 || width <= 1 || dofs < plan.min_dofs {
+        return 1
+    }
+    std.num.max(1, std.num.min(plan.threads, width))
+}
+
+fn chunk_count(total: u64, tasks: u64) -> u64 {
+    if tasks <= 1 || total == 0 { return 1 }
+    let size = (total + tasks - 1) / tasks
+    (total + size - 1) / size
+}
+
+// ---------------------------------------------------------------------------
+// Fixed-block deterministic reductions.  Block boundaries depend only on the
+// vector length; each block is summed in order and blocks are combined in
+// order, so the result is independent of task count.
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+enum ReduceOp {
+    Dot,
+    Weighted,
+    Squares { top: f64 },
+    Largest,
+    NonFinite3,
+}
+
+fn reduce_block(
+    op: ReduceOp, a: [f64], b: [f64], c: [f64], block: u64, n: u64,
+) -> f64 {
+    let first = block * REDUCTION_BLOCK
+    let end = std.num.min(first + REDUCTION_BLOCK, n)
+    let total = 0.0
+    match op {
+        .Dot => {
+            for i in first..end { total = total + a[i] * b[i] }
+        },
+        .Weighted => {
+            for i in first..end {
+                let z = b[i] * a[i]
+                total = total + a[i] * z
+            }
+        },
+        .Squares { top } => {
+            for i in first..end {
+                let s = a[i] / top
+                total = total + s * s
+            }
+        },
+        .Largest => {
+            for i in first..end {
+                let size = if std.f64.is_finite(a[i]) {
+                    std.f64.abs(a[i])
+                } else {
+                    std.f64.INFINITY
+                }
+                total = std.num.max(total, size)
+            }
+        },
+        .NonFinite3 => {
+            for i in first..end {
+                if !std.f64.is_finite(a[i]) || !std.f64.is_finite(b[i])
+                    || !std.f64.is_finite(c[i]) {
+                    total = 1.0
+                }
+            }
+        },
+    }
+    total
+}
+
+fn combine(op: ReduceOp, total: f64, value: f64) -> f64 {
+    match op {
+        .Largest => std.num.max(total, value),
+        _ => total + value,
+    }
+}
+
+fn reduce_planned(
+    op: ReduceOp, a: [f64], b: [f64], c: [f64], tasks: u64,
+    mut workspace: Vec<f64>,
+) -> f64 needs { std.tasks.Tasks } {
+    let n = a.len()
+    let blocks = (n + REDUCTION_BLOCK - 1) / REDUCTION_BLOCK
+    let chunk = (blocks + tasks - 1) / tasks
+    let ws = workspace.items.slice_mut(0, blocks)
+    std.tasks.par_for_chunks_mut(mut ws, chunk, |chunk_index, mut part| {
+        let first_block = chunk_index * chunk
+        for i in 0..part.len() {
+            part[i] = reduce_block(op, a, b, c, first_block + i, n)
+        }
+    })
+    let total = 0.0
+    for i in 0..blocks {
+        total = combine(op, total, workspace[i])
+    }
+    total
+}
+
+fn norm_planned(
+    v: [f64], tasks: u64, mut workspace: Vec<f64>,
+) -> f64 needs { std.tasks.Tasks } {
+    let top = reduce_planned(.Largest, v, v, v, tasks, mut workspace)
+    if !(top > 0.0 && std.f64.is_finite(top)) { return top }
+    let sum = reduce_planned(.Squares { top: top }, v, v, v, tasks, mut workspace)
+    top * std.f64.sqrt(sum)
+}
+
+fn all_finite_three_planned(
+    x: [f64], r: [f64], p: [f64], tasks: u64, mut workspace: Vec<f64>,
+) -> bool needs { std.tasks.Tasks } {
+    let total = reduce_planned(.NonFinite3, x, r, p, tasks, mut workspace)
+    total == 0.0
+}
+
+// ---------------------------------------------------------------------------
+// Elementwise updates: disjoint contiguous chunks, no temporary buffers.
+// ---------------------------------------------------------------------------
+
+fn update_x_part(alpha: f64, p: [f64], first: u64, mut part: [f64]) {
+    for i in 0..part.len() {
+        part[i] = part[i] + alpha * p[first + i]
+    }
+}
+
+fn update_r_part(alpha: f64, ap: [f64], first: u64, mut part: [f64]) {
+    for i in 0..part.len() {
+        part[i] = part[i] - alpha * ap[first + i]
+    }
+}
+
+fn direction_p_part(
+    beta: f64, r: [f64], inverse: [f64], first: u64, mut part: [f64],
+) {
+    for i in 0..part.len() {
+        let g = first + i
+        part[i] = inverse[g] * r[g] + beta * part[i]
+    }
+}
+
+fn init_p_part(r: [f64], inverse: [f64], first: u64, mut part: [f64]) {
+    for i in 0..part.len() {
+        let g = first + i
+        part[i] = inverse[g] * r[g]
+    }
+}
+
+fn init_p_planned(
+    r: [f64], inverse: [f64], tasks: u64, mut p: Vec<f64>,
+) needs { std.tasks.Tasks } {
+    let n = p.len()
+    let size = (n + tasks - 1) / tasks
+    let ps = p.items.slice_mut(0, n)
+    std.tasks.par_for_chunks_mut(mut ps, size, |c, mut part| {
+        init_p_part(r, inverse, c * size, mut part)
+    })
+}
+
+fn update_xr_planned(
+    alpha: f64, p: [f64], ap: [f64], tasks: u64,
+    mut x: Vec<f64>, mut r: Vec<f64>,
+) needs { std.tasks.Tasks } {
+    let n = x.len()
+    let size = (n + tasks - 1) / tasks
+    let xs = x.items.slice_mut(0, n)
+    std.tasks.par_for_chunks_mut(mut xs, size, |c, mut part| {
+        update_x_part(alpha, p, c * size, mut part)
+    })
+    let rs = r.items.slice_mut(0, n)
+    std.tasks.par_for_chunks_mut(mut rs, size, |c, mut part| {
+        update_r_part(alpha, ap, c * size, mut part)
+    })
+}
+
+fn direction_p_planned(
+    beta: f64, r: [f64], inverse: [f64], tasks: u64, mut p: Vec<f64>,
+) needs { std.tasks.Tasks } {
+    let n = p.len()
+    let size = (n + tasks - 1) / tasks
+    let ps = p.items.slice_mut(0, n)
+    std.tasks.par_for_chunks_mut(mut ps, size, |c, mut part| {
+        direction_p_part(beta, r, inverse, c * size, mut part)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Stencil Kx: each task owns whole grid rows, so every output dof is written
+// once with no race.  Interior/boundary operations preserve the sequential
+// order exactly; fixed rows are zeroed after the join.
+// ---------------------------------------------------------------------------
+
+fn tri_row_add_part(
+    ke: [f64; 36], nodes: [u64; 3], node: u64, x: [f64],
+    mut out: [f64], off: u64,
+) {
+    for p in 0..3 {
+        if nodes[p] == node {
+            for ar in 0..2 {
+                let sum = 0.0
+                for q in 0..3 {
+                    let nb = nodes[q]
+                    for ac in 0..2 {
+                        sum = sum + ke[(2 * p + ar) * 6 + (2 * q + ac)] * x[2 * nb + ac]
+                    }
+                }
+                out[off + ar] = out[off + ar] + sum
+            }
+        }
+    }
+}
+
+fn boundary_row_part(
+    node: u64, i: u64, j: u64, nx: u64, ny: u64, stride: u64,
+    ke1: [f64; 36], ke2: [f64; 36], x: [f64], mut out: [f64], off: u64,
+) {
+    out[off] = 0.0
+    out[off + 1] = 0.0
+    if i > 0 && j > 0 {
+        let ci = i - 1
+        let cj = j - 1
+        let a = cj * stride + ci
+        let b = a + 1
+        let c = a + stride + 1
+        let d = a + stride
+        tri_row_add_part(ke1, [a, b, c], node, x, mut out, off)
+        tri_row_add_part(ke2, [a, c, d], node, x, mut out, off)
+    }
+    if i > 0 && j < ny {
+        let ci = i - 1
+        let a = j * stride + ci
+        let b = a + 1
+        let c = a + stride + 1
+        let d = a + stride
+        tri_row_add_part(ke1, [a, b, c], node, x, mut out, off)
+        tri_row_add_part(ke2, [a, c, d], node, x, mut out, off)
+    }
+    if i < nx && j > 0 {
+        let cj = j - 1
+        let a = cj * stride + i
+        let b = a + 1
+        let c = a + stride + 1
+        let d = a + stride
+        tri_row_add_part(ke1, [a, b, c], node, x, mut out, off)
+        tri_row_add_part(ke2, [a, c, d], node, x, mut out, off)
+    }
+    if i < nx && j < ny {
+        let a = j * stride + i
+        let b = a + 1
+        let c = a + stride + 1
+        let d = a + stride
+        tri_row_add_part(ke1, [a, b, c], node, x, mut out, off)
+        tri_row_add_part(ke2, [a, c, d], node, x, mut out, off)
+    }
+}
+
+fn stencil_rows_part(
+    ke1: [f64; 36], ke2: [f64; 36], blocks: [f64; 36],
+    x: [f64], ny: u64, nx: u64, stride: u64, first_row: u64,
+    mut part: [f64],
+) {
+    let row_dofs = 2 * stride
+    let rows = part.len() / row_dofs
+    for lr in 0..rows {
+        let j = first_row + lr
+        let base = lr * row_dofs
+        for i in 0..=nx {
+            let node = j * stride + i
+            let off = base + 2 * i
+            if j >= 1 && j < ny && i >= 1 && i < nx {
+                let (a0, a1) = block_row(blocks, 4, node, x)
+                let (b0, b1) = block_row(blocks, 7, node + 1, x)
+                let (c0, c1) = block_row(blocks, 8, node + stride + 1, x)
+                let (d0, d1) = block_row(blocks, 5, node + stride, x)
+                let (e0, e1) = block_row(blocks, 1, node - 1, x)
+                let (f0, f1) = block_row(blocks, 0, node - stride - 1, x)
+                let (g0, g1) = block_row(blocks, 3, node - stride, x)
+                part[off] = a0 + b0 + c0 + d0 + e0 + f0 + g0
+                part[off + 1] = a1 + b1 + c1 + d1 + e1 + f1 + g1
+            } else {
+                boundary_row_part(
+                    node, i, j, nx, ny, stride, ke1, ke2, x, mut part, off,
+                )
+            }
+        }
+    }
+}
+
+fn apply_stencil_parallel(
+    ke1: [f64; 36], ke2: [f64; 36], blocks: [f64; 36],
+    x: [f64], ny: u64, tasks: u64, mut out: Vec<f64>, zero_fixed: bool,
+) needs { std.tasks.Tasks } {
+    let nx = 2 * ny
+    let stride = nx + 1
+    let rows = ny + 1
+    let row_dofs = 2 * stride
+    let chunk_rows = (rows + tasks - 1) / tasks
+    let chunk_elems = chunk_rows * row_dofs
+    let n = out.len()
+    let all = out.items.slice_mut(0, n)
+    std.tasks.par_for_chunks_mut(mut all, chunk_elems, |c, mut part| {
+        stencil_rows_part(
+            ke1, ke2, blocks, x, ny, nx, stride, c * chunk_rows, mut part,
+        )
+    })
+    if zero_fixed { zero_fixed_rows(ny, mut out) }
+}
+
+// ---------------------------------------------------------------------------
+// Shared scale-compatible pass trace and compensated true residual.
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+enum ScaleSolveError {
+    Breakdown,
+    Range,
+    NotConverged { iterations: u64, residual: f64 },
+    Stagnated { passes: u64, iterations: u64, residual: f64, best: f64 },
+}
+
+fn describe_scale_solve(error: ScaleSolveError) -> str {
+    match error {
+        .Breakdown => "PCG breakdown: non-positive or non-finite curvature",
+        .Range => "non-finite intermediate value or residual",
+        .NotConverged { iterations, residual } => {
+            "PCG did not converge after $iterations iterations: true relative residual $residual"
+        },
+        .Stagnated { passes, iterations, residual, best } => {
+            "PCG stagnated after $passes passes ($iterations iterations): true relative residual $residual, best $best"
+        },
+    }
+}
+
+fn neumaier_add(sum: f64, comp: f64, value: f64) -> (f64, f64) {
+    let t = sum + value
+    let next_comp = if std.f64.abs(sum) >= std.f64.abs(value) {
+        comp + ((sum - t) + value)
+    } else {
+        comp + ((value - t) + sum)
+    }
+    (t, next_comp)
+}
+
+fn norm_compensated(v: [f64]) -> f64 {
+    let top = 0.0
+    for value in v {
+        if !std.f64.is_finite(value) { return std.f64.INFINITY }
+        top = std.num.max(top, std.f64.abs(value))
+    }
+    if !(top > 0.0) { return top }
+    let sum = 0.0
+    let comp = 0.0
+    for value in v {
+        let s = value / top
+        let (next_sum, next_comp) = neumaier_add(sum, comp, s * s)
+        sum = next_sum
+        comp = next_comp
+    }
+    top * std.f64.sqrt(sum + comp)
+}
+
+fn apply_triangle_difference(
+    ke: [f64; 36], n0: u64, n1: u64, n2: u64,
+    x: [f64], mut out: Vec<f64>, mut comp: Vec<f64>,
+) {
+    let u0x = x[2 * n0]
+    let u0y = x[2 * n0 + 1]
+    let d1x = x[2 * n1] - u0x
+    let d1y = x[2 * n1 + 1] - u0y
+    let d2x = x[2 * n2] - u0x
+    let d2y = x[2 * n2 + 1] - u0y
+    let nodes = [n0, n1, n2]
+    for local in 0..3 {
+        let node = nodes[local]
+        for axis in 0..2 {
+            let row = 2 * local + axis
+            let value = ke[row * 6 + 2] * d1x + ke[row * 6 + 3] * d1y
+                + ke[row * 6 + 4] * d2x + ke[row * 6 + 5] * d2y
+            let dof = 2 * node + axis
+            let (next_sum, next_comp) = neumaier_add(out[dof], comp[dof], value)
+            out[dof] = next_sum
+            comp[dof] = next_comp
+        }
+    }
+}
+
+fn apply_difference(
+    ke1: [f64; 36], ke2: [f64; 36], x: [f64], ny: u64,
+    mut out: Vec<f64>, mut comp: Vec<f64>,
+) {
+    let nx = 2 * ny
+    let stride = nx + 1
+    for i in 0..out.len() {
+        out[i] = 0.0
+        comp[i] = 0.0
+    }
+    for j in 0..ny {
+        for i in 0..nx {
+            let a = j * stride + i
+            let b = a + 1
+            let c = a + stride + 1
+            let d = a + stride
+            apply_triangle_difference(ke1, a, b, c, x, mut out, mut comp)
+            apply_triangle_difference(ke2, a, c, d, x, mut out, mut comp)
+        }
+    }
+}
+
+fn emit_pass(
+    index: u64, iterations: u64, total: u64, reported: f64,
+    true_relative: f64, best: f64, status: str,
+) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("pass index=$index iterations=$iterations total_iterations=$total reported_relative_residual=$reported true_relative_residual=$true_relative best_true_relative_residual=$best status=$status")
+}
+
+@derive(Copy)
+struct SolveStats {
+    stencil_ns: u64,
+    update_ns: u64,
+    reduction_ns: u64,
+    check_ns: u64,
+}
+
+fn zero_stats() -> SolveStats {
+    SolveStats { stencil_ns: 0, update_ns: 0, reduction_ns: 0, check_ns: 0 }
+}
+
+// Exact sequential wrapper: same passes, compensated true residual, bounded
+// restart and stagnation refusal as the pinned scale/ 2c2c4fea9 tail.
+fn solve_scale_pcg(
+    mode: str, ke1: [f64; 36], ke2: [f64; 36], blocks: [f64; 36],
+    ny: u64, max_iterations: u64,
+    mut x: Vec<f64>, mut r: Vec<f64>, mut p: Vec<f64>, mut ap: Vec<f64>,
+    inverse: [f64],
+) -> (u64, f64, f64) needs { std.sys.Stdio } fails { ScaleSolveError } {
+    let n = x.len()
+    let nodes = (2 * ny + 1) * (ny + 1)
+    for node in 0..nodes {
+        let fx = force_x(node, ny)
+        let ix = 2 * node
+        if fixed_dof(ix, ny) { r[ix] = 0.0 } else { r[ix] = fx }
+        r[ix + 1] = 0.0
+    }
+    let bnorm = norm(r.view_of())
+    if !std.f64.is_finite(bnorm) { fail ScaleSolveError.Range }
+    if bnorm == 0.0 {
+        return (0, 0.0, 0.0)
+    }
+    let target = PCG_TARGET * bnorm
+    let total = 0u64
+    let reported = 1.0
+    let pass_index = 0u64
+    let best_true = 1.0
+    let stagnant_passes = 0u64
+    loop {
+        pass_index = pass_index + 1
+        let pass_start = total
+        for i in 0..n { p[i] = inverse[i] * r[i] }
+        let initial_rz = dot(r.view_of(), p.view_of())
+        if !(initial_rz > 0.0 && std.f64.is_finite(initial_rz)) {
+            fail ScaleSolveError.Breakdown
+        }
+        let rz = initial_rz
+        let pass_done = false
+        while !pass_done && total < max_iterations {
+            let rnorm = norm(r.view_of())
+            if !std.f64.is_finite(rnorm) { fail ScaleSolveError.Range }
+            if rnorm <= target {
+                pass_done = true
+            } else {
+                apply(mode, ke1, ke2, blocks, p.view_of(), ny, mut ap, true)
+                let curvature = dot(p.view_of(), ap.view_of())
+                if !(curvature > 0.0 && std.f64.is_finite(curvature)) {
+                    fail ScaleSolveError.Breakdown
+                }
+                let alpha = rz / curvature
+                for i in 0..n {
+                    x[i] = x[i] + alpha * p[i]
+                    r[i] = r[i] - alpha * ap[i]
+                }
+                let next = weighted_diagonal(r.view_of(), inverse)
+                if !(next >= 0.0 && std.f64.is_finite(next)) { fail ScaleSolveError.Range }
+                let beta = if rz > 0.0 { next / rz } else { 0.0 }
+                for i in 0..n {
+                    p[i] = inverse[i] * r[i] + beta * p[i]
+                }
+                if !all_finite(x.view_of()) || !all_finite(r.view_of()) || !all_finite(p.view_of()) {
+                    fail ScaleSolveError.Range
+                }
+                rz = next
+                total = total + 1
+            }
+        }
+        let final_recursive = norm(r.view_of())
+        if !std.f64.is_finite(final_recursive) { fail ScaleSolveError.Range }
+        reported = final_recursive / bnorm
+        apply_difference(ke1, ke2, x.view_of(), ny, mut ap, mut p)
+        for i in 0..n { ap[i] = ap[i] + p[i] }
+        if !all_finite(ap.view_of()) { fail ScaleSolveError.Range }
+        for node in 0..nodes {
+            let fx = force_x(node, ny)
+            let ix = 2 * node
+            if fixed_dof(ix, ny) {
+                r[ix] = 0.0
+            } else {
+                r[ix] = fx - ap[ix]
+            }
+            if fixed_dof(ix + 1, ny) {
+                r[ix + 1] = 0.0
+            } else {
+                r[ix + 1] = 0.0 - ap[ix + 1]
+            }
+        }
+        let true_norm = norm_compensated(r.view_of())
+        if !std.f64.is_finite(true_norm) { fail ScaleSolveError.Range }
+        let true_relative = true_norm / bnorm
+        let pass_iterations = total - pass_start
+        let improved = pass_index == 1 || true_relative < best_true
+        if improved {
+            best_true = true_relative
+            stagnant_passes = 0
+        } else {
+            stagnant_passes = stagnant_passes + 1
+        }
+        if true_relative <= PCG_ACCEPT {
+            emit_pass(pass_index, pass_iterations, total, reported, true_relative, best_true, "accept")
+            return (total, reported, true_relative)
+        }
+        if total >= max_iterations {
+            emit_pass(pass_index, pass_iterations, total, reported, true_relative, best_true, "not_converged")
+            fail ScaleSolveError.NotConverged { iterations: total, residual: true_relative }
+        }
+        if stagnant_passes >= MAX_STAGNANT_PASSES || pass_index >= MAX_PASSES {
+            emit_pass(pass_index, pass_iterations, total, reported, true_relative, best_true, "stagnated")
+            fail ScaleSolveError.Stagnated {
+                passes: pass_index,
+                iterations: total,
+                residual: true_relative,
+                best: best_true,
+            }
+        }
+        emit_pass(pass_index, pass_iterations, total, reported, true_relative, best_true, "restart")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Parallel PCG: same tolerances, pass trace, compensated true residual,
+// bounded restarts, stagnation refusal and finite checks as the pinned scale/
+// solver.  Only kernels and deterministic fixed-block reductions differ.
+// ---------------------------------------------------------------------------
+
+fn solve_pcg_parallel(
+    ke1: [f64; 36], ke2: [f64; 36], blocks: [f64; 36],
+    ny: u64, max_iterations: u64, tasks: u64,
+    mut x: Vec<f64>, mut r: Vec<f64>, mut p: Vec<f64>, mut ap: Vec<f64>,
+    inverse: [f64], mut workspace: Vec<f64>,
+) -> (u64, f64, f64, SolveStats)
+    needs { std.tasks.Tasks, std.sys.Stdio }
+    fails { ScaleSolveError }
+{
+    let n = x.len()
+    let nodes = (2 * ny + 1) * (ny + 1)
+    for node in 0..nodes {
+        let fx = force_x(node, ny)
+        let ix = 2 * node
+        if fixed_dof(ix, ny) { r[ix] = 0.0 } else { r[ix] = fx }
+        r[ix + 1] = 0.0
+    }
+    let bnorm = norm_planned(r.view_of(), tasks, mut workspace)
+    if !std.f64.is_finite(bnorm) { fail ScaleSolveError.Range }
+    if bnorm == 0.0 {
+        return (0, 0.0, 0.0, zero_stats())
+    }
+    let target = PCG_TARGET * bnorm
+    let total = 0u64
+    let reported = 1.0
+    let pass_index = 0u64
+    let best_true = 1.0
+    let stagnant_passes = 0u64
+    let stencil_ns = 0u64
+    let update_ns = 0u64
+    let reduction_ns = 0u64
+    let check_ns = 0u64
+
+    loop {
+        pass_index = pass_index + 1
+        let pass_start = total
+        let t0 = std.perf.now_ns()
+        init_p_planned(r.view_of(), inverse, tasks, mut p)
+        let t1 = std.perf.now_ns()
+        update_ns = update_ns + (t1 - t0)
+        let initial_rz = reduce_planned(
+            .Dot, r.view_of(), p.view_of(), p.view_of(), tasks, mut workspace)
+        let t2 = std.perf.now_ns()
+        reduction_ns = reduction_ns + (t2 - t1)
+        if !(initial_rz > 0.0 && std.f64.is_finite(initial_rz)) {
+            fail ScaleSolveError.Breakdown
+        }
+        let rz = initial_rz
+        let pass_done = false
+        while !pass_done && total < max_iterations {
+            let t3 = std.perf.now_ns()
+            let rnorm = norm_planned(r.view_of(), tasks, mut workspace)
+            let t4 = std.perf.now_ns()
+            reduction_ns = reduction_ns + (t4 - t3)
+            if !std.f64.is_finite(rnorm) { fail ScaleSolveError.Range }
+            if rnorm <= target {
+                pass_done = true
+            } else {
+                let t5 = std.perf.now_ns()
+                apply_stencil_parallel(
+                    ke1, ke2, blocks, p.view_of(), ny, tasks, mut ap, true)
+                let t6 = std.perf.now_ns()
+                stencil_ns = stencil_ns + (t6 - t5)
+                let curvature = reduce_planned(
+                    .Dot, p.view_of(), ap.view_of(), ap.view_of(), tasks, mut workspace)
+                let t7 = std.perf.now_ns()
+                reduction_ns = reduction_ns + (t7 - t6)
+                if !(curvature > 0.0 && std.f64.is_finite(curvature)) {
+                    fail ScaleSolveError.Breakdown
+                }
+                let alpha = rz / curvature
+                update_xr_planned(
+                    alpha, p.view_of(), ap.view_of(), tasks, mut x, mut r)
+                let t8 = std.perf.now_ns()
+                update_ns = update_ns + (t8 - t7)
+                let next = reduce_planned(
+                    .Weighted, r.view_of(), inverse, inverse, tasks, mut workspace)
+                let t9 = std.perf.now_ns()
+                reduction_ns = reduction_ns + (t9 - t8)
+                if !(next >= 0.0 && std.f64.is_finite(next)) { fail ScaleSolveError.Range }
+                let beta = if rz > 0.0 { next / rz } else { 0.0 }
+                direction_p_planned(
+                    beta, r.view_of(), inverse, tasks, mut p)
+                let t10 = std.perf.now_ns()
+                update_ns = update_ns + (t10 - t9)
+                let finite = all_finite_three_planned(
+                    x.view_of(), r.view_of(), p.view_of(), tasks, mut workspace)
+                let t11 = std.perf.now_ns()
+                check_ns = check_ns + (t11 - t10)
+                if !finite { fail ScaleSolveError.Range }
+                rz = next
+                total = total + 1
+            }
+        }
+        let final_recursive = norm_planned(r.view_of(), tasks, mut workspace)
+        if !std.f64.is_finite(final_recursive) { fail ScaleSolveError.Range }
+        reported = final_recursive / bnorm
+        apply_difference(ke1, ke2, x.view_of(), ny, mut ap, mut p)
+        for i in 0..n { ap[i] = ap[i] + p[i] }
+        if !all_finite(ap.view_of()) { fail ScaleSolveError.Range }
+        for node in 0..nodes {
+            let fx = force_x(node, ny)
+            let ix = 2 * node
+            if fixed_dof(ix, ny) {
+                r[ix] = 0.0
+            } else {
+                r[ix] = fx - ap[ix]
+            }
+            if fixed_dof(ix + 1, ny) {
+                r[ix + 1] = 0.0
+            } else {
+                r[ix + 1] = 0.0 - ap[ix + 1]
+            }
+        }
+        let true_norm = norm_compensated(r.view_of())
+        if !std.f64.is_finite(true_norm) { fail ScaleSolveError.Range }
+        let true_relative = true_norm / bnorm
+        let pass_iterations = total - pass_start
+        let improved = pass_index == 1 || true_relative < best_true
+        if improved {
+            best_true = true_relative
+            stagnant_passes = 0
+        } else {
+            stagnant_passes = stagnant_passes + 1
+        }
+        if true_relative <= PCG_ACCEPT {
+            emit_pass(pass_index, pass_iterations, total, reported, true_relative, best_true, "accept")
+            return (total, reported, true_relative, SolveStats {
+                stencil_ns: stencil_ns,
+                update_ns: update_ns,
+                reduction_ns: reduction_ns,
+                check_ns: check_ns,
+            })
+        }
+        if total >= max_iterations {
+            emit_pass(pass_index, pass_iterations, total, reported, true_relative, best_true, "not_converged")
+            fail ScaleSolveError.NotConverged { iterations: total, residual: true_relative }
+        }
+        if stagnant_passes >= MAX_STAGNANT_PASSES || pass_index >= MAX_PASSES {
+            emit_pass(pass_index, pass_iterations, total, reported, true_relative, best_true, "stagnated")
+            fail ScaleSolveError.Stagnated {
+                passes: pass_index,
+                iterations: total,
+                residual: true_relative,
+                best: best_true,
+            }
+        }
+        emit_pass(pass_index, pass_iterations, total, reported, true_relative, best_true, "restart")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Compact command: same 10-line stdout schema and strict checks as scale/,
+// plus configurable task count and loop breakdown on the timing line.
+// ---------------------------------------------------------------------------
+
+fn node_xy(node: u64, nx: u64, ny: u64, stride: u64) -> (f64, f64) {
+    let i = node % stride
+    let j = node / stride
+    (
+        LENGTH * i.to_f64() / nx.to_f64(),
+        HEIGHT * (j.to_f64() / ny.to_f64() - 0.5),
+    )
+}
+
+fn push_witness(
+    mut out: std.bytes.Bytes, name: str, node: u64, nx: u64, ny: u64,
+    stride: u64, u: [f64],
+) {
+    let (x, y) = node_xy(node, nx, ny, stride)
+    out.push_str("witness $name node $node x_m $x y_m $y ux_m ${u[2 * node]} uy_m ${u[2 * node + 1]}\n")
+}
+
+fn command(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Env, std.tasks.Tasks } {
+    let start = std.perf.now_ns()
+    if args.len() != 3 {
+        std.sys.Stdio.eprintln("p5parallel: $USAGE")
+        return 2
+    }
+    let mode = try { parse_mode(args[0].clone())? } catch {
+        e => { std.sys.Stdio.eprintln("p5parallel: ${describe_input(e)}"); return 2 },
+    }
+    let ny = try { parse_ny(args[1].clone())? } catch {
+        e => { std.sys.Stdio.eprintln("p5parallel: ${describe_input(e)}"); return 2 },
+    }
+    let max_iterations = try { parse_iterations(args[2].clone())? } catch {
+        e => { std.sys.Stdio.eprintln("p5parallel: ${describe_input(e)}"); return 2 },
+    }
+    let plan = try { load_plan()? } catch {
+        e => { std.sys.Stdio.eprintln("p5parallel: ${describe_config(e)}"); return 2 },
+    }
+    let nx = 2 * ny
+    let stride = nx + 1
+    let nodes = stride * (ny + 1)
+    let elements = 2 * nx * ny
+    let dofs = DIM * nodes
+    if dofs > MAX_DOFS {
+        std.sys.Stdio.eprintln("p5parallel: dofs $dofs exceed the cap $MAX_DOFS")
+        return 2
+    }
+    let free = dofs - 3
+    let width = std.tasks.Tasks.width()
+    let base_tasks = if mode == "stencil" {
+        effective_tasks(plan, width, dofs)
+    } else {
+        1u64
+    }
+    let parallel = base_tasks > 1
+    let reduce_blocks = (dofs + REDUCTION_BLOCK - 1) / REDUCTION_BLOCK
+    let tasks_apply = if parallel { chunk_count(ny + 1, base_tasks) } else { 1u64 }
+    let tasks_update = if parallel { chunk_count(dofs, base_tasks) } else { 1u64 }
+    let tasks_reduce = if parallel { chunk_count(reduce_blocks, base_tasks) } else { 1u64 }
+    let max_tasks = std.num.max(tasks_apply, std.num.max(tasks_update, tasks_reduce))
+
+    let ke1 = local_matrix(false)
+    let ke2 = local_matrix(true)
+    let blocks = build_stencil_blocks(ke1, ke2)
+    let setup_done = std.perf.now_ns()
+
+    let x = zeros(dofs)
+    let r = zeros(dofs)
+    let p = zeros(dofs)
+    let ap = zeros(dofs)
+    let inverse = zeros(dofs)
+    let workspace = zeros(reduce_blocks)
+    prepare_diagonal(ke1, ke2, ny, mut inverse)
+    if !all_finite(inverse.view_of()) {
+        std.sys.Stdio.eprintln("p5parallel: non-finite diagonal")
+        return 1
+    }
+    let assembly_done = std.perf.now_ns()
+
+    let solved = if parallel {
+        try {
+            solve_pcg_parallel(
+                ke1, ke2, blocks, ny, max_iterations, base_tasks,
+                mut x, mut r, mut p, mut ap, inverse.view_of(), mut workspace,
+            )?
+        } catch {
+            e => {
+                std.sys.Stdio.eprintln("p5parallel: ${describe_scale_solve(e)}")
+                return 1
+            },
+        }
+    } else {
+        let sequential = try {
+            solve_scale_pcg(
+                mode, ke1, ke2, blocks, ny, max_iterations,
+                mut x, mut r, mut p, mut ap, inverse.view_of(),
+            )?
+        } catch {
+            e => {
+                std.sys.Stdio.eprintln("p5parallel: ${describe_scale_solve(e)}")
+                return 1
+            },
+        }
+        let (it, rep, tru) = sequential
+        (it, rep, tru, zero_stats())
+    }
+    let (iterations, reported, true_relative, stats) = solved
+    let solve_done = std.perf.now_ns()
+
+    let work = 0.0
+    let energy_twice = 0.0
+    let balance_fx = 0.0
+    let balance_fy = 0.0
+    let balance_mz = 0.0
+    for node in 0..nodes {
+        let ix = 2 * node
+        let fx = force_x(node, ny)
+        let kx = ap[ix]
+        let ky = ap[ix + 1]
+        let ux = x[ix]
+        let uy = x[ix + 1]
+        if !std.f64.is_finite(kx) || !std.f64.is_finite(ky) {
+            std.sys.Stdio.eprintln("p5parallel: non-finite reaction")
+            return 1
+        }
+        if !std.f64.is_finite(ux) || !std.f64.is_finite(uy) {
+            std.sys.Stdio.eprintln("p5parallel: non-finite displacement")
+            return 1
+        }
+        work = work + fx * ux
+        energy_twice = energy_twice + ux * kx + uy * ky
+        r[ix] = kx - fx
+        r[ix + 1] = ky
+        let (xn, yn) = node_xy(node, nx, ny, stride)
+        balance_fx = balance_fx + kx
+        balance_fy = balance_fy + ky
+        balance_mz = balance_mz + xn * ky - yn * kx
+    }
+    let energy = 0.5 * energy_twice
+    let moment = THICKNESS * YOUNG * CURVATURE * HEIGHT * HEIGHT * HEIGHT / 12.0
+    let exact_energy = moment * CURVATURE * LENGTH / 2.0
+    let energy_ratio = energy / exact_energy
+    if !std.f64.is_finite(work) || !std.f64.is_finite(energy)
+        || !std.f64.is_finite(balance_fx) || !std.f64.is_finite(balance_fy)
+        || !std.f64.is_finite(balance_mz) {
+        std.sys.Stdio.eprintln("p5parallel: non-finite energy or balance")
+        return 1
+    }
+    if !all_finite(x.view_of()) || !all_finite(r.view_of()) {
+        std.sys.Stdio.eprintln("p5parallel: non-finite output")
+        return 1
+    }
+    let residual_done = std.perf.now_ns()
+
+    let write_start = std.perf.now_ns()
+    let mid = (ny / 2) * stride
+    let top = ny * stride
+    let out = std.bytes.Bytes.new()
+    out.push_str("# p5parallel mode $mode ny $ny nodes $nodes elements $elements dofs $dofs free $free\n")
+    out.push_str("residual iterations $iterations reported_relative_residual $reported true_relative_residual $true_relative\n")
+    out.push_str("energy external_work_J $work strain_energy_J $energy strain_energy_over_exact $energy_ratio\n")
+    out.push_str("reaction rx_middle_N ${r[2 * mid]} ry_middle_N ${r[2 * mid + 1]} rx_top_N ${r[2 * top]}\n")
+    out.push_str("balance total_fx_N $balance_fx total_fy_N $balance_fy total_mz_Nm $balance_mz\n")
+    push_witness(mut out, "left_mid", mid, nx, ny, stride, x.view_of())
+    push_witness(mut out, "right_mid", mid + nx, nx, ny, stride, x.view_of())
+    push_witness(mut out, "left_bottom", 0, nx, ny, stride, x.view_of())
+    push_witness(mut out, "right_top", top + nx, nx, ny, stride, x.view_of())
+    push_witness(mut out, "center", mid + nx / 2, nx, ny, stride, x.view_of())
+    try { std.sys.Stdio.write_out(out.view_of())? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("p5parallel: cannot write results")
+            return 1
+        },
+    }
+    let write_done = std.perf.now_ns()
+
+    let setup_ns = setup_done - start
+    let assembly_ns = assembly_done - setup_done
+    let solve_ns = solve_done - assembly_done
+    let residual_ns = residual_done - solve_done
+    let write_ns = write_done - write_start
+    let total_ns = write_done - start
+    std.sys.Stdio.eprintln("timing mode=$mode ny=$ny nodes=$nodes elements=$elements dofs=$dofs free=$free iterations=$iterations reported_relative_residual=$reported true_relative_residual=$true_relative setup_ns=$setup_ns assembly_ns=$assembly_ns solve_ns=$solve_ns residual_ns=$residual_ns write_ns=$write_ns total_ns=$total_ns threads_requested=${plan.threads} pool_width=$width parallel=$parallel tasks=$max_tasks tasks_apply=$tasks_apply tasks_update=$tasks_update tasks_reduce=$tasks_reduce threshold_dofs=${plan.min_dofs} solve_stencil_ns=${stats.stencil_ns} solve_update_ns=${stats.update_ns} solve_reduction_ns=${stats.reduction_ns} solve_check_ns=${stats.check_ns}")
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    provide { std.tasks.PoolTasks } { command(args.view_of()) }
+}

@@ -1,0 +1,650 @@
+{
+  "schema": "catory-phase5-pcg-v2",
+  "case": {
+    "name": "pure bending, plane stress, T3, structured rectangular mesh",
+    "ny": 128,
+    "nx": 256,
+    "nodes": 33153,
+    "elements": 65536,
+    "dofs": 66306,
+    "free_dofs": 66303,
+    "supports": 3,
+    "h_m": 0.0078125,
+    "length_m": 2.0,
+    "height_m": 1.0,
+    "thickness_m": 0.01,
+    "young_Pa": 210000000000.0,
+    "poisson": 0.3,
+    "sigma_max_Pa": 100000000.0,
+    "curvature_per_m": 0.0009523809523809524,
+    "moment_Nm": 166666.66666666666,
+    "exact_strain_energy_J": 158.73015873015873,
+    "rounds": 3,
+    "round_order": "alternating plane/prototype per round, starting with plane",
+    "round_orders": [
+      [
+        "plane",
+        "prototype"
+      ],
+      [
+        "prototype",
+        "plane"
+      ],
+      [
+        "plane",
+        "prototype"
+      ]
+    ],
+    "threads_requested": 1,
+    "BLOOD_THREADS": "1",
+    "CATORY_THREADS": "1",
+    "prototype_mode": "stencil",
+    "prototype_max_iterations": 1000000,
+    "target": "PCG_TARGET=5e-11",
+    "accept": "PCG_ACCEPT=1e-10",
+    "restart_when_true_above": 1e-10,
+    "model_sha256": "8ffdd020cc291a0572ba7429f9bd55e6c27c87e8e81bbc875f15f6843cc68072",
+    "model_deleted_after_run": true,
+    "plane_commit": "e3d01d94ca76d236807e5902ee0047744b5d65b2",
+    "milestone_cap": {
+      "max_ny": 128,
+      "max_dofs": 70000
+    }
+  },
+  "provenance": {
+    "campaign": "e3d01d94",
+    "campaign_commit": "e3d01d94ca76d236807e5902ee0047744b5d65b2",
+    "campaign_solver_sources_sha256": "4be46a69a5c1fa5d48a83738dfd3055f5ffa4d20c1dbdbc45fe71037d031438b",
+    "campaign_solver_binary_sha256": "8335398af79ecc7a434833748e65ac0550a0319722804a185e140aee935ee9f1",
+    "git_available": false,
+    "git_parent_repository": false,
+    "pinned_base_commit_available": false,
+    "measured_head_commit": null,
+    "solver_sources_match_pinned_base": null,
+    "solver_sources_hash_matches_pinned": true,
+    "solver_sources_hash_matches_campaign": true,
+    "solver_sources_verification": "hash_only_no_git",
+    "solver_sources_verified": true,
+    "pinned_solver_commit": "e3d01d94ca76d236807e5902ee0047744b5d65b2",
+    "historical_pinned_solver_commit": "70f71081ead7d1f41baf301ea0a03adeca582290",
+    "solver_sources_origin": "explicit source tree (hash verified; git optional)",
+    "solver_sources_sha256": "4be46a69a5c1fa5d48a83738dfd3055f5ffa4d20c1dbdbc45fe71037d031438b",
+    "expected_solver_sources_sha256": "4be46a69a5c1fa5d48a83738dfd3055f5ffa4d20c1dbdbc45fe71037d031438b",
+    "plane_binary_sha256": "8335398af79ecc7a434833748e65ac0550a0319722804a185e140aee935ee9f1",
+    "expected_plane_binary_sha256": "8335398af79ecc7a434833748e65ac0550a0319722804a185e140aee935ee9f1",
+    "plane_binary_sha256_exact_matches": true,
+    "pcg_binary_sha256": "4ee967a481a909629bb9b80734d735347e1256b1d56a3bbbf409e5c4668a73dd",
+    "pcg_blood_source_sha256": "5054d80986b5169db1f624be91a33ad6db335c0515271885f336982dc29ec025",
+    "harness_sha256": "ea53cc5e91cc9fae8b34116fa9cfe9eeb7e7c9fcc845853168e5d858c318879a",
+    "lock": {
+      "path": "/tmp/catory-heavy.lock",
+      "mode": "exclusive flock (LOCK_EX) per heavy process before preflight"
+    }
+  },
+  "environment": {
+    "cpu": "AMD Ryzen 7 3700X 8-Core Processor",
+    "physical_cores": 8,
+    "logical_cpus": 16,
+    "memory_total": "31719044 kB",
+    "kernel": "Linux 7.0.0-48-generic x86_64",
+    "python": "3.15.3",
+    "blood": "blood 0.0.22 (#22a8a91f, store vintage #97d9c993)",
+    "clang": "Homebrew clang version 23.1.7",
+    "solver_sources": [
+      "workspace.blood",
+      "fem/balance.blood",
+      "fem/components.blood",
+      "fem/direct.blood",
+      "fem/direct_tests.blood",
+      "fem/package.blood",
+      "fem/parallel.blood",
+      "fem/rank.blood",
+      "fem/report.blood",
+      "fem/solve.blood",
+      "fem/sparse.blood",
+      "fem/text.blood",
+      "fem/wide.blood",
+      "plane/src/at2.blood",
+      "plane/src/at2_coupled.blood",
+      "plane/src/at2_coupled_tests.blood",
+      "plane/src/at2_solve.blood",
+      "plane/src/at2_solve_tests.blood",
+      "plane/src/at2_spectral.blood",
+      "plane/src/at2_spectral_tests.blood",
+      "plane/src/at2_split.blood",
+      "plane/src/at2_split_tests.blood",
+      "plane/src/at2_tests.blood",
+      "plane/src/contact.blood",
+      "plane/src/coupling.blood",
+      "plane/src/element.blood",
+      "plane/src/equilibrium.blood",
+      "plane/src/hyperelastic.blood",
+      "plane/src/input.blood",
+      "plane/src/main.blood",
+      "plane/src/mazars.blood",
+      "plane/src/mazars_tests.blood",
+      "plane/src/mechanism.blood",
+      "plane/src/model.blood",
+      "plane/src/nonlinear.blood",
+      "plane/src/package.blood",
+      "plane/src/plastic_tests.blood",
+      "plane/src/plasticity.blood"
+    ],
+    "solver_sources_sha256": "4be46a69a5c1fa5d48a83738dfd3055f5ffa4d20c1dbdbc45fe71037d031438b",
+    "requested_thread_environment": {
+      "CATORY_THREADS": null,
+      "BLOOD_THREADS": null
+    }
+  },
+  "preflight": {
+    "host": {
+      "memtotal_bytes": 32480301056,
+      "memavailable_bytes": 18933411840
+    },
+    "cgroup": {
+      "cgroup_v2_verified": true,
+      "levels": [
+        {
+          "level": 0,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 4957433856,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 6657228800,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 1,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 10531954688,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 7956901888,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 2,
+          "memory_max_bytes": 28185333760,
+          "memory_high_bytes": 26037850112,
+          "memory_current_bytes": 10929795072,
+          "headroom_max_bytes": 17255538688,
+          "headroom_high_bytes": 15108055040,
+          "swap_current_bytes": 7999377408,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 3,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 10929831936,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 7999377408,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 4,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 16435212288,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 13176606720,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 5,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 16796221440,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 13569679360,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 6,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 16797270016,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 13571362816,
+          "swap_max_bytes": null
+        },
+        {
+          "level": 7,
+          "memory_max_bytes": null,
+          "memory_high_bytes": null,
+          "memory_current_bytes": 16856297472,
+          "headroom_max_bytes": null,
+          "headroom_high_bytes": null,
+          "swap_current_bytes": 13762883584,
+          "swap_max_bytes": null
+        }
+      ],
+      "mount_root_memory_interface": false,
+      "effective_headroom_bytes": 15108055040,
+      "limiting_constraint": {
+        "level": 2,
+        "field": "memory.high",
+        "headroom_bytes": 15108055040
+      },
+      "finite_limit_present": true,
+      "swap_excluded": true
+    },
+    "effective_available_bytes": 15108055040,
+    "swap_excluded": true,
+    "estimated_peak_bytes": 152571904,
+    "safety_factor": 2.0,
+    "reserve_bytes": 2147483648,
+    "required_bytes": 2452627456,
+    "margin_ok": true,
+    "estimate_basis": "16777216 + 2048 * dofs bytes, conservative",
+    "rechecks": 6,
+    "rechecks_under_lock": true,
+    "min_effective_available_bytes": 14346858496,
+    "lock_path": "/tmp/catory-heavy.lock"
+  },
+  "load_average_before_after": [
+    [
+      4.8,
+      3.9,
+      3.2
+    ],
+    [
+      4.6,
+      3.9,
+      3.3
+    ]
+  ],
+  "plane": {
+    "role": "plane PCG/Jacobi reference, 1 thread, CSR, one solve per process",
+    "samples": [
+      {
+        "wall_s": 4.03,
+        "user_s": 4.0,
+        "system_s": 0.03,
+        "cpu_s": 4.03,
+        "peak_rss_kib": 45948,
+        "peak_rss_MiB": 44.9,
+        "tasks": 1,
+        "parse_ns": 36739782,
+        "assembly_ns": 47396974,
+        "supports_ns": 7218747,
+        "solve_ns": 3888001823,
+        "post_and_write_ns": 49493730,
+        "total_ns": 4028851056,
+        "round": 1,
+        "order": 1,
+        "output_sha256": "7dc4d68993ba054f5c7af14da439a7e52b44b83a993e9b13579306865a6b82b8"
+      },
+      {
+        "wall_s": 4.26,
+        "user_s": 4.22,
+        "system_s": 0.03,
+        "cpu_s": 4.25,
+        "peak_rss_kib": 45820,
+        "peak_rss_MiB": 44.7,
+        "tasks": 1,
+        "parse_ns": 37120779,
+        "assembly_ns": 47877065,
+        "supports_ns": 7255518,
+        "solve_ns": 4114185678,
+        "post_and_write_ns": 49078351,
+        "total_ns": 4255517391,
+        "round": 2,
+        "order": 4,
+        "output_sha256": "7dc4d68993ba054f5c7af14da439a7e52b44b83a993e9b13579306865a6b82b8"
+      },
+      {
+        "wall_s": 4.39,
+        "user_s": 4.35,
+        "system_s": 0.03,
+        "cpu_s": 4.38,
+        "peak_rss_kib": 45820,
+        "peak_rss_MiB": 44.7,
+        "tasks": 1,
+        "parse_ns": 36451275,
+        "assembly_ns": 46041445,
+        "supports_ns": 7254378,
+        "solve_ns": 4246471884,
+        "post_and_write_ns": 49745975,
+        "total_ns": 4385964957,
+        "round": 3,
+        "order": 5,
+        "output_sha256": "7dc4d68993ba054f5c7af14da439a7e52b44b83a993e9b13579306865a6b82b8"
+      }
+    ],
+    "summary": {
+      "wall_s": {
+        "median": 4.26,
+        "min": 4.03,
+        "max": 4.39
+      },
+      "user_s": {
+        "median": 4.22,
+        "min": 4.0,
+        "max": 4.35
+      },
+      "system_s": {
+        "median": 0.03,
+        "min": 0.03,
+        "max": 0.03
+      },
+      "cpu_s": {
+        "median": 4.25,
+        "min": 4.03,
+        "max": 4.38
+      },
+      "peak_rss_kib": {
+        "median": 45820,
+        "min": 45820,
+        "max": 45948
+      },
+      "peak_rss_MiB": {
+        "median": 44.7,
+        "min": 44.7,
+        "max": 44.9
+      },
+      "tasks": {
+        "median": 1,
+        "min": 1,
+        "max": 1
+      },
+      "parse_ns": {
+        "median": 36739782,
+        "min": 36451275,
+        "max": 37120779
+      },
+      "assembly_ns": {
+        "median": 47396974,
+        "min": 46041445,
+        "max": 47877065
+      },
+      "supports_ns": {
+        "median": 7254378,
+        "min": 7218747,
+        "max": 7255518
+      },
+      "solve_ns": {
+        "median": 4114185678,
+        "min": 3888001823,
+        "max": 4246471884
+      },
+      "post_and_write_ns": {
+        "median": 49493730,
+        "min": 49078351,
+        "max": 49745975
+      },
+      "total_ns": {
+        "median": 4255517391,
+        "min": 4028851056,
+        "max": 4385964957
+      }
+    },
+    "output_sha256": "7dc4d68993ba054f5c7af14da439a7e52b44b83a993e9b13579306865a6b82b8",
+    "iterations": 3107,
+    "reported_relative_residual": 5.774443737842789e-11,
+    "oracle_true_relative_residual": 5.7773784889756785e-11,
+    "evaluation": {
+      "prescribed_u_error_max_m": 0.0,
+      "l2_u_m2": 4.57120432333329e-07,
+      "l2_u_relative": 0.00035230364391078677,
+      "l2_u_strain_part_m2": 6.705595247896974e-08,
+      "l2_stress_Pa_m": 1216351.4772310425,
+      "l2_stress_relative": 0.014897202335483608,
+      "true_relative_residual": 5.7773784889756785e-11,
+      "reaction_max_over_half_edge_force": 2.515965461924452e-10,
+      "reported_reaction_gap_over_half_edge_force": 1.8189894035458564e-18,
+      "sum_fx_over_half_edge_force": 2.0700645535498553e-12,
+      "sum_fy_over_half_edge_force": 7.710659665605135e-11,
+      "sum_mz_over_moment": 1.8714486122917152e-10,
+      "stress_vs_displacement_max_over_sigma_max": 2.2418680600821973e-14,
+      "strain_energy_J": 158.69674907199044,
+      "strain_energy_over_exact": 0.9997895191535398
+    }
+  },
+  "prototype": {
+    "role": "isolated matrix-free Blood PCG/Jacobi, 1 thread, no mesh or CSR stored, stencil rows interior/boundary, one solve per process",
+    "samples": [
+      {
+        "wall_s": 2.34,
+        "user_s": 2.33,
+        "system_s": 0.0,
+        "cpu_s": 2.33,
+        "peak_rss_kib": 4528,
+        "peak_rss_MiB": 4.4,
+        "mode": "stencil",
+        "ny": 128,
+        "nodes": 33153,
+        "elements": 65536,
+        "dofs": 66306,
+        "free": 66303,
+        "iterations": 3107,
+        "reported_relative_residual": 4.909225485167984e-11,
+        "true_relative_residual": 5.7638091662630165e-11,
+        "setup_ns": 1790,
+        "assembly_ns": 2123196,
+        "solve_ns": 2328279301,
+        "residual_ns": 204065,
+        "write_ns": 8858403,
+        "total_ns": 2339466775,
+        "round": 1,
+        "order": 2,
+        "output_sha256": "71563c1ea390d435767be734401598bdd8be848e669beec2e63c1ff6e4685d03"
+      },
+      {
+        "wall_s": 2.37,
+        "user_s": 2.37,
+        "system_s": 0.0,
+        "cpu_s": 2.37,
+        "peak_rss_kib": 4396,
+        "peak_rss_MiB": 4.3,
+        "mode": "stencil",
+        "ny": 128,
+        "nodes": 33153,
+        "elements": 65536,
+        "dofs": 66306,
+        "free": 66303,
+        "iterations": 3107,
+        "reported_relative_residual": 4.909225485167984e-11,
+        "true_relative_residual": 5.7638091662630165e-11,
+        "setup_ns": 1740,
+        "assembly_ns": 2021374,
+        "solve_ns": 2359927062,
+        "residual_ns": 203154,
+        "write_ns": 11738566,
+        "total_ns": 2373891916,
+        "round": 2,
+        "order": 3,
+        "output_sha256": "71563c1ea390d435767be734401598bdd8be848e669beec2e63c1ff6e4685d03"
+      },
+      {
+        "wall_s": 2.31,
+        "user_s": 2.31,
+        "system_s": 0.0,
+        "cpu_s": 2.31,
+        "peak_rss_kib": 4592,
+        "peak_rss_MiB": 4.5,
+        "mode": "stencil",
+        "ny": 128,
+        "nodes": 33153,
+        "elements": 65536,
+        "dofs": 66306,
+        "free": 66303,
+        "iterations": 3107,
+        "reported_relative_residual": 4.909225485167984e-11,
+        "true_relative_residual": 5.7638091662630165e-11,
+        "setup_ns": 1850,
+        "assembly_ns": 2037194,
+        "solve_ns": 2305252959,
+        "residual_ns": 196894,
+        "write_ns": 9642141,
+        "total_ns": 2317131068,
+        "round": 3,
+        "order": 6,
+        "output_sha256": "71563c1ea390d435767be734401598bdd8be848e669beec2e63c1ff6e4685d03"
+      }
+    ],
+    "summary": {
+      "wall_s": {
+        "median": 2.34,
+        "min": 2.31,
+        "max": 2.37
+      },
+      "user_s": {
+        "median": 2.33,
+        "min": 2.31,
+        "max": 2.37
+      },
+      "system_s": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "cpu_s": {
+        "median": 2.33,
+        "min": 2.31,
+        "max": 2.37
+      },
+      "peak_rss_kib": {
+        "median": 4528,
+        "min": 4396,
+        "max": 4592
+      },
+      "peak_rss_MiB": {
+        "median": 4.4,
+        "min": 4.3,
+        "max": 4.5
+      },
+      "iterations": {
+        "median": 3107,
+        "min": 3107,
+        "max": 3107
+      },
+      "reported_relative_residual": {
+        "median": 4.909225485167984e-11,
+        "min": 4.909225485167984e-11,
+        "max": 4.909225485167984e-11
+      },
+      "true_relative_residual": {
+        "median": 5.7638091662630165e-11,
+        "min": 5.7638091662630165e-11,
+        "max": 5.7638091662630165e-11
+      },
+      "setup_ns": {
+        "median": 1790,
+        "min": 1740,
+        "max": 1850
+      },
+      "assembly_ns": {
+        "median": 2037194,
+        "min": 2021374,
+        "max": 2123196
+      },
+      "solve_ns": {
+        "median": 2328279301,
+        "min": 2305252959,
+        "max": 2359927062
+      },
+      "residual_ns": {
+        "median": 203154,
+        "min": 196894,
+        "max": 204065
+      },
+      "write_ns": {
+        "median": 9642141,
+        "min": 8858403,
+        "max": 11738566
+      },
+      "total_ns": {
+        "median": 2339466775,
+        "min": 2317131068,
+        "max": 2373891916
+      }
+    },
+    "output_sha256": "71563c1ea390d435767be734401598bdd8be848e669beec2e63c1ff6e4685d03",
+    "iterations": 3107,
+    "reported_relative_residual": 4.909225485167984e-11,
+    "oracle_true_relative_residual": 5.762750387061756e-11,
+    "header_true_relative_residual": 5.7638091662630165e-11,
+    "evaluation": {
+      "prescribed_u_error_max_m": 0.0,
+      "l2_u_m2": 4.571216250235057e-07,
+      "l2_u_relative": 0.00035230456311952384,
+      "l2_u_strain_part_m2": 6.705597017029458e-08,
+      "l2_stress_Pa_m": 1216351.477230679,
+      "l2_stress_relative": 0.014897202335479157,
+      "true_relative_residual": 5.762750387061756e-11,
+      "reaction_max_over_half_edge_force": 4.6841670034325486e-11,
+      "reported_reaction_gap_over_half_edge_force": 3.637978807091713e-18,
+      "sum_fx_over_half_edge_force": 2.658160944690735e-12,
+      "sum_fy_over_half_edge_force": 2.2957459833605755e-11,
+      "sum_mz_over_moment": 3.3137631817226066e-11,
+      "stress_vs_displacement_max_over_sigma_max": 0.0,
+      "strain_energy_J": 158.69674905046122,
+      "strain_energy_over_exact": 0.9997895190179057
+    }
+  },
+  "gaps_prototype_vs_plane": {
+    "displacement": {
+      "relative_l2": 9.36737421910238e-10,
+      "max_abs": 1.455029889976811e-12,
+      "max_over_scale": 7.500700650243548e-10,
+      "max_pointwise_over_reference": 0.81319310813579
+    },
+    "reaction": {
+      "max_abs_N": 5.13357435920625e-05,
+      "max_over_traction": 2.0534297436825e-10,
+      "rms_over_traction": 1.1468019874477613e-12,
+      "traction_scale_N": 250000.0,
+      "note": "reactions at the three natural-zero supports are roundoff; difference is normalised by traction"
+    }
+  },
+  "timing_comparison": {
+    "solve_ns_median_plane": 4114185678,
+    "solve_ns_median_prototype": 2328279301,
+    "solve_ns_plane_over_prototype": 1.7670498879721819,
+    "wall_s_median_plane": 4.26,
+    "wall_s_median_prototype": 2.34,
+    "total_ns_median_plane": 4255517391,
+    "total_ns_median_prototype": 2339466775,
+    "note": "solve_ns of the prototype includes the strict true-residual recomputation and any restarts; residual_ns is only reaction reconstruction and final checks."
+  },
+  "memory_projection": {
+    "basis": "array bytes only: 5 full vectors (x, r, p, Kp, inv_diag) at 8 bytes per dof; no mesh, connectivity or CSR stored.  Text output buffers and runtime overhead are additional and not suited to 10M as-is.",
+    "measured_mesh": {
+      "ny": 128,
+      "nodes": 33153,
+      "elements": 65536,
+      "dofs": 66306,
+      "free_dofs": 66303,
+      "nnz": 922116,
+      "prototype_array_bytes": 2652240
+    },
+    "projected_target": {
+      "target_dofs": 10000000,
+      "ny": 1582,
+      "nodes": 5010195,
+      "elements": 10010896,
+      "dofs": 10020390,
+      "free_dofs": 10020387,
+      "nnz": 140209500,
+      "prototype_vector_bytes": 400815600,
+      "prototype_vector_MiB": 382.24754333496094,
+      "csr_array_bytes": 2323515128,
+      "csr_array_MiB": 2215.8767013549805,
+      "csr_over_prototype_ratio": 5.7969678026503955,
+      "current_strict_preflight_estimate_bytes": 20538535936,
+      "current_strict_preflight_required_bytes": 43224555520,
+      "current_parser_node_cap": 1000000,
+      "exceeds_current_parser_node_cap": true,
+      "note": "projection only; no 10M mesh is generated, stored or resolved. The prototype array budget fits the host, but the existing conservative preflight estimator (2 KiB/dof x 2 + 2 GiB reserve) and the plane parser node cap would refuse this size without a measured, size-specific memory model."
+    }
+  },
+  "failures": [],
+  "passed": true
+}

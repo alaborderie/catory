@@ -9,6 +9,7 @@ reference; plane/validation/bending.py supplies the physical oracle.
 """
 
 import hashlib
+import json
 import math
 import os
 import shutil
@@ -341,6 +342,14 @@ class HarnessChecks(unittest.TestCase):
             bench_pcg.expected_plane_binary_sha256(bench_pcg.PINNED_SOLVER_COMMIT),
             bench_pcg.PINNED_PLANE_BINARY_SHA256,
         )
+        self.assertEqual(
+            bench_pcg.KNOWN_PLANE_SOURCES[bench_pcg.J2_SOLVER_COMMIT],
+            bench_pcg.J2_SOLVER_SOURCES_SHA256,
+        )
+        self.assertEqual(
+            bench_pcg.expected_plane_binary_sha256(bench_pcg.J2_SOLVER_COMMIT),
+            bench_pcg.J2_PLANE_BINARY_SHA256,
+        )
         # Old campaign JSONs stay byte-identical and traceable.
         for name in bench_pcg.ARCHIVED_REPORTS:
             report = bench_pcg.verify_archived_report(HERE / "results" / name)
@@ -361,7 +370,7 @@ class HarnessChecks(unittest.TestCase):
                 "stencil", 2, counts2, 1,
             )
 
-    def test_exact_plane_binary_sha_matches_both_versions_and_refuses_mutations(self):
+    def test_exact_plane_binary_sha_matches_all_campaigns_and_refuses_mutations(self):
         for name, entry in bench_pcg.SOLVER_VERSIONS.items():
             with self.subTest(campaign=name):
                 sha = entry["binary_sha256"]
@@ -378,15 +387,18 @@ class HarnessChecks(unittest.TestCase):
                 self.assertFalse(
                     bench_pcg.plane_binary_matches(sha[:8], entry["commit"])[0]
                 )
-        # Version inversion: each known binary hash is refused for the other commit.
-        a = bench_pcg.SOLVER_VERSIONS["70f71081"]
-        b = bench_pcg.SOLVER_VERSIONS["ba421d34"]
-        self.assertFalse(
-            bench_pcg.plane_binary_matches(a["binary_sha256"], b["commit"])[0]
-        )
-        self.assertFalse(
-            bench_pcg.plane_binary_matches(b["binary_sha256"], a["commit"])[0]
-        )
+        # Version inversion: each known binary hash is refused for every other commit.
+        entries = list(bench_pcg.SOLVER_VERSIONS.values())
+        for first in entries:
+            for second in entries:
+                if first["commit"] == second["commit"]:
+                    continue
+                with self.subTest(first=first["commit"], second=second["commit"]):
+                    self.assertFalse(
+                        bench_pcg.plane_binary_matches(
+                            first["binary_sha256"], second["commit"]
+                        )[0]
+                    )
         with self.assertRaises(bench_pcg.PcgError):
             bench_pcg.campaign_for_commit("0" * 40)
 
@@ -432,6 +444,26 @@ class HarnessChecks(unittest.TestCase):
                 bench_pcg.provenance(
                     PLANE, PCG, plane_commit=commit, plane_source_dir=sources,
                 )
+
+    def test_j2_campaign_report_records_explicit_identity(self):
+        report_path = HERE / "results" / "ny128-e3d01d94.json"
+        report = json.loads(report_path.read_text())
+        entry = bench_pcg.SOLVER_VERSIONS["e3d01d94"]
+        prov = report["provenance"]
+        self.assertEqual(report["schema"], "catory-phase5-pcg-v2")
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["failures"], [])
+        self.assertEqual(prov["campaign"], "e3d01d94")
+        self.assertEqual(prov["pinned_solver_commit"], entry["commit"])
+        self.assertEqual(prov["solver_sources_sha256"], entry["sources_sha256"])
+        self.assertEqual(prov["plane_binary_sha256"], entry["binary_sha256"])
+        self.assertTrue(prov["solver_sources_verified"])
+        self.assertTrue(prov["plane_binary_sha256_exact_matches"])
+        self.assertEqual(report["case"]["rounds"], 3)
+        self.assertEqual(report["case"]["round_orders"],
+                         [["plane", "prototype"], ["prototype", "plane"],
+                          ["plane", "prototype"]])
+        self.assertTrue(report["passed"])
 
 
 if __name__ == "__main__":

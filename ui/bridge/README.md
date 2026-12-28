@@ -109,3 +109,16 @@ Sur la base `7dd0c5c`, avec le verrou partagé tenu par `ui.solver` :
   de `ui/bridge/out/`. La mesure du temps total d'un calcul réel complet n'a
   pas pu être refaite ensuite : le verrou partagé était tenu par un calcul
   concurrent, et l'adaptateur ne le contourne ni ne le double.
+
+## Campagne `e3d01d9` du 28 décembre 2026
+
+```sh
+python3 ui/bridge/run.py elastic-strip 100 ui/bridge/out/e3d01d9/elastic.txt
+python3 ui/bridge/run.py at2-strip 300 ui/bridge/out/e3d01d9/at2.txt
+```
+
+Binaire `plane` compilé à `e3d01d9`, SHA-256
+`8335398af79ecc7a434833748e65ac0550a0319722804a185e140aee935ee9f1`. Les deux
+fichiers sont égaux octet pour octet à ceux de `ba421d3` : `elastic.txt`
+`edd3cd9a…`, `at2.txt` `9c7b026f…`. Les 14 tests passent. Non-régression de ces
+deux exemples seulement, qui n'exercent pas la plasticité.

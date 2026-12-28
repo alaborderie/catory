@@ -15,14 +15,14 @@ T3 (`witness`) et un opérateur par stencil catégorisé (`stencil`).
 - `src/package.blood`, `workspace.blood`, `Makefile` : construction isolée.
 - `bench_pcg.py` : mesure `ny<=128`, 3 tours, ordre alterné `plane`/prototype,
   une résolution par processus, préflight mémoire strict et verrou partagé,
-  SHA exact des sources et du binaire `plane` pour chacune des deux versions
+  SHA exact des sources et du binaire `plane` pour chacune des trois campagnes
   validées, comparaisons nodales, oracle physique et projection 10M.
 - `test_pcg.py` : comparaison à `plane` 1 fil et au T3 indépendant, oracle
   `bending.evaluate`, régression de déterminisme, rejets, non-convergence
-  (`ny=16`, 350 itérations), empreintes exactes bi-version, mutations et
+  (`ny=16`, 350 itérations), empreintes exactes trois campagnes, mutations et
   rapports archivés.
-- `results/` : deux rapports historiques inchangés et le nouveau rapport
-  `ny128-newton.json`.
+- `results/` : deux rapports historiques inchangés, le rapport
+  `ny128-newton.json` conservé et le nouveau rapport `ny128-e3d01d94.json`.
 
 ## Interface et méthode
 
@@ -75,29 +75,31 @@ p5pcg <witness|stencil> NY MAX_ITERATIONS
 
 ## Commandes de reproduction
 
-Depuis la racine de l'archive publique actuelle (sources `ba421d34` SHA-256
-`12a6dd34…`, sans `.git`), construire proprement `plane` et `pcg` sous un seul
+Depuis une copie neuve des sources J2 `e3d01d94` (sans `.git` ni `.blood`,
+sources SHA-256 `4be46a69…`), construire proprement `plane` et `pcg` sous un seul
 `flock /tmp/catory-heavy.lock` avec le préflight mémoire strict sous ce même
-verrou. Les tests ne sont pas enveloppés dans un `flock` externe :
-`test_pcg.py` prend lui-même le verrou autour de chaque acquisition lourde et
-y refait le préflight strict, ce qui évite un double verrou. De même,
-`bench_pcg.py` prend le verrou et refait le préflight sous ce verrou pour
-chaque résolution ; ne pas l'envelopper non plus dans un `flock`.
+verrou. `make clean` ne supprime que `build/` et laisse `plane/src/.blood` (et
+`perf/phase5/pcg/src/.blood`) : utiliser une copie neuve sans `.blood` ou une
+base vide dédiée par `--db` sans effacer les bases utilisateur ;
+`BLOOD_OBJ_CACHE=0` ne désactive que le cache d'objets. Les tests ne sont pas
+enveloppés dans un `flock` externe : `test_pcg.py` prend lui-même le verrou
+autour de chaque acquisition lourde et y refait le préflight strict, ce qui
+évite un double verrou. De même, `bench_pcg.py` prend le verrou et refait le
+préflight sous ce verrou pour chaque résolution ; ne pas l'envelopper non plus
+dans un `flock`.
 
 ```sh
 flock /tmp/catory-heavy.lock bash -c 'set -e
 python3 -I -c "import sys; sys.path.insert(0, \"perf/phase5\"); import bench; bench.preflight_memory(128)"
-make -C plane clean
 make -C plane plane
-make -C perf/phase5/pcg clean
 make -C perf/phase5/pcg pcg
 make -C perf/phase5/pcg check'
 sha256sum plane/build/plane perf/phase5/pcg/build/pcg
 python3 -m unittest discover -s perf/phase5/pcg -v
 python3 -I perf/phase5/pcg/bench_pcg.py --ny 128 --repeat 3 \
-  --plane-commit ba421d3436cfcd2541d3f28d42e6e649d7deff66 \
+  --plane-commit e3d01d94ca76d236807e5902ee0047744b5d65b2 \
   --plane-source-dir . --plane-binary plane/build/plane \
-  --out perf/phase5/pcg/results/replay-ba421d34.json
+  --out perf/phase5/pcg/results/replay-e3d01d94.json
 ```
 
 `--out` refuse d'écraser un rapport existant. Les sorties brutes et le modèle
@@ -117,7 +119,7 @@ texte temporaire sont supprimés ; seul le JSON nettoyé est conservé.
 
 ## Provenance et campagne
 
-Le harnais réutilise le contrôle bi-version validé de `perf/phase5/bench.py`
+Le harnais réutilise le contrôle multi-campagnes validé de `perf/phase5/bench.py`
 (`SOLVER_VERSIONS`, `inspect_solver_provenance`, `validate_solver_provenance`)
 et exige, pour chaque campagne, l'empreinte **exacte** du binaire `plane` en
 plus du commit exact et du SHA-256 exact des 38 sources solveur :
@@ -126,33 +128,39 @@ plus du commit exact et du SHA-256 exact des 38 sources solveur :
 | --- | --- | --- | --- |
 | `70f71081` | `70f71081ead7d1f41baf301ea0a03adeca582290` | `7192d8b46245eaf1472a5477cfcc1f22353d6d2a8c4e37845175048fea7e2c13` | `4384e3fd6d284709acc95258c0b073b1a10bc3528ffac291b27b2269ddbb8fb0` |
 | `ba421d34` | `ba421d3436cfcd2541d3f28d42e6e649d7deff66` | `12a6dd34fcb960c752f5c2b56359730d6dda3d1d5d653b7c2080aca1715cda37` | `fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b` |
+| `e3d01d94` (J2) | `e3d01d94ca76d236807e5902ee0047744b5d65b2` | `4be46a69a5c1fa5d48a83738dfd3055f5ffa4d20c1dbdbc45fe71037d031438b` | `8335398af79ecc7a434833748e65ac0550a0319722804a185e140aee935ee9f1` |
 
 Toute inversion de version, tout préfixe tronqué, toute mutation du binaire ou
 d'une source, et tout mélange campagne/sources/binaire sont refusés avant
-lancement. Les tests couvrent les deux versions, les mutations d'un caractère
+lancement. Les tests couvrent les trois campagnes, les mutations d'un caractère
 hexadécimal, le préfixe seul, l'inversion croisée des binaires, un binaire
-muté et un arbre source muté.
+muté et un arbre source muté. Le prototype `pcg` est autonome (source Blood
+`5054d809…`, binaire reconstruit `4ee967a4…`) ; il ne dépend d'aucune source
+`solid`.
 
 ### Rejeu sans Git ni `git archive`
 
 Le rejeu ne dépend pas de l'historique Git privé et n'appelle pas `git archive` :
 le harnais calcule les SHA-256 des fichiers et accepte `hash_only_no_git` (ou
 `hash_only_commit_unavailable`) dès que les 38 sources et le binaire `plane`
-correspondent exactement à la campagne. L'archive publique actuelle, même sans
-`.git`, porte les sources `ba421d34` (`12a6dd34…`) ; la commande ci-dessus
-pointe `--plane-source-dir .` et `--plane-binary plane/build/plane`, et
+correspondent exactement à la campagne. La copie isolée J2 `e3d01d94`, même
+sans `.git`, porte les sources `4be46a69…` ; la commande ci-dessus pointe
+`--plane-source-dir .` et `--plane-binary plane/build/plane`, et
 `sha256sum plane/build/plane` doit donner
-`fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b`.
+`8335398af79ecc7a434833748e65ac0550a0319722804a185e140aee935ee9f1`.
+L'archive publique antérieure `ba421d34` portait `12a6dd34…` et
+`fcf858a4…` ; elle ne doit pas être confondue avec l'arbre J2.
 
-La campagne historique `70f71081` exige un arbre ancien aux sources
-`7192d8b4…` et un binaire `4384e3fd…` ; elle n'est pas rejouable depuis
-l'archive publique actuelle (sources `12a6dd34…`). Sur un autre arbre extrait
-sans `.git`, adapter `--plane-source-dir` et `--plane-binary` vers cet arbre et
-son binaire reconstruit proprement ; pour `70f71081`, utiliser
-`--plane-commit 70f71081ead7d1f41baf301ea0a03adeca582290` et un nouveau nom de
-sortie. Le harnais refuse tout `--out` déjà présent, donc aucun des trois
-rapports conservés (`ny128.json`, `ny128-ba421d3.json`, `ny128-newton.json`)
-n'est écrasé ; le nom `replay-ba421d34.json` n'existe pas dans `results/`.
+Les campagnes historiques `70f71081` (`7192d8b4…` / `4384e3fd…`) et
+`ba421d34` (`12a6dd34…` / `fcf858a4…`) exigent leurs arbres anciens ; elles ne
+sont pas rejouables depuis la copie J2 (`4be46a69…` / `8335398a…`). Sur un
+autre arbre extrait sans `.git`, adapter `--plane-source-dir` et
+`--plane-binary` vers cet arbre et son binaire reconstruit proprement ; pour
+`70f71081` ou `ba421d34`, utiliser leur `--plane-commit` exact et un nouveau nom
+de sortie. Le harnais refuse tout `--out` déjà présent, donc aucun des rapports
+conservés (`ny128.json`, `ny128-ba421d3.json`, `ny128-newton.json`,
+`ny128-e3d01d94.json`) n'est écrasé ; le nom `replay-e3d01d94.json` n'existe
+pas dans `results/`.
 
 ### Traçabilité des deux anciens JSON conservés
 
@@ -224,7 +232,7 @@ identiques sur les 3 tours et identiques à celles de 70f71081 (`plane` SHA
 `7dc4d689…`, prototype SHA `224f3898…`), oracle physique et contrôles passés.
 Ces campagnes restent séparées.
 
-## Campagne Newton courante (`results/ny128-newton.json`)
+## Campagne Newton conservée (`results/ny128-newton.json`)
 
 Campagne distincte après alignement du prototype sur la cible récursive
 `5e-11`, reprise si résidu vrai `> 1e-10` et refus si budget épuisé. Trois
@@ -259,8 +267,40 @@ prototype SHA `71563c1ea390d435767be734401598bdd8be848e669beec2e63c1ff6e4685d03`
 Écarts prototype/`plane` : déplacement L2 relatif 9,367e-10, max/échelle
 7,501e-10 ; réaction max/traction 2,053e-10, RMS/traction 1,147e-12 ; toutes
 les évaluations physiques passent, résidu vrai prototype `5,763e-11` contre
-`5,777e-11` pour `plane`. Les deux anciens JSON et leur traçabilité restent
+`5,777e-11` pour `plane`. Les trois anciens JSON et leur traçabilité restent
 intacts.
+
+## Campagne J2 (`results/ny128-e3d01d94.json`)
+
+Campagne distincte sur les sources J2 `e3d01d94` (sources `4be46a69…`, binaire
+`plane` reconstruit proprement sans cache `8335398a…`, provenance
+`hash_only_no_git`), trois tours, 1 fil, **ordre alterné**
+`plane`→prototype, prototype→`plane`, `plane`→prototype, une résolution complète
+par processus, `ny=128`. Prototype inchangé : source Blood `5054d809…`, binaire
+reconstruit isolé `4ee967a4…`, harnais
+`ea53cc5e91cc9fae8b34116fa9cfe9eeb7e7c9fcc845853168e5d858c318879a`.
+Rapport `results/ny128-e3d01d94.json` SHA-256
+`74e458ddb46ae1bd7c68891fc870fe2f42c6e7922469f5ef58432f46286d74b7`.
+Préflight : exigence 2 452 627 456 octets, disponible minimal
+14 346 858 496 octets sur 6 re-vérifications sous verrou, swap exclu, limite
+`memory.high` de niveau 2 ; charge avant/après `[4,8, 3,9, 3,2]` /
+`[4,6, 3,9, 3,3]`. Médianes (min–max sur 3 tours) :
+
+| solveur | itérations | résolution `solve_ns` s | total s | mural s [min, max] | RSS pic Mio | résidu vrai |
+| --- | ---: | ---: | ---: | --- | ---: | ---: |
+| plane 1 fil (e3d01d94) | 3 107 | 4,1142 | 4,2555 | 4,260 [4,030, 4,390] | 44,7 | 5,777e-11 |
+| prototype stencil | 3 107 | 2,3283 | 2,3395 | 2,340 [2,310, 2,370] | 4,4 | 5,763e-11 |
+
+Comparaison principale `solve_ns` : médiane `plane` 4,1142 s contre prototype
+2,3283 s, soit `plane/prototype = 1,767×` ; le mural médian est 4,260 s contre
+2,340 s (`1,821×`). Sorties identiques sur les 3 tours (`plane` SHA
+`7dc4d68993ba054f5c7af14da439a7e52b44b83a993e9b13579306865a6b82b8`,
+prototype SHA
+`71563c1ea390d435767be734401598bdd8be848e669beec2e63c1ff6e4685d03`).
+Écarts prototype/`plane` : déplacement L2 relatif 9,367e-10, max/échelle
+7,501e-10 ; réaction max/traction 2,053e-10, RMS/traction 1,147e-12 ; toutes
+les évaluations physiques passent. Les trois anciens rapports et leur
+traçabilité restent intacts.
 
 ## Budget et faisabilité 10M (projection seule, aucun 10M lancé)
 
@@ -285,7 +325,7 @@ intermédiaire avant toute montée.
 
 ## Tests
 
-`python3 -m unittest discover -s perf/phase5/pcg -v` : **8/8 tests OK**, aucun
+`python3 -m unittest discover -s perf/phase5/pcg -v` : **9/9 tests OK**, aucun
 saut. Le test principal compare les deux modes (`witness`, `stencil`) à `plane`
 1 fil et au T3 indépendant sur `ny=2, 4, 8, 16` : pire écart de résidu vrai
 1,346e-15, déplacement L2 relatif 8,011e-12, réaction max/traction 3,250e-12,
@@ -294,7 +334,9 @@ vérifiées, régression SHA `ny=4` (`witness`
 `a907d88f…`, `stencil` `b8724e3d…`), rejets d'entrées (13 cas) et
 non-convergence (`max_iterations=1`, code 1, stdout vide) dans les deux modes,
 plus le cas `ny=16`, 350 itérations refusé code 1 avec diagnostic de
-non-convergence et stdout vide. Les contrôles d'empreintes exactes des deux
+non-convergence et stdout vide. Les contrôles d'empreintes exactes des trois
 binaires `plane`, les mutations/inversions, la provenance mutée (binaire et
-sources) et l'altération d'un JSON archivé sont ajoutés. Les acquisitions de
-tests petits sont regroupées sous un verrou avec préflight par charge.
+sources), l'altération d'un JSON archivé et l'identité du rapport J2 sont
+ajoutés. Les acquisitions de tests petits sont regroupées sous un verrou avec
+préflight par charge. Après reconstruction isolée de `pcg` (source `5054d809…`,
+binaire `4ee967a4…`), les 9 tests passent sans erreur.

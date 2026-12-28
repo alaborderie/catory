@@ -14,7 +14,7 @@ from ui.glb.glb import decode_glb, decode_static_glb
 
 ROOT = Path(__file__).resolve().parents[3]
 BSDIR = ROOT / "ui/bloodshot"
-NAMES = ("historique", "ba421d3")
+NAMES = ("historique", "ba421d3", "e3d01d9")
 
 
 def inputs(spec):
@@ -114,31 +114,34 @@ class RealStateTests(unittest.TestCase):
         return self.require(name)[1].split("STEP\n")[1:]
 
     def test_reproducible_without_picking_up_other_files(self):
-        name = "historique"
-        spec = prepare.load_spec(name)
-        built = self.require(name)
-        with tempfile.TemporaryDirectory() as tmp:
-            clone(spec, tmp)
-            first = prepare.build(spec, Path(tmp))
-            extra = Path(tmp) / "ui/bridge/out/ba421d3/at2.txt"
-            extra.parent.mkdir(parents=True)
-            extra.write_text(SAMPLE)
-            self.assertEqual(prepare.build(spec, Path(tmp))[:2], first[:2])
-        self.assertEqual(first[:2], built[:2])
+        for name in NAMES:
+            with self.subTest(campagne=name):
+                spec = prepare.load_spec(name)
+                built = self.require(name)
+                with tempfile.TemporaryDirectory() as tmp:
+                    clone(spec, tmp)
+                    first = prepare.build(spec, Path(tmp))
+                    decoy = "ba421d3" if name != "ba421d3" else "historique"
+                    extra = Path(tmp) / prepare.load_spec(decoy)["at2"]["path"]
+                    extra.parent.mkdir(parents=True, exist_ok=True)
+                    extra.write_text(SAMPLE)
+                    self.assertEqual(prepare.build(spec, Path(tmp))[:2], first[:2])
+                self.assertEqual(first[:2], built[:2])
 
     def test_altered_input_rejected(self):
-        name = "ba421d3"
-        self.require(name)
-        spec = prepare.load_spec(name)
-        for victim in (spec["at2"]["path"], spec["solid"]["dir"] + "/solid-tension-state-050.glb"):
-            with self.subTest(victim=victim), tempfile.TemporaryDirectory() as tmp:
-                clone(spec, tmp)
-                target = Path(tmp) / victim
-                data = bytearray(target.read_bytes())
-                data[-2] ^= 1
-                target.write_bytes(bytes(data))
-                with self.assertRaises(prepare.InputError):
-                    prepare.build(spec, Path(tmp))
+        for name in NAMES:
+            with self.subTest(campagne=name):
+                self.require(name)
+                spec = prepare.load_spec(name)
+                for victim in (spec["at2"]["path"], spec["solid"]["dir"] + "/solid-tension-state-050.glb"):
+                    with self.subTest(campagne=name, victim=victim), tempfile.TemporaryDirectory() as tmp:
+                        clone(spec, tmp)
+                        target = Path(tmp) / victim
+                        data = bytearray(target.read_bytes())
+                        data[-2] ^= 1
+                        target.write_bytes(bytes(data))
+                        with self.assertRaises(prepare.InputError):
+                            prepare.build(spec, Path(tmp))
 
     def test_every_state_shows_its_provenance(self):
         for name in NAMES:
@@ -153,14 +156,15 @@ class RealStateTests(unittest.TestCase):
                 self.assertEqual(built[1].count("\nC ") + built[1].startswith("C "), 1)
 
     def test_at2_context_units_and_french(self):
-        name = "ba421d3"
-        steps = self.steps(name)
-        for step in steps[3:]:
-            for text in ("E = 1000 Pa", "épaisseur 100 mm", "Gc = 1e-5 J/m²", " mN ", "endommagement d",
-                         "O (0 ; 0)"):
-                self.assertIn(text, step)
-            self.assertNotIn("damage", step)
-        self.assertIn("force : 1,999 mN", steps[4])
+        for name in NAMES:
+            with self.subTest(campagne=name):
+                steps = self.steps(name)
+                for step in steps[3:]:
+                    for text in ("E = 1000 Pa", "épaisseur 100 mm", "Gc = 1e-5 J/m²", " mN ", "endommagement d",
+                                 "O (0 ; 0)"):
+                        self.assertIn(text, step)
+                    self.assertNotIn("damage", step)
+                self.assertIn("force : 1,999 mN", steps[4])
 
     def test_scene_keeps_exact_geometry(self):
         for name in NAMES:

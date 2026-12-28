@@ -10,13 +10,19 @@ python3 -m unittest discover -s article -v  # chiffres, HTML, mise à jour
 ```
 
 Python 3.9+, bibliothèque standard seule. Entrées : la table `SOURCES` de `build.py`. La 3D vient
-de `ladder-797eff4.json`, comparé à la campagne historique `ladder.json`.
+de `ladder-797eff4.json`, comparé à la campagne historique `ladder.json`. L'étude spatiale Ep121
+vient de `python/studies/notched_beam/mesh_refinement/results.json` (binaire historique pré-J2) et
+les paliers PCG isolés de `perf/phase5/scale/results/ny384-trial-traced.json` et
+`ny512-trial-traced.json`, distincts du moteur `plane` intégré.
 
 Après une nouvelle mesure, relancer les trois commandes. Une phrase qui n'est plus soutenue
 par les chiffres arrête la construction (`claim`). Les cas et les niveaux attendus sont listés
 dans `CMP_LEVELS` et `C3M_LEVELS`. La mesure de flexion 2D sur le moteur intégré (`m2di`)
 vérifie aussi l'empreinte des sources publiées `workspace.blood`, `fem/*.blood` et
-`plane/src/*.blood`. La section cohésive vérifie les états, les bilans, les points de référence
+`plane/src/*.blood` ; les sections LE1, bicouche et thermoélastique vérifient de même les
+empreintes courantes de leurs sources. Les rapports linéaires antérieurs au correctif J2 sont
+cités comme archives séparées : `plane/validation/history/` et
+`perf/pcg/results/history/bending-integrated-ny512-t4-12a6dd34.json`. La section cohésive vérifie les états, les bilans, les points de référence
 et les empreintes du rapport `benchmarks/cohesive/results.json`, ainsi que la concordance des
 sources présentes, depuis `benchmarks/cohesive/README.md` et `damage/README.md`.
 
