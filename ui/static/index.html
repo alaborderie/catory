@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'">
+<title>Catory : calcul d’éprouvettes</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#resultats">Aller aux résultats</a>
+<header>
+  <h1>Catory</h1>
+  <button type="button" id="open-help">Notice</button>
+</header>
+
+<div class="layout">
+  <form id="setup" aria-label="Données du calcul">
+    <fieldset id="examples">
+      <legend>Exemple</legend>
+      <p id="examples-state">Chargement des exemples…</p>
+    </fieldset>
+    <p id="description"></p>
+    <div class="load">
+      <label for="load-number">Déplacement imposé (µm)</label>
+      <input type="number" id="load-number" step="any" inputmode="decimal" disabled aria-describedby="load-bounds">
+      <input type="range" id="load-range" aria-label="Déplacement imposé, curseur" disabled>
+      <p id="load-bounds" class="hint"></p>
+    </div>
+    <div class="actions">
+      <button type="submit" id="solve" class="primary" disabled>Lancer le calcul</button>
+      <button type="button" id="cancel" hidden>Annuler</button>
+    </div>
+  </form>
+
+  <main id="resultats" tabindex="-1">
+    <p id="status" role="status" aria-live="polite"></p>
+    <div id="error" role="alert" hidden>
+      <p id="error-text"></p>
+      <button type="button" id="retry" hidden>Recharger les exemples</button>
+    </div>
+
+    <section aria-labelledby="view-title">
+      <h2 id="view-title">Maillage</h2>
+      <div class="toolbar">
+        <label>Champ
+          <select id="field" disabled>
+            <option value="mesh">Maillage seul</option>
+            <option value="mag">Norme du déplacement |u|</option>
+            <option value="ux">Déplacement ux</option>
+            <option value="uy">Déplacement uy</option>
+            <option value="damage">Endommagement D</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" id="edges" checked> Arêtes</label>
+        <label class="amp">Déformée amplifiée <output id="amp-out">×0</output>
+          <input type="range" id="amp" min="0" max="3" step="0.05" value="1" disabled>
+        </label>
+        <span class="zoom" role="group" aria-label="Zoom">
+          <button type="button" id="zoom-out" aria-label="Réduire">−</button>
+          <button type="button" id="zoom-in" aria-label="Agrandir">+</button>
+          <button type="button" id="zoom-fit">Ajuster</button>
+        </span>
+      </div>
+      <div class="viewer">
+        <canvas id="mesh" tabindex="0" role="img" aria-label="Maillage de l’éprouvette"></canvas>
+        <div id="legend" hidden>
+          <span id="legend-title"></span>
+          <div class="scale"><div id="legend-bar"></div><ol id="legend-ticks"></ol></div>
+        </div>
+      </div>
+      <div class="inspect">
+        <label>Nœud <input type="number" id="node" min="0" step="1" disabled></label>
+        <dl id="probe"></dl>
+      </div>
+    </section>
+
+    <section id="history" aria-labelledby="history-title" hidden>
+      <h2 id="history-title">Force et déplacement</h2>
+      <div class="player">
+        <button type="button" id="play">Lecture</button>
+        <button type="button" id="prev" aria-label="Pas précédent">‹</button>
+        <button type="button" id="next" aria-label="Pas suivant">›</button>
+        <input type="range" id="step" min="0" value="0" aria-label="Pas de calcul">
+        <output id="step-out"></output>
+      </div>
+      <svg id="curve" role="img" aria-labelledby="history-title"></svg>
+      <details>
+        <summary>Tableau des valeurs</summary>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">Pas</th><th scope="col">Déplacement (µm)</th><th scope="col">Force (N)</th><th scope="col">D max</th></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+  </main>
+</div>
+
+<dialog id="help" aria-labelledby="help-title">
+  <h2 id="help-title">Notice</h2>
+  <ol>
+    <li>Choisissez un exemple. Son maillage non déformé s’affiche.</li>
+    <li>Réglez le déplacement imposé entre les bornes indiquées, puis lancez le calcul.</li>
+    <li>Choisissez un champ. Survolez ou cliquez le maillage pour lire les valeurs au nœud le plus proche ; un clic le fixe.</li>
+    <li>Parcourez les pas avec la lecture, le curseur ou un clic sur la courbe.</li>
+  </ol>
+  <h3>Unités</h3>
+  <p>Coordonnées en mm, déplacements en µm, force en N. L’endommagement D est sans unité : 0 pour un matériau sain, 1 pour un matériau rompu.</p>
+  <h3>Lecture des résultats</h3>
+  <p>L’amplification ne modifie que le dessin de la déformée, jamais les valeurs. Les couleurs sont tracées en 12 paliers, avec la même échelle pour tous les pas. Les champs sont nodaux.</p>
+  <p>Modifier l’exemple ou le chargement efface les résultats. Un calcul qui ne converge pas affiche l’erreur et aucun résultat.</p>
+  <h3>Clavier, sur le maillage</h3>
+  <p>Flèches pour déplacer la vue, + et − pour le zoom, 0 pour ajuster. Le champ « Nœud » permet d’inspecter sans souris.</p>
+  <form method="dialog"><button>Fermer</button></form>
+</dialog>
+
+<noscript><p>Cette interface nécessite JavaScript.</p></noscript>
+<script src="assets/app.js"></script>
+</body>
+</html>
