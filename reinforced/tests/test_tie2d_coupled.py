@@ -1475,6 +1475,363 @@ class CoupledTieTests(unittest.TestCase):
         self.assertTrue(any("formulation=uniform_smeared_net" in l and "steps=8" in l
                             and "failures=0" in l for l in lines))
 
+    def test_review_regressions_reg_and_branch_default_unchanged(self):
+        base = non_affine_mazars_model()
+        cases = (
+            # reg.txt (first review regression) and the other refused reloads
+            # from the review sample; all are single-step successes in f7c6bf77.
+            ("reg1", pilot.MazarsConcrete(
+                20e9, 0.2, 5e-5, 0.95, 12056.089466490726),
+             pilot.Steel(210e9, 289710870.8962127, 0.0),
+             (0.0, 0.00013848308530524568), [3, 10], 20298.094497700975),
+            ("reg2", pilot.MazarsConcrete(
+                20e9, 0.0, 1e-4, 1.0, 27335.53944029865),
+             pilot.Steel(210e9, 397313894.5515868, 0.0),
+             (0.0, 0.0005170253911608642), [3, 11], 24705.767779650254),
+            ("reg3", pilot.MazarsConcrete(
+                20e9, 0.0, 5e-5, 1.0, 2555.140943856974),
+             pilot.Steel(100e9, 9004088.825923009, 10e9),
+             (0.0, 0.0005375563683321893), [3, 11], 51623.479458900845),
+            ("reg4", pilot.MazarsConcrete(
+                30e9, 0.3, 5e-5, 0.5, 5338.766629896537),
+             pilot.Steel(100e9, 117749511.0034086, 10e9),
+             (0.0, 0.00031815113409127495), [3, 12], 41419.3887276456),
+            # BRANCH examples from the review: old f7c6bf77 branch/results.
+            ("branch1", pilot.MazarsConcrete(
+                30e9, 0.3, 1e-4, 0.95, 33223.73913489862),
+             pilot.Steel(210e9, 12709517.18531394, 10e9),
+             (0.0, 9.95302290731284e-05), [3, 11], 12817.312286858518),
+            ("branch2", pilot.MazarsConcrete(
+                40e9, 0.2, 5e-5, 0.8, 13805.334181554543),
+             pilot.Steel(100e9, 422498458.04344, 10e9),
+             (0.0, 0.0003225082732187452), [3, 12], 36220.44590265134),
+            ("branch3", pilot.MazarsConcrete(
+                20e9, 0.0, 1e-4, 0.95, 49617.43009465291),
+             pilot.Steel(100e9, 35763794.08223276, 2e9),
+             (0.0, 0.00046474132162975236), [3, 15], 8609.17211325327),
+            ("branch4", pilot.MazarsConcrete(
+                30e9, 0.3, 1e-4, 0.95, 36760.52056820345),
+             pilot.Steel(100e9, 290166707.55455613, 0.0),
+             (0.0, 0.0006582090638198963), [3, 11], 15561.99144883853),
+        )
+        for label, concrete, steel, loads, expected_it, expected_r in cases:
+            with self.subTest(case=label):
+                model = dataclasses.replace(
+                    base, concrete=concrete, steel=steel,
+                )
+                self.assertFalse(model.experimental_line_search)
+                result = pilot.solve_coupled_tie(model, loads, binary=BINARY)
+                self.assertEqual(
+                    [s.newton_iterations for s in result.steps],
+                    expected_it,
+                )
+                self.assertTrue(close(
+                    result.steps[-1].reaction_driven_x, expected_r,
+                    abs(expected_r), 1e-12,
+                ))
+                for step in result.steps:
+                    scale = max(
+                        abs(step.reaction_driven_x),
+                        abs(step.reaction_fixed_x), 1.0,
+                    )
+                    self.assertLessEqual(
+                        step.residual_max, 1e-12 * scale + 1e-12,
+                    )
+                raw = subprocess.run(
+                    [str(BINARY), "/dev/stdin"],
+                    input=pilot.format_coupled_model(model, loads),
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(raw.returncode, 0, raw.stderr)
+                self.assertNotIn("# solver experimental_line_search", raw.stdout)
+
+    def test_mazars_active_set_cycle_diagnostics_and_experimental_isolation(self):
+        model = non_affine_mazars_model()
+        a1 = 0.0002460898440272382
+
+        def raw_failure(m, loads):
+            return subprocess.run(
+                [str(BINARY), "/dev/stdin"],
+                input=pilot.format_coupled_model(m, loads),
+                capture_output=True, text=True, timeout=30,
+            )
+
+        for name, a in (
+            ("a1", a1),
+            ("a2", 0.00029327551579961186),
+            ("a3", 0.0004078107092158647),
+        ):
+            for label, loads, step in (
+                ("reload", (0.0, a / 3.0, a, a / 2.0, a), 4),
+                ("near+", (0.0, a / 3.0, a, a / 2.0, a * (1.0 + 1e-8)), 4),
+                ("near-", (0.0, a / 3.0, a, a / 2.0, a * (1.0 - 1e-8)), 4),
+                ("sub4", (
+                    0.0, a / 3.0, a, a / 2.0,
+                    5.0 * a / 8.0, 3.0 * a / 4.0, 7.0 * a / 8.0, a,
+                ), 7),
+            ):
+                with self.subTest(case=name, history=label):
+                    proc = raw_failure(model, loads)
+                    self.assertEqual(proc.returncode, 1)
+                    self.assertEqual(proc.stdout, "")
+                    self.assertIn(f"step {step}:", proc.stderr)
+                    self.assertIn(
+                        "Newton did not converge in 50 iterations",
+                        proc.stderr,
+                    )
+                    self.assertIn(
+                        "persistent active-set cycle period 2", proc.stderr,
+                    )
+                    self.assertIn(
+                        "distinct signatures and residual/step recurrence verified",
+                        proc.stderr,
+                    )
+
+        # Crossing K0 from 0 to a1/2 is a true period-2 active-damage cycle;
+        # the signature uses concrete_plane_trial.active_damage, not loading.
+        k0_cross = raw_failure(model, (0.0, a1 / 2.0))
+        self.assertEqual(k0_cross.returncode, 1)
+        self.assertEqual(k0_cross.stdout, "")
+        self.assertIn("step 1:", k0_cross.stderr)
+        self.assertIn(
+            "persistent active-set cycle period 2", k0_cross.stderr,
+        )
+        self.assertIn(
+            "distinct signatures and residual/step recurrence verified",
+            k0_cross.stderr,
+        )
+
+        # Explicit opt-in experimental line search: default stays f7c6bf77.
+        case1 = dataclasses.replace(
+            model,
+            concrete=pilot.MazarsConcrete(40e9, 0.0, 5e-5, 0.5, 1e4),
+            steel=pilot.Steel(100e9, 100e6, 10e9),
+        )
+        loads1 = (
+            0.0, 0.0, 0.00014858174544635244, 0.00019212943037703886,
+        )
+        default_proc = raw_failure(case1, loads1)
+        self.assertEqual(default_proc.returncode, 1)
+        self.assertEqual(default_proc.stdout, "")
+        self.assertIn("Newton did not converge in 50 iterations", default_proc.stderr)
+        experimental = dataclasses.replace(
+            case1, experimental_line_search=True,
+        )
+        result = pilot.solve_coupled_tie(
+            experimental, loads1, binary=BINARY,
+        )
+        self.assertEqual(len(result.steps), len(loads1))
+        step = result.steps[2]
+        self.assertGreater(step.newton_iterations, 50)
+        self.assertLessEqual(step.newton_iterations, 100)
+        scale = max(
+            abs(step.reaction_driven_x), abs(step.reaction_fixed_x), 1.0,
+        )
+        self.assertLessEqual(step.residual_max, 1e-12 * scale + 1e-12)
+        prescribed = {
+            (n, axis) for n, axis in tuple(case1.fixed) + tuple(case1.driven)
+        }
+        free_res = 0.0
+        for node in step.nodes:
+            if (node.node, 0) not in prescribed:
+                free_res = max(free_res, abs(node.fx_total))
+            if (node.node, 1) not in prescribed:
+                free_res = max(free_res, abs(node.fy_total))
+        self.assertLessEqual(free_res, 1e-10 * scale + 1e-9)
+        self.assertGreater(step.energy_total, 0.0)
+        self.assertGreaterEqual(step.diss_total_step, 0.0)
+        self.assertGreaterEqual(step.diss_total_cum, 0.0)
+        self.assertTrue(math.isfinite(step.tangent_condensed))
+        raw = run_raw_text(pilot.format_coupled_model(experimental, loads1))
+        self.assertEqual(raw.returncode, 0, raw.stderr)
+        self.assertIn(
+            "# solver experimental_line_search: explicit opt-in, "
+            "may select another equilibrium branch\n",
+            raw.stdout,
+        )
+
+        # The opt-in continuation is not attempted on a singular Newton failure.
+        case2 = dataclasses.replace(
+            model,
+            concrete=pilot.MazarsConcrete(20e9, 0.2, 1e-4, 0.5, 50000.0),
+            steel=pilot.Steel(100e9, 20e6, 10e9),
+            experimental_line_search=True,
+        )
+        loads2 = (0.0, 0.0003353206934517339, 0.0, 0.0, 0.0)
+        for m in (dataclasses.replace(case2, experimental_line_search=False),
+                  case2):
+            proc = raw_failure(m, loads2)
+            self.assertEqual(proc.returncode, 1)
+            self.assertEqual(proc.stdout, "")
+            self.assertIn("Newton tangent solve is singular", proc.stderr)
+            self.assertNotIn("experimental line search", proc.stderr)
+
+        # After an unsuccessful opt-in continuation the final error says so.
+        opt_fail = dataclasses.replace(model, experimental_line_search=True)
+        failed_opt = raw_failure(
+            opt_fail, (0.0, a1 / 3.0, a1, a1 / 2.0, a1),
+        )
+        self.assertEqual(failed_opt.returncode, 1)
+        self.assertEqual(failed_opt.stdout, "")
+        self.assertIn(
+            "persistent active-set cycle period 2", failed_opt.stderr,
+        )
+        self.assertIn(
+            "experimental line-search continuation attempted and rejected",
+            failed_opt.stderr,
+        )
+
+        # Input and Python option validation.
+        text = pilot.format_coupled_model(model, (0.0, 1e-4))
+        lines = text.splitlines()
+        at = next(i for i, line in enumerate(lines)
+                  if line.startswith("net_volume "))
+        for bad_line, needle in (
+            ("solver automatic", "unknown solver option"),
+            ("solver", "expected: solver experimental_line_search"),
+        ):
+            bad = lines[:at + 1] + [bad_line] + lines[at + 1:]
+            proc = run_raw_text("\n".join(bad) + "\n")
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            self.assertEqual(proc.stdout, "")
+            self.assertIn(needle, proc.stderr)
+        duplicate = lines[:at + 1] + [
+            "solver experimental_line_search",
+            "solver experimental_line_search",
+        ] + lines[at + 1:]
+        proc = run_raw_text("\n".join(duplicate) + "\n")
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("solver option is given twice", proc.stderr)
+        with self.assertRaises(ValueError):
+            dataclasses.replace(model, experimental_line_search="yes")
+
+    def test_mazars_history_hold_reversible_reload_and_reverse_plasticity(self):
+        model = non_affine_mazars_model()
+        for name, a in (
+            ("a1", 0.0002460898440272382),
+            ("a2", 0.00029327551579961186),
+            ("a3", 0.0004078107092158647),
+        ):
+            with self.subTest(case=name, check="hold"):
+                hold = pilot.solve_coupled_tie(
+                    model, (0.0, a / 3.0, a, a, a), binary=BINARY,
+                )
+                first, held3, held4 = hold.steps[2:]
+                self.assertEqual(held3.diss_total_step, 0.0)
+                self.assertEqual(held4.diss_total_step, 0.0)
+                for held in (held3, held4):
+                    self.assertTrue(close(
+                        held.reaction_driven_x, first.reaction_driven_x,
+                        abs(first.reaction_driven_x), 1e-12,
+                    ))
+                    self.assertTrue(close(
+                        held.energy_concrete, first.energy_concrete,
+                        abs(first.energy_concrete), 1e-12,
+                    ))
+                    self.assertTrue(close(
+                        held.energy_steel, first.energy_steel,
+                        abs(first.energy_steel), 1e-12,
+                    ))
+                    for el1, el2 in zip(
+                        first.concrete_elements, held.concrete_elements,
+                    ):
+                        self.assertTrue(close(
+                            el2.kappa, el1.kappa,
+                            max(abs(el1.kappa), 1e-300), 1e-12,
+                        ))
+                self.assertTrue(close(
+                    held3.tangent_condensed, held4.tangent_condensed,
+                    abs(held3.tangent_condensed), 1e-12,
+                ))
+
+            with self.subTest(case=name, check="reversible_reload"):
+                compat = pilot.solve_coupled_tie(
+                    model, (0.0, a / 3.0, a, 0.85 * a, a), binary=BINARY,
+                )
+                c2, c3, c4 = compat.steps[2:]
+                for el2, el3 in zip(
+                    c2.concrete_elements, c3.concrete_elements,
+                ):
+                    self.assertEqual(el2.kappa, el3.kappa)
+                for s2, s3 in zip(c2.steel_segments, c3.steel_segments):
+                    self.assertEqual(s2.steel_plastic_strain,
+                                     s3.steel_plastic_strain)
+                    self.assertEqual(s2.steel_alpha, s3.steel_alpha)
+                    self.assertEqual(s2.steel_dissipation,
+                                     s3.steel_dissipation)
+                du = max(
+                    max(abs(x.ux - y.ux), abs(x.uy - y.uy))
+                    for x, y in zip(c4.nodes, c2.nodes)
+                )
+                self.assertLessEqual(du, 1e-15)
+                self.assertTrue(close(
+                    c4.reaction_driven_x, c2.reaction_driven_x,
+                    abs(c2.reaction_driven_x), 1e-12,
+                ))
+                self.assertTrue(close(
+                    c4.energy_concrete, c2.energy_concrete,
+                    abs(c2.energy_concrete), 1e-12,
+                ))
+                self.assertTrue(close(
+                    c4.energy_steel, c2.energy_steel,
+                    abs(c2.energy_steel), 1e-12,
+                ))
+                self.assertEqual(c4.diss_total_step, 0.0)
+
+            with self.subTest(case=name, check="reverse_plasticity"):
+                prefix = pilot.solve_coupled_tie(
+                    model, (0.0, a / 3.0, a, a / 2.0), binary=BINARY,
+                )
+                before, after = prefix.steps[2], prefix.steps[3]
+                for el1, el2 in zip(
+                    before.concrete_elements, after.concrete_elements,
+                ):
+                    self.assertEqual(el1.kappa, el2.kappa)
+                reverse_seen = False
+                for s1, s2 in zip(
+                    before.steel_segments, after.steel_segments,
+                ):
+                    if (s2.steel_alpha > s1.steel_alpha
+                            and s2.steel_plastic_strain
+                            < s1.steel_plastic_strain):
+                        reverse_seen = True
+                    if s2.steel_alpha != s1.steel_alpha:
+                        self.assertEqual(s2.steel_regime, "plastic")
+                self.assertTrue(reverse_seen)
+
+    def test_mazars_nearby_reload_targets_match_independent_newton(self):
+        model = non_affine_mazars_model()
+        a = 0.0002460898440272382
+        for rel in (-0.02, 0.02):
+            with self.subTest(rel=rel):
+                loads = (0.0, a / 3.0, a, a / 2.0, a * (1.0 + rel))
+                result = pilot.solve_coupled_tie(
+                    model, loads, binary=BINARY,
+                )
+                ref = py_mazars_solve(model, loads)
+                step = result.steps[-1]
+                expected = ref[-1]
+                u = [0.0] * (2 * len(model.nodes))
+                for node in step.nodes:
+                    u[2 * node.node] = node.ux
+                    u[2 * node.node + 1] = node.uy
+                for got, want in zip(u, expected["u"]):
+                    self.assertTrue(
+                        close(got, want, max(abs(want), 1.0), 1e-10),
+                        (got, want),
+                    )
+                for el, kappa_ref in zip(
+                    step.concrete_elements, expected["new_concrete"],
+                ):
+                    self.assertTrue(close(
+                        el.kappa, kappa_ref, max(abs(kappa_ref), 1e-12),
+                        1e-8,
+                    ))
+                self.assertTrue(close(
+                    step.tangent_condensed, expected["condensed"],
+                    abs(expected["condensed"]), 1e-9,
+                ))
+
     def test_example_model_runs(self):
         for name in ("tie2d_elastic_local.txt", "tie2d_mazars_local.txt"):
             with self.subTest(example=name):

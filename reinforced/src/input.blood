@@ -119,6 +119,8 @@ pub fn parse(text: str) -> Input fails { InputError } {
     let thickness = 0.0
     let has_net_volume = false
     let formulation = 0u8
+    let has_solver = false
+    let experimental_line_search = false
     let node_drafts: Vec<CoupledNodeDraft> = Vec.new()
     let element_drafts: Vec<CoupledElementDraft> = Vec.new()
     let boundary_drafts: Vec<CoupledBoundaryDraft> = Vec.new()
@@ -130,11 +132,12 @@ pub fn parse(text: str) -> Input fails { InputError } {
         if parts.is_empty() { continue }
         let f = parts.view_of()
         let is_coupled_keyword = f[0] == "concrete_elastic" || f[0] == "concrete_mazars"
-            || f[0] == "thickness" || f[0] == "net_volume" || f[0] == "node"
-            || f[0] == "element" || f[0] == "fix" || f[0] == "drive" || f[0] == "load"
+            || f[0] == "thickness" || f[0] == "net_volume" || f[0] == "solver"
+            || f[0] == "node" || f[0] == "element" || f[0] == "fix"
+            || f[0] == "drive" || f[0] == "load"
         let is_1d_keyword = f[0] == "concrete" || f[0] == "section" || f[0] == "strain"
         let has_coupled_state = has_coupled_concrete || has_thickness || has_net_volume
-            || !node_drafts.is_empty() || !element_drafts.is_empty()
+            || has_solver || !node_drafts.is_empty() || !element_drafts.is_empty()
             || !boundary_drafts.is_empty() || !coupled_loads.is_empty()
         if is_coupled_keyword && (has_concrete || has_section || !strains.is_empty()
             || has_triangle || !displacements.is_empty()) {
@@ -238,6 +241,15 @@ pub fn parse(text: str) -> Input fails { InputError } {
                 fail InputError.Line { line, reason: "unknown net_volume formulation '${f[1]}'" }
             }
             has_net_volume = true
+        } else if f[0] == "solver" {
+            expect(line, f, 2, "solver experimental_line_search")?
+            if has_solver { fail InputError.Line { line, reason: "solver option is given twice" } }
+            if f[1] == "experimental_line_search" {
+                experimental_line_search = true
+            } else {
+                fail InputError.Line { line, reason: "unknown solver option '${f[1]}'" }
+            }
+            has_solver = true
         } else if f[0] == "node" {
             expect(line, f, 4, "node id x_m y_m")?
             let id = index_number(line, f[1])?
@@ -312,7 +324,7 @@ pub fn parse(text: str) -> Input fails { InputError } {
         }
     }
     let is_coupled = has_coupled_concrete || has_thickness || has_net_volume
-        || !node_drafts.is_empty() || !element_drafts.is_empty()
+        || has_solver || !node_drafts.is_empty() || !element_drafts.is_empty()
         || !boundary_drafts.is_empty() || !coupled_loads.is_empty()
     if is_coupled {
         if has_concrete || has_section || !strains.is_empty() || has_triangle || !displacements.is_empty() {
@@ -365,11 +377,12 @@ pub fn parse(text: str) -> Input fails { InputError } {
         let steel = try { steel_material(es, fy, hs)? } catch {
             e => fail InputError.Model { reason: describe_steel(e) },
         }
+        let solver = CoupledSolver { experimental_line_search }
         let model = try { coupled_model(
             coupled_ec, coupled_nu, coupled_mazars, coupled_k0, coupled_at, coupled_bt,
             steel, thickness, formulation,
             node_count, coords, elements, element_count,
-            p, q, ass_bar, drafts, boundary_drafts,
+            p, q, ass_bar, drafts, boundary_drafts, solver,
         )? } catch {
             e => fail InputError.Model { reason: describe_coupled(e) },
         }

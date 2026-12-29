@@ -88,6 +88,9 @@ fn write_coupled_output(input: CoupledInput, steps: Vec<CoupledStep>) -> () need
     out.push_str("# steel_columns $COUPLED_STEEL_COLUMNS\n")
     out.push_str("# node_columns $COUPLED_NODE_COLUMNS\n")
     out.push_str("# global_columns $COUPLED_GLOBAL_COLUMNS\n")
+    if model.solver.experimental_line_search {
+        out.push_str("# solver experimental_line_search: explicit opt-in, may select another equilibrium branch\n")
+    }
     for step in steps {
         let step_index = step.step
         for element in step.concrete_elements {

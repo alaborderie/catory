@@ -33,7 +33,8 @@ Python 3 standard library only.
 ```sh
 make -C reinforced check
 make -C reinforced lint
-make -C reinforced test        # builds build/reinforced, then tests/
+make -C reinforced unit        # Blood synthetic cycle-detector/active-damage tests
+make -C reinforced test        # builds build/reinforced, unit, then tests/
 make -C reinforced example     # examples/cycle.txt
 make -C reinforced example-bar # examples/bar_t3.txt
 make -C reinforced example-mesh # examples/bar_mesh.txt
@@ -131,6 +132,7 @@ concrete_elastic Ec_Pa nu
 steel Es_Pa fy_Pa H_Pa
 thickness t_m
 net_volume local_net_volume            # or uniform_smeared_net
+solver experimental_line_search        # optional explicit opt-in, off by default
 nodes N
 node 0 x_m y_m
 node 1 x_m y_m
@@ -166,6 +168,11 @@ concrete thickness; `uniform_smeared_net` subtracts
 uniform thickness. Each `fix`/`drive` dof may occur once and cannot be both;
 at least one dof must remain free. `load` steps are `u_bar_m` values applied
 to all `drive` dofs; they are model/loading input, not oracle values.
+The optional `solver experimental_line_search` statement (Python
+`CoupledTieModel.experimental_line_search=True`) enables an explicitly
+unvalidated local backtracking continuation after a complete 50-iteration
+Newton failure; it is off by default and emits a provenance warning header
+because it may select another equilibrium branch.
 
 ## Model, units and hypotheses
 
@@ -576,8 +583,18 @@ dense Newton solvers, plus central finite-difference checks of the condensed
 tangent on loading/damage and unloading branches. Mazars regressions cover the
 review hold case, canonical hold/reload cycles on both formulations, tiny
 positive history increments, small-BT dissipation against composite Gauss
-quadrature for `BT = 1e4..1e-8`, direct work integration, and detection of a
-falsified dissipation field by both adapter and strict parser.
+quadrature for `BT = 1e4..1e-8`, direct work integration, detection of a
+falsified dissipation field by both adapter and strict parser, the `reg.txt`
+and `BRANCH` review regressions against their reference iterations and
+reactions, default persistent-cycle diagnostics on `a1/a2/a3` (reload,
+`+-1e-8`, subdivided), the `0 -> a1/2` K0-crossing period-2 cycle, explicit
+experimental opt-in provenance/success/singular refusal and post-option
+failure note, non-affine holds, reversible `0.85a` reload
+fields/reaction/energies, reverse plasticity history modification and `+-2%`
+neighbours against independent Newton. Two Blood tests in
+`src/coupled_tests.blood` exercise the synthetic cycle detector (constant
+signature without false cycle, persistent period 2, past period 2) and the
+`active_damage` threshold exposed by `concrete_plane_trial`.
 
 Limits: the coupled Mazars branch implements the plane-stress tension damage
 branch with `K0 AT BT` and no compression damage (`AC/BC`), no crack closure,
@@ -595,17 +612,65 @@ work-balance validation. `concrete_plane_validate` re-runs
 independent laws live in `pilot.py`, `tie2d_adapter.py`, `validation/` and
 tests. The predictor uses the committed `kappa` and is therefore secant for
 already damaged concrete until Newton applies the consistent tangent.
-Non-affine Newton refusals remain explicit: with the review probes
-(`q.py` isolated, 200 random draws per family), canonical local and smeared
-ties pass all 200 holds, triple holds and reloads; non-affine passes 151/151
-holds and triple holds but 49/200 base paths are refused and 80/151 of the
-remaining reload paths fail Newton (mostly 50-iteration non-convergence;
-diagnostic samples also show singular tangents). No tolerance relaxation or
-line-search fallback is applied. In a separate sample, all 52 failed base
-paths converged with 200 steps. All 71 failed reloads still failed with 60
-substeps even though the previous peak state was an equilibrium. This shows
-an algorithmic limitation on reload. These refusals do not establish physical
-failure or mesh-independent localization. The coupled dense direct solver
+Newton reports non-convergence explicitly. In the targeted review sample of
+200 random draws per family, canonical local and smeared ties pass all 200
+holds, triple holds and reloads; non-affine passes 151/151 holds and triple
+holds, 71/151 reloads converge, 49/200 base paths are refused and 80/151
+reload paths fail Newton (some base refusals are singular tangents). The default
+Newton solver retains its 50-correction budget and tolerances. The successful
+regression examples and 32 additional trajectories produced byte-identical
+output to the reference binary.
+
+The solver records the active concrete damage and steel plasticity flags,
+residuals and correction norms. The concrete flag follows the tangent used
+by `concrete_plane_trial`, including the transition across K0. After the
+iteration limit, the detector checks periods 2 through 4. It requires
+distinct active sets and three repetitions with matching residual and
+correction norms within a relative tolerance of `1e-6`. A cycle at the end
+of the trace is labelled persistent. An earlier cycle is labelled past.
+A constant active set alone does not qualify.
+
+In the sample above, the detector classified all 80 failed reloads as
+persistent cycles (78 of period 2, one of period 3 and one of period 4).
+Of the 49 failed initial paths, 39 showed persistent period-2 cycles, five
+had singular tangents and five reached the iteration limit without a
+confirmed cycle. **An unclassified failure does not rule out a cycle.**
+Independent traces of two of those five cases showed a period-5 cycle
+outside the search range and a period-2 alternation whose residuals had
+not stabilized within the detector tolerance.
+
+These refusals do not establish absence of an equilibrium: sparse,
+non-exhaustive numerical probes with the `a/2` history found other equilibria
+for `a1` (reaction near 47 099 N) and `a2` (near 32 316 N); an `a3` probe was
+not recovered. Such probes neither prove uniqueness nor select a preferred
+branch. After reverse steel plasticity at `a/2`, the earlier peak state is not
+an equilibrium (residuals 29.8, 51.0 and 119 N on `a1..a3`); all 80 refused
+reloads have incompatible histories (18.5-132 N) while the 49 compatible
+reloads converge. Reversible unloads to `0.85a` reload with the earlier
+equilibrium fields, reaction and energies and zero step dissipation.
+
+The optional `solver experimental_line_search` opt-in (also Python
+`CoupledTieModel.experimental_line_search=True`) is never automatic. Only
+after a complete 50-iteration Newton failure (not an early singular failure)
+it runs at most 50 local residual-backtracking corrections (`1..1/64`), then
+requires the true residual, undamped Newton step and two polish/acceptance
+checks with unchanged laws and tolerances. It emits a provenance warning
+header because it may converge to another equilibrium branch; a failed
+continuation is named in the final error. In the review probe of 538 default
+refusals, the explicit option produced 6 successes (4 on another branch than
+64 substeps, 1 identical, 1 refused by 64 substeps) with relative residual
+below 7.9e-13 and undamped step below 8e-20; the 80 failed reloads above stay
+refused even with the option, and no branch recovery is claimed.
+
+In a separate sample, all 52 failed base paths converged with 200 steps.
+Subdivision can select a different equilibrium branch. In one non-affine
+case, splitting the initial loading into 16 increments changed the
+peak-displacement reaction from 72,956 N to 26,955 N. Convergence alone does
+not show that the original branch was recovered. All 71 failed reloads in an
+earlier sample still failed with 60 substeps; they were not replayed here and
+the earlier peak state is not asserted to be an equilibrium. These refusals
+do not establish physical failure, mesh-independent localization or
+uniqueness when close branches exist near a fold. The coupled dense direct solver
 is capped at 256 nodes. Before pairwise conformity checks it rejects more than
 twice as many triangles as nodes, a loose upper bound for a planar mesh.
 Geometric tolerances can reject conforming meshes only a few micrometres
@@ -655,7 +720,7 @@ stress rounding, coherent stress/energy/force mutations at low strain,
 near-complete damage and zero strain, non-physical
 parameter/malformed input rejection with empty stdout, missing files and
 Python validation. The Python driver enforces a 30 s timeout; all cases are
-small (54 tests across the tie, embedded bar, mesh assembly and coupled T3 tie)
+small (58 tests across the tie, embedded bar, mesh assembly and coupled T3 tie)
 and need no heavy calculation.
 
 The steel patch test applies the two eight-step displacement histories from

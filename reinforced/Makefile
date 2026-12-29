@@ -1,6 +1,6 @@
 BLOOD ?= $(HOME)/.local/bin/blood
 
-.PHONY: reinforced check lint test example example-bar example-mesh example-tie2d example-tie2d-mazars verify-tie2d clean
+.PHONY: reinforced check lint unit test example example-bar example-mesh example-tie2d example-tie2d-mazars verify-tie2d clean
 
 reinforced:
 	@mkdir -p build
@@ -12,7 +12,10 @@ check:
 lint:
 	cd src && "$(BLOOD)" lint
 
-test: reinforced
+unit:
+	cd src && "$(BLOOD)" test coupled_tests.blood
+
+test: reinforced unit
 	python3 -I -m unittest discover -s tests -v
 
 example: reinforced

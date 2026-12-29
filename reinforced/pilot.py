@@ -1669,8 +1669,11 @@ class CoupledTieModel:
     rebar: Rebar
     fixed: tuple[tuple[int, int], ...]
     driven: tuple[tuple[int, int], ...]
+    experimental_line_search: bool = False
 
     def __post_init__(self) -> None:
+        if not isinstance(self.experimental_line_search, bool):
+            raise ValueError("experimental_line_search must be a boolean")
         if not isinstance(self.concrete, (ElasticConcrete, MazarsConcrete)):
             raise ValueError(
                 "concrete must be an ElasticConcrete or MazarsConcrete instance"
@@ -2225,8 +2228,10 @@ def format_coupled_model(model: CoupledTieModel, loads) -> str:
                             (model.steel.Es, model.steel.fy, model.steel.H)),
         "thickness " + _format_number(model.thickness),
         "net_volume " + model.formulation,
-        f"nodes {len(node_list)}",
     ]
+    if model.experimental_line_search:
+        lines.append("solver experimental_line_search")
+    lines.append(f"nodes {len(node_list)}")
     for i, (x, y) in enumerate(node_list):
         lines.append(f"node {i} {_format_number(x)} {_format_number(y)}")
     for e, conn in enumerate(tri_list):
@@ -2259,7 +2264,8 @@ def _parse_coupled_headers(headers, model: CoupledTieModel, segments):
     node_count = len(model.nodes)
     element_count = len(model.triangles)
     segment_count = len(segments)
-    expected_headers = 8 + node_count + element_count + segment_count
+    warning_headers = 1 if model.experimental_line_search else 0
+    expected_headers = 8 + node_count + element_count + segment_count + warning_headers
     if len(headers) != expected_headers:
         raise PilotError(
             f"expected {expected_headers} coupled header lines, got {len(headers)}"
@@ -2356,6 +2362,12 @@ def _parse_coupled_headers(headers, model: CoupledTieModel, segments):
     tokens = headers[pos + 3].split()
     if tokens[:2] != ["#", "global_columns"] or tuple(tokens[2:]) != _COUPLED_GLOBAL_COLUMNS:
         raise PilotError("unexpected global column header")
+    if model.experimental_line_search:
+        if headers[pos + 4] != (
+            "# solver experimental_line_search: explicit opt-in, "
+            "may select another equilibrium branch"
+        ):
+            raise PilotError("missing experimental line-search provenance header")
 
 
 def _parse_coupled_output(stdout: str, model: CoupledTieModel,

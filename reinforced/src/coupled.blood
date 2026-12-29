@@ -21,6 +21,8 @@ const COUPLED_STEP_REL: f64 = 1e-14
 const COUPLED_POLISH: u64 = 2
 const COUPLED_BARY_TOL: f64 = 1e-9
 const COUPLED_MESH_EPS: f64 = 1e-12
+const COUPLED_LINE_SEARCH_BUDGET: u64 = 50
+const COUPLED_CYCLE_RECURRENCE_REL: f64 = 1e-6
 
 @derive(Show)
 pub enum CoupledError {
@@ -96,6 +98,11 @@ pub struct TriGeometry {
     gy: [f64; 3],
 }
 
+@derive(Copy)
+pub struct CoupledSolver {
+    experimental_line_search: bool,
+}
+
 pub struct CoupledModel {
     concrete: CoupledMaterial,
     steel: SteelMaterial,
@@ -113,6 +120,7 @@ pub struct CoupledModel {
     driven: Vec<u8>,
     concrete_volume: f64,
     steel_volume: f64,
+    solver: CoupledSolver,
 }
 
 pub struct CoupledInput {
@@ -507,6 +515,7 @@ pub fn coupled_model(
     bar_p: [f64; 2], bar_q: [f64; 2], steel_area: f64,
     drafts: Vec<MeshSegmentDraft>,
     boundaries: Vec<CoupledBoundaryDraft>,
+    solver: CoupledSolver,
 ) -> CoupledModel fails { CoupledError } {
     if !coupled_finite(concrete_E) || !(concrete_E > 0.0) {
         fail CoupledError.Material { reason: "concrete Ec must be finite and greater than zero" }
@@ -624,6 +633,7 @@ pub fn coupled_model(
         driven: Vec.new(),
         concrete_volume: 0.0,
         steel_volume: 0.0,
+        solver,
     }
     let uniform_t = 0.0
     if formulation == 1u8 {
@@ -712,6 +722,7 @@ pub fn coupled_model(
         driven,
         concrete_volume,
         steel_volume,
+        solver,
     }
 }
 
@@ -853,6 +864,7 @@ struct CoupledTrialSystem {
     concrete_force: Vec<f64>,
     steel_force: Vec<f64>,
     tangent: Vec<f64>,
+    active: Vec<u8>,
 }
 
 fn coupled_elastic_stress(model: CoupledModel, exx: f64, eyy: f64, gxy: f64) -> (f64, f64, f64) {
@@ -870,7 +882,7 @@ fn coupled_elastic_stress(model: CoupledModel, exx: f64, eyy: f64, gxy: f64) -> 
 fn coupled_concrete_response(
     model: CoupledModel, material: ConcreteMaterial, previous: ConcreteState,
     exx: f64, eyy: f64, gxy: f64, step: u64, element: u64,
-) -> ([f64; 3], [f64; 9]) fails { CoupledError } {
+) -> ([f64; 3], [f64; 9], bool) fails { CoupledError } {
     if model.concrete.mazars {
         let trial = try {
             concrete_plane_trial(material, model.concrete.nu, previous, exx, eyy, gxy)?
@@ -890,7 +902,7 @@ fn coupled_concrete_response(
                 fail CoupledError.Range { what: "element $element tangent" }
             }
         }
-        (trial.stress, trial.tangent)
+        (trial.stress, trial.tangent, trial.active_damage)
     } else {
         let (sxx, syy, sxy) = coupled_elastic_stress(model, exx, eyy, gxy)
         if !coupled_finite(sxx) || !coupled_finite(syy) || !coupled_finite(sxy) {
@@ -906,7 +918,7 @@ fn coupled_concrete_response(
             d12, d11, 0.0,
             0.0, 0.0, d33,
         ]
-        ([sxx, syy, sxy], mat)
+        ([sxx, syy, sxy], mat, false)
     }
 }
 
@@ -919,6 +931,7 @@ fn coupled_trial_system(
     let concrete_force: Vec<f64> = Vec.new()
     let steel_force: Vec<f64> = Vec.new()
     let tangent: Vec<f64> = Vec.new()
+    let active: Vec<u8> = Vec.new()
     for _ in 0..dof {
         force.push(0.0)
         concrete_force.push(0.0)
@@ -945,9 +958,10 @@ fn coupled_trial_system(
         if !coupled_finite(exx) || !coupled_finite(eyy) || !coupled_finite(gxy) {
             fail CoupledError.Range { what: "element $e strain" }
         }
-        let (stress, cmat) = coupled_concrete_response(
+        let (stress, cmat, concrete_active) = coupled_concrete_response(
             model, material, concrete_states[e], exx, eyy, gxy, step, e,
         )?
+        if concrete_active { active.push(1u8) } else { active.push(0u8) }
         let sxx = stress[0]
         let syy = stress[1]
         let sxy = stress[2]
@@ -1011,6 +1025,7 @@ fn coupled_trial_system(
         let candidate = try { rebar_trial(seg.geometry, model.steel, states[s], local)? } catch {
             e => fail CoupledError.Solve { step, reason: "segment $s trial failed: ${describe_rebar(e)}" },
         }
+        if candidate.steel.plastic { active.push(1u8) } else { active.push(0u8) }
         for i in 0..6u64 {
             let row = 2 * nodes[i / 2] + i % 2
             let fi = candidate.forces[i]
@@ -1025,7 +1040,7 @@ fn coupled_trial_system(
             }
         }
     }
-    CoupledTrialSystem { force, concrete_force, steel_force, tangent }
+    CoupledTrialSystem { force, concrete_force, steel_force, tangent, active }
 }
 
 struct CoupledAccepted {
@@ -1375,6 +1390,197 @@ fn coupled_condensed_tangent(
     value
 }
 
+@derive(Copy)
+pub struct CoupledCycleDiagnosis {
+    found: bool,
+    persistent: bool,
+    period: u64,
+}
+
+struct CoupledLineSearchResult {
+    converged: bool,
+    u: Vec<f64>,
+    iterations: u64,
+}
+
+fn coupled_cycle_close(a: f64, b: f64, tol: f64) -> bool {
+    if !coupled_finite(a) || !coupled_finite(b) { return false }
+    let scale = std.num.max(std.num.max(std.f64.abs(a), std.f64.abs(b)), 1.0e-300)
+    std.f64.abs(a - b) <= tol * scale
+}
+
+fn coupled_cycle_window_ok(
+    trace_sig: Vec<u8>, trace_res: Vec<f64>, trace_step: Vec<f64>,
+    sig_len: u64, start: u64, p: u64,
+) -> bool {
+    let distinct = false
+    let k = 1u64
+    while k < p {
+        let same = true
+        let c = 0u64
+        while c < sig_len {
+            if trace_sig[start * sig_len + c]
+                != trace_sig[(start + k) * sig_len + c] {
+                same = false
+                break
+            }
+            c = c + 1u64
+        }
+        if !same { distinct = true; break }
+        k = k + 1u64
+    }
+    if !distinct { return false }
+    let i = start + p
+    while i < start + 3u64 * p {
+        let c = 0u64
+        while c < sig_len {
+            if trace_sig[i * sig_len + c]
+                != trace_sig[(i - p) * sig_len + c] {
+                return false
+            }
+            c = c + 1u64
+        }
+        if !coupled_cycle_close(trace_res[i], trace_res[i - p], COUPLED_CYCLE_RECURRENCE_REL) {
+            return false
+        }
+        let step_count = trace_step.len()
+        if i < step_count && i - p < step_count {
+            if !coupled_cycle_close(trace_step[i], trace_step[i - p], COUPLED_CYCLE_RECURRENCE_REL) {
+                return false
+            }
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+pub fn coupled_cycle_diagnosis(
+    trace_sig: Vec<u8>, trace_res: Vec<f64>, trace_step: Vec<f64>,
+    sig_len: u64, total: u64,
+) -> CoupledCycleDiagnosis {
+    let p = 2u64
+    while p <= 4u64 {
+        if total >= 3u64 * p {
+            let start = total - 3u64 * p
+            if coupled_cycle_window_ok(
+                trace_sig, trace_res, trace_step, sig_len, start, p,
+            ) {
+                return CoupledCycleDiagnosis { found: true, persistent: true, period: p }
+            }
+        }
+        p = p + 1u64
+    }
+    let p = 2u64
+    while p <= 4u64 {
+        if total > 3u64 * p {
+            let start = total - 3u64 * p
+            while start > 0u64 {
+                start = start - 1u64
+                if coupled_cycle_window_ok(
+                    trace_sig, trace_res, trace_step, sig_len, start, p,
+                ) {
+                    return CoupledCycleDiagnosis { found: true, persistent: false, period: p }
+                }
+            }
+        }
+        p = p + 1u64
+    }
+    CoupledCycleDiagnosis { found: false, persistent: false, period: 0u64 }
+}
+
+fn coupled_undamped_final_check(
+    model: CoupledModel, states: Vec<SteelState>, concrete_states: Vec<ConcreteState>,
+    u: Vec<f64>, target: f64, free_idx: Vec<u64>, step: u64,
+) -> bool fails { CoupledError } {
+    let dof = 2 * model.node_count
+    let nfree = free_idx.len()
+    let system = coupled_trial_system(model, states, concrete_states, u, step)?
+    let res_max = coupled_vector_max(coupled_free_vector(system.force, free_idx))
+    let tol_res = COUPLED_RESIDUAL_REL * coupled_prescribed_scale(model, system.force)
+    if !coupled_finite(res_max) || res_max > tol_res { return false }
+    let a_free = coupled_free_matrix(system.tangent, dof, free_idx)
+    let b_rhs = coupled_negate(coupled_free_vector(system.force, free_idx))
+    let du = match coupled_dense_solve(mut a_free, mut b_rhs, nfree) {
+        .Some(value) => value,
+        .None => return false,
+    }
+    let step_norm = coupled_vector_max(du)
+    let step_tol = COUPLED_STEP_REL * std.num.max(std.f64.abs(target), 1.0)
+    if !coupled_finite(step_norm) || step_norm > step_tol { return false }
+    let trial_u = u.clone()
+    for k in 0..nfree {
+        trial_u[free_idx[k]] = u[free_idx[k]] + du[k]
+    }
+    let trial_system = coupled_trial_system(model, states, concrete_states, trial_u, step)?
+    let trial_res = coupled_vector_max(
+        coupled_free_vector(trial_system.force, free_idx),
+    )
+    let trial_tol = COUPLED_RESIDUAL_REL * coupled_prescribed_scale(model, trial_system.force)
+    coupled_finite(trial_res) && trial_res <= trial_tol
+}
+
+fn coupled_line_search_continue(
+    model: CoupledModel, states: Vec<SteelState>, concrete_states: Vec<ConcreteState>,
+    start_u: Vec<f64>, target: f64, free_idx: Vec<u64>, step: u64,
+) -> CoupledLineSearchResult fails { CoupledError } {
+    let dof = 2 * model.node_count
+    let nfree = free_idx.len()
+    let u = start_u.clone()
+    let iterations = 0u64
+    let polish = 0u64
+    let converged = false
+    while iterations < COUPLED_LINE_SEARCH_BUDGET {
+        let system = coupled_trial_system(model, states, concrete_states, u, step)?
+        let rfree = coupled_free_vector(system.force, free_idx)
+        let res_max = coupled_vector_max(rfree)
+        let tol_res = COUPLED_RESIDUAL_REL * coupled_prescribed_scale(model, system.force)
+        let step_tol = COUPLED_STEP_REL * std.num.max(std.f64.abs(target), 1.0)
+        let a_free = coupled_free_matrix(system.tangent, dof, free_idx)
+        let b_rhs = coupled_negate(rfree)
+        let du = match coupled_dense_solve(mut a_free, mut b_rhs, nfree) {
+            .Some(value) => value,
+            .None => break,
+        }
+        let step_norm = coupled_vector_max(du)
+        if !coupled_finite(step_norm) { break }
+        if res_max <= tol_res && step_norm <= step_tol {
+            if polish >= COUPLED_POLISH {
+                converged = true
+                break
+            }
+            for k in 0..nfree { u[free_idx[k]] = u[free_idx[k]] + du[k] }
+            polish = polish + 1u64
+            iterations = iterations + 1u64
+            continue
+        }
+        polish = 0u64
+        let best_res = 1.0e300
+        let best_u = u.clone()
+        let alpha = 1.0
+        for _ in 0..7u64 {
+            let trial_u = u.clone()
+            for k in 0..nfree {
+                trial_u[free_idx[k]] = u[free_idx[k]] + alpha * du[k]
+            }
+            let trial_system = coupled_trial_system(
+                model, states, concrete_states, trial_u, step,
+            )?
+            let trial_res = coupled_vector_max(
+                coupled_free_vector(trial_system.force, free_idx),
+            )
+            if trial_res < best_res {
+                best_res = trial_res
+                for i in 0..dof { best_u[i] = trial_u[i] }
+            }
+            if trial_res < res_max { break }
+            alpha = alpha * 0.5
+        }
+        for i in 0..dof { u[i] = best_u[i] }
+        iterations = iterations + 1u64
+    }
+    CoupledLineSearchResult { converged, u, iterations }
+}
+
 pub fn coupled_run(model: CoupledModel, loads: Vec<f64>) -> Vec<CoupledStep> fails { CoupledError } {
     if loads.is_empty() { fail CoupledError.Model { reason: "no load step" } }
     let dof = 2 * model.node_count
@@ -1429,6 +1635,10 @@ pub fn coupled_run(model: CoupledModel, loads: Vec<f64>) -> Vec<CoupledStep> fai
         let polish = 0u64
         let iterations = 0u64
         let step_index = steps.len()
+        let sig_len = model.element_count + segment_count
+        let trace_sig: Vec<u8> = Vec.new()
+        let trace_res: Vec<f64> = Vec.new()
+        let trace_step: Vec<f64> = Vec.new()
         for _ in 0..COUPLED_MAX_NEWTON {
             let system = coupled_trial_system(model, states, concrete_states, u, step_index)?
             let rfree = coupled_free_vector(system.force, free_idx)
@@ -1447,6 +1657,8 @@ pub fn coupled_run(model: CoupledModel, loads: Vec<f64>) -> Vec<CoupledStep> fai
             } else {
                 polish = 0u64
             }
+            for i in 0..sig_len { trace_sig.push(system.active[i]) }
+            trace_res.push(res_max)
             let a_free = coupled_free_matrix(system.tangent, dof, free_idx)
             let b_rhs = coupled_negate(rfree)
             let du = match coupled_dense_solve(mut a_free, mut b_rhs, nfree) {
@@ -1459,16 +1671,74 @@ pub fn coupled_run(model: CoupledModel, loads: Vec<f64>) -> Vec<CoupledStep> fai
             }
             for k in 0..nfree { u[free_idx[k]] = u[free_idx[k]] + du[k] }
             last_step = step_norm
+            trace_step.push(step_norm)
             iterations = iterations + 1u64
         }
+        let line_search_attempted = false
+        if !converged && model.solver.experimental_line_search {
+            line_search_attempted = true
+            let continuation = coupled_line_search_continue(
+                model, states, concrete_states, u, target, free_idx, step_index,
+            )?
+            if continuation.converged && coupled_undamped_final_check(
+                model, states, concrete_states, continuation.u, target, free_idx, step_index,
+            )? {
+                for i in 0..dof { u[i] = continuation.u[i] }
+                iterations = iterations + continuation.iterations
+                converged = true
+            }
+        }
         if !converged {
+            let final_system_opt: Option<CoupledTrialSystem> = try {
+                .Some(coupled_trial_system(model, states, concrete_states, u, step_index)?)
+            } catch {
+                CoupledError.Solve { .. } => .None,
+                CoupledError.Range { .. } => .None,
+                e => fail e,
+            }
+            match final_system_opt {
+                .Some(final_system) => {
+                    let final_res = coupled_vector_max(
+                        coupled_free_vector(final_system.force, free_idx),
+                    )
+                    for i in 0..sig_len { trace_sig.push(final_system.active[i]) }
+                    trace_res.push(final_res)
+                }
+                .None => {},
+            }
+            let total = trace_res.len()
+            let diagnosis = coupled_cycle_diagnosis(
+                trace_sig, trace_res, trace_step, sig_len, total,
+            )
+            let attempted_note = if line_search_attempted {
+                "; experimental line-search continuation attempted and rejected"
+            } else {
+                ""
+            }
+            if diagnosis.found {
+                let state = if diagnosis.persistent { "persistent" } else { "past" }
+                fail CoupledError.Solve {
+                    step: step_index,
+                    reason: "Newton did not converge in $COUPLED_MAX_NEWTON iterations (last step $last_step; $state active-set cycle period ${diagnosis.period}: distinct signatures and residual/step recurrence verified)$attempted_note",
+                }
+            }
             fail CoupledError.Solve {
                 step: step_index,
-                reason: "Newton did not converge in $COUPLED_MAX_NEWTON iterations (last step $last_step)",
+                reason: "Newton did not converge in $COUPLED_MAX_NEWTON iterations (last step $last_step)$attempted_note",
             }
         }
         let accepted = coupled_accept(model, states, concrete_states, u, step_index)?
         let (res_max, res_x, res_y) = coupled_residual_components(model, accepted.force)
+        if model.solver.experimental_line_search {
+            let accepted_scale = coupled_prescribed_scale(model, accepted.force)
+            if !coupled_finite(res_max)
+                || res_max > COUPLED_RESIDUAL_REL * accepted_scale {
+                fail CoupledError.Solve {
+                    step: step_index,
+                    reason: "experimental line search failed post-polish true residual check",
+                }
+            }
+        }
         let tangent_condensed = coupled_condensed_tangent(model, accepted.tangent, free_idx, step_index)?
         let nodes: Vec<CoupledNodeStep> = Vec.new()
         for n in 0..model.node_count {

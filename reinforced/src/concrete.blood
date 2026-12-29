@@ -301,6 +301,7 @@ pub struct ConcretePlaneTrial {
     energy: f64,
     eps_eq: f64,
     loading: bool,
+    active_damage: bool,
     diss_step: f64,
     diss_cum: f64,
 }
@@ -656,12 +657,13 @@ pub fn concrete_plane_trial(
         energy,
         eps_eq,
         loading,
+        active_damage,
         diss_step,
         diss_cum,
     }
 }
 
-/// Independent acceptance check of a plane Mazars candidate: recomputes the
+/// Acceptance check of a plane Mazars candidate: re-evaluates the same trial
 /// law from the committed previous history and strain, then checks every
 /// candidate field, irreversibility and the stored energy.
 pub fn concrete_plane_validate(

@@ -1,0 +1,80 @@
+namespace reinforced;
+
+fn synthetic_constant_trace() -> CoupledCycleDiagnosis {
+    let sig_len = 2u64
+    let total = 51u64
+    let sigs: Vec<u8> = Vec.new()
+    let res: Vec<f64> = Vec.new()
+    let steps: Vec<f64> = Vec.new()
+    for _ in 0..total {
+        sigs.push(1u8)
+        sigs.push(0u8)
+        res.push(10.0)
+        steps.push(0.001)
+    }
+    coupled_cycle_diagnosis(sigs, res, steps, sig_len, total)
+}
+
+fn synthetic_period2_trace(end_on_cycle: bool) -> CoupledCycleDiagnosis {
+    let sig_len = 2u64
+    let total = 51u64
+    let sigs: Vec<u8> = Vec.new()
+    let res: Vec<f64> = Vec.new()
+    let steps: Vec<f64> = Vec.new()
+    for i in 0..total {
+        let even = i % 2u64 == 0u64
+        if !end_on_cycle && i + 1u64 == total {
+            sigs.push(1u8)
+            sigs.push(1u8)
+            res.push(30.0)
+        } else {
+            if even {
+                sigs.push(1u8)
+                sigs.push(0u8)
+                res.push(10.0)
+            } else {
+                sigs.push(0u8)
+                sigs.push(1u8)
+                res.push(20.0)
+            }
+        }
+        steps.push(if even { 0.001 } else { 0.002 })
+    }
+    coupled_cycle_diagnosis(sigs, res, steps, sig_len, total)
+}
+
+test "synthetic cycle detector ignores constant signature and distinguishes persistent from past" {
+    let constant = synthetic_constant_trace()
+    assert !constant.found
+    assert constant.period == 0u64
+
+    let persistent = synthetic_period2_trace(true)
+    assert persistent.found
+    assert persistent.persistent
+    assert persistent.period == 2u64
+
+    let past = synthetic_period2_trace(false)
+    assert past.found
+    assert !past.persistent
+    assert past.period == 2u64
+}
+
+test "plane trial exposes active damage only beyond K0" {
+    let material = concrete_material(30e9, 1e-4, 0.8, 1e4)?
+    let virgin = initial_concrete_state()
+    let below = concrete_plane_trial(
+        material, 0.0, virgin, 0.9e-4, 0.0, 0.0,
+    )?
+    assert below.loading
+    assert !below.active_damage
+    let above = concrete_plane_trial(
+        material, 0.0, virgin, 1.1e-4, 0.0, 0.0,
+    )?
+    assert above.loading
+    assert above.active_damage
+    let unload = concrete_plane_trial(
+        material, 0.0, above.state, 0.9e-4, 0.0, 0.0,
+    )?
+    assert !unload.loading
+    assert !unload.active_damage
+}
