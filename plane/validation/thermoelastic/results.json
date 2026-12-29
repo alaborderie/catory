@@ -87,10 +87,10 @@
       "thermal/src/sum.blood",
       "thermal/src/systems.blood"
     ],
-    "solver_sources_sha256": "e41aadc594c1c845555845b5304b38dbff7c53d78aa96f5bf0be241a38222d79",
-    "plane_sources_sha256": "4be46a69a5c1fa5d48a83738dfd3055f5ffa4d20c1dbdbc45fe71037d031438b",
+    "solver_sources_sha256": "6189aa90ca84b27802d96d00fe8553282d34705fcb41e0626887127c50935cd5",
+    "plane_sources_sha256": "6a928591e4fa469209f0ded2e06b384cb69c433f66aa6664c26ffc893360219d",
     "thermal_sources_sha256": "f70d0585c09d3810003b562095c0c07ac9285cfa07398c4fd0233dc680d9aa7f",
-    "plane_binary_sha256": "8335398af79ecc7a434833748e65ac0550a0319722804a185e140aee935ee9f1",
+    "plane_binary_sha256": "084ca858945cbfdeb05de4210d0d0d96253a562ad03d18bf8d6b390a5a98491b",
     "thermal_binary_sha256": "75552b5d1cc3bb9457ee667228888dfc1e7b638da23f39e226632ff993cb8dd8"
   },
   "thresholds": {

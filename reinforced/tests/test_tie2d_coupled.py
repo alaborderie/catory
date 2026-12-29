@@ -1,0 +1,748 @@
+"""End-to-end tests for the coupled T3 concrete + embedded rebar tie."""
+import dataclasses
+import math
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BINARY = Path(os.environ.get("REINFORCED_BINARY", ROOT / "build" / "reinforced"))
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "validation" / "tie2d_compare"))
+import pilot  # noqa: E402
+import tie2d_adapter  # noqa: E402
+import comparator as cmp_mod  # noqa: E402
+
+EC = 30e9
+NU = 0.0
+ES = 210e9
+FY = 500e6
+H = 2e9
+AS = 3e-4
+THICKNESS = 0.1
+LOADS = (0.0, 0.0008, 0.0016, 0.0024, 0.0032, 0.0016, 0.0, 0.0024)
+
+
+def close(got, want, scale=1.0, tol=1e-8):
+    return abs(got - want) <= tol * max(abs(got), abs(want), abs(scale), 1e-300)
+
+
+def structured_mesh(nx, ny, width, height):
+    nodes = [(width * i / nx, height * j / ny)
+             for j in range(ny + 1) for i in range(nx + 1)]
+    triangles = []
+    for j in range(ny):
+        for i in range(nx):
+            n0 = j * (nx + 1) + i
+            n1 = n0 + 1
+            n2 = n0 + (nx + 1)
+            n3 = n2 + 1
+            triangles.extend(((n0, n1, n3), (n0, n3, n2)))
+    return nodes, triangles
+
+
+def main_model(formulation):
+    nodes, triangles = structured_mesh(4, 3, 0.8, 0.15)
+    rebar = pilot.Rebar(AS, 0.0, 0.075, 0.8, 0.075)
+    fixed = ((0, 0), (5, 0), (10, 0), (15, 0), (0, 1))
+    driven = ((4, 0), (9, 0), (14, 0), (19, 0))
+    return pilot.CoupledTieModel(
+        pilot.ElasticConcrete(EC, NU),
+        pilot.Steel(ES, FY, H),
+        THICKNESS,
+        formulation,
+        nodes,
+        triangles,
+        rebar,
+        fixed,
+        driven,
+    )
+
+
+def non_affine_model(nu=0.0):
+    nodes, triangles = structured_mesh(2, 2, 1.0, 1.0)
+    rebar = pilot.Rebar(AS, 0.0, 0.25, 1.0, 0.25)
+    # Fix x at two y levels (blocks the in-plane rotation) and y at node 0.
+    # Problem is driven only at the top-right node, so the solution is not affine.
+    fixed = ((0, 0), (0, 1), (6, 0))
+    driven = ((8, 0),)
+    return pilot.CoupledTieModel(
+        pilot.ElasticConcrete(EC, nu),
+        pilot.Steel(ES, FY, H),
+        THICKNESS,
+        "uniform_smeared_net",
+        nodes,
+        triangles,
+        rebar,
+        fixed,
+        driven,
+    )
+
+
+def run_raw_text(text, timeout=30):
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "model.txt"
+        path.write_text(text, encoding="utf-8")
+        return subprocess.run(
+            [str(BINARY), str(path)], capture_output=True, text=True,
+            timeout=timeout,
+        )
+
+
+def py_triangle(nodes, conn):
+    x0, y0 = nodes[conn[0]]
+    x1, y1 = nodes[conn[1]]
+    x2, y2 = nodes[conn[2]]
+    det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+    area = abs(det) * 0.5
+    gx = ((y1 - y2) / det, (y2 - y0) / det, (y0 - y1) / det)
+    gy = ((x2 - x1) / det, (x0 - x2) / det, (x1 - x0) / det)
+    return gx, gy, area
+
+
+def py_bar_strain(nodes, conn, seg, u):
+    gx, gy, _ = py_triangle(nodes, conn)
+    ex = (seg.qx - seg.px)
+    ey = (seg.qy - seg.py)
+    length = math.hypot(ex, ey)
+    ex /= length
+    ey /= length
+    b = []
+    for i in range(3):
+        c = gx[i] * ex + gy[i] * ey
+        b.extend((c * ex, c * ey))
+    local = []
+    for node in seg.nodes:
+        local.extend((u[2 * node], u[2 * node + 1]))
+    return math.fsum(b[i] * local[i] for i in range(6)), b, length
+
+
+def py_steel_step(steel, state, strain):
+    eps_p, alpha, diss = state
+    trial = steel.Es * (strain - eps_p)
+    yield_old = steel.fy + steel.H * alpha
+    roundoff = 4.0 * 2.0 ** -52 * max(
+        steel.Es * (abs(strain) + abs(eps_p)), yield_old,
+    )
+    excess = abs(trial) - yield_old
+    if excess <= roundoff:
+        stress = trial
+        if excess > 0.0:
+            stress = math.copysign(yield_old, trial)
+        return {
+            "state": state, "stress": stress, "yield": yield_old,
+            "eps_p": eps_p, "alpha": alpha, "dissipation": diss, "ddiss": 0.0,
+            "tangent": steel.Es, "regime": "elastic",
+            "energy": 0.5 * stress * stress / steel.Es + 0.5 * steel.H * alpha * alpha,
+        }
+    sign = 1.0 if trial > 0.0 else -1.0
+    dgamma = excess / (steel.Es + steel.H)
+    alpha_new = alpha + dgamma
+    eps_p_new = eps_p + sign * dgamma
+    yield_new = steel.fy + steel.H * alpha_new
+    stress = sign * yield_new
+    tangent = (steel.Es * steel.H / (steel.Es + steel.H)
+               if steel.H > 0.0 else 0.0)
+    ddiss = steel.fy * dgamma
+    return {
+        "state": (eps_p_new, alpha_new, diss + ddiss),
+        "stress": stress, "yield": yield_new, "eps_p": eps_p_new,
+        "alpha": alpha_new, "dissipation": diss + ddiss, "ddiss": ddiss,
+        "tangent": tangent, "regime": "plastic",
+        "energy": 0.5 * stress * stress / steel.Es + 0.5 * steel.H * alpha_new * alpha_new,
+    }
+
+
+def py_dense_solve(a, b, n):
+    mat = [list(a[i * n:(i + 1) * n]) for i in range(n)]
+    rhs = list(b)
+    for row in range(n):
+        scale = max(abs(v) for v in mat[row])
+        mat[row] = [v / scale for v in mat[row]]
+        rhs[row] /= scale
+    for col in range(n):
+        pivot = max(range(col, n), key=lambda r: abs(mat[r][col]))
+        if not abs(mat[pivot][col]) > 1e-15:
+            raise RuntimeError("singular Python reference system")
+        if pivot != col:
+            mat[col], mat[pivot] = mat[pivot], mat[col]
+            rhs[col], rhs[pivot] = rhs[pivot], rhs[col]
+        diag = mat[col][col]
+        for row in range(col + 1, n):
+            factor = mat[row][col] / diag
+            mat[row][col] = 0.0
+            if factor:
+                for k in range(col + 1, n):
+                    mat[row][k] -= factor * mat[col][k]
+                rhs[row] -= factor * rhs[col]
+    x = [0.0] * n
+    for i in range(n - 1, -1, -1):
+        value = (rhs[i] - math.fsum(mat[i][j] * x[j]
+                                    for j in range(i + 1, n))) / mat[i][i]
+        x[i] = value
+    return x
+
+
+def py_assemble(model, u, states, thicknesses, segments):
+    dof = 2 * len(model.nodes)
+    force = [0.0] * dof
+    tangent = [0.0] * (dof * dof)
+    is_elastic = model.concrete
+    E, nu = is_elastic.Ec, is_elastic.nu
+    d11 = E / (1.0 - nu * nu)
+    d12 = nu * d11
+    d33 = 0.5 * E / (1.0 + nu)
+    for e, conn in enumerate(model.triangles):
+        gx, gy, area = py_triangle(model.nodes, conn)
+        vol = area * thicknesses[e]
+        n0, n1, n2 = conn
+        exx = gx[0] * u[2 * n0] + gx[1] * u[2 * n1] + gx[2] * u[2 * n2]
+        eyy = gy[0] * u[2 * n0 + 1] + gy[1] * u[2 * n1 + 1] + gy[2] * u[2 * n2 + 1]
+        gxy = (gy[0] * u[2 * n0] + gx[0] * u[2 * n0 + 1]
+               + gy[1] * u[2 * n1] + gx[1] * u[2 * n1 + 1]
+               + gy[2] * u[2 * n2] + gx[2] * u[2 * n2 + 1])
+        sxx = d11 * exx + d12 * eyy
+        syy = d12 * exx + d11 * eyy
+        sxy = d33 * gxy
+        for i in range(3):
+            ni = conn[i]
+            force[2 * ni] += vol * (gx[i] * sxx + gy[i] * sxy)
+            force[2 * ni + 1] += vol * (gy[i] * syy + gx[i] * sxy)
+            for j in range(3):
+                nj = conn[j]
+                kxx = vol * (d11 * gx[i] * gx[j] + d33 * gy[i] * gy[j])
+                kxy = vol * (d12 * gx[i] * gy[j] + d33 * gy[i] * gx[j])
+                kyx = vol * (d12 * gy[i] * gx[j] + d33 * gx[i] * gy[j])
+                kyy = vol * (d11 * gy[i] * gy[j] + d33 * gx[i] * gx[j])
+                tangent[(2 * ni) * dof + 2 * nj] += kxx
+                tangent[(2 * ni) * dof + 2 * nj + 1] += kxy
+                tangent[(2 * ni + 1) * dof + 2 * nj] += kyx
+                tangent[(2 * ni + 1) * dof + 2 * nj + 1] += kyy
+    trial_states = []
+    segment_vals = []
+    for s, seg in enumerate(segments):
+        strain, b, length = py_bar_strain(model.nodes, seg.nodes, seg, u)
+        ref = py_steel_step(model.steel, states[s], strain)
+        trial_states.append(ref["state"])
+        segment_vals.append((strain, ref))
+        axial = model.rebar.As * ref["stress"]
+        stiffness = model.rebar.As * ref["tangent"] * length
+        for i in range(6):
+            ni = seg.nodes[i // 2]
+            row = 2 * ni + i % 2
+            force[row] += axial * length * b[i]
+            for j in range(6):
+                nj = seg.nodes[j // 2]
+                col = 2 * nj + j % 2
+                tangent[row * dof + col] += stiffness * b[i] * b[j]
+    return force, tangent, trial_states, segment_vals
+
+
+def py_solve(model, loads):
+    node_list, tri_list, segments, _ = pilot._mesh_segments_for(
+        model.steel, model.nodes, model.triangles, model.rebar,
+    )
+    areas, thicknesses = pilot._coupled_element_thicknesses(model, segments)
+    dof = 2 * len(node_list)
+    fixed = {2 * n + a for n, a in model.fixed}
+    driven = {2 * n + a for n, a in model.driven}
+    free = [i for i in range(dof) if i not in fixed and i not in driven]
+    states = [(0.0, 0.0, 0.0) for _ in segments]
+    previous_u = [0.0] * dof
+    out = []
+    for target in loads:
+        u = list(previous_u)
+        for i in fixed:
+            u[i] = 0.0
+        for i in driven:
+            u[i] = target
+        last_step = 1e300
+        converged = False
+        for _ in range(100):
+            force, tangent, _, _ = py_assemble(
+                model, u, states, thicknesses, segments,
+            )
+            rfree = [force[i] for i in free]
+            res = max(abs(v) for v in rfree)
+            scale = max([abs(force[i]) for i in fixed | driven] + [1.0])
+            n = len(free)
+            a = [tangent[r * dof + c] for r in free for c in free]
+            du = py_dense_solve(a, [-v for v in rfree], n)
+            step = max(abs(v) for v in du)
+            for k, i in enumerate(free):
+                u[i] += du[k]
+            last_step = step
+            if res <= 1e-12 * scale and step <= 1e-14 * max(abs(target), 1.0):
+                converged = True
+                break
+        if not converged:
+            raise AssertionError("independent Python Newton did not converge")
+        force, tangent, trial_states, segment_vals = py_assemble(
+            model, u, states, thicknesses, segments,
+        )
+        new_states = list(trial_states)
+        # Accept final segment states with the same law.
+        for s, seg in enumerate(segments):
+            strain, b, length = py_bar_strain(model.nodes, seg.nodes, seg, u)
+            new_states[s] = py_steel_step(model.steel, states[s], strain)["state"]
+        n = len(free)
+        rhs = [
+            math.fsum(tangent[r * dof + c] for c in driven)
+            for r in free
+        ]
+        a = [tangent[r * dof + c] for r in free for c in free]
+        x = py_dense_solve(a, rhs, n)
+        direct = math.fsum(tangent[r * dof + c] for r in driven for c in driven)
+        condensed = direct - math.fsum(rhs[k] * x[k] for k in range(n))
+        out.append({
+            "u": u, "force": force, "tangent": tangent,
+            "states": new_states, "segment_vals": segment_vals,
+            "condensed": condensed,
+        })
+        states = new_states
+        previous_u = u
+    return out
+
+
+class CoupledTieTests(unittest.TestCase):
+    def assert_history_pass(self, report):
+        failures = report.failures
+        self.assertFalse(
+            failures,
+            "\n".join(f.message for f in failures[:12]),
+        )
+        self.assertTrue(report.passed)
+
+    def test_elastic_concrete_ep_steel_both_formulations_against_reference(self):
+        reference = cmp_mod.load_reference()
+        for formulation in ("local_net_volume", "uniform_smeared_net"):
+            model = main_model(formulation)
+            result = pilot.solve_coupled_tie(
+                model, LOADS, binary=BINARY,
+            )
+            self.assertEqual(len(result.steps), 8)
+            self.assertEqual(len(result.segments), 8)
+            self.assertEqual(len(result.steps[0].concrete_elements), 24)
+            self.assertEqual(result.steps[0].free_dofs, 31)
+            self.assertAlmostEqual(result.steps[0].volume_concrete, 0.01176, delta=1e-14)
+            self.assertAlmostEqual(result.steps[0].volume_steel, 0.00024, delta=1e-15)
+            payload = tie2d_adapter.build_history_payload(result)
+            report = cmp_mod.compare_history(
+                payload,
+                reference=reference,
+                require_right_nodal_reactions_all_steps=True,
+            )
+            self.assert_history_pass(report)
+            # Both formulations differ only in the right-edge nodal split.
+            self.assertEqual(payload["formulation"], formulation)
+            for idx, step in enumerate(payload["steps"]):
+                self.assertLessEqual(step["max_free_residual_N"],
+                                     1e-12 * max(abs(step["reaction_right_N"]), 1.0))
+                self.assertEqual(len(step["right_nodal_reactions_N"]), 4)
+                self.assertTrue(all(seg.steel_regime ==
+                                    result.steps[idx].steel_segments[0].steel_regime
+                                    for seg in result.steps[idx].steel_segments))
+            # Local thickness varies by band; uniform thickness is single-valued.
+            if formulation == "local_net_volume":
+                thick = {round(el.thickness, 12)
+                         for el in result.steps[0].concrete_elements}
+                self.assertEqual(thick, {0.1, 0.094})
+            else:
+                thick = {round(el.thickness, 12)
+                         for el in result.steps[0].concrete_elements}
+                self.assertEqual(thick, {0.098})
+        # The two formulations produce different nodal reaction splits at step 3.
+        local = tie2d_adapter.build_history_payload(
+            pilot.solve_coupled_tie(main_model("local_net_volume"), LOADS, binary=BINARY)
+        )
+        uniform = tie2d_adapter.build_history_payload(
+            pilot.solve_coupled_tie(main_model("uniform_smeared_net"), LOADS, binary=BINARY)
+        )
+        self.assertNotEqual(
+            local["steps"][3]["right_nodal_reactions_N"][0]["Rx_N"],
+            uniform["steps"][3]["right_nodal_reactions_N"][0]["Rx_N"],
+        )
+
+    def test_work_integration_splits_the_steel_yield_threshold(self):
+        model = main_model("local_net_volume")
+        result = pilot.solve_coupled_tie(model, LOADS, binary=BINARY)
+        payload = tie2d_adapter.build_history_payload(result)
+        reference = cmp_mod.load_reference()["histories"]["elastic_concrete_ep_steel"]["steps"]
+        # Naive trapezoid of the global reaction over step 3 is wrong because
+        # steel yields inside the step; the threshold-cut integral matches.
+        prev = payload["steps"][2]
+        cur = payload["steps"][3]
+        naive = 0.5 * (prev["reaction_right_N"] + cur["reaction_right_N"]) * (
+            cur["u_bar_m"] - prev["u_bar_m"]
+        )
+        exact = reference[3]["global"]["external_work_step_exact_J"]
+        self.assertGreater(abs(naive - exact), 1.0)
+        self.assertTrue(close(cur["external_work_step_J"], exact, abs(exact), 1e-11))
+        self.assertTrue(close(cur["external_work_cum_J"],
+                              reference[3]["global"]["external_work_cum_exact_J"],
+                              abs(reference[3]["global"]["external_work_cum_exact_J"]),
+                              1e-11))
+        # Direct threshold-cut helper: elastic to yield plus plastic to target.
+        steel = pilot.Steel(ES, FY, H)
+        eps_y = FY / ES
+        eps_end = 0.003
+        # Elastic part up to eps=0.002 must be included for the actual step.
+        work_003 = tie2d_adapter.steel_work_density(steel, 0.0, eps_end, 0.0, 0.0)
+        slope = ES * H / (ES + H)
+        sigma_end = FY + slope * (eps_end - eps_y)
+        expected_zero = 0.5 * ES * eps_y * eps_y + 0.5 * (
+            FY + sigma_end
+        ) * (eps_end - eps_y)
+        self.assertTrue(close(work_003, expected_zero, abs(expected_zero), 1e-12))
+        work_step = tie2d_adapter.steel_work_density(steel, 0.002, 0.003, 0.0, 0.0)
+        expected_step = (0.5 * (ES * 0.002 + FY) * (eps_y - 0.002)
+                         + 0.5 * (FY + sigma_end) * (0.003 - eps_y))
+        self.assertTrue(close(work_step, expected_step, abs(expected_step), 1e-12))
+
+    def test_adapter_rejects_nonuniform_element_and_segment_states(self):
+        model = main_model("local_net_volume")
+        result = pilot.solve_coupled_tie(model, LOADS[:-6], binary=BINARY)
+        payload = tie2d_adapter.build_history_payload(result)
+        self.assertEqual(len(payload["steps"]), 2)
+        step = result.steps[1]
+        bad_elements = list(step.concrete_elements)
+        bad_elements[0] = dataclasses.replace(
+            bad_elements[0], sxx=bad_elements[0].sxx * 1.001,
+        )
+        bad_step = dataclasses.replace(step, concrete_elements=tuple(bad_elements))
+        bad_result = dataclasses.replace(
+            result, steps=(result.steps[0], bad_step),
+        )
+        with self.assertRaises(tie2d_adapter.AdapterError) as ctx:
+            tie2d_adapter.build_history_payload(bad_result)
+        self.assertIn("not uniform", str(ctx.exception))
+        bad_segments = list(step.steel_segments)
+        bad_segments[0] = dataclasses.replace(
+            bad_segments[0], steel_stress=bad_segments[0].steel_stress * 1.001,
+        )
+        bad_step = dataclasses.replace(step, steel_segments=tuple(bad_segments))
+        bad_result = dataclasses.replace(
+            result, steps=(result.steps[0], bad_step),
+        )
+        with self.assertRaises(tie2d_adapter.AdapterError) as ctx:
+            tie2d_adapter.build_history_payload(bad_result)
+        self.assertIn("steel steel_stress is not uniform", str(ctx.exception))
+        with self.assertRaises(tie2d_adapter.AdapterError) as ctx:
+            tie2d_adapter.build_history_payload(
+                result, law="mazars_tension_concrete_ep_steel",
+            )
+        self.assertIn("not implemented", str(ctx.exception))
+
+    def test_blood_rejects_duplicate_and_overlapping_elements(self):
+        model = main_model("local_net_volume")
+        loads = (0.0, 0.0008)
+        good = pilot.format_coupled_model(model, loads)
+        self.assertEqual(run_raw_text(good).returncode, 0)
+        lines = good.splitlines()
+        def assert_bad(text, needle):
+            bad = run_raw_text(text)
+            self.assertEqual(bad.returncode, 2, (bad.stdout, bad.stderr))
+            self.assertEqual(bad.stdout, "")
+            self.assertTrue(bad.stderr.startswith("reinforced:"), bad.stderr)
+            self.assertIn(needle, bad.stderr)
+        excessive = "".join(f"element {i} 0 1 6\n" for i in range(24, 41))
+        assert_bad(good + excessive, "too many triangles")
+        # Repeated node triplet without a bar, any permutation or orientation.
+        for extra in ("element 24 0 1 6\n", "element 24 6 0 1\n",
+                      "element 24 1 6 0\n", "element 24 0 6 1\n"):
+            assert_bad(good + extra, "duplicate triangle")
+        # Replacing an element by another existing triplet (renumbering case).
+        elem0 = next(line for line in lines if line.startswith("element 0 "))
+        assert_bad(good.replace(elem0, "element 0 1 2 7"), "duplicate triangle")
+        # Superimposed/overlapping triangle using existing nodes.
+        assert_bad(good + "element 24 0 4 19\n", "nonconforming")
+        assert_bad(good + "element 24 0 1 5\n", "nonconforming")
+        # Node lying on/inside a non-adjacent triangle (hanging node).
+        hanging = good.replace("nodes 20", "nodes 21", 1).replace(
+            "element 0 ", "node 20 0.06 0.01\nelement 0 ", 1)
+        assert_bad(hanging, "nonconforming")
+        # Duplicate node coordinates.
+        node1 = next(line for line in lines if line.startswith("node 1 "))
+        fields = node1.split()
+        fields[2] = "0"
+        fields[3] = "0"
+        assert_bad(good.replace(node1, " ".join(fields)),
+                   "duplicate node coordinates")
+        # A conforming triangle sharing edge 4-9 must remain accepted.
+        conforming = good.replace("nodes 20", "nodes 21", 1).replace(
+            "element 0 ", "node 20 0.9 0.025\nelement 0 ", 1
+        ) + "element 24 4 9 20\n"
+        ok = run_raw_text(conforming)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(ok.stderr, "")
+        self.assertTrue(any(line.startswith("global ")
+                            for line in ok.stdout.splitlines()))
+
+    def test_pilot_rejects_duplicate_and_overlapping_triangles(self):
+        model = main_model("local_net_volume")
+        t0 = model.triangles[0]
+        for extra in (t0, (t0[0], t0[2], t0[1]), (t0[1], t0[2], t0[0]),
+                      (0, 4, 19), (0, 1, 5)):
+            with self.assertRaises(ValueError):
+                dataclasses.replace(model, triangles=model.triangles + (extra,))
+        nodes = list(model.nodes)
+        nodes[1] = nodes[0]
+        with self.assertRaises(ValueError):
+            dataclasses.replace(model, nodes=tuple(nodes))
+        # Adding a conforming triangle sharing edge 4-9 stays valid in pilot.
+        good_nodes = tuple(list(model.nodes) + [(0.9, 0.025)])
+        good_tris = model.triangles + ((4, 9, 20),)
+        enlarged = dataclasses.replace(
+            model, nodes=good_nodes, triangles=good_tris,
+        )
+        proc = run_raw_text(pilot.format_coupled_model(enlarged, (0.0, 0.0008)))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_pilot_parser_rejects_tampered_coupled_output(self):
+        model = main_model("local_net_volume")
+        loads = (0.0, 0.0008)
+        node_list, tri_list, segments, _ = pilot._mesh_segments_for(
+            model.steel, model.nodes, model.triangles, model.rebar,
+        )
+        text = pilot.format_coupled_model(model, loads)
+        proc = run_raw_text(text)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        stdout = proc.stdout
+        lines = stdout.splitlines()
+        # Locate one line of each data family.
+        idx = {}
+        for i, line in enumerate(lines):
+            for key in ("concrete", "steel", "node", "global"):
+                if line.startswith(key + " ") and key not in idx:
+                    idx[key] = i
+        def mutate_line(line_no, field_idx, new_value):
+            tampered = list(lines)
+            fields = tampered[line_no].split()
+            fields[field_idx] = new_value
+            tampered[line_no] = " ".join(fields)
+            return "\n".join(tampered) + "\n"
+        for key, field_idx in (("concrete", 9), ("steel", 6),
+                               ("node", 7), ("global", 10)):
+            for transform in ("add", "scale"):
+                line_no = idx[key]
+                f = lines[line_no].split()
+                try:
+                    old = float(f[field_idx])
+                except ValueError:
+                    continue
+                new = (str(old * 0.01 + 1.0) if transform == "add"
+                       else str(old * 1.05 + 1e-12))
+                tampered = mutate_line(line_no, field_idx, new)
+                with self.assertRaises(pilot.PilotError):
+                    pilot._parse_coupled_output(
+                        tampered, model, loads, segments,
+                    )
+        # Removing or reordering data lines must fail.
+        with self.assertRaises(pilot.PilotError):
+            pilot._parse_coupled_output(
+                "\n".join(line for i, line in enumerate(lines)
+                          if i != idx["concrete"]) + "\n",
+                model, loads, segments,
+            )
+        tampered = list(lines)
+        tampered[idx["steel"]], tampered[idx["steel"] + 1] = (
+            tampered[idx["steel"] + 1], tampered[idx["steel"]],
+        )
+        with self.assertRaises(pilot.PilotError):
+            pilot._parse_coupled_output(
+                "\n".join(tampered) + "\n", model, loads, segments,
+            )
+        # Pilot validation rejects invalid models before invoking Blood.
+        for kwargs in (
+            dict(formulation="bad"),
+            dict(thickness=0.0),
+            dict(fixed=((0, 0), (0, 0))),
+            dict(fixed=((0, 0),), driven=((0, 0),)),
+            dict(fixed=(), driven=()),
+            dict(fixed=tuple((n, a) for n in range(20) for a in (0, 1))),
+        ):
+            base = dict(
+                concrete=pilot.ElasticConcrete(EC, NU),
+                steel=pilot.Steel(ES, FY, H), thickness=THICKNESS,
+                formulation="local_net_volume",
+                nodes=model.nodes, triangles=model.triangles, rebar=model.rebar,
+                fixed=model.fixed, driven=model.driven,
+            )
+            base.update(kwargs)
+            with self.assertRaises(ValueError):
+                pilot.CoupledTieModel(**base)
+
+    def test_blood_rejects_invalid_coupled_inputs(self):
+        model = main_model("local_net_volume")
+        loads = (0.0, 0.0008)
+        good = pilot.format_coupled_model(model, loads)
+        proc = run_raw_text(good)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        lines = good.splitlines()
+        def assert_bad(text, needle=None):
+            bad = run_raw_text(text)
+            self.assertEqual(bad.returncode, 2, (bad.stdout, bad.stderr))
+            self.assertEqual(bad.stdout, "")
+            self.assertTrue(bad.stderr.startswith("reinforced:"), bad.stderr)
+            if needle:
+                self.assertIn(needle, bad.stderr)
+        assert_bad("\n".join(
+            line for line in lines if not line.startswith("net_volume ")
+        ) + "\n", "missing 'net_volume'")
+        assert_bad(good.replace("net_volume local_net_volume",
+                                "net_volume other"), "unknown net_volume")
+        assert_bad(good.replace("thickness 0.10000000000000001",
+                                "thickness -1"), "greater than zero")
+        mazars = good.replace(
+            "concrete_elastic 30000000000 0",
+            "concrete_mazars 30000000000 0 0.0001 0.8 10000",
+        )
+        assert_bad(mazars, "concrete_mazars")
+        # Non-positive local net thickness: oversized steel area.
+        bar_line = next(line for line in lines if line.startswith("bar "))
+        assert_bad(good.replace(bar_line, "bar 1000000 0 0.075 0.8 0.075"),
+                   "local_net_volume")
+        # Duplicate fix and fixed/driven overlap.
+        fix_line = next(line for line in lines if line.startswith("fix "))
+        assert_bad(good + fix_line + "\n", "fixed twice")
+        assert_bad(good + "drive 0 x\n", "both fixed and driven")
+        # Segment owner not declared: drop one element line.
+        elem_line = next(line for line in lines if line.startswith("element 0 "))
+        assert_bad("\n".join(line for line in lines if line != elem_line) + "\n",
+                   "element")
+        # Segment triangle coordinates disagree with node coordinates.
+        node_line = next(line for line in lines if line.startswith("node 5 "))
+        fields = node_line.split()
+        fields[3] = str(float(fields[3]) + 0.001)
+        assert_bad(good.replace(node_line, " ".join(fields)),
+                   "disagree with node coordinates")
+        # Broken displacement/load data.
+        assert_bad("\n".join(line for line in lines
+                             if not line.startswith("load ")) + "\n",
+                   "no 'load' step")
+        # Node index outside the declared node count.
+        node19 = next(line for line in lines if line.startswith("node 19 "))
+        fields = node19.split()
+        fields[1] = "99"
+        assert_bad(good.replace(node19, " ".join(fields)), "outside")
+
+    def test_non_affine_coupled_solver_matches_independent_python_newton(self):
+        model = non_affine_model()
+        loads = (0.0, 0.005, 0.01, 0.02, 0.03, 0.01, 0.0, 0.025)
+        result = pilot.solve_coupled_tie(model, loads, binary=BINARY)
+        ref = py_solve(model, loads)
+        self.assertEqual(len(result.steps), len(ref))
+        plastic_seen = False
+        for idx, (step, expected) in enumerate(zip(result.steps, ref)):
+            with self.subTest(step=idx):
+                u = [0.0] * (2 * len(model.nodes))
+                for node in step.nodes:
+                    u[2 * node.node] = node.ux
+                    u[2 * node.node + 1] = node.uy
+                for got, want in zip(u, expected["u"]):
+                    self.assertTrue(close(got, want, max(abs(want), 1.0), 1e-10),
+                                    (idx, got, want))
+                self.assertTrue(close(step.tangent_condensed, expected["condensed"],
+                                      abs(expected["condensed"]), 1e-9))
+                self.assertLessEqual(step.residual_max,
+                                     1e-12 * max(abs(step.reaction_driven_x), 1.0) + 1e-12)
+                # A missing shear term can still converge slowly on this path.
+                self.assertLessEqual(step.newton_iterations, 6)
+                # Test-only f64 rounding floor tied to the global reaction for
+                # this single non-affine comparison; production/oracle
+                # tolerances are untouched.
+                reaction_scale = max(abs(step.reaction_driven_x),
+                                     abs(step.reaction_fixed_x))
+                roundoff_floor = 1e-12 * reaction_scale
+                for node in step.nodes:
+                    for got, want in (
+                        (node.fx_total, expected["force"][2 * node.node]),
+                        (node.fy_total, expected["force"][2 * node.node + 1]),
+                    ):
+                        tol = max(1e-8 * max(abs(got), abs(want), 1.0),
+                                  roundoff_floor)
+                        self.assertLessEqual(abs(got - want), tol,
+                                             (idx, got, want, tol))
+                for seg, expected_state in zip(step.steel_segments, expected["states"]):
+                    eps_p, alpha, diss = expected_state
+                    self.assertTrue(close(seg.steel_plastic_strain, eps_p,
+                                          max(abs(eps_p), 1e-12), 1e-8))
+                    self.assertTrue(close(seg.steel_alpha, alpha,
+                                          max(abs(alpha), 1e-12), 1e-8))
+                    self.assertTrue(close(seg.steel_dissipation, diss,
+                                          max(abs(diss), 1e-12), 1e-8))
+                    if seg.steel_regime == "plastic":
+                        plastic_seen = True
+        self.assertTrue(plastic_seen, "non-affine path should exercise steel plasticity")
+        # Verify the solution is genuinely non-affine.
+        last = result.steps[-1]
+        max_uy = max(abs(node.uy) for node in last.nodes)
+        max_dev_x = max(abs(node.ux - last.u_bar * model.nodes[node.node][0])
+                        for node in last.nodes)
+        self.assertGreater(max_uy, 1e-6)
+        self.assertGreater(max_dev_x, 1e-6)
+        # Central finite difference of the total reaction checks the condensed
+        # tangent on the non-affine linear-elastic branch.
+        h = 1e-5
+        plus = pilot.solve_coupled_tie(model, (h,), binary=BINARY).steps[0]
+        minus = pilot.solve_coupled_tie(model, (-h,), binary=BINARY).steps[0]
+        fd = (plus.reaction_driven_x - minus.reaction_driven_x) / (2.0 * h)
+        self.assertTrue(close(plus.tangent_condensed, fd,
+                              abs(fd), 1e-7))
+
+    def test_step_subdivision_preserves_accepted_plastic_state(self):
+        model = main_model("local_net_volume")
+        base = pilot.solve_coupled_tie(
+            model, (0.0, 0.0008, 0.0016, 0.0032), binary=BINARY,
+        )
+        split = pilot.solve_coupled_tie(
+            model, (0.0, 0.0008, 0.0016, 0.0024, 0.0032), binary=BINARY,
+        )
+        a = base.steps[-1]
+        b = split.steps[-1]
+        self.assertTrue(close(a.energy_total, b.energy_total,
+                              abs(a.energy_total), 1e-9))
+        self.assertTrue(close(a.diss_total_cum, b.diss_total_cum,
+                              abs(b.diss_total_cum), 1e-9))
+        self.assertTrue(close(a.reaction_driven_x, b.reaction_driven_x,
+                              abs(a.reaction_driven_x), 1e-9))
+        for sa, sb in zip(a.steel_segments, b.steel_segments):
+            self.assertEqual(sa.steel_regime, sb.steel_regime)
+            self.assertTrue(close(sa.steel_alpha, sb.steel_alpha,
+                                  max(abs(sa.steel_alpha), 1e-15), 1e-9))
+        # Newton must actually trial several iterations on plastic steps.
+        self.assertGreaterEqual(split.steps[3].newton_iterations, 2)
+        self.assertGreaterEqual(a.newton_iterations, 2)
+        self.assertGreater(base.steps[3].steel_segments[0].steel_alpha, 0.0)
+
+    def test_reproducible_proof_command(self):
+        script = ROOT / "validation" / "tie2d_coupled" / "check.py"
+        proc = subprocess.run(
+            [sys.executable, "-I", str(script), "--binary", str(BINARY)],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        lines = [line for line in proc.stdout.splitlines() if line.startswith("PASS ")]
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(any("formulation=local_net_volume" in l and "steps=8" in l
+                            and "failures=0" in l for l in lines))
+        self.assertTrue(any("formulation=uniform_smeared_net" in l and "steps=8" in l
+                            and "failures=0" in l for l in lines))
+
+    def test_example_model_runs(self):
+        text = (ROOT / "examples" / "tie2d_elastic_local.txt").read_text()
+        proc = run_raw_text(text)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stderr, "")
+        globals_ = [line for line in proc.stdout.splitlines()
+                    if line.startswith("global ")]
+        self.assertEqual(len(globals_), 8)
+        self.assertEqual(globals_[-1].split()[1], "7")
+        self.assertEqual(float(globals_[0].split()[2]), 0.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -99,6 +99,16 @@ SOURCES = {
     "m2di": ("perf/pcg/results/bending-integrated-ny512-t4.json",
              "make -C plane plane && CATORY_THREADS=4 BLOOD_THREADS=4 nice -n 10 "
              "python3 -I plane/validation/bending.py --ny 256 512 --repeat 1 --json linux-4.json"),
+    "m2di_pre_spectral": ("perf/pcg/results/history/bending-integrated-ny512-t4-4be46a69.json",
+                 "archive du rapport antérieur à la correction mécanique spectrale, non rejoué"),
+    "bend_pre_spectral": ("plane/validation/history/results-4be46a69.json",
+                 "archive du rapport antérieur à la correction mécanique spectrale, non rejoué"),
+    "le1_pre_spectral": ("plane/validation/history/le1-replay-4be46a69.json",
+                "archive du rapport antérieur à la correction mécanique spectrale, non rejoué"),
+    "bilayer_pre_spectral": ("plane/validation/history/bilayer-e41aadc5.json",
+                    "archive du rapport antérieur à la correction mécanique spectrale, non rejoué"),
+    "thermo_pre_spectral": ("plane/validation/history/thermoelastic-e41aadc5.json",
+                   "archive du rapport antérieur à la correction mécanique spectrale, non rejoué"),
     "m2di_old": ("perf/pcg/results/history/bending-integrated-ny512-t4-12a6dd34.json",
                  "archive du rapport antérieur au correctif J2, non rejoué"),
     "bend_old": ("plane/validation/history/results-12a6dd34.json",
@@ -152,7 +162,7 @@ SOURCES = {
                "perf/phase5/parallel/results/ny256-parallel-traced-replay.json"),
     "par_note": ("perf/phase5/parallel/README.md",
                  "python3 -m unittest discover -s perf/phase5/parallel -v"),
-    "reinforced_note": ("reinforced/README.md", "make -C reinforced check lint test"),
+    "reinforced_note": ("reinforced/README.md", "make -C reinforced check lint test verify-tie2d"),
     "t256": ("perf/pcg/results/ny256.json",
              "python3 -I perf/pcg/bench.py --ny 256 --rounds 3 --witness $W --out new-ny256.json"),
     "thr": ("perf/pcg/results/threshold.json",
@@ -437,7 +447,7 @@ def intro(d):
          "dilatation libre, empêchée et gradient homogène à un matériau, puis bicouche à deux matériaux, sur quatre niveaux",
          "unidirectionnel, T3 en contraintes planes seulement"],
         ["Mesures sur Mac (Apple Silicon)", "aucune", "rien n'est mesuré nativement"],
-        ["GPU", "aucune", "aucun code, aucune mesure"],
+        ["GPU", "opérateur Vulkan en double précision et deux essais PCG hybrides sur carte Radeon", "un essai par taille hybride, aucune accélération démontrée"],
         ["Non-linéaire", "point matériel plastique uniaxial et barre élastoplastique 1D en série avec API Python",
          "études chiffrées limitées à la barre et au point matériel pour la plasticité"],
         ["Contact unilatéral à deux butées",
@@ -3334,8 +3344,11 @@ physique. La porte n'autorise jamais automatiquement un passage à dix millions 
 {d.s("pause", "note")} Aucun calcul à dix millions de DDL n'est lancé et la montée reste suspendue.</p>
 <h3>Prototype PCG parallèle plafonné</h3>
 <p>Le dossier <code>perf/phase5/parallel/</code> {d.ref("par_note")} contient une variante
-parallèle du même prototype stencil sans matrice, plafonnée à <code>ny≤256</code> ; ce n'est pas le
-moteur <code>plane</code> intégré. La campagne <code>ny128</code> répète trois tours par
+parallèle du même prototype stencil sans matrice, distincte du moteur <code>plane</code> intégré.
+Le plafond est passé à <code>ny=512</code>. Les mesures parallèles s’arrêtent à <code>ny=256</code>.
+Avec ce nouveau plafond, un essai de régression à <code>ny=128</code> a reproduit les empreintes
+des sorties archivées. Cet essai unique ne démontre pas la répétabilité.
+La campagne historique <code>ny128</code> répète trois tours par
 configuration ; la campagne <code>ny256</code> fait un seul essai par configuration, dans l'ordre
 référence séquentielle puis un, deux, quatre, huit et seize fils. Les deux séries tournent sur la
 même machine partagée à huit cœurs physiques et seize processeurs logiques, avec les mêmes seuils de
@@ -3928,11 +3941,14 @@ Silicon est une cible, pas un résultat.</p>
 </section>
 
 <section id="gpu"><h2>GPU et non-linéaire</h2>
-<p>Aucun code GPU n'est mesuré. Les données disponibles indiquent seulement où irait
-l'effort : au plus grand cube, la résolution prend {d.n("s3d", r + "solve_s", "f0")}&nbsp;s sur
+<p>Sur une carte Radeon, la flexion plane a servi à mesurer le produit matrice-vecteur
+en double précision sous Vulkan. Deux essais hybrides, un par maillage, confient
+le produit projeté au GPU. Le guide de l’article indique les fichiers de mesures.
+Le processeur conserve le pilotage du gradient conjugué et le préconditionnement de Jacobi.
+Ces essais isolés ne démontrent aucune accélération du solveur.</p>
+<p>Dans l'étude 3D sur processeur, pour le plus grand cube, la résolution prend {d.n("s3d", r + "solve_s", "f0")}&nbsp;s sur
 {d.n("s3d", r + "total_s", "f0")}&nbsp;s, contre {d.n("s3d", r + "assembly_s", "f0")}&nbsp;s d'assemblage.
-Un gain de noyau GPU resterait à démontrer contre les transferts, la précision en double et le
-préconditionneur ; ces données ne permettent pas de l'estimer. Les mesures de performance en élasticité linéaire ne permettent
+Ces temps ne permettent pas de prévoir le gain d'un portage 3D sur GPU, transferts compris. Les mesures de performance en élasticité linéaire ne permettent
 pas de prévoir le coût des itérations de Newton en plasticité ou en grandes déformations.</p>
 </section>
 
@@ -4237,8 +4253,8 @@ Le modèle néo-hookéen compressible sur triangles en contraintes planes et sur
 Il exclut plasticité, endommagement, thermique, dynamique et contact.</li>
 <li>Endommagement cohésif : barre unidimensionnelle en petites déformations avec une seule interface fixe en mode I, loi bilinéaire adoucissante et décharges sécantes ; stabilité sous déplacement seulement avec rejet du snap-back, aucune propagation spatiale, aucun champ d'endommagement réparti, ni plasticité, viscosité, dynamique ou thermique.</li>
 <li>Dynamique : vibration longitudinale du premier mode libre d'une barre homogène sans amortissement ni force extérieure ; rien sur les modes supérieurs ni la réponse forcée.</li>
-<li>Sous <code>reinforced/</code> {d.ref("reinforced_note")}, un modèle autonome de tirant uniaxial en béton armé à adhérence parfaite propose aussi une contribution acier unidirectionnelle dans un triangle T3 : une barre par modèle, une seule maille porteuse, acier seul sans le béton de l'élément, ni glissement, effort tranchant, flexion, dynamique ou thermique. Les tests vérifient la cinématique, les équilibres et la loi constitutive de cette contribution ; aucune validation structurelle, expérimentale ou de poutre en béton armé n'est acquise.</li>
-<li>La plupart des jeux de résultats proviennent de constructions différentes des sources ; la mesure de flexion 2D sur le moteur intégré utilise les sources publiées. Les mesures linéaires rejouées après le correctif J2 sont distinguées de leurs archives pré-J2 et des études <code>Ep121</code> historiques, antérieures à ce correctif.</li>
+<li>Le module <code>reinforced/</code> {d.ref("reinforced_note")} comprend un tirant uniaxial avec endommagement de Mazars en traction. En 2D, le solveur assemble la contribution acier d’une barre élastoplastique et celle du béton élastique sur des triangles T3. Il résout les déplacements libres par la méthode de Newton. Pour un coefficient de Poisson nul et une adhérence parfaite, les réactions, la tangente et les énergies concordent avec la référence analytique en charge et en décharge, que le volume de l’acier soit déduit localement ou uniformément. L’endommagement du béton reste à intégrer au calcul couplé et aucune validation structurelle ou expérimentale n’est acquise.</li>
+<li>La flexion 2D intégrée utilise les sources publiées. Les rapports linéaires actuels suivent la correction mécanique spectrale. Les archives distinguent les mesures antérieures à cette correction de celles réalisées avant le correctif J2. Les études historiques <code>Ep121</code> précèdent le correctif J2.</li>
 </ul>
 </section>""")
     return "".join(out)
@@ -4263,6 +4279,18 @@ def reproduce(d):
         ("s3dh", "source/binary_sha256"),
         ("m2d", "environment/solver_sources_sha256"), ("m2dv", "environment/solver_sources_sha256"),
         ("m2di", "environment/solver_sources_sha256"), ("m2di", "environment/solver_binary_sha256"),
+        ("bend_pre_spectral", "environment/solver_sources_sha256"),
+        ("bend_pre_spectral", "environment/solver_binary_sha256"),
+        ("le1_pre_spectral", "environment/solver_sources_sha256"),
+        ("le1_pre_spectral", "environment/solver_binary_sha256"),
+        ("bilayer_pre_spectral", "environment/solver_sources_sha256"),
+        ("bilayer_pre_spectral", "environment/plane_sources_sha256"),
+        ("bilayer_pre_spectral", "environment/plane_binary_sha256"),
+        ("thermo_pre_spectral", "environment/solver_sources_sha256"),
+        ("thermo_pre_spectral", "environment/plane_sources_sha256"),
+        ("thermo_pre_spectral", "environment/plane_binary_sha256"),
+        ("m2di_pre_spectral", "environment/solver_sources_sha256"),
+        ("m2di_pre_spectral", "environment/solver_binary_sha256"),
         ("bend_old", "environment/solver_sources_sha256"),
         ("bend_old", "environment/solver_binary_sha256"),
         ("le1_old", "environment/solver_sources_sha256"),

@@ -1,0 +1,746 @@
+{
+  "all_passed": true,
+  "allowed_nys": [
+    8,
+    16
+  ],
+  "architecture": "hybrid_vulkan_pkx_cpu_jacobi_pcg_f64",
+  "cases": [
+    {
+      "comparison": {
+        "checks": {
+          "candidate_passed": true,
+          "energy_rel_gap_within_tol": true,
+          "reaction_gap_within_tol": true,
+          "reference_passed": true,
+          "u_max_over_scale_within_tol": true,
+          "u_relative_l2_within_tol": true,
+          "work_rel_gap_within_tol": true
+        },
+        "energy_rel_gap": 4.334273922737648e-15,
+        "failures": [],
+        "passed": true,
+        "reaction_max_gap_over_traction": 1.3431781553663314e-13,
+        "u_max_abs_m": 5.637851296924623e-17,
+        "u_max_over_scale": 3.055287028925201e-14,
+        "u_relative_l2": 2.9290187899510845e-14,
+        "witness_gaps": {
+          "center": {
+            "abs_dux_m": 3.418624975118356e-18,
+            "abs_duy_m": 5.800481622797449e-18,
+            "rel_gap": 3.1434203086057357e-15
+          },
+          "left_bottom": {
+            "abs_dux_m": 3.2158452875456767e-17,
+            "abs_duy_m": 3.1458803661024715e-17,
+            "rel_gap": 1.742743800182905e-14
+          },
+          "left_mid": {
+            "abs_dux_m": 0.0,
+            "abs_duy_m": 0.0,
+            "rel_gap": 0.0
+          },
+          "right_mid": {
+            "abs_dux_m": 1.5576449409903148e-17,
+            "abs_duy_m": 2.168404344971009e-19,
+            "rel_gap": 8.441252053729534e-15
+          },
+          "right_top": {
+            "abs_dux_m": 3.903127820947816e-18,
+            "abs_duy_m": 1.691355389077387e-17,
+            "rel_gap": 9.165861086775603e-15
+          }
+        },
+        "work_rel_gap": 1.3191268460506043e-15,
+        "worst_witness_rel_gap": 1.742743800182905e-14
+      },
+      "counts": {
+        "dofs": 306,
+        "elements": 256,
+        "free_dofs": 303,
+        "nnz": 3876,
+        "nodes": 153,
+        "nx": 16,
+        "ny": 8
+      },
+      "cpu_reference": {
+        "preflight": {
+          "cgroup": {
+            "cgroup_v2_verified": true,
+            "effective_headroom_bytes": 16742850560,
+            "finite_limit_present": true,
+            "levels": [
+              {
+                "headroom_high_bytes": null,
+                "headroom_max_bytes": null,
+                "level": 0,
+                "memory_current_bytes": 4734627840,
+                "memory_high_bytes": null,
+                "memory_max_bytes": null,
+                "swap_current_bytes": 5853016064,
+                "swap_max_bytes": null
+              },
+              {
+                "headroom_high_bytes": null,
+                "headroom_max_bytes": null,
+                "level": 1,
+                "memory_current_bytes": 8965591040,
+                "memory_high_bytes": null,
+                "memory_max_bytes": null,
+                "swap_current_bytes": 7160426496,
+                "swap_max_bytes": null
+              },
+              {
+                "headroom_high_bytes": 16742850560,
+                "headroom_max_bytes": 18890334208,
+                "level": 2,
+                "memory_current_bytes": 9294999552,
+                "memory_high_bytes": 26037850112,
+                "memory_max_bytes": 28185333760,
+                "swap_current_bytes": 7204036608,
+                "swap_max_bytes": null
+              },
+              {
+                "headroom_high_bytes": null,
+                "headroom_max_bytes": null,
+                "level": 3,
+                "memory_current_bytes": 9295036416,
+                "memory_high_bytes": null,
+                "memory_max_bytes": null,
+                "swap_current_bytes": 7204036608,
+                "swap_max_bytes": null
+              },
+              {
+                "headroom_high_bytes": null,
+                "headroom_max_bytes": null,
+                "level": 4,
+                "memory_current_bytes": 15797829632,
+                "memory_high_bytes": null,
+                "memory_max_bytes": null,
+                "swap_current_bytes": 12204294144,
+                "swap_max_bytes": null
+              },
+              {
+                "headroom_high_bytes": null,
+                "headroom_max_bytes": null,
+                "level": 5,
+                "memory_current_bytes": 16161677312,
+                "memory_high_bytes": null,
+                "memory_max_bytes": null,
+                "swap_current_bytes": 12598231040,
+                "swap_max_bytes": null
+              },
+              {
+                "headroom_high_bytes": null,
+                "headroom_max_bytes": null,
+                "level": 6,
+                "memory_current_bytes": 16162721792,
+                "memory_high_bytes": null,
+                "memory_max_bytes": null,
+                "swap_current_bytes": 12599914496,
+                "swap_max_bytes": null
+              },
+              {
+                "headroom_high_bytes": null,
+                "headroom_max_bytes": null,
+                "level": 7,
+                "memory_current_bytes": 16228495360,
+                "memory_high_bytes": null,
+                "memory_max_bytes": null,
+                "swap_current_bytes": 12792000512,
+                "swap_max_bytes": null
+              }
+            ],
+            "limiting_constraint": {
+              "field": "memory.high",
+              "headroom_bytes": 16742850560,
+              "level": 2
+            },
+            "mount_root_memory_interface": false,
+            "swap_excluded": true
+          },
+          "counts": {
+            "dofs": 306,
+            "elements": 256,
+            "free_dofs": 303,
+            "nnz": 3876,
+            "nodes": 153,
+            "nx": 16,
+            "ny": 8
+          },
+          "effective_available_bytes": 16742850560,
+          "estimate_basis": "5 host f64 vectors (12240 B) + 2 GPU f64 storage buffers (4896 B) + 67108864 B Python/Vulkan runtime base",
+          "estimated_peak_bytes": 67126000,
+          "gpu_buffer_bytes": 4896,
+          "host": {
+            "memavailable_bytes": 17316519936,
+            "memtotal_bytes": 32480301056
+          },
+          "host_vector_bytes": 12240,
+          "lock": {
+            "path": "/tmp/catory-heavy.lock",
+            "priority_note": "shared lock with h8 priority; caller holds flock without nesting"
+          },
+          "margin_bytes": 15534856736,
+          "margin_ok": true,
+          "ny": 8,
+          "required_bytes": 1207993824,
+          "reserve_bytes": 1073741824,
+          "safety_factor": 2,
+          "swap_excluded": true
+        },
+        "process_cost": {
+          "address_space_limit_bytes": 536870912,
+          "cpu_s": 0.15,
+          "guarded_monotonic_s": 0.173,
+          "peak_rss_MiB": 21.7,
+          "peak_rss_kib": 22228,
+          "system_s": 0.01,
+          "timeout_s": 120.0,
+          "user_s": 0.14,
+          "wall_s": 0.16
+        },
+        "result": {
+          "accept": 1e-10,
+          "architecture": "sequential_cpu_f64_reference",
+          "counts": {
+            "dofs": 306,
+            "elements": 256,
+            "free_dofs": 303,
+            "nnz": 3876,
+            "nodes": 153,
+            "nx": 16,
+            "ny": 8
+          },
+          "device": null,
+          "full_gpu": false,
+          "iterations": 173,
+          "mode": "cpu-ref",
+          "ny": 8,
+          "operator_calls": 174,
+          "passes": [
+            {
+              "best_true_relative_residual": 3.819515429898543e-11,
+              "index": 1,
+              "pass_iterations": 173,
+              "reported_relative_residual": 3.818285162383619e-11,
+              "status": "accept",
+              "total_iterations": 173,
+              "true_relative_residual": 3.819515429898543e-11
+            }
+          ],
+          "reported_relative_residual": 3.818285162383619e-11,
+          "simulated": false,
+          "solver_true_relative_residual": 3.819515429898543e-11,
+          "target": 5e-11,
+          "timings_ns": {
+            "cpu_pcg_ns": 29354241,
+            "operator_ns": 76651819,
+            "setup_ns": 183894,
+            "solve_total_ns": 106006060,
+            "total_ns": 107162125,
+            "verify_ns": 854548
+          },
+          "transfers": null,
+          "verification": {
+            "balance": {
+              "total_fx_N": -2.8646172722801566e-07,
+              "total_fy_N": -8.318947948282585e-07,
+              "total_mz_Nm": 2.6482666726224124e-07
+            },
+            "checks": {
+              "balance_fx": true,
+              "balance_fy": true,
+              "balance_mz": true,
+              "energy_not_above_exact": true,
+              "energy_positive": true,
+              "fixed_dofs_exact_zero": true,
+              "independent_true_residual_within_accept": true,
+              "support_reaction_middle_x": true,
+              "support_reaction_middle_y": true,
+              "support_reaction_top_x": true,
+              "work_equals_twice_energy": true,
+              "work_positive": true
+            },
+            "external_work_J": 301.6419029124904,
+            "failures": [],
+            "independent_true_relative_residual": 3.819515429898543e-11,
+            "independent_true_residual_norm_N": 9.702960449050836e-06,
+            "passed": true,
+            "reactions": {
+              "max_free_reaction_N": 2.198663423769176e-06,
+              "rx_middle_N": 2.431961547699757e-07,
+              "rx_top_N": -5.296533345244825e-07,
+              "ry_middle_N": -8.318947948282585e-07
+            },
+            "rhs_free_norm_N": 254036.42496369165,
+            "strain_energy_J": 150.82095145624703,
+            "strain_energy_over_exact": 0.9501719941743563,
+            "u_raw_sha256": "2bc522c95a74f0ea8a9ce2ab5529df99f4d3a6fb3374ea212392bd52abef8183",
+            "witnesses": {
+              "center": {
+                "col": 8,
+                "exact_ux_m": 0.0,
+                "exact_uy_m": -0.0004761904761904762,
+                "node_id": 77,
+                "row": 4,
+                "ux_m": -4.868558105210859e-07,
+                "uy_m": -0.00045141268640480815,
+                "x_m": 1.0,
+                "y_m": 0.0
+              },
+              "left_bottom": {
+                "col": 0,
+                "exact_ux_m": -0.0,
+                "exact_uy_m": -3.571428571428571e-05,
+                "node_id": 1,
+                "row": 0,
+                "ux_m": -1.0509997079042636e-05,
+                "uy_m": -2.0753295926637876e-05,
+                "x_m": 0.0,
+                "y_m": -0.5
+              },
+              "left_mid": {
+                "col": 0,
+                "exact_ux_m": 0.0,
+                "exact_uy_m": -0.0,
+                "node_id": 69,
+                "row": 4,
+                "ux_m": 0.0,
+                "uy_m": 0.0,
+                "x_m": 0.0,
+                "y_m": 0.0
+              },
+              "right_mid": {
+                "col": 16,
+                "exact_ux_m": 0.0,
+                "exact_uy_m": -0.0019047619047619048,
+                "node_id": 85,
+                "row": 4,
+                "ux_m": 6.970243292610024e-16,
+                "uy_m": -0.0018052887124529668,
+                "x_m": 2.0,
+                "y_m": 0.0
+              },
+              "right_top": {
+                "col": 16,
+                "exact_ux_m": 0.0009523809523809524,
+                "exact_uy_m": -0.0019404761904761906,
+                "node_id": 153,
+                "row": 8,
+                "ux_m": 0.0008921343591473445,
+                "uy_m": -0.0018260420083798727,
+                "x_m": 2.0,
+                "y_m": 0.5
+              }
+            }
+          }
+        }
+      },
+      "hybrid_candidate": {
+        "preflight": {
+          "cgroup": {
+            "cgroup_v2_verified": true,
+            "effective_headroom_bytes": 16771452928,
+            "finite_limit_present": true,
+            "levels": [
+              {
+                "headroom_high_bytes": null,
+                "headroom_max_bytes": null,
+                "level": 0,
+                "memory_current_bytes": 4731248640,
+                "memory_high_bytes": null,
+                "memory_max_bytes": null,
+                "swap_current_bytes": 5852987392,
+                "swap_max_bytes": null
+              },
+              {
+                "headroom_high_bytes": null,
+                "headroom_max_bytes": null,
+                "level": 1,
+                "memory_current_bytes": 8936992768,
+                "memory_high_bytes": null,
+                "memory_max_bytes": null,
+                "swap_current_bytes": 7160381440,
+                "swap_max_bytes": null
+              },
+              {
+                "headroom_high_bytes": 16771452928,
+                "headroom_max_bytes": 18918936576,
+                "level": 2,
+                "memory_current_bytes": 9266397184,
+                "memory_high_bytes": 26037850112,
+                "memory_max_bytes": 28185333760,
+                "swap_current_bytes": 7203991552,
+                "swap_max_bytes": null
+              },
+              {
+                "headroom_high_bytes": null,
+                "headroom_max_bytes": null,
+                "level": 3,
+                "memory_current_bytes": 9266434048,
+                "memory_high_bytes": null,
+                "memory_max_bytes": null,
+                "swap_current_bytes": 7203991552,
+                "swap_max_bytes": null
+              },
+              {
+                "headroom_high_bytes": null,
+                "headroom_max_bytes": null,
+                "level": 4,
+                "memory_current_bytes": 15764094976,
+                "memory_high_bytes": null,
+                "memory_max_bytes": null,
+                "swap_current_bytes": 12204920832,
+                "swap_max_bytes": null
+              },
+              {
+                "headroom_high_bytes": null,
+                "headroom_max_bytes": null,
+                "level": 5,
+                "memory_current_bytes": 16128208896,
+                "memory_high_bytes": null,
+                "memory_max_bytes": null,
+                "swap_current_bytes": 12598870016,
+                "swap_max_bytes": null
+              },
+              {
+                "headroom_high_bytes": null,
+                "headroom_max_bytes": null,
+                "level": 6,
+                "memory_current_bytes": 16129253376,
+                "memory_high_bytes": null,
+                "memory_max_bytes": null,
+                "swap_current_bytes": 12600553472,
+                "swap_max_bytes": null
+              },
+              {
+                "headroom_high_bytes": null,
+                "headroom_max_bytes": null,
+                "level": 7,
+                "memory_current_bytes": 16194719744,
+                "memory_high_bytes": null,
+                "memory_max_bytes": null,
+                "swap_current_bytes": 12792647680,
+                "swap_max_bytes": null
+              }
+            ],
+            "limiting_constraint": {
+              "field": "memory.high",
+              "headroom_bytes": 16771452928,
+              "level": 2
+            },
+            "mount_root_memory_interface": false,
+            "swap_excluded": true
+          },
+          "counts": {
+            "dofs": 306,
+            "elements": 256,
+            "free_dofs": 303,
+            "nnz": 3876,
+            "nodes": 153,
+            "nx": 16,
+            "ny": 8
+          },
+          "effective_available_bytes": 16771452928,
+          "estimate_basis": "5 host f64 vectors (12240 B) + 2 GPU f64 storage buffers (4896 B) + 67108864 B Python/Vulkan runtime base",
+          "estimated_peak_bytes": 67126000,
+          "gpu_buffer_bytes": 4896,
+          "host": {
+            "memavailable_bytes": 17258852352,
+            "memtotal_bytes": 32480301056
+          },
+          "host_vector_bytes": 12240,
+          "lock": {
+            "path": "/tmp/catory-heavy.lock",
+            "priority_note": "shared lock with h8 priority; caller holds flock without nesting"
+          },
+          "margin_bytes": 15563459104,
+          "margin_ok": true,
+          "ny": 8,
+          "required_bytes": 1207993824,
+          "reserve_bytes": 1073741824,
+          "safety_factor": 2,
+          "swap_excluded": true
+        },
+        "process_cost": {
+          "address_space_limit_bytes": 4294967296,
+          "cpu_s": 0.16,
+          "guarded_monotonic_s": 0.216,
+          "peak_rss_MiB": 87.1,
+          "peak_rss_kib": 89240,
+          "system_s": 0.03,
+          "timeout_s": 120.0,
+          "user_s": 0.13,
+          "wall_s": 0.21
+        },
+        "result": {
+          "accept": 1e-10,
+          "architecture": "hybrid_vulkan_pkx_cpu_jacobi_pcg_f64",
+          "counts": {
+            "dofs": 306,
+            "elements": 256,
+            "free_dofs": 303,
+            "nnz": 3876,
+            "nodes": 153,
+            "nx": 16,
+            "ny": 8
+          },
+          "device": {
+            "api_version": 4211042,
+            "device_id": 29631,
+            "driver_version": 109060100,
+            "limits": {
+              "maxComputeSharedMemorySize": 65536,
+              "maxComputeWorkGroupCount": [
+                4294967295,
+                65535,
+                65535
+              ],
+              "maxComputeWorkGroupInvocations": 1024,
+              "maxComputeWorkGroupSize": [
+                1024,
+                1024,
+                1024
+              ],
+              "maxDescriptorSetStorageBuffers": 8388606,
+              "maxPerStageDescriptorStorageBuffers": 8388606,
+              "maxPushConstantsSize": 256,
+              "maxStorageBufferRange": 4294967295,
+              "minMemoryMapAlignment": 4096,
+              "minStorageBufferOffsetAlignment": 4,
+              "queue_timestamp_valid_bits": 64,
+              "required_checks": {
+                "maxComputeSharedMemorySize": true,
+                "maxComputeWorkGroupCount[0]": true,
+                "maxComputeWorkGroupInvocations": true,
+                "maxComputeWorkGroupSize[0]": true,
+                "maxDescriptorSetStorageBuffers": true,
+                "maxMemoryAllocationCount": true,
+                "maxPerStageDescriptorStorageBuffers": true,
+                "maxPushConstantsSize": true,
+                "maxStorageBufferRange": true
+              },
+              "timestampComputeAndGraphics": true,
+              "timestampPeriod": 10.0
+            },
+            "limits_check": {
+              "all_ok": true,
+              "buffer_bytes_each": 2448,
+              "buffer_bytes_total": 4896,
+              "checks": {
+                "heap_size_bytes": true,
+                "maxComputeSharedMemorySize": true,
+                "maxComputeWorkGroupCount[0]": true,
+                "maxComputeWorkGroupInvocations": true,
+                "maxComputeWorkGroupSize[0]": true,
+                "maxDescriptorSetStorageBuffers": true,
+                "maxPerStageDescriptorStorageBuffers": true,
+                "maxPushConstantsSize": true,
+                "maxStorageBufferRange": true
+              },
+              "dofs": 306,
+              "ny": 8,
+              "workgroups": 2
+            },
+            "memory": {
+              "allocation_bytes_each": 2448,
+              "buffer_bytes_each": 2448,
+              "buffer_bytes_total": 4896,
+              "heap_size_bytes": 16240148480,
+              "memory_type_device_local": false,
+              "memory_type_flags": 6,
+              "memory_type_host_coherent": true,
+              "memory_type_host_visible": true,
+              "memory_type_index": 2
+            },
+            "name": "AMD Radeon RX 6900 XT (RADV NAVI21)",
+            "shader_float64": true,
+            "vendor_id": 4098,
+            "workgroup_size": 128,
+            "workgroups": 2
+          },
+          "hybrid_split": {
+            "cpu_deterministic": "Jacobi inverse-diagonal preconditioning, fixed-order sequential f64 dot/norm reductions, x/r/p vector updates, restart control, and independent post-solve K u verification",
+            "full_gpu": false,
+            "gpu_mandatory": "Vulkan compute FP64 per-node gather operator y = P K x (operator.comp)"
+          },
+          "iterations": 173,
+          "mode": "hybrid-gpu",
+          "ny": 8,
+          "operator_calls": 174,
+          "passes": [
+            {
+              "best_true_relative_residual": 3.742910833266347e-11,
+              "index": 1,
+              "pass_iterations": 173,
+              "reported_relative_residual": 3.7436285682502074e-11,
+              "status": "accept",
+              "total_iterations": 173,
+              "true_relative_residual": 3.742910833266347e-11
+            }
+          ],
+          "reported_relative_residual": 3.7436285682502074e-11,
+          "simulated": false,
+          "solver_true_relative_residual": 3.742910833266347e-11,
+          "target": 5e-11,
+          "timings_ns": {
+            "cpu_pcg_ns": 28885261,
+            "operator_ns": 51479490,
+            "setup_ns": 200834,
+            "solve_total_ns": 80364751,
+            "total_ns": 151626155,
+            "verify_ns": 863059
+          },
+          "transfers": {
+            "d2h_bytes": 425952,
+            "d2h_transfers": 174,
+            "gpu_dispatches": 174,
+            "gpu_timestamp_ns": 3672640.0,
+            "h2d_bytes": 425952,
+            "h2d_transfers": 174,
+            "init_ns": 66641732,
+            "readback_ns": 12346333,
+            "record_ns": 1572814,
+            "simulated": false,
+            "submit_wall_ns": 23489569,
+            "total_transfer_bytes": 851904,
+            "total_transfers": 348,
+            "transfer_timing_kind": "host_mapped_memory_copy_not_pcie_dma",
+            "upload_ns": 11461857
+          },
+          "verification": {
+            "balance": {
+              "total_fx_N": -3.201203071512282e-07,
+              "total_fy_N": -8.091628842521459e-07,
+              "total_mz_Nm": 2.6486304705031216e-07
+            },
+            "checks": {
+              "balance_fx": true,
+              "balance_fy": true,
+              "balance_mz": true,
+              "energy_not_above_exact": true,
+              "energy_positive": true,
+              "fixed_dofs_exact_zero": true,
+              "independent_true_residual_within_accept": true,
+              "support_reaction_middle_x": true,
+              "support_reaction_middle_y": true,
+              "support_reaction_top_x": true,
+              "work_equals_twice_energy": true,
+              "work_positive": true
+            },
+            "external_work_J": 301.6419029124908,
+            "failures": [],
+            "independent_true_relative_residual": 3.742885906940316e-11,
+            "independent_true_residual_norm_N": 9.508293548461026e-06,
+            "passed": true,
+            "reactions": {
+              "max_free_reaction_N": 1.8289720173925161e-06,
+              "rx_middle_N": 2.096167008858174e-07,
+              "rx_top_N": -5.297260941006243e-07,
+              "ry_middle_N": -8.091628842521459e-07
+            },
+            "rhs_free_norm_N": 254036.42496369165,
+            "strain_energy_J": 150.82095145624638,
+            "strain_energy_over_exact": 0.9501719941743522,
+            "u_raw_sha256": "2342c395b994799e01492c030f8eaf907a19b7ef946db64854d417d63bc901f5",
+            "witnesses": {
+              "center": {
+                "col": 8,
+                "exact_ux_m": 0.0,
+                "exact_uy_m": -0.0004761904761904762,
+                "node_id": 77,
+                "row": 4,
+                "ux_m": -4.868558105176673e-07,
+                "uy_m": -0.00045141268640481395,
+                "x_m": 1.0,
+                "y_m": 0.0
+              },
+              "left_bottom": {
+                "col": 0,
+                "exact_ux_m": -0.0,
+                "exact_uy_m": -3.571428571428571e-05,
+                "node_id": 1,
+                "row": 0,
+                "ux_m": -1.0509997079074794e-05,
+                "uy_m": -2.0753295926606417e-05,
+                "x_m": 0.0,
+                "y_m": -0.5
+              },
+              "left_mid": {
+                "col": 0,
+                "exact_ux_m": 0.0,
+                "exact_uy_m": -0.0,
+                "node_id": 69,
+                "row": 4,
+                "ux_m": 0.0,
+                "uy_m": 0.0,
+                "x_m": 0.0,
+                "y_m": 0.0
+              },
+              "right_mid": {
+                "col": 16,
+                "exact_ux_m": 0.0,
+                "exact_uy_m": -0.0019047619047619048,
+                "node_id": 85,
+                "row": 4,
+                "ux_m": 7.126007786709056e-16,
+                "uy_m": -0.0018052887124529666,
+                "x_m": 2.0,
+                "y_m": 0.0
+              },
+              "right_top": {
+                "col": 16,
+                "exact_ux_m": 0.0009523809523809524,
+                "exact_uy_m": -0.0019404761904761906,
+                "node_id": 153,
+                "row": 8,
+                "ux_m": 0.0008921343591473406,
+                "uy_m": -0.0018260420083798558,
+                "x_m": 2.0,
+                "y_m": 0.5
+              }
+            }
+          }
+        }
+      },
+      "ny": 8
+    }
+  ],
+  "error": null,
+  "host_platform": {
+    "machine": "x86_64",
+    "python": "3.15.3",
+    "release": "7.0.0-48-generic",
+    "system": "Linux"
+  },
+  "hybrid_split": {
+    "cpu_deterministic": "Jacobi inverse-diagonal preconditioning, fixed-order sequential f64 dot/norm reductions, x/r/p vector updates, restart control, and independent post-solve K u verification",
+    "full_gpu": false,
+    "gpu_mandatory": "Vulkan compute FP64 per-node gather operator y = P K x (operator.comp)"
+  },
+  "local_gpu_precheck": {
+    "api_version": 4211042,
+    "device_id": 29631,
+    "device_type": 2,
+    "driver_version": 109060100,
+    "name": "AMD Radeon RX 6900 XT (RADV NAVI21)",
+    "shader_float64": true,
+    "vendor_id": 4098
+  },
+  "provenance": {
+    "reused_operator_comp_sha256": "29aacc450082e1f9078336f529f1e3c0e54aab5585afbec434efeea92ed42ad0",
+    "reused_parallel_common_sha256": "ea3c851117c380608ef8e29114ba210f71614a5c9183a89d77fefc17fc21a6d5",
+    "reused_scale_preflight_sha256": "438a5980e9b193f4761032d75699bc113ce71f390c442777751912df92f12f3a",
+    "reused_vulkan_fp64_sha256": "dee07a6b4cd1ffc59e47e8e529e5918660063076f03a7fc2c9420e4f1cc8b3c0",
+    "shader": {
+      "bytes": 10256,
+      "path": "build/operator.spv",
+      "sha256": "bb65c2de4b5c6a73a1718c07f036e30d2126cc741ecc42bca1ada067d66bd389",
+      "spirv_version": "1.0"
+    }
+  },
+  "schema": "catory-phase5-gpu-pcg-v1",
+  "simulated_only": false,
+  "stopped_early": false
+}

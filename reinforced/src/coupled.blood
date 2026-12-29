@@ -1,0 +1,1325 @@
+namespace reinforced;
+
+// Coupled small-strain 2D tied membrane: elastic plane-stress T3 concrete
+// (nu may be zero; the reference tie uses nu = 0) plus one straight embedded
+// steel bar with perfect bond, partitioned into conforming T3 segments.
+// The steel law and every segment are the existing bar.blood / steel.blood
+// routines; only the concrete membrane, volume bookkeeping, global assembly,
+// pivoted direct Newton solve and condensed tangent are added here.
+//
+// Mazars tension damage is deliberately NOT implemented in this increment.
+// The input keyword `concrete_mazars` is recognised and rejected explicitly;
+// the concrete element hook below is kept as a single scalar state point so a
+// later increment can reuse concrete.blood's trial/validate pair.
+
+const COUPLED_MIN_SHAPE: f64 = 1e-10
+const COUPLED_TOL: f64 = 1e-9
+const COUPLED_MACHINE_EPS: f64 = 2.220446049250313e-16
+const COUPLED_PIVOT: f64 = 1e-14
+const COUPLED_MAX_NODES: u64 = 256
+const COUPLED_MAX_NEWTON: u64 = 50
+const COUPLED_RESIDUAL_REL: f64 = 1e-12
+const COUPLED_STEP_REL: f64 = 1e-14
+const COUPLED_POLISH: u64 = 2
+const COUPLED_BARY_TOL: f64 = 1e-9
+const COUPLED_MESH_EPS: f64 = 1e-12
+
+@derive(Show)
+pub enum CoupledError {
+    Model { reason: str },
+    Geometry { reason: str },
+    Material { reason: str },
+    Formulation { reason: str },
+    Boundary { reason: str },
+    Solve { step: u64, reason: str },
+    Range { what: str },
+    Validation { reason: str },
+}
+
+pub fn describe_coupled(error: CoupledError) -> str {
+    match error {
+        .Model { reason } => "coupled model: $reason",
+        .Geometry { reason } => "coupled geometry: $reason",
+        .Material { reason } => "coupled material: $reason",
+        .Formulation { reason } => "coupled net-volume formulation: $reason",
+        .Boundary { reason } => "coupled boundary condition: $reason",
+        .Solve { step, reason } => "step $step: $reason",
+        .Range { what } => "value out of the finite f64 range: $what",
+        .Validation { reason } => "coupled state validation failed: $reason",
+    }
+}
+
+@derive(Copy)
+pub struct CoupledNodeDraft {
+    line: u64,
+    node: u64,
+    x: f64,
+    y: f64,
+}
+
+@derive(Copy)
+pub struct CoupledElementDraft {
+    line: u64,
+    element: u64,
+    nodes: [u64; 3],
+}
+
+@derive(Copy)
+pub struct CoupledBoundaryDraft {
+    line: u64,
+    node: u64,
+    axis: u64,
+    driven: bool,
+}
+
+@derive(Copy)
+pub struct CoupledMaterial {
+    E: f64,
+    nu: f64,
+}
+
+@derive(Copy)
+pub struct TriGeometry {
+    area: f64,
+    gx: [f64; 3],
+    gy: [f64; 3],
+}
+
+pub struct CoupledModel {
+    concrete: CoupledMaterial,
+    steel: SteelMaterial,
+    thickness: f64,
+    formulation: u8,
+    node_count: u64,
+    element_count: u64,
+    coords: Vec<f64>,
+    elements: Vec<u64>,
+    mesh: MeshBarModel,
+    element_areas: Vec<f64>,
+    element_thickness: Vec<f64>,
+    element_volumes: Vec<f64>,
+    fixed: Vec<u8>,
+    driven: Vec<u8>,
+    concrete_volume: f64,
+    steel_volume: f64,
+}
+
+pub struct CoupledInput {
+    model: CoupledModel,
+    loads: Vec<f64>,
+}
+
+pub struct ConcreteElementStep {
+    element: u64,
+    area: f64,
+    thickness: f64,
+    volume: f64,
+    exx: f64,
+    eyy: f64,
+    gxy: f64,
+    sxx: f64,
+    syy: f64,
+    sxy: f64,
+    damage: f64,
+    kappa: f64,
+    tangent: f64,
+    secant: f64,
+    energy_density: f64,
+    stored_energy: f64,
+}
+
+@derive(Copy)
+pub struct CoupledNodeStep {
+    node: u64,
+    ux: f64,
+    uy: f64,
+    fxc: f64,
+    fyc: f64,
+    fxs: f64,
+    fys: f64,
+}
+
+pub struct CoupledStep {
+    step: u64,
+    u_bar: f64,
+    free_dofs: u64,
+    iterations: u64,
+    predictor_used: bool,
+    residual_max: f64,
+    residual_x: f64,
+    residual_y: f64,
+    tangent_condensed: f64,
+    concrete_elements: Vec<ConcreteElementStep>,
+    steel_steps: Vec<RebarStep>,
+    nodes: Vec<CoupledNodeStep>,
+    energy_concrete: f64,
+    energy_steel: f64,
+    energy_total: f64,
+    diss_concrete_step: f64,
+    diss_concrete_cum: f64,
+    diss_steel_step: f64,
+    diss_steel_cum: f64,
+    diss_total_step: f64,
+    diss_total_cum: f64,
+    reaction_fixed_x: f64,
+    reaction_driven_x: f64,
+    reaction_fixed_y: f64,
+    reaction_driven_y: f64,
+    volume_concrete: f64,
+    volume_steel: f64,
+}
+
+fn coupled_finite(x: f64) -> bool { std.f64.is_finite(x) }
+
+fn coupled_close(a: f64, b: f64, scale: f64) -> bool {
+    if !coupled_finite(a) || !coupled_finite(b) || !coupled_finite(scale) { return false }
+    let diff = std.f64.abs(a - b)
+    let size = std.num.max(std.num.max(std.f64.abs(a), std.f64.abs(b)), std.f64.abs(scale))
+    diff <= COUPLED_TOL * size
+}
+
+pub fn coupled_formulation_name(formulation: u8) -> str {
+    if formulation == 0u8 { return "local_net_volume" }
+    if formulation == 1u8 { return "uniform_smeared_net" }
+    "invalid"
+}
+
+fn coupled_triangle(model: CoupledModel, element: u64) -> TriGeometry fails { CoupledError } {
+    let n0 = model.elements[3 * element]
+    let n1 = model.elements[3 * element + 1]
+    let n2 = model.elements[3 * element + 2]
+    let x0 = model.coords[2 * n0]
+    let y0 = model.coords[2 * n0 + 1]
+    let x1 = model.coords[2 * n1]
+    let y1 = model.coords[2 * n1 + 1]
+    let x2 = model.coords[2 * n2]
+    let y2 = model.coords[2 * n2 + 1]
+    let ux_raw = x1 - x0
+    let uy_raw = y1 - y0
+    let vx_raw = x2 - x0
+    let vy_raw = y2 - y0
+    let wx_raw = x2 - x1
+    let wy_raw = y2 - y1
+    if !coupled_finite(ux_raw) || !coupled_finite(uy_raw)
+        || !coupled_finite(vx_raw) || !coupled_finite(vy_raw)
+        || !coupled_finite(wx_raw) || !coupled_finite(wy_raw) {
+        fail CoupledError.Geometry { reason: "element $element has non-finite edge differences" }
+    }
+    let scale = std.num.max(
+        std.num.max(std.f64.abs(ux_raw), std.f64.abs(uy_raw)),
+        std.num.max(
+            std.num.max(std.f64.abs(vx_raw), std.f64.abs(vy_raw)),
+            std.num.max(std.f64.abs(wx_raw), std.f64.abs(wy_raw)),
+        ),
+    )
+    if !coupled_finite(scale) || !(scale >= std.f64.MIN_POSITIVE) {
+        fail CoupledError.Geometry { reason: "element $element has no finite positive extent" }
+    }
+    let ux = ux_raw / scale
+    let uy = uy_raw / scale
+    let vx = vx_raw / scale
+    let vy = vy_raw / scale
+    let det = ux * vy - uy * vx
+    let edge = std.num.max(
+        std.num.max(ux * ux + uy * uy, vx * vx + vy * vy),
+        (vx - ux) * (vx - ux) + (vy - uy) * (vy - uy),
+    )
+    if !coupled_finite(det) || !(std.f64.abs(det) > COUPLED_MIN_SHAPE * edge) {
+        fail CoupledError.Geometry { reason: "element $element is degenerate (collinear or repeated vertices)" }
+    }
+    let gx = [
+        ((uy - vy) / det) / scale,
+        (vy / det) / scale,
+        ((0.0 - uy) / det) / scale,
+    ]
+    let gy = [
+        ((vx - ux) / det) / scale,
+        ((0.0 - vx) / det) / scale,
+        (ux / det) / scale,
+    ]
+    for i in 0..3u64 {
+        if !coupled_finite(gx[i]) || !coupled_finite(gy[i]) {
+            fail CoupledError.Range { what: "element $element shape gradient" }
+        }
+    }
+    let area = std.f64.abs(det) * scale * scale * 0.5
+    if !coupled_finite(area) || !(area >= std.f64.MIN_POSITIVE) {
+        fail CoupledError.Range { what: "element $element area" }
+    }
+    TriGeometry { area, gx, gy }
+}
+
+fn coupled_sorted_nodes(a: [u64; 3]) -> [u64; 3] {
+    let out = [a[0], a[1], a[2]]
+    if out[0] > out[1] { let t = out[0]; out[0] = out[1]; out[1] = t }
+    if out[1] > out[2] { let t = out[1]; out[1] = out[2]; out[2] = t }
+    if out[0] > out[1] { let t = out[0]; out[0] = out[1]; out[1] = t }
+    out
+}
+
+fn coupled_barycentric(
+    coords: Vec<f64>, elements: Vec<u64>, element: u64, px: f64, py: f64,
+) -> [f64; 3] fails { CoupledError } {
+    let n0 = elements[3 * element]
+    let n1 = elements[3 * element + 1]
+    let n2 = elements[3 * element + 2]
+    let x0 = coords[2 * n0]
+    let y0 = coords[2 * n0 + 1]
+    let x1 = coords[2 * n1]
+    let y1 = coords[2 * n1 + 1]
+    let x2 = coords[2 * n2]
+    let y2 = coords[2 * n2 + 1]
+    let ux_raw = x1 - x0
+    let uy_raw = y1 - y0
+    let vx_raw = x2 - x0
+    let vy_raw = y2 - y0
+    let wx_raw = x2 - x1
+    let wy_raw = y2 - y1
+    if !coupled_finite(ux_raw) || !coupled_finite(uy_raw)
+        || !coupled_finite(vx_raw) || !coupled_finite(vy_raw)
+        || !coupled_finite(wx_raw) || !coupled_finite(wy_raw) {
+        fail CoupledError.Geometry { reason: "element $element has non-finite edges" }
+    }
+    let scale = std.num.max(
+        std.num.max(std.f64.abs(ux_raw), std.f64.abs(uy_raw)),
+        std.num.max(
+            std.num.max(std.f64.abs(vx_raw), std.f64.abs(vy_raw)),
+            std.num.max(std.f64.abs(wx_raw), std.f64.abs(wy_raw)),
+        ),
+    )
+    if !coupled_finite(scale) || !(scale >= std.f64.MIN_POSITIVE) {
+        fail CoupledError.Geometry { reason: "element $element has no finite positive extent" }
+    }
+    let ux = ux_raw / scale
+    let uy = uy_raw / scale
+    let vx = vx_raw / scale
+    let vy = vy_raw / scale
+    let det = ux * vy - uy * vx
+    let edge = std.num.max(
+        std.num.max(ux * ux + uy * uy, vx * vx + vy * vy),
+        (vx - ux) * (vx - ux) + (vy - uy) * (vy - uy),
+    )
+    if !coupled_finite(det) || !(std.f64.abs(det) > COUPLED_MIN_SHAPE * edge) {
+        fail CoupledError.Geometry { reason: "element $element is degenerate (collinear or repeated vertices)" }
+    }
+    let rx = (px - x0) / scale
+    let ry = (py - y0) / scale
+    if !coupled_finite(rx) || !coupled_finite(ry) {
+        fail CoupledError.Geometry { reason: "normalized point is not finite" }
+    }
+    let l2 = (rx * vy - vx * ry) / det
+    let l3 = (ux * ry - rx * uy) / det
+    let l1 = 1.0 - l2 - l3
+    if !coupled_finite(l1) || !coupled_finite(l2) || !coupled_finite(l3) {
+        fail CoupledError.Geometry { reason: "barycentric coordinates are not finite" }
+    }
+    [l1, l2, l3]
+}
+
+fn coupled_orient(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> f64 {
+    (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+}
+
+fn coupled_on_segment(
+    px: f64, py: f64, qx: f64, qy: f64, rx: f64, ry: f64, eps: f64,
+) -> bool {
+    let minx = std.num.min(px, rx) - eps
+    let maxx = std.num.max(px, rx) + eps
+    let miny = std.num.min(py, ry) - eps
+    let maxy = std.num.max(py, ry) + eps
+    qx >= minx && qx <= maxx && qy >= miny && qy <= maxy
+}
+
+fn coupled_segments_touch(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
+    let eps = COUPLED_MESH_EPS
+    let o1 = coupled_orient(a[0], a[1], b[0], b[1], c[0], c[1])
+    let o2 = coupled_orient(a[0], a[1], b[0], b[1], d[0], d[1])
+    let o3 = coupled_orient(c[0], c[1], d[0], d[1], a[0], a[1])
+    let o4 = coupled_orient(c[0], c[1], d[0], d[1], b[0], b[1])
+    let scale = std.num.max(
+        1.0,
+        std.num.max(
+            std.num.max(std.f64.abs(a[0]), std.f64.abs(a[1])),
+            std.num.max(
+                std.num.max(std.f64.abs(b[0]), std.f64.abs(b[1])),
+                std.num.max(
+                    std.num.max(std.f64.abs(c[0]), std.f64.abs(c[1])),
+                    std.num.max(std.f64.abs(d[0]), std.f64.abs(d[1])),
+                ),
+            ),
+        ),
+    )
+    let tol = eps * scale * scale
+    if ((o1 > tol && o2 < 0.0 - tol) || (o1 < 0.0 - tol && o2 > tol))
+        && ((o3 > tol && o4 < 0.0 - tol) || (o3 < 0.0 - tol && o4 > tol)) {
+        return true
+    }
+    if std.f64.abs(o1) <= tol && coupled_on_segment(a[0], a[1], c[0], c[1], b[0], b[1], eps) {
+        return true
+    }
+    if std.f64.abs(o2) <= tol && coupled_on_segment(a[0], a[1], d[0], d[1], b[0], b[1], eps) {
+        return true
+    }
+    if std.f64.abs(o3) <= tol && coupled_on_segment(c[0], c[1], a[0], a[1], d[0], d[1], eps) {
+        return true
+    }
+    if std.f64.abs(o4) <= tol && coupled_on_segment(c[0], c[1], b[0], b[1], d[0], d[1], eps) {
+        return true
+    }
+    false
+}
+
+/// Rejects the real geometric defects that duplicate or overlap concrete
+/// triangles: repeated node triplets (any permutation), duplicate coordinates,
+/// non-manifold edges, nodes on/inside non-incident triangles and crossing or
+/// touching non-adjacent edges. Conforming shared edges and vertices are kept.
+fn coupled_validate_mesh(
+    node_count: u64, coords: Vec<f64>, elements: Vec<u64>, element_count: u64,
+) fails { CoupledError } {
+    let span = 0.0
+    for n in 0..node_count {
+        let x = coords[2 * n]
+        let y = coords[2 * n + 1]
+        if !coupled_finite(x) || !coupled_finite(y) {
+            fail CoupledError.Geometry { reason: "node coordinates must be finite" }
+        }
+        span = std.num.max(span, std.num.max(std.f64.abs(x), std.f64.abs(y)))
+    }
+    if !coupled_finite(span) || !(span > 0.0) {
+        fail CoupledError.Geometry { reason: "mesh has zero extent" }
+    }
+    let coord_tol = COUPLED_MESH_EPS * std.num.max(1.0, span)
+    for i in 0..node_count {
+        for j in i + 1..node_count {
+            let dx = coords[2 * i] - coords[2 * j]
+            let dy = coords[2 * i + 1] - coords[2 * j + 1]
+            if !coupled_finite(dx) || !coupled_finite(dy) {
+                fail CoupledError.Geometry { reason: "node coordinate differences are not finite" }
+            }
+            let dscale = std.num.max(std.f64.abs(dx), std.f64.abs(dy))
+            let distance = if dscale == 0.0 {
+                0.0
+            } else {
+                let rx = dx / dscale
+                let ry = dy / dscale
+                dscale * std.f64.sqrt(rx * rx + ry * ry)
+            }
+            if !coupled_finite(distance) || distance <= coord_tol {
+                fail CoupledError.Geometry { reason: "duplicate node coordinates at nodes $i and $j" }
+            }
+        }
+    }
+    for e in 0..element_count {
+        let key = coupled_sorted_nodes(
+            [elements[3 * e], elements[3 * e + 1], elements[3 * e + 2]],
+        )
+        for f in e + 1..element_count {
+            let other = coupled_sorted_nodes(
+                [elements[3 * f], elements[3 * f + 1], elements[3 * f + 2]],
+            )
+            if key[0] == other[0] && key[1] == other[1] && key[2] == other[2] {
+                fail CoupledError.Geometry {
+                    reason: "elements $e and $f repeat the same node triplet (duplicate triangle)",
+                }
+            }
+        }
+    }
+    let edge_counts: Map<u64, u64> = Map.new()
+    for e in 0..element_count {
+        let n0 = elements[3 * e]
+        let n1 = elements[3 * e + 1]
+        let n2 = elements[3 * e + 2]
+        let _bary = coupled_barycentric(coords, elements, e, coords[2 * n0], coords[2 * n0 + 1])?
+        for k in 0..3u64 {
+            let a = if k == 0u64 { n0 } else if k == 1u64 { n1 } else { n2 }
+            let b = if k == 0u64 { n1 } else if k == 1u64 { n2 } else { n0 }
+            let lo = std.num.min(a, b)
+            let hi = std.num.max(a, b)
+            let key = lo * node_count + hi
+            let old = edge_counts.lookup(key) ?? 0u64
+            if old >= 2u64 {
+                fail CoupledError.Geometry { reason: "nonconforming mesh: edge is shared by more than two triangles" }
+            }
+            edge_counts.insert(key, old + 1u64)
+        }
+    }
+    for ni in 0..node_count {
+        let x = coords[2 * ni]
+        let y = coords[2 * ni + 1]
+        for e in 0..element_count {
+            let n0 = elements[3 * e]
+            let n1 = elements[3 * e + 1]
+            let n2 = elements[3 * e + 2]
+            if ni == n0 || ni == n1 || ni == n2 { continue }
+            let bary = coupled_barycentric(coords, elements, e, x, y)?
+            let low = std.num.min(bary[0], std.num.min(bary[1], bary[2]))
+            if low >= 0.0 - COUPLED_BARY_TOL {
+                fail CoupledError.Geometry {
+                    reason: "nonconforming mesh: node $ni lies on or inside triangle $e it is not connected to",
+                }
+            }
+        }
+    }
+    let edge_total = 3 * element_count
+    for i in 0..edge_total {
+        let ti = i / 3
+        let ki = i % 3
+        let ai = if ki == 0u64 { elements[3 * ti] } else if ki == 1u64 { elements[3 * ti + 1] } else { elements[3 * ti + 2] }
+        let bi = if ki == 0u64 { elements[3 * ti + 1] } else if ki == 1u64 { elements[3 * ti + 2] } else { elements[3 * ti] }
+        let pa: [f64; 2] = [coords[2 * ai], coords[2 * ai + 1]]
+        let pb: [f64; 2] = [coords[2 * bi], coords[2 * bi + 1]]
+        for j in i + 1..edge_total {
+            let tj = j / 3
+            if ti == tj { continue }
+            let kj = j % 3
+            let aj = if kj == 0u64 { elements[3 * tj] } else if kj == 1u64 { elements[3 * tj + 1] } else { elements[3 * tj + 2] }
+            let bj = if kj == 0u64 { elements[3 * tj + 1] } else if kj == 1u64 { elements[3 * tj + 2] } else { elements[3 * tj] }
+            if ai == aj || ai == bj || bi == aj || bi == bj { continue }
+            let pc: [f64; 2] = [coords[2 * aj], coords[2 * aj + 1]]
+            let pd: [f64; 2] = [coords[2 * bj], coords[2 * bj + 1]]
+            if coupled_segments_touch(pa, pb, pc, pd) {
+                fail CoupledError.Geometry {
+                    reason: "nonconforming mesh: edges of triangles $ti and $tj cross or touch without a shared node",
+                }
+            }
+        }
+    }
+}
+
+/// Validates the node coordinates, element connectivity, segment ownership and
+/// the declared net-volume convention, then builds a reusable coupled model.
+pub fn coupled_model(
+    concrete_E: f64, concrete_nu: f64, steel: SteelMaterial,
+    thickness: f64, formulation: u8,
+    node_count: u64, coords: Vec<f64>, elements: Vec<u64>, element_count: u64,
+    bar_p: [f64; 2], bar_q: [f64; 2], steel_area: f64,
+    drafts: Vec<MeshSegmentDraft>,
+    boundaries: Vec<CoupledBoundaryDraft>,
+) -> CoupledModel fails { CoupledError } {
+    if !coupled_finite(concrete_E) || !(concrete_E > 0.0) {
+        fail CoupledError.Material { reason: "concrete Ec must be finite and greater than zero" }
+    }
+    if !coupled_finite(concrete_nu) || !(concrete_nu > -1.0 && concrete_nu < 0.5) {
+        fail CoupledError.Material { reason: "concrete nu must satisfy -1 < nu < 0.5" }
+    }
+    if !coupled_finite(thickness) || !(thickness > 0.0) {
+        fail CoupledError.Geometry { reason: "thickness must be finite and greater than zero" }
+    }
+    if !(formulation == 0u8 || formulation == 1u8) {
+        fail CoupledError.Formulation { reason: "formulation must be local_net_volume or uniform_smeared_net" }
+    }
+    if node_count == 0 || node_count > COUPLED_MAX_NODES {
+        fail CoupledError.Geometry { reason: "node count is outside 1..$COUPLED_MAX_NODES" }
+    }
+    if coords.len() != 2 * node_count {
+        fail CoupledError.Geometry { reason: "node coordinate count does not match nodes" }
+    }
+    for i in 0..coords.len() {
+        if !coupled_finite(coords[i]) { fail CoupledError.Geometry { reason: "node coordinates must be finite" } }
+    }
+    // Planar triangulations have fewer than 2N faces. Bound the pairwise checks.
+    if element_count > 2 * node_count {
+        fail CoupledError.Geometry { reason: "too many triangles for a planar mesh" }
+    }
+    if element_count == 0 || elements.len() != 3 * element_count {
+        fail CoupledError.Geometry { reason: "element connectivity is missing or has the wrong size" }
+    }
+    for e in 0..element_count {
+        let n0 = elements[3 * e]
+        let n1 = elements[3 * e + 1]
+        let n2 = elements[3 * e + 2]
+        if n0 >= node_count || n1 >= node_count || n2 >= node_count {
+            fail CoupledError.Geometry { reason: "element $e references a node outside 0..$node_count" }
+        }
+        if n0 == n1 || n1 == n2 || n0 == n2 {
+            fail CoupledError.Geometry { reason: "element $e repeats a node" }
+        }
+    }
+    coupled_validate_mesh(node_count, coords, elements, element_count)?
+    let mesh = try { mesh_model(steel, node_count, steel_area, bar_p, bar_q, drafts)? } catch {
+        e => fail CoupledError.Geometry { reason: describe_mesh_bar(e) },
+    }
+    // Revalidate segment owner geometry against the global node coordinates
+    // and element list; segments must belong to exactly one declared element.
+    let segment_count = mesh.segments.len()
+    let owned_lengths: Vec<f64> = Vec.new()
+    for _ in 0..element_count { owned_lengths.push(0.0) }
+    for s in 0..segment_count {
+        let seg = mesh.segments[s]
+        let sn = seg.nodes
+        for k in 0..3u64 {
+            let node = sn[k]
+            let x = coords[2 * node]
+            let y = coords[2 * node + 1]
+            let gx_coord = if k == 0u64 { seg.geometry.x1 } else if k == 1u64 { seg.geometry.x2 } else { seg.geometry.x3 }
+            let gy_coord = if k == 0u64 { seg.geometry.y1 } else if k == 1u64 { seg.geometry.y2 } else { seg.geometry.y3 }
+            let scale = std.num.max(
+                std.num.max(std.f64.abs(x), std.f64.abs(y)),
+                std.num.max(std.f64.abs(gx_coord), std.f64.abs(gy_coord)),
+            )
+            if !coupled_close(x, gx_coord, scale) || !coupled_close(y, gy_coord, scale) {
+                fail CoupledError.Geometry { reason: "segment $s triangle coordinates disagree with node coordinates" }
+            }
+        }
+        let key = coupled_sorted_nodes(sn)
+        let owner = 0u64
+        let has_owner = false
+        for e in 0..element_count {
+            let en = [elements[3 * e], elements[3 * e + 1], elements[3 * e + 2]]
+            let sorted_en = coupled_sorted_nodes(en)
+            if sorted_en[0] == key[0]
+                && sorted_en[1] == key[1]
+                && sorted_en[2] == key[2] {
+                if has_owner {
+                    fail CoupledError.Geometry { reason: "segment $s has more than one owning element" }
+                }
+                has_owner = true
+                owner = e
+            }
+        }
+        if !has_owner {
+            fail CoupledError.Geometry { reason: "segment $s triangle is not a declared element" }
+        }
+        owned_lengths[owner] = owned_lengths[owner] + BarGeometry.length(seg.geometry)
+    }
+    let element_areas: Vec<f64> = Vec.new()
+    let element_thickness: Vec<f64> = Vec.new()
+    let element_volumes: Vec<f64> = Vec.new()
+    let total_area = 0.0
+    let total_steel_length = mesh.length
+    let dry = CoupledModel {
+        concrete: CoupledMaterial { E: concrete_E, nu: concrete_nu },
+        steel,
+        thickness,
+        formulation,
+        node_count,
+        element_count,
+        coords: coords.clone(),
+        elements: elements.clone(),
+        mesh,
+        element_areas: Vec.new(),
+        element_thickness: Vec.new(),
+        element_volumes: Vec.new(),
+        fixed: Vec.new(),
+        driven: Vec.new(),
+        concrete_volume: 0.0,
+        steel_volume: 0.0,
+    }
+    let uniform_t = 0.0
+    if formulation == 1u8 {
+        for e in 0..element_count {
+            let geom = coupled_triangle(dry, e)?
+            total_area = total_area + geom.area
+        }
+        if !coupled_finite(total_area) || !(total_area > 0.0) {
+            fail CoupledError.Geometry { reason: "total triangle area is not positive and finite" }
+        }
+        uniform_t = thickness - steel_area * total_steel_length / total_area
+        if !coupled_finite(uniform_t) || !(uniform_t > 0.0) {
+            fail CoupledError.Formulation { reason: "uniform_smeared_net concrete thickness must be positive and finite" }
+        }
+    }
+    let concrete_volume = 0.0
+    let steel_volume = steel_area * total_steel_length
+    if !coupled_finite(steel_volume) || !(steel_volume > 0.0) {
+        fail CoupledError.Range { what: "steel volume" }
+    }
+    for e in 0..element_count {
+        let geom = coupled_triangle(dry, e)?
+        element_areas.push(geom.area)
+        let t_e = if formulation == 0u8 {
+            thickness - steel_area * owned_lengths[e] / geom.area
+        } else {
+            uniform_t
+        }
+        if !coupled_finite(t_e) || !(t_e > 0.0) {
+            fail CoupledError.Formulation { reason: "local_net_volume concrete thickness of element $e must be positive and finite" }
+        }
+        let volume = geom.area * t_e
+        if !coupled_finite(volume) || !(volume > 0.0) {
+            fail CoupledError.Range { what: "element $e concrete volume" }
+        }
+        element_thickness.push(t_e)
+        element_volumes.push(volume)
+        concrete_volume = concrete_volume + volume
+    }
+    if !coupled_finite(concrete_volume) || !(concrete_volume > 0.0) {
+        fail CoupledError.Range { what: "total concrete volume" }
+    }
+    let dof = 2 * node_count
+    let fixed: Vec<u8> = Vec.new()
+    let driven: Vec<u8> = Vec.new()
+    for _ in 0..dof { fixed.push(0u8); driven.push(0u8) }
+    for spec in boundaries {
+        if spec.node >= node_count { fail CoupledError.Boundary { reason: "line ${spec.line}: node ${spec.node} is outside 0..$node_count" } }
+        if !(spec.axis == 0u64 || spec.axis == 1u64) { fail CoupledError.Boundary { reason: "line ${spec.line}: axis must be x or y" } }
+        let dof_index = 2 * spec.node + spec.axis
+        if spec.driven {
+            if fixed[dof_index] != 0u8 { fail CoupledError.Boundary { reason: "line ${spec.line}: dof is both fixed and driven" } }
+            if driven[dof_index] != 0u8 { fail CoupledError.Boundary { reason: "line ${spec.line}: dof is driven twice" } }
+            driven[dof_index] = 1u8
+        } else {
+            if driven[dof_index] != 0u8 { fail CoupledError.Boundary { reason: "line ${spec.line}: dof is both fixed and driven" } }
+            if fixed[dof_index] != 0u8 { fail CoupledError.Boundary { reason: "line ${spec.line}: dof is fixed twice" } }
+            fixed[dof_index] = 1u8
+        }
+    }
+    let free = 0u64
+    let prescribed = 0u64
+    for i in 0..dof {
+        if fixed[i] != 0u8 || driven[i] != 0u8 { prescribed = prescribed + 1u64 }
+        if fixed[i] == 0u8 && driven[i] == 0u8 { free = free + 1u64 }
+    }
+    if prescribed == 0u64 { fail CoupledError.Boundary { reason: "at least one fixed or driven dof is required" } }
+    if free == 0u64 { fail CoupledError.Boundary { reason: "the model has no free dof" } }
+    CoupledModel {
+        concrete: CoupledMaterial { E: concrete_E, nu: concrete_nu },
+        steel,
+        thickness,
+        formulation,
+        node_count,
+        element_count,
+        coords: coords.clone(),
+        elements: elements.clone(),
+        mesh: dry.mesh,
+        element_areas,
+        element_thickness,
+        element_volumes,
+        fixed,
+        driven,
+        concrete_volume,
+        steel_volume,
+    }
+}
+
+fn coupled_free_indices(model: CoupledModel) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    let dof = 2 * model.node_count
+    for i in 0..dof {
+        if model.fixed[i] == 0u8 && model.driven[i] == 0u8 { out.push(i) }
+    }
+    out
+}
+
+fn coupled_negate(v: Vec<f64>) -> Vec<f64> {
+    let out: Vec<f64> = Vec.new()
+    for x in v { out.push(0.0 - x) }
+    out
+}
+
+fn coupled_vector_max(v: Vec<f64>) -> f64 {
+    let out = 0.0
+    for x in v { out = std.num.max(out, std.f64.abs(x)) }
+    out
+}
+
+fn coupled_residual_components(model: CoupledModel, force: Vec<f64>) -> (f64, f64, f64) {
+    let dof = 2 * model.node_count
+    let rx = 0.0
+    let ry = 0.0
+    let rmax = 0.0
+    for i in 0..dof {
+        if model.fixed[i] == 0u8 && model.driven[i] == 0u8 {
+            let value = std.f64.abs(force[i])
+            if i % 2u64 == 0u64 { rx = std.num.max(rx, value) } else { ry = std.num.max(ry, value) }
+            rmax = std.num.max(rmax, value)
+        }
+    }
+    (rmax, rx, ry)
+}
+
+fn coupled_prescribed_scale(model: CoupledModel, force: Vec<f64>) -> f64 {
+    let dof = 2 * model.node_count
+    let scale = 1.0
+    for i in 0..dof {
+        if model.fixed[i] != 0u8 || model.driven[i] != 0u8 {
+            scale = std.num.max(scale, std.f64.abs(force[i]))
+        }
+    }
+    scale
+}
+
+fn coupled_dense_solve(mut a: Vec<f64>, mut b: Vec<f64>, n: u64) -> Option<Vec<f64>> {
+    if n == 0u64 { return .Some(Vec.new()) }
+    for row in 0..n {
+        let scale = 0.0
+        for col in 0..n {
+            let value = std.f64.abs(a[row * n + col])
+            if !std.f64.is_finite(value) { return .None }
+            scale = std.num.max(scale, value)
+        }
+        if !std.f64.is_finite(scale) || !(scale > 0.0) { return .None }
+        for col in 0..n { a[row * n + col] = a[row * n + col] / scale }
+        let rhs = b[row] / scale
+        if !std.f64.is_finite(rhs) { return .None }
+        b[row] = rhs
+    }
+    for col in 0..n {
+        let pivot = col
+        let best = std.f64.abs(a[col * n + col])
+        for row in col + 1..n {
+            let value = std.f64.abs(a[row * n + col])
+            if value > best {
+                pivot = row
+                best = value
+            }
+        }
+        if !std.f64.is_finite(best) || !(best > COUPLED_PIVOT) { return .None }
+        if pivot != col {
+            for k in 0..n {
+                let tmp = a[col * n + k]
+                a[col * n + k] = a[pivot * n + k]
+                a[pivot * n + k] = tmp
+            }
+            let tmp_b = b[col]
+            b[col] = b[pivot]
+            b[pivot] = tmp_b
+        }
+        let diagonal = a[col * n + col]
+        if !std.f64.is_finite(diagonal) || !(diagonal != 0.0) { return .None }
+        for row in col + 1..n {
+            let factor = a[row * n + col] / diagonal
+            a[row * n + col] = 0.0
+            if factor != 0.0 {
+                for k in col + 1..n {
+                    let next = a[row * n + k] - factor * a[col * n + k]
+                    if !std.f64.is_finite(next) { return .None }
+                    a[row * n + k] = next
+                }
+                let next_b = b[row] - factor * b[col]
+                if !std.f64.is_finite(next_b) { return .None }
+                b[row] = next_b
+            }
+        }
+    }
+    let x: Vec<f64> = Vec.new()
+    for _ in 0..n { x.push(0.0) }
+    for back in 0..n {
+        let i = n - 1 - back
+        let mut_sum = b[i]
+        for j in i + 1..n { mut_sum = mut_sum - a[i * n + j] * x[j] }
+        let diagonal = a[i * n + i]
+        if !std.f64.is_finite(diagonal) || !(diagonal != 0.0) { return .None }
+        let value = mut_sum / diagonal
+        if !std.f64.is_finite(value) { return .None }
+        x[i] = value
+    }
+    .Some(x)
+}
+
+fn coupled_free_matrix(tangent: Vec<f64>, dof: u64, free_idx: Vec<u64>) -> Vec<f64> {
+    let n = free_idx.len()
+    let out: Vec<f64> = Vec.new()
+    for i in 0..n {
+        let row = free_idx[i]
+        for j in 0..n {
+            out.push(tangent[row * dof + free_idx[j]])
+        }
+    }
+    out
+}
+
+fn coupled_free_vector(vector: Vec<f64>, free_idx: Vec<u64>) -> Vec<f64> {
+    let out: Vec<f64> = Vec.new()
+    for idx in free_idx { out.push(vector[idx]) }
+    out
+}
+
+struct CoupledTrialSystem {
+    force: Vec<f64>,
+    concrete_force: Vec<f64>,
+    steel_force: Vec<f64>,
+    tangent: Vec<f64>,
+}
+
+fn coupled_elastic_stress(model: CoupledModel, exx: f64, eyy: f64, gxy: f64) -> (f64, f64, f64) {
+    let E = model.concrete.E
+    let nu = model.concrete.nu
+    let d11 = E / (1.0 - nu * nu)
+    let d12 = nu * d11
+    let d33 = E * 0.5 / (1.0 + nu)
+    let sxx = d11 * exx + d12 * eyy
+    let syy = d12 * exx + d11 * eyy
+    let sxy = d33 * gxy
+    (sxx, syy, sxy)
+}
+
+fn coupled_trial_system(
+    model: CoupledModel, states: Vec<SteelState>, u: Vec<f64>, step: u64,
+) -> CoupledTrialSystem fails { CoupledError } {
+    let dof = 2 * model.node_count
+    let force: Vec<f64> = Vec.new()
+    let concrete_force: Vec<f64> = Vec.new()
+    let steel_force: Vec<f64> = Vec.new()
+    let tangent: Vec<f64> = Vec.new()
+    for _ in 0..dof {
+        force.push(0.0)
+        concrete_force.push(0.0)
+        steel_force.push(0.0)
+    }
+    for _ in 0..dof * dof { tangent.push(0.0) }
+    let d11 = model.concrete.E / (1.0 - model.concrete.nu * model.concrete.nu)
+    let d12 = model.concrete.nu * d11
+    let d33 = model.concrete.E * 0.5 / (1.0 + model.concrete.nu)
+    for e in 0..model.element_count {
+        let geom = coupled_triangle(model, e)?
+        let n0 = model.elements[3 * e]
+        let n1 = model.elements[3 * e + 1]
+        let n2 = model.elements[3 * e + 2]
+        let u0x = u[2 * n0]
+        let u0y = u[2 * n0 + 1]
+        let u1x = u[2 * n1]
+        let u1y = u[2 * n1 + 1]
+        let u2x = u[2 * n2]
+        let u2y = u[2 * n2 + 1]
+        let exx = geom.gx[0] * u0x + geom.gx[1] * u1x + geom.gx[2] * u2x
+        let eyy = geom.gy[0] * u0y + geom.gy[1] * u1y + geom.gy[2] * u2y
+        let gxy = geom.gy[0] * u0x + geom.gx[0] * u0y
+            + geom.gy[1] * u1x + geom.gx[1] * u1y
+            + geom.gy[2] * u2x + geom.gx[2] * u2y
+        let (sxx, syy, sxy) = coupled_elastic_stress(model, exx, eyy, gxy)
+        if !coupled_finite(exx) || !coupled_finite(eyy) || !coupled_finite(gxy)
+            || !coupled_finite(sxx) || !coupled_finite(syy) || !coupled_finite(sxy) {
+            fail CoupledError.Range { what: "element $e strain or stress" }
+        }
+        let volume = model.element_volumes[e]
+        let nodes = [n0, n1, n2]
+        for i in 0..3u64 {
+            let fxi = volume * (geom.gx[i] * sxx + geom.gy[i] * sxy)
+            let fyi = volume * (geom.gy[i] * syy + geom.gx[i] * sxy)
+            if !coupled_finite(fxi) || !coupled_finite(fyi) {
+                fail CoupledError.Range { what: "element $e nodal force" }
+            }
+            let rx = 2 * nodes[i]
+            let ry = rx + 1
+            force[rx] = force[rx] + fxi
+            force[ry] = force[ry] + fyi
+            concrete_force[rx] = concrete_force[rx] + fxi
+            concrete_force[ry] = concrete_force[ry] + fyi
+            for j in 0..3u64 {
+                let cx = 2 * nodes[j]
+                let cy = cx + 1
+                let gxi = geom.gx[i]
+                let gyi = geom.gy[i]
+                let gxj = geom.gx[j]
+                let gyj = geom.gy[j]
+                let kxx = volume * (d11 * gxi * gxj + d33 * gyi * gyj)
+                let kxy = volume * (d12 * gxi * gyj + d33 * gyi * gxj)
+                let kyx = volume * (d12 * gyi * gxj + d33 * gxi * gyj)
+                let kyy = volume * (d11 * gyi * gyj + d33 * gxi * gxj)
+                if !coupled_finite(kxx) || !coupled_finite(kxy)
+                    || !coupled_finite(kyx) || !coupled_finite(kyy) {
+                    fail CoupledError.Range { what: "element $e tangent" }
+                }
+                tangent[rx * dof + cx] = tangent[rx * dof + cx] + kxx
+                tangent[rx * dof + cy] = tangent[rx * dof + cy] + kxy
+                tangent[ry * dof + cx] = tangent[ry * dof + cx] + kyx
+                tangent[ry * dof + cy] = tangent[ry * dof + cy] + kyy
+            }
+        }
+    }
+    let segment_count = model.mesh.segments.len()
+    for s in 0..segment_count {
+        let seg = model.mesh.segments[s]
+        let nodes = seg.nodes
+        let local: [f64; 6] = [
+            u[2 * nodes[0]], u[2 * nodes[0] + 1],
+            u[2 * nodes[1]], u[2 * nodes[1] + 1],
+            u[2 * nodes[2]], u[2 * nodes[2] + 1],
+        ]
+        let candidate = try { rebar_trial(seg.geometry, model.steel, states[s], local)? } catch {
+            e => fail CoupledError.Solve { step, reason: "segment $s trial failed: ${describe_rebar(e)}" },
+        }
+        for i in 0..6u64 {
+            let row = 2 * nodes[i / 2] + i % 2
+            let fi = candidate.forces[i]
+            if !coupled_finite(fi) { fail CoupledError.Range { what: "segment $s nodal force" } }
+            force[row] = force[row] + fi
+            steel_force[row] = steel_force[row] + fi
+            for j in 0..6u64 {
+                let col = 2 * nodes[j / 2] + j % 2
+                let value = candidate.tangent[6 * i + j]
+                if !coupled_finite(value) { fail CoupledError.Range { what: "segment $s tangent" } }
+                tangent[row * dof + col] = tangent[row * dof + col] + value
+            }
+        }
+    }
+    CoupledTrialSystem { force, concrete_force, steel_force, tangent }
+}
+
+struct CoupledAccepted {
+    concrete_elements: Vec<ConcreteElementStep>,
+    steel_steps: Vec<RebarStep>,
+    new_states: Vec<SteelState>,
+    force: Vec<f64>,
+    concrete_force: Vec<f64>,
+    steel_force: Vec<f64>,
+    tangent: Vec<f64>,
+    energy_concrete: f64,
+    energy_steel: f64,
+    diss_steel_step: f64,
+    diss_steel_cum: f64,
+    volume_concrete: f64,
+    volume_steel: f64,
+}
+
+fn coupled_accept(
+    model: CoupledModel, states: Vec<SteelState>, u: Vec<f64>, step: u64,
+) -> CoupledAccepted fails { CoupledError } {
+    let dof = 2 * model.node_count
+    let force: Vec<f64> = Vec.new()
+    let concrete_force: Vec<f64> = Vec.new()
+    let steel_force: Vec<f64> = Vec.new()
+    let tangent: Vec<f64> = Vec.new()
+    for _ in 0..dof {
+        force.push(0.0)
+        concrete_force.push(0.0)
+        steel_force.push(0.0)
+    }
+    for _ in 0..dof * dof { tangent.push(0.0) }
+    let d11 = model.concrete.E / (1.0 - model.concrete.nu * model.concrete.nu)
+    let d12 = model.concrete.nu * d11
+    let d33 = model.concrete.E * 0.5 / (1.0 + model.concrete.nu)
+    let concrete_elements: Vec<ConcreteElementStep> = Vec.new()
+    let energy_concrete = 0.0
+    let volume_concrete = 0.0
+    for e in 0..model.element_count {
+        let geom = coupled_triangle(model, e)?
+        let n0 = model.elements[3 * e]
+        let n1 = model.elements[3 * e + 1]
+        let n2 = model.elements[3 * e + 2]
+        let u0x = u[2 * n0]
+        let u0y = u[2 * n0 + 1]
+        let u1x = u[2 * n1]
+        let u1y = u[2 * n1 + 1]
+        let u2x = u[2 * n2]
+        let u2y = u[2 * n2 + 1]
+        let exx = geom.gx[0] * u0x + geom.gx[1] * u1x + geom.gx[2] * u2x
+        let eyy = geom.gy[0] * u0y + geom.gy[1] * u1y + geom.gy[2] * u2y
+        let gxy = geom.gy[0] * u0x + geom.gx[0] * u0y
+            + geom.gy[1] * u1x + geom.gx[1] * u1y
+            + geom.gy[2] * u2x + geom.gx[2] * u2y
+        let (sxx, syy, sxy) = coupled_elastic_stress(model, exx, eyy, gxy)
+        let energy_density = 0.5 * (sxx * exx + syy * eyy + sxy * gxy)
+        let volume = model.element_volumes[e]
+        let stored = volume * energy_density
+        if !coupled_finite(energy_density) || !coupled_finite(stored) {
+            fail CoupledError.Range { what: "element $e stored energy" }
+        }
+        energy_concrete = energy_concrete + stored
+        volume_concrete = volume_concrete + volume
+        concrete_elements.push(ConcreteElementStep {
+            element: e,
+            area: geom.area,
+            thickness: model.element_thickness[e],
+            volume,
+            exx,
+            eyy,
+            gxy,
+            sxx,
+            syy,
+            sxy,
+            damage: 0.0,
+            kappa: 0.0,
+            tangent: model.concrete.E,
+            secant: model.concrete.E,
+            energy_density,
+            stored_energy: stored,
+        })
+        let nodes = [n0, n1, n2]
+        for i in 0..3u64 {
+            let fxi = volume * (geom.gx[i] * sxx + geom.gy[i] * sxy)
+            let fyi = volume * (geom.gy[i] * syy + geom.gx[i] * sxy)
+            let rx = 2 * nodes[i]
+            let ry = rx + 1
+            force[rx] = force[rx] + fxi
+            force[ry] = force[ry] + fyi
+            concrete_force[rx] = concrete_force[rx] + fxi
+            concrete_force[ry] = concrete_force[ry] + fyi
+            for j in 0..3u64 {
+                let cx = 2 * nodes[j]
+                let cy = cx + 1
+                let gxi = geom.gx[i]
+                let gyi = geom.gy[i]
+                let gxj = geom.gx[j]
+                let gyj = geom.gy[j]
+                tangent[rx * dof + cx] = tangent[rx * dof + cx] + volume * (d11 * gxi * gxj + d33 * gyi * gyj)
+                tangent[rx * dof + cy] = tangent[rx * dof + cy] + volume * (d12 * gxi * gyj + d33 * gyi * gxj)
+                tangent[ry * dof + cx] = tangent[ry * dof + cx] + volume * (d12 * gyi * gxj + d33 * gxi * gyj)
+                tangent[ry * dof + cy] = tangent[ry * dof + cy] + volume * (d11 * gyi * gyj + d33 * gxi * gxj)
+            }
+        }
+    }
+    let segment_count = model.mesh.segments.len()
+    let steel_steps: Vec<RebarStep> = Vec.new()
+    let new_states: Vec<SteelState> = Vec.new()
+    let energy_steel = 0.0
+    let diss_steel_step = 0.0
+    let diss_steel_cum = 0.0
+    let volume_steel = 0.0
+    let steel_area = BarGeometry.steel_area(model.mesh.segments[0].geometry)
+    for s in 0..segment_count {
+        let seg = model.mesh.segments[s]
+        let nodes = seg.nodes
+        let local: [f64; 6] = [
+            u[2 * nodes[0]], u[2 * nodes[0] + 1],
+            u[2 * nodes[1]], u[2 * nodes[1] + 1],
+            u[2 * nodes[2]], u[2 * nodes[2] + 1],
+        ]
+        let candidate = try { rebar_trial(seg.geometry, model.steel, states[s], local)? } catch {
+            e => fail CoupledError.Solve { step, reason: "segment $s accepted trial failed: ${describe_rebar(e)}" },
+        }
+        let accepted = try { rebar_validate(seg.geometry, model.steel, candidate)? } catch {
+            e => fail CoupledError.Solve { step, reason: "segment $s validation failed: ${describe_rebar(e)}" },
+        }
+        let length = BarGeometry.length(seg.geometry)
+        let seg_volume = steel_area * length
+        let seg_energy = seg_volume * RebarStep.steel_energy(accepted)
+        let seg_ddiss = seg_volume * RebarStep.steel_step_dissipation(accepted)
+        let seg_dcum = seg_volume * RebarStep.steel_dissipation(accepted)
+        if !coupled_finite(seg_energy) || !coupled_finite(seg_ddiss) || !coupled_finite(seg_dcum) {
+            fail CoupledError.Range { what: "segment $s steel energy or dissipation" }
+        }
+        energy_steel = energy_steel + seg_energy
+        diss_steel_step = diss_steel_step + seg_ddiss
+        diss_steel_cum = diss_steel_cum + seg_dcum
+        volume_steel = volume_steel + seg_volume
+        for i in 0..6u64 {
+            let row = 2 * nodes[i / 2] + i % 2
+            let fi = accepted.forces[i]
+            force[row] = force[row] + fi
+            steel_force[row] = steel_force[row] + fi
+            for j in 0..6u64 {
+                let col = 2 * nodes[j / 2] + j % 2
+                tangent[row * dof + col] = tangent[row * dof + col] + accepted.tangent[6 * i + j]
+            }
+        }
+        new_states.push(RebarStep.updated_state(accepted))
+        steel_steps.push(accepted)
+    }
+    CoupledAccepted {
+        concrete_elements,
+        steel_steps,
+        new_states,
+        force,
+        concrete_force,
+        steel_force,
+        tangent,
+        energy_concrete,
+        energy_steel,
+        diss_steel_step,
+        diss_steel_cum,
+        volume_concrete,
+        volume_steel,
+    }
+}
+
+fn coupled_condensed_tangent(
+    model: CoupledModel, tangent: Vec<f64>, free_idx: Vec<u64>, step: u64,
+) -> f64 fails { CoupledError } {
+    let dof = 2 * model.node_count
+    let nfree = free_idx.len()
+    let rhs: Vec<f64> = Vec.new()
+    for i in 0..nfree {
+        let row = free_idx[i]
+        let mut_sum = 0.0
+        for col in 0..dof {
+            if model.driven[col] != 0u8 {
+                mut_sum = mut_sum + tangent[row * dof + col]
+            }
+        }
+        if !coupled_finite(mut_sum) {
+            fail CoupledError.Range { what: "condensed tangent right-hand side" }
+        }
+        rhs.push(mut_sum)
+    }
+    let a_free = coupled_free_matrix(tangent, dof, free_idx)
+    let rhs_original = rhs.clone()
+    let x = match coupled_dense_solve(mut a_free, mut rhs, nfree) {
+        .Some(value) => value,
+        .None => fail CoupledError.Solve { step, reason: "condensed tangent solve is singular or non-finite" },
+    }
+    let direct = 0.0
+    let coupling = 0.0
+    for i in 0..dof {
+        if model.driven[i] != 0u8 {
+            for j in 0..dof {
+                if model.driven[j] != 0u8 {
+                    direct = direct + tangent[i * dof + j]
+                }
+            }
+        }
+    }
+    for k in 0..nfree {
+        coupling = coupling + rhs_original[k] * x[k]
+    }
+    let value = direct - coupling
+    if !coupled_finite(value) { fail CoupledError.Range { what: "condensed global tangent" } }
+    value
+}
+
+pub fn coupled_run(model: CoupledModel, loads: Vec<f64>) -> Vec<CoupledStep> fails { CoupledError } {
+    if loads.is_empty() { fail CoupledError.Model { reason: "no load step" } }
+    let dof = 2 * model.node_count
+    let free_idx = coupled_free_indices(model)
+    let nfree = free_idx.len()
+    if nfree == 0u64 { fail CoupledError.Model { reason: "the model has no free dof" } }
+    let segment_count = model.mesh.segments.len()
+    let states: Vec<SteelState> = Vec.new()
+    for _ in 0..segment_count { states.push(initial_steel_state()) }
+    let previous_u: Vec<f64> = Vec.new()
+    for _ in 0..dof { previous_u.push(0.0) }
+    let previous_load = 0.0
+    let diss_concrete_cum = 0.0
+    let steps: Vec<CoupledStep> = Vec.new()
+    for target in loads {
+        if !coupled_finite(target) { fail CoupledError.Range { what: "load target" } }
+        // Tangent predictor from the previous accepted state and displacement.
+        let prev_system = coupled_trial_system(model, states, previous_u, steps.len())?
+        let rhs_pred: Vec<f64> = Vec.new()
+        for i in 0..nfree {
+            let row = free_idx[i]
+            let mut_sum = 0.0
+            for col in 0..dof {
+                if model.driven[col] != 0u8 {
+                    let delta = target - previous_load
+                    mut_sum = mut_sum + prev_system.tangent[row * dof + col] * delta
+                }
+            }
+            if !coupled_finite(mut_sum) {
+                fail CoupledError.Range { what: "tangent predictor right-hand side" }
+            }
+            rhs_pred.push(0.0 - mut_sum)
+        }
+        let a_pred = coupled_free_matrix(prev_system.tangent, dof, free_idx)
+        let du_pred = match coupled_dense_solve(mut a_pred, mut rhs_pred, nfree) {
+            .Some(value) => value,
+            .None => fail CoupledError.Solve { step: steps.len(), reason: "tangent predictor solve is singular or non-finite" },
+        }
+        let u = previous_u.clone()
+        for k in 0..nfree { u[free_idx[k]] = u[free_idx[k]] + du_pred[k] }
+        for i in 0..dof {
+            if model.fixed[i] != 0u8 { u[i] = 0.0 } else if model.driven[i] != 0u8 { u[i] = target }
+        }
+        for i in 0..dof {
+            if !coupled_finite(u[i]) { fail CoupledError.Range { what: "predicted displacement" } }
+        }
+        // Newton with pivoted direct solves, consistent tangent and two polish
+        // iterations after both the real residual and the step are within bound.
+        let converged = false
+        let last_step = 1.0e300
+        let polish = 0u64
+        let iterations = 0u64
+        let step_index = steps.len()
+        for _ in 0..COUPLED_MAX_NEWTON {
+            let system = coupled_trial_system(model, states, u, step_index)?
+            let rfree = coupled_free_vector(system.force, free_idx)
+            let res_max = coupled_vector_max(rfree)
+            let reaction_scale = coupled_prescribed_scale(model, system.force)
+            let tol_res = COUPLED_RESIDUAL_REL * reaction_scale
+            let step_tol = COUPLED_STEP_REL * std.num.max(std.f64.abs(target), 1.0)
+            if res_max <= tol_res {
+                if last_step <= step_tol {
+                    if polish >= COUPLED_POLISH {
+                        converged = true
+                        break
+                    }
+                    polish = polish + 1u64
+                }
+            } else {
+                polish = 0u64
+            }
+            let a_free = coupled_free_matrix(system.tangent, dof, free_idx)
+            let b_rhs = coupled_negate(rfree)
+            let du = match coupled_dense_solve(mut a_free, mut b_rhs, nfree) {
+                .Some(value) => value,
+                .None => fail CoupledError.Solve { step: step_index, reason: "Newton tangent solve is singular or non-finite" },
+            }
+            let step_norm = coupled_vector_max(du)
+            if !coupled_finite(step_norm) {
+                fail CoupledError.Range { what: "Newton correction" }
+            }
+            for k in 0..nfree { u[free_idx[k]] = u[free_idx[k]] + du[k] }
+            last_step = step_norm
+            iterations = iterations + 1u64
+        }
+        if !converged {
+            fail CoupledError.Solve {
+                step: step_index,
+                reason: "Newton did not converge in $COUPLED_MAX_NEWTON iterations (last step $last_step)",
+            }
+        }
+        let accepted = coupled_accept(model, states, u, step_index)?
+        let (res_max, res_x, res_y) = coupled_residual_components(model, accepted.force)
+        let tangent_condensed = coupled_condensed_tangent(model, accepted.tangent, free_idx, step_index)?
+        let nodes: Vec<CoupledNodeStep> = Vec.new()
+        for n in 0..model.node_count {
+            let rx = 2 * n
+            let ry = rx + 1
+            nodes.push(CoupledNodeStep {
+                node: n,
+                ux: u[rx],
+                uy: u[ry],
+                fxc: accepted.concrete_force[rx],
+                fyc: accepted.concrete_force[ry],
+                fxs: accepted.steel_force[rx],
+                fys: accepted.steel_force[ry],
+            })
+        }
+        let fixed_rx = 0.0
+        let driven_rx = 0.0
+        let fixed_ry = 0.0
+        let driven_ry = 0.0
+        for i in 0..dof {
+            let value = accepted.force[i]
+            if i % 2u64 == 0u64 {
+                if model.fixed[i] != 0u8 { fixed_rx = fixed_rx + value }
+                if model.driven[i] != 0u8 { driven_rx = driven_rx + value }
+            } else {
+                if model.fixed[i] != 0u8 { fixed_ry = fixed_ry + value }
+                if model.driven[i] != 0u8 { driven_ry = driven_ry + value }
+            }
+        }
+        let energy_total = accepted.energy_concrete + accepted.energy_steel
+        let diss_total_step = accepted.diss_steel_step
+        let diss_total_cum = diss_concrete_cum + accepted.diss_steel_cum
+        if !coupled_finite(energy_total) || !coupled_finite(diss_total_step)
+            || !coupled_finite(diss_total_cum) {
+            fail CoupledError.Range { what: "global energy or dissipation" }
+        }
+        steps.push(CoupledStep {
+            step: step_index,
+            u_bar: target,
+            free_dofs: nfree,
+            iterations,
+            predictor_used: true,
+            residual_max: res_max,
+            residual_x: res_x,
+            residual_y: res_y,
+            tangent_condensed,
+            concrete_elements: accepted.concrete_elements,
+            steel_steps: accepted.steel_steps,
+            nodes,
+            energy_concrete: accepted.energy_concrete,
+            energy_steel: accepted.energy_steel,
+            energy_total,
+            diss_concrete_step: 0.0,
+            diss_concrete_cum: diss_concrete_cum,
+            diss_steel_step: accepted.diss_steel_step,
+            diss_steel_cum: accepted.diss_steel_cum,
+            diss_total_step,
+            diss_total_cum,
+            reaction_fixed_x: fixed_rx,
+            reaction_driven_x: driven_rx,
+            reaction_fixed_y: fixed_ry,
+            reaction_driven_y: driven_ry,
+            volume_concrete: accepted.volume_concrete,
+            volume_steel: accepted.volume_steel,
+        })
+        // Commit the accepted steel state only after every segment validated.
+        for s in 0..segment_count { states[s] = accepted.new_states[s] }
+        for i in 0..dof { previous_u[i] = u[i] }
+        previous_load = target
+    }
+    steps
+}

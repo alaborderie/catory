@@ -350,6 +350,14 @@ class HarnessChecks(unittest.TestCase):
             bench_pcg.expected_plane_binary_sha256(bench_pcg.J2_SOLVER_COMMIT),
             bench_pcg.J2_PLANE_BINARY_SHA256,
         )
+        self.assertEqual(
+            bench_pcg.KNOWN_PLANE_SOURCES[bench_pcg.AT2_SOLVER_COMMIT],
+            bench_pcg.AT2_SOLVER_SOURCES_SHA256,
+        )
+        self.assertEqual(
+            bench_pcg.expected_plane_binary_sha256(bench_pcg.AT2_SOLVER_COMMIT),
+            bench_pcg.AT2_PLANE_BINARY_SHA256,
+        )
         # Old campaign JSONs stay byte-identical and traceable.
         for name in bench_pcg.ARCHIVED_REPORTS:
             report = bench_pcg.verify_archived_report(HERE / "results" / name)
@@ -445,25 +453,36 @@ class HarnessChecks(unittest.TestCase):
                     PLANE, PCG, plane_commit=commit, plane_source_dir=sources,
                 )
 
-    def test_j2_campaign_report_records_explicit_identity(self):
-        report_path = HERE / "results" / "ny128-e3d01d94.json"
-        report = json.loads(report_path.read_text())
-        entry = bench_pcg.SOLVER_VERSIONS["e3d01d94"]
-        prov = report["provenance"]
-        self.assertEqual(report["schema"], "catory-phase5-pcg-v2")
-        self.assertTrue(report["passed"])
-        self.assertEqual(report["failures"], [])
-        self.assertEqual(prov["campaign"], "e3d01d94")
-        self.assertEqual(prov["pinned_solver_commit"], entry["commit"])
-        self.assertEqual(prov["solver_sources_sha256"], entry["sources_sha256"])
-        self.assertEqual(prov["plane_binary_sha256"], entry["binary_sha256"])
-        self.assertTrue(prov["solver_sources_verified"])
-        self.assertTrue(prov["plane_binary_sha256_exact_matches"])
-        self.assertEqual(report["case"]["rounds"], 3)
-        self.assertEqual(report["case"]["round_orders"],
-                         [["plane", "prototype"], ["prototype", "plane"],
-                          ["plane", "prototype"]])
-        self.assertTrue(report["passed"])
+    def test_campaign_reports_record_explicit_identity(self):
+        expected_reports = {
+            "e3d01d94": HERE / "results" / "ny128-e3d01d94.json",
+            "93e6d91d": HERE / "results" / "ny128-93e6d91d.json",
+        }
+        for campaign, report_path in sorted(expected_reports.items()):
+            with self.subTest(campaign=campaign):
+                report = json.loads(report_path.read_text())
+                entry = bench_pcg.SOLVER_VERSIONS[campaign]
+                prov = report["provenance"]
+                self.assertEqual(report["schema"], "catory-phase5-pcg-v2")
+                self.assertTrue(report["passed"])
+                self.assertEqual(report["failures"], [])
+                self.assertEqual(prov["campaign"], campaign)
+                self.assertEqual(prov["pinned_solver_commit"], entry["commit"])
+                self.assertEqual(
+                    prov["solver_sources_sha256"], entry["sources_sha256"]
+                )
+                self.assertEqual(
+                    prov["plane_binary_sha256"], entry["binary_sha256"]
+                )
+                self.assertTrue(prov["solver_sources_verified"])
+                self.assertTrue(prov["plane_binary_sha256_exact_matches"])
+                self.assertEqual(report["case"]["rounds"], 3)
+                self.assertEqual(
+                    report["case"]["round_orders"],
+                    [["plane", "prototype"], ["prototype", "plane"],
+                     ["plane", "prototype"]],
+                )
+                self.assertTrue(report["passed"])
 
 
 if __name__ == "__main__":

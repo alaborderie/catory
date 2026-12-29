@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Profile the sequential PCG stencil loops at ny<=256 under lock/preflight/guard.
+"""Profile the sequential PCG stencil loops at ny<=512 under lock/preflight/guard.
 
 One complete sequential solve in one guarded process; records stencil, updates,
 fixed reductions, checks, true-residual phase and total times plus RSS and SHA.
@@ -216,6 +216,7 @@ def measure(ny=128, max_iterations=1_000_000):
     if not PROFILE.is_file() or not os.access(PROFILE, os.X_OK):
         raise common.HarnessError(f"missing executable {PROFILE}")
     limit = preflight.hard_address_limit(ny, 1, allocated=True)
+    timeout = preflight.case_timeout(ny)
     env = {"BLOOD_THREADS": "1", "CATORY_THREADS": "1", "CATORY_PARALLEL_MIN": "0"}
     with preflight.HeavyLock():
         check = preflight.preflight_memory(ny, 1, allocated=True)
@@ -224,7 +225,7 @@ def measure(ny=128, max_iterations=1_000_000):
             folder = Path(temporary)
             cost = common.execute_guarded(
                 [str(PROFILE), str(ny), str(max_iterations)], folder, "profile",
-                timeout=120.0, address_limit_bytes=limit, extra_env=env,
+                timeout=timeout, address_limit_bytes=limit, extra_env=env,
             )
             out_text, out_cut = common.read_bounded(cost["stdout_path"])
             if out_cut or out_text:

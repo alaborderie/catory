@@ -6,7 +6,7 @@ solveur `plane` linéaire Blood existant sur un petit cas de flexion pure déjà
 
 ## Provenance épinglée par campagne
 
-Trois campagnes sont enregistrées avec une identité explicite, chacune fixée
+Quatre campagnes sont enregistrées avec une identité explicite, chacune fixée
 par son commit et le SHA-256 exact de ses 38 sources solveur (`workspace.blood`,
 `fem/*.blood`, `plane/src/*.blood`) :
 
@@ -31,11 +31,21 @@ par son commit et le SHA-256 exact de ses 38 sources solveur (`workspace.blood`,
   empreinte ; aucune entrée de campagne en double n'est enregistrée.
   L'archive publique antérieure `ba421d34` portait `12a6dd34…` ; la copie
   isolée des sources J2 `e3d01d94` porte bien `4be46a69…`.
+- `93e6d91d` (AT2) : commit `93e6d91d1861d458784fe59c2d0f0094d343326d`,
+  sources SHA-256
+  `6a928591e4fa469209f0ded2e06b384cb69c433f66aa6664c26ffc893360219d`,
+  binaire `plane` fourni par la phase 4 et vérifié sans recompilation
+  (Blood `0.0.22`, `plane.main --opt 2`, base `.blood` vierge) SHA-256
+  `084ca858945cbfdeb05de4210d0d0d96253a562ad03d18bf8d6b390a5a98491b`
+  (campagne `results/bending-ny128-93e6d91d.json`). L'archive intégrale
+  `93e6d91d` porte exactement ces 38 sources ; elles diffèrent de `e3d01d94`
+  par `plane/src/at2_spectral.blood` et `plane/src/at2_spectral_tests.blood`,
+  hors du chemin linéaire élastique mesuré.
 
 Le harnais accepte une campagne explicite (`--campaign 70f71081`,
-`--campaign ba421d34` ou `--campaign e3d01d94`, sinon identité déduite de
-l'empreinte exacte des sources) et refuse toute autre empreinte, toute
-incohérence campagne/sources et toute mutation. Aucune dépendance aux sources
+`--campaign ba421d34`, `--campaign e3d01d94` ou `--campaign 93e6d91d`, sinon
+identité déduite de l'empreinte exacte des sources) et refuse toute autre
+empreinte, toute incohérence campagne/sources et toute mutation. Aucune dépendance aux sources
 `solid` n'existe dans ce périmètre : le profil ne construit et ne vérifie que
 `plane`, et aucun guide, script, test ou rapport de `perf/phase5/` hors
 `scale/`, `parallel/` et `JOURNAL.md` ne référence `solid`. Dans une copie sans Git, dans un dépôt Git simulé sans l'objet de
@@ -51,7 +61,7 @@ inchangée : `mutation_git_worktree` ; contenu de source modifié :
 `divergence_sources_hash`). Le rapport distingue le contrôle par l'objet Git
 contre le commit de la campagne (`hash_and_commit_match`), l'historique absent
 (`hash_only_commit_unavailable`), l'absence de dépôt propre
-(`hash_only_no_git`) et les divergences. Les tests couvrent les trois
+(`hash_only_no_git`) et les divergences. Les tests couvrent les quatre
 campagnes hors Git, sans objet privé, avec refus des mutations et des
 incohérences de campagne.
 
@@ -60,7 +70,11 @@ Chaque binaire est construit avec Blood `0.0.22 (#22a8a91f, store vintage
 faites dans des copies temporaires isolées de `git archive` (sans `.blood`),
 cache d'objets désactivé (`BLOOD_OBJ_CACHE=0`), sous un seul
 `flock /tmp/catory-heavy.lock` avec le préflight mémoire strict sous ce verrou
-(aucun double verrou), et redonnent exactement `fcf858a4…` et `8335398a…`. L'empreinte du binaire identifie le
+(aucun double verrou), et redonnent exactement `fcf858a4…` et `8335398a…`.
+Pour `93e6d91d`, l'artefact `plane` construit par la phase 4 avec Blood
+`0.0.22` (`plane.main --opt 2`, base `.blood` vierge) a été vérifié sans
+recompilation : SHA-256 `084ca858945cbfdeb05de4210d0d0d96253a562ad03d18bf8d6b390a5a98491b`.
+L'empreinte du binaire identifie le
 binaire observé mais **ne prouve pas seule sa filiation** aux sources (un
 binaire tiers de même empreinte ou une reconstruction non reproductible ne sont
 pas exclus par ce seul champ).
@@ -78,8 +92,8 @@ existante sans effacer la base utilisateur, passer à Blood une base vide
 dédiée par `--db <répertoire vide>` (par exemple, après `mkdir -p plane/build` :
 `(cd plane/src && "$HOME/.local/bin/blood" --db "$(mktemp -d)" build plane.main --opt 2 -o ../build/plane)`,
 sous le même verrou et le même préflight). Une base réutilisée après des
-sources antérieures peut produire un autre binaire que `8335398a…` ; seule une
-reconstruction isolée fait foi.
+sources antérieures peut produire un autre binaire que `8335398a…` ou
+`084ca858…` ; seule une reconstruction isolée fait foi.
 
 Le rapport JSON d'une nouvelle campagne contient aussi `campaign`,
 `campaign_commit`, `campaign_solver_sources_sha256`,
@@ -332,12 +346,65 @@ Comparaison avec les campagnes conservées :
   JSON `bending-ny128-e3d01d94.json` SHA-256
   `2bbf9cedffdd0ea68d6b4b108865813cc0de5c1e443c5c2d3620efa68c15949a`.
 
+## Campagne AT2 `93e6d91d` (29 décembre 2026)
+
+Sources AT2 `93e6d91d` vérifiées (38 sources SHA-256 `6a928591…`, archive
+intégrale conforme) et binaire `plane` de la phase 4 vérifié sans recompilation
+SHA-256 `084ca858…` ; copie isolée sans Git (`hash_only_no_git`, sources
+vérifiées, binaire conforme à la campagne). Harnais SHA-256
+`ac2bb54150569682ebe77389699849d8dbc6995b5dc611b3a37292e890878191` ; campagne lancée avec `--campaign 93e6d91d`,
+3 tours complets, ordre 1/2/4/8/16, une résolution complète par configuration
+et par tour dans des processus séparés. Charge machine avant/après
+`[3,3, 3,6, 3,3]` / `[3,1, 3,0, 3,1]` ; préflight : minimum disponible effectif
+12 444 516 352 octets sur 15 re-vérifications sous verrou (limite
+`memory.high` de l'ancêtre de niveau 2), exigence 2 452 627 456 octets, swap exclu.
+
+| fils | tâches | assemblage s | résolution s | total s | mural s [min, max] | rapport médian mural | rapport médian résolution | CPU s | RSS pic Mio |
+| ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | 1 | 0,0470 | 3,8106 | 3,9510 | 3,950 [3,930, 3,960] | 1,000 | 1,000 | 3,94 | 44,8 |
+| 2 | 2 | 0,0468 | 2,4655 | 2,6067 | 2,610 [2,460, 2,620] | 1,513 | 1,546 | 4,88 | 44,9 |
+| 4 | 4 | 0,0467 | 1,6387 | 1,7790 | 1,780 [1,730, 2,060] | 2,219 | 2,325 | 5,64 | 45,0 |
+| 8 | 8 | 0,0479 | 1,5795 | 1,7197 | 1,720 [1,700, 1,740] | 2,297 | 2,413 | 8,97 | 44,9 |
+| 16 | 16 | 0,0476 | 1,5865 | 1,7281 | 1,730 [1,570, 1,740] | 2,283 | 2,402 | 15,31 | 45,0 |
+
+Médianes des phases et temps ; min/max du mural sur les 3 essais. Meilleur mur
+médian à 8 fils : 2,297× (résolution 2,413×) ; la dispersion par tour du rapport
+mural 8/1 est 2,31× (tour 1), 2,27× (tour 2), 2,30× (tour 3). RSS stable :
+44,7–45,1 Mio sur les 15 échantillons (médianes 44,8–45,0 Mio). Ces rapports de
+médianes restent indicatifs sur une machine partagée.
+
+Comparaison avec les campagnes conservées :
+
+- **Sorties et témoin identiques** : une seule empreinte de sortie
+  `7dc4d68993ba054f5c7af14da439a7e52b44b83a993e9b13579306865a6b82b8` pour les
+  15 résolutions AT2, identique aux campagnes antérieures ; écarts au témoin
+  nuls en déplacement, réaction et contrainte ; 3 107 itérations, résidu relatif
+  recalculé `5,7773784889756785e-11`, réaction max `2,516e-10`,
+  contrainte/déplacement `2,242e-14`, énergie/exacte
+  `0,9997895191535398`.
+- **Sources** : par rapport à `e3d01d94`, la différence des 38 sources se limite
+  à `plane/src/at2_spectral.blood` et `plane/src/at2_spectral_tests.blood`
+  (AT2 spectraux), hors du chemin linéaire élastique mesuré. Aucune causalité
+  n'est attribuée aux écarts de temps absolus sur machine partagée.
+- **Temps de phases (AT2)** : la résolution reste dominante à `96,45 %` du total
+  médian séquentiel, contre assemblage `1,19 %`, parse `0,94 %`, appuis
+  `0,18 %` et post-écriture `1,24 %`.
+- **Empreintes** : JSON historique `bending-ny128-70f71081.json` inchangé
+  SHA-256
+  `23c13c154116f65896759154e6f03d806a013c55ca1a2402bd5427b5db0a1340` ; JSON
+  `bending-ny128-ba421d34.json` inchangé SHA-256
+  `a5ae4953387518c7061009afe225da5427ccbc65523aed5ad2fe553326d77f9c` ; JSON
+  `bending-ny128-e3d01d94.json` inchangé SHA-256
+  `2bbf9cedffdd0ea68d6b4b108865813cc0de5c1e443c5c2d3620efa68c15949a` ; nouveau
+  JSON `bending-ny128-93e6d91d.json` SHA-256
+  `9549b1e94443ae7a1913fc80fce08b34344fb0f4a3e16bb02f012ea6d0e81773`.
+
 ## Commandes de reproduction
 
-Depuis une copie neuve des sources J2 `e3d01d94` (sans `.git` ni `.blood`,
-sources SHA-256 `4be46a69…`), reconstruire `plane` proprement sous un seul
-`flock /tmp/catory-heavy.lock` avec le préflight mémoire strict sous ce même
-verrou, puis vérifier le binaire `8335398a…`. `make -C plane clean` ne vide pas
+Depuis une copie neuve des sources AT2 `93e6d91d` (sans `.git` ni `.blood`,
+sources SHA-256 `6a928591…`), vérifier le binaire `084ca858…` (artefact de la
+phase 4 non recompilé dans ce lot ; la recette générale de reconstruction
+ci-dessous reste valable pour une copie neuve). `make -C plane clean` ne vide pas
 `plane/src/.blood` : une copie neuve (ou une base vide dédiée via `--db`, cf.
 ci-dessus) est requise. Les tests ne prennent pas de `flock` externe : le harnais
 prend lui-même le verrou et refait le préflight sous ce verrou pour chaque
@@ -349,37 +416,45 @@ python3 -I -c "import sys; sys.path.insert(0, \"perf/phase5\"); import bench; be
 make -C plane plane'
 sha256sum plane/build/plane
 python3 -m unittest discover -s perf/phase5 -v
-python3 -I perf/phase5/bench.py --campaign e3d01d94 --ny 128 \
+python3 -I perf/phase5/bench.py --campaign 93e6d91d --ny 128 \
   --threads 1 2 4 8 16 --repeat 3 \
-  --out perf/phase5/results/bending-ny128-replay-e3d01d94.json
+  --out perf/phase5/results/bending-ny128-replay-93e6d91d.json
 ```
 
-Les campagnes historiques `70f71081` (`7192d8b4…` / `4384e3fd…`) et
-`ba421d34` (`12a6dd34…` / `fcf858a4…`) exigent leurs arbres anciens ; elles ne
-sont pas rejouables depuis la copie J2 (`4be46a69…` / `8335398a…`).
+Les campagnes historiques `70f71081` (`7192d8b4…` / `4384e3fd…`),
+`ba421d34` (`12a6dd34…` / `fcf858a4…`) et `e3d01d94` (`4be46a69…` /
+`8335398a…`) exigent leurs arbres anciens ; elles ne sont pas rejouables depuis
+la copie AT2 (`6a928591…` / `084ca858…`).
 `70f71081` est vérifié octet pour octet par `bench.verify_archived_report`
-(SHA-256 figé, rejet d'une copie altérée). Pour `ba421d34` (comme pour
-`e3d01d94`), `test_bench.CampaignReportIntegrity` ne contrôle que le schéma,
+(SHA-256 figé, rejet d'une copie altérée). Pour `ba421d34`, `e3d01d94` (comme
+pour `93e6d91d`), `test_bench.CampaignReportIntegrity` ne contrôle que le schéma,
 l'identité de campagne, les empreintes sources/binaire, `passed`, `rounds=3`,
 les configurations et `all_outputs_identical` : pas de contrôle d'octets ni
-d'empreinte figée. Vérifier les trois rapports avec :
+d'empreinte figée. Vérifier les quatre rapports avec :
 ```sh
 sha256sum perf/phase5/results/bending-ny128-70f71081.json \
   perf/phase5/results/bending-ny128-ba421d34.json \
-  perf/phase5/results/bending-ny128-e3d01d94.json
+  perf/phase5/results/bending-ny128-e3d01d94.json \
+  perf/phase5/results/bending-ny128-93e6d91d.json
 ```
 Empreintes attendues :
 `23c13c154116f65896759154e6f03d806a013c55ca1a2402bd5427b5db0a1340` (`70f71081`),
 `a5ae4953387518c7061009afe225da5427ccbc65523aed5ad2fe553326d77f9c` (`ba421d34`),
-`2bbf9cedffdd0ea68d6b4b108865813cc0de5c1e443c5c2d3620efa68c15949a` (`e3d01d94`).
+`2bbf9cedffdd0ea68d6b4b108865813cc0de5c1e443c5c2d3620efa68c15949a` (`e3d01d94`),
+`9549b1e94443ae7a1913fc80fce08b34344fb0f4a3e16bb02f012ea6d0e81773` (`93e6d91d`).
 `--out` refuse d'écraser un fichier existant : les rapports
-`bending-ny128-70f71081.json`, `bending-ny128-ba421d34.json` et
-`bending-ny128-e3d01d94.json` ne sont pas réécrits ; le nom de rejeu ci-dessus
-est absent de l'arbre. Les sorties brutes du solveur restent dans un dossier
-temporaire supprimé à la fin ; seul le JSON nettoyé est conservé.
+`bending-ny128-70f71081.json`, `bending-ny128-ba421d34.json`,
+`bending-ny128-e3d01d94.json` et `bending-ny128-93e6d91d.json` ne sont pas
+réécrits ; le nom de rejeu ci-dessus est absent de l'arbre. Les sorties brutes
+du solveur restent dans un dossier temporaire supprimé à la fin ; seul le JSON
+nettoyé est conservé.
 
 ## Guides par lot
 
+- [PCG hybride Vulkan et CPU](gpu_pcg/README.md)
+- [Précision du déplacement apparié](precision/README.md)
+- [Montée en taille du prototype séquentiel](scale/README.md)
+- [Prototype parallèle](parallel/README.md)
 - [Opérateur Kx sans matrice](operator/README.md)
 - [Opérateur Vulkan compute FP64](gpu/README.md)
 - [Prototype distribué local](distributed/README.md)

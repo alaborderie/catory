@@ -14,19 +14,21 @@ de `ladder-797eff4.json`, comparé à la campagne historique `ladder.json`. L'é
 vient de `python/studies/notched_beam/mesh_refinement/results.json` (binaire historique pré-J2). Les
 paliers PCG isolés séquentiels viennent de `perf/phase5/scale/results/ny384-trial-traced.json`,
 `ny512-trial-traced.json`, `ny768-trial-traced.json` et `ny1024-trial-traced.json`, avec la décision
-`ny1024-pause.json` ; les campagnes du prototype parallèle (limité à `ny<=256`) viennent de
+`ny1024-pause.json` ; les campagnes du prototype parallèle (mesuré jusqu’à `ny=256`, plafond actuel `ny=512`) viennent de
 `perf/phase5/parallel/results/ny128-parallel-traced.json` et `ny256-parallel-traced.json`. Ces deux
-prototypes restent distincts du moteur `plane` intégré. La note sur l'armature T3 vient de
-`reinforced/README.md`, sans validation structurelle.
+prototypes restent distincts du moteur `plane` intégré. La note sur le tirant couplé vient de
+`reinforced/README.md`. La commande `make -C reinforced test verify-tie2d` vérifie
+les cas non affines et la comparaison analytique du béton élastique avec acier
+élastoplastique. La validation expérimentale reste ouverte.
 
 Après une nouvelle mesure, relancer les trois commandes. Une phrase qui n'est plus soutenue
 par les chiffres arrête la construction (`claim`). Les cas et les niveaux attendus sont listés
 dans `CMP_LEVELS` et `C3M_LEVELS`. La mesure de flexion 2D sur le moteur intégré (`m2di`)
 vérifie aussi l'empreinte des sources publiées `workspace.blood`, `fem/*.blood` et
 `plane/src/*.blood` ; les sections LE1, bicouche et thermoélastique vérifient de même les
-empreintes courantes de leurs sources. Les rapports linéaires antérieurs au correctif J2 sont
-cités comme archives séparées : `plane/validation/history/` et
-`perf/pcg/results/history/bending-integrated-ny512-t4-12a6dd34.json`. La section cohésive vérifie les états, les bilans, les points de référence
+empreintes courantes de leurs sources. Les archives de `plane/validation/history/` et
+`perf/pcg/results/history/` distinguent les mesures antérieures au correctif J2 de celles
+antérieures à la correction mécanique spectrale. La section cohésive vérifie les états, les bilans, les points de référence
 et les empreintes du rapport `benchmarks/cohesive/results.json`, ainsi que la concordance des
 sources présentes, depuis `benchmarks/cohesive/README.md` et `damage/README.md`.
 
@@ -49,3 +51,11 @@ Pour un autre cas, remplacer `null` par un objet de cette forme
 `path` est relatif à un niveau. `require` compare des valeurs du fichier ; y ajouter l'indicateur
 de réussite du banc. Les noms ci-dessus sont à vérifier contre le fichier livré. Mettre aussi à
 jour `protocol` avec la définition de l'évaluation au bord.
+
+## Mesures GPU citées dans le texte
+
+Sur Radeon RX 6900 XT, voir le [produit Vulkan FP64](../perf/phase5/gpu/results/ny128.json)
+et les essais hybrides [ny = 8](../perf/phase5/gpu_pcg/results/ny8-hybrid.json)
+et [ny = 16](../perf/phase5/gpu_pcg/results/ny16-hybrid.json).
+Chaque taille hybride a fait l’objet d’un seul essai. Ces archives documentent
+la répartition du calcul entre CPU et GPU et ne démontrent aucun gain de vitesse.

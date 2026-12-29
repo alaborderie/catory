@@ -1,6 +1,6 @@
 BLOOD ?= $(HOME)/.local/bin/blood
 
-.PHONY: all parallel profile reference check check-profile clean
+.PHONY: all parallel profile reference check check-profile check-reference clean
 
 all: parallel profile reference
 
@@ -41,6 +41,10 @@ check-profile:
 		--usage 'usage: p5profile NY MAX_ITERATIONS' \
 		--out build/profile/gen/src/main.blood
 	cd build/profile/gen && "$(BLOOD)" check && "$(BLOOD)" lint
+
+check-reference:
+	python3 -I gen_parallel.py --scale-reference --out build/reference/src/main.blood
+	cd build/reference && "$(BLOOD)" check && "$(BLOOD)" lint
 
 clean:
 	rm -rf build

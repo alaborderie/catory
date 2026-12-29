@@ -14,6 +14,8 @@ pub struct BarInput {
 pub enum Input {
     Tie(TieInput)
     Bar(BarInput)
+    MeshBar(MeshBarInput)
+    Coupled(CoupledInput)
 }
 
 pub enum InputError {
@@ -57,21 +59,31 @@ fn number(line: u64, text: str) -> f64 fails { InputError } {
     value
 }
 
+fn index_number(line: u64, text: str) -> u64 fails { InputError } {
+    let value = try { std.num.parse_u64(text)? } catch {
+        std.Malformed { .. } => fail InputError.Line { line, reason: "'$text' is not a non-negative integer" },
+        std.Overflow { .. } => fail InputError.Line { line, reason: "'$text' is too large" },
+    }
+    value
+}
+
 fn expect(line: u64, f: [str], count: u64, usage: str) -> () fails { InputError } {
     if f.len() != count { fail InputError.Line { line, reason: "expected: $usage" } }
 }
 
-/// Reads either the existing uniaxial tie:
-///   concrete Ec_Pa K0 AT BT
-///   steel Es_Pa fy_Pa H_Pa
-///   section Ac_m2 As_m2
-///   strain eps_total
-/// or the embedded T3 steel rebar element:
-///   steel Es_Pa fy_Pa H_Pa
-///   triangle x1 y1 x2 y2 x3 y3
-///   bar As_m2 px py qx qy
-///   displacement u1x u1y u2x u2y u3x u3y
-/// The two model families may not be mixed.
+fn axis_number(line: u64, text: str) -> u64 fails { InputError } {
+    if text == "x" { return 0 }
+    if text == "y" { return 1 }
+    fail InputError.Line { line, reason: "axis '$text' is not x or y" }
+}
+
+/// Reads one of four model families:
+///   uniaxial tie: concrete, section, strain (+ steel)
+///   single-triangle embedded steel rebar: steel, triangle, bar, displacement (6)
+///   conforming T3 mesh rebar assembly: steel, nodes, bar, segment..., displacement (2*N)
+///   coupled T3 concrete + rebar tie: concrete_elastic, steel, thickness,
+///     net_volume, nodes, node..., element..., bar, segment..., fix/drive, load
+/// The families may not be mixed.
 pub fn parse(text: str) -> Input fails { InputError } {
     let has_concrete = false
     let has_steel = false
@@ -91,20 +103,56 @@ pub fn parse(text: str) -> Input fails { InputError } {
     let triangle: [f64; 6] = [0.0; 6]
     let p: [f64; 2] = [0.0; 2]
     let q: [f64; 2] = [0.0; 2]
-    let displacements: Vec<[f64; 6]> = Vec.new()
+    let has_nodes = false
+    let node_count = 0u64
+    let drafts: Vec<MeshSegmentDraft> = Vec.new()
+    let displacements: Vec<Vec<f64>> = Vec.new()
+    // Coupled tie fields.
+    let has_coupled_concrete = false
+    let coupled_ec = 0.0
+    let coupled_nu = 0.0
+    let has_thickness = false
+    let thickness = 0.0
+    let has_net_volume = false
+    let formulation = 0u8
+    let node_drafts: Vec<CoupledNodeDraft> = Vec.new()
+    let element_drafts: Vec<CoupledElementDraft> = Vec.new()
+    let boundary_drafts: Vec<CoupledBoundaryDraft> = Vec.new()
+    let coupled_loads: Vec<f64> = Vec.new()
     let line: u64 = 0
     for raw in text.split("\n") {
         line = line + 1
         let parts = fields(raw)
         if parts.is_empty() { continue }
         let f = parts.view_of()
-        let is_2d_keyword = f[0] == "triangle" || f[0] == "bar" || f[0] == "displacement"
+        let is_coupled_keyword = f[0] == "concrete_elastic" || f[0] == "concrete_mazars"
+            || f[0] == "thickness" || f[0] == "net_volume" || f[0] == "node"
+            || f[0] == "element" || f[0] == "fix" || f[0] == "drive" || f[0] == "load"
         let is_1d_keyword = f[0] == "concrete" || f[0] == "section" || f[0] == "strain"
-        if is_2d_keyword && (has_concrete || has_section || !strains.is_empty()) {
+        let has_coupled_state = has_coupled_concrete || has_thickness || has_net_volume
+            || !node_drafts.is_empty() || !element_drafts.is_empty()
+            || !boundary_drafts.is_empty() || !coupled_loads.is_empty()
+        if is_coupled_keyword && (has_concrete || has_section || !strains.is_empty()
+            || has_triangle || !displacements.is_empty()) {
+            fail InputError.Line { line, reason: "cannot mix coupled tie and other model statements" }
+        }
+        let is_2d_statement = f[0] == "triangle" || f[0] == "bar" || f[0] == "displacement"
+            || f[0] == "nodes" || f[0] == "segment"
+        if is_2d_statement && (has_concrete || has_section || !strains.is_empty()) {
             fail InputError.Line { line, reason: "cannot mix uniaxial tie and 2D rebar model statements" }
         }
-        if is_1d_keyword && (has_triangle || has_bar || !displacements.is_empty()) {
+        if is_1d_keyword && (has_triangle || has_bar || !displacements.is_empty()
+            || has_nodes || !drafts.is_empty() || has_coupled_state) {
             fail InputError.Line { line, reason: "cannot mix uniaxial tie and 2D rebar model statements" }
+        }
+        if (f[0] == "triangle" || f[0] == "displacement") && has_coupled_state {
+            fail InputError.Line { line, reason: "cannot mix coupled tie and other model statements" }
+        }
+        if f[0] == "triangle" && (has_nodes || !drafts.is_empty()) {
+            fail InputError.Line { line, reason: "cannot mix single-triangle and mesh rebar statements" }
+        }
+        if (f[0] == "nodes" || f[0] == "segment") && has_triangle {
+            fail InputError.Line { line, reason: "cannot mix single-triangle and mesh rebar statements" }
         }
         if f[0] == "concrete" {
             expect(line, f, 5, "concrete Ec_Pa K0 AT BT")?
@@ -117,6 +165,23 @@ pub fn parse(text: str) -> Input fails { InputError } {
                 e => fail InputError.Line { line, reason: describe_concrete(e) },
             }
             has_concrete = true
+        } else if f[0] == "concrete_elastic" {
+            expect(line, f, 3, "concrete_elastic Ec_Pa nu")?
+            if has_coupled_concrete { fail InputError.Line { line, reason: "concrete_elastic is given twice" } }
+            coupled_ec = number(line, f[1])?
+            coupled_nu = number(line, f[2])?
+            if !(coupled_ec > 0.0) {
+                fail InputError.Line { line, reason: "invalid concrete_elastic: Ec must be greater than zero" }
+            }
+            if !(coupled_nu > -1.0 && coupled_nu < 0.5) {
+                fail InputError.Line { line, reason: "invalid concrete_elastic: nu must satisfy -1 < nu < 0.5" }
+            }
+            has_coupled_concrete = true
+        } else if f[0] == "concrete_mazars" {
+            expect(line, f, 6, "concrete_mazars Ec_Pa nu K0 AT BT")?
+            // Prepared extension hook: parsed shape is documented, but the
+            // Mazars coupled membrane is explicitly not implemented here.
+            fail InputError.Line { line, reason: "concrete_mazars is reserved for a later increment; only concrete_elastic is implemented" }
         } else if f[0] == "steel" {
             expect(line, f, 4, "steel Es_Pa fy_Pa H_Pa")?
             if has_steel { fail InputError.Line { line, reason: "steel is given twice" } }
@@ -138,6 +203,51 @@ pub fn parse(text: str) -> Input fails { InputError } {
         } else if f[0] == "strain" {
             expect(line, f, 2, "strain eps_total")?
             strains.push(number(line, f[1])?)
+        } else if f[0] == "thickness" {
+            expect(line, f, 2, "thickness t_m")?
+            if has_thickness { fail InputError.Line { line, reason: "thickness is given twice" } }
+            thickness = number(line, f[1])?
+            if !(thickness > 0.0) {
+                fail InputError.Line { line, reason: "invalid thickness: must be greater than zero" }
+            }
+            has_thickness = true
+        } else if f[0] == "net_volume" {
+            expect(line, f, 2, "net_volume local_net_volume|uniform_smeared_net")?
+            if has_net_volume { fail InputError.Line { line, reason: "net_volume is given twice" } }
+            if f[1] == "local_net_volume" {
+                formulation = 0u8
+            } else if f[1] == "uniform_smeared_net" {
+                formulation = 1u8
+            } else {
+                fail InputError.Line { line, reason: "unknown net_volume formulation '${f[1]}'" }
+            }
+            has_net_volume = true
+        } else if f[0] == "node" {
+            expect(line, f, 4, "node id x_m y_m")?
+            let id = index_number(line, f[1])?
+            let x = number(line, f[2])?
+            let y = number(line, f[3])?
+            node_drafts.push(CoupledNodeDraft { line, node: id, x, y })
+        } else if f[0] == "element" {
+            expect(line, f, 5, "element id n1 n2 n3")?
+            let id = index_number(line, f[1])?
+            let n0 = index_number(line, f[2])?
+            let n1 = index_number(line, f[3])?
+            let n2 = index_number(line, f[4])?
+            element_drafts.push(CoupledElementDraft { line, element: id, nodes: [n0, n1, n2] })
+        } else if f[0] == "fix" {
+            expect(line, f, 3, "fix node axis")?
+            let node = index_number(line, f[1])?
+            let axis = axis_number(line, f[2])?
+            boundary_drafts.push(CoupledBoundaryDraft { line, node, axis, driven: false })
+        } else if f[0] == "drive" {
+            expect(line, f, 3, "drive node axis")?
+            let node = index_number(line, f[1])?
+            let axis = axis_number(line, f[2])?
+            boundary_drafts.push(CoupledBoundaryDraft { line, node, axis, driven: true })
+        } else if f[0] == "load" {
+            expect(line, f, 2, "load u_bar_m")?
+            coupled_loads.push(number(line, f[1])?)
         } else if f[0] == "triangle" {
             expect(line, f, 7, "triangle x1 y1 x2 y2 x3 y3")?
             if has_triangle { fail InputError.Line { line, reason: "triangle is given twice" } }
@@ -145,6 +255,24 @@ pub fn parse(text: str) -> Input fails { InputError } {
                 triangle[i] = number(line, f[i + 1])?
             }
             has_triangle = true
+        } else if f[0] == "nodes" {
+            expect(line, f, 2, "nodes N")?
+            if has_nodes { fail InputError.Line { line, reason: "nodes is given twice" } }
+            node_count = index_number(line, f[1])?
+            if node_count < 3 { fail InputError.Line { line, reason: "nodes must declare at least three nodes" } }
+            has_nodes = true
+        } else if f[0] == "segment" {
+            expect(line, f, 14, "segment n1 n2 n3 x1 y1 x2 y2 x3 y3 px py qx qy")?
+            let ids: [u64; 3] = [0u64; 3]
+            for i in 0..3u64 { ids[i] = index_number(line, f[i + 1])? }
+            let vals: [f64; 10] = [0.0; 10]
+            for i in 0..10u64 { vals[i] = number(line, f[i + 4])? }
+            drafts.push(MeshSegmentDraft {
+                nodes: ids,
+                coords: [vals[0], vals[1], vals[2], vals[3], vals[4], vals[5]],
+                p: [vals[6], vals[7]],
+                q: [vals[8], vals[9]],
+            })
         } else if f[0] == "bar" {
             expect(line, f, 6, "bar As_m2 px py qx qy")?
             if has_bar { fail InputError.Line { line, reason: "bar is given twice" } }
@@ -156,16 +284,100 @@ pub fn parse(text: str) -> Input fails { InputError } {
             q[1] = number(line, f[5])?
             has_bar = true
         } else if f[0] == "displacement" {
-            expect(line, f, 7, "displacement u1x u1y u2x u2y u3x u3y")?
-            let values: [f64; 6] = [0.0; 6]
-            for i in 0..6u64 {
-                values[i] = number(line, f[i + 1])?
+            if f.len() < 2 { fail InputError.Line { line, reason: "displacement needs at least one component" } }
+            let values: Vec<f64> = Vec.new()
+            for i in 1..f.len() {
+                values.push(number(line, f[i])?)
             }
             displacements.push(values)
         } else {
             let word = f[0].clone()
             fail InputError.Line { line, reason: "unknown keyword '$word'" }
         }
+    }
+    let is_coupled = has_coupled_concrete || has_thickness || has_net_volume
+        || !node_drafts.is_empty() || !element_drafts.is_empty()
+        || !boundary_drafts.is_empty() || !coupled_loads.is_empty()
+    if is_coupled {
+        if has_concrete || has_section || !strains.is_empty() || has_triangle || !displacements.is_empty() {
+            fail InputError.Model { reason: "cannot mix coupled tie and other model statements" }
+        }
+        if !has_coupled_concrete { fail InputError.Model { reason: "missing 'concrete_elastic' line" } }
+        if !has_steel { fail InputError.Model { reason: "missing 'steel' line" } }
+        if !has_thickness { fail InputError.Model { reason: "missing 'thickness' line" } }
+        if !has_net_volume { fail InputError.Model { reason: "missing 'net_volume' line" } }
+        if !has_nodes { fail InputError.Model { reason: "missing 'nodes' line" } }
+        if !has_bar { fail InputError.Model { reason: "missing 'bar' line" } }
+        if drafts.is_empty() { fail InputError.Model { reason: "no 'segment' line" } }
+        if coupled_loads.is_empty() { fail InputError.Model { reason: "no 'load' step" } }
+        if node_drafts.len() != node_count {
+            fail InputError.Model { reason: "expected $node_count 'node' lines, got ${node_drafts.len()}" }
+        }
+        let coords: Vec<f64> = Vec.new()
+        for _ in 0..2 * node_count { coords.push(0.0) }
+        let seen_nodes: Vec<u8> = Vec.new()
+        for _ in 0..node_count { seen_nodes.push(0u8) }
+        for draft in node_drafts {
+            if draft.node >= node_count {
+                fail InputError.Model { reason: "line ${draft.line}: node ${draft.node} is outside 0..$node_count" }
+            }
+            if seen_nodes[draft.node] != 0u8 {
+                fail InputError.Model { reason: "line ${draft.line}: node ${draft.node} is given twice" }
+            }
+            seen_nodes[draft.node] = 1u8
+            coords[2 * draft.node] = draft.x
+            coords[2 * draft.node + 1] = draft.y
+        }
+        if element_drafts.is_empty() { fail InputError.Model { reason: "no 'element' line" } }
+        let element_count = element_drafts.len()
+        let elements: Vec<u64> = Vec.new()
+        for _ in 0..3 * element_count { elements.push(0u64) }
+        let seen_elements: Vec<u8> = Vec.new()
+        for _ in 0..element_count { seen_elements.push(0u8) }
+        for draft in element_drafts {
+            if draft.element >= element_count {
+                fail InputError.Model { reason: "line ${draft.line}: element ${draft.element} is outside 0..$element_count" }
+            }
+            if seen_elements[draft.element] != 0u8 {
+                fail InputError.Model { reason: "line ${draft.line}: element ${draft.element} is given twice" }
+            }
+            seen_elements[draft.element] = 1u8
+            elements[3 * draft.element] = draft.nodes[0]
+            elements[3 * draft.element + 1] = draft.nodes[1]
+            elements[3 * draft.element + 2] = draft.nodes[2]
+        }
+        let steel = try { steel_material(es, fy, hs)? } catch {
+            e => fail InputError.Model { reason: describe_steel(e) },
+        }
+        let model = try { coupled_model(
+            coupled_ec, coupled_nu, steel, thickness, formulation,
+            node_count, coords, elements, element_count,
+            p, q, ass_bar, drafts, boundary_drafts,
+        )? } catch {
+            e => fail InputError.Model { reason: describe_coupled(e) },
+        }
+        return Input.Coupled(CoupledInput { model, loads: coupled_loads })
+    }
+    let is_mesh = has_nodes || !drafts.is_empty()
+    if is_mesh {
+        if !has_steel { fail InputError.Model { reason: "missing 'steel' line" } }
+        if !has_nodes { fail InputError.Model { reason: "missing 'nodes' line" } }
+        if !has_bar { fail InputError.Model { reason: "missing 'bar' line" } }
+        if drafts.is_empty() { fail InputError.Model { reason: "no 'segment' line" } }
+        if displacements.is_empty() { fail InputError.Model { reason: "no 'displacement' step" } }
+        let steel = try { steel_material(es, fy, hs)? } catch {
+            e => fail InputError.Model { reason: describe_steel(e) },
+        }
+        let model = try { mesh_model(steel, node_count, ass_bar, p, q, drafts)? } catch {
+            e => fail InputError.Model { reason: describe_mesh_bar(e) },
+        }
+        let expected = 2 * node_count
+        for k in 0..displacements.len() {
+            if displacements[k].len() != expected {
+                fail InputError.Model { reason: "each mesh displacement step must have 2*nodes=$expected components" }
+            }
+        }
+        return Input.MeshBar(MeshBarInput { model, displacements })
     }
     if has_triangle || has_bar || !displacements.is_empty() {
         if !has_steel { fail InputError.Model { reason: "missing 'steel' line" } }
@@ -178,7 +390,16 @@ pub fn parse(text: str) -> Input fails { InputError } {
         let geometry = try { rebar_geometry(ass_bar, triangle, p, q)? } catch {
             e => fail InputError.Model { reason: describe_rebar(e) },
         }
-        return Input.Bar(BarInput { steel, geometry, displacements })
+        let fixed: Vec<[f64; 6]> = Vec.new()
+        for values in displacements {
+            if values.len() != 6 {
+                fail InputError.Model { reason: "each displacement step must contain six components" }
+            }
+            let row: [f64; 6] = [0.0; 6]
+            for i in 0..6u64 { row[i] = values[i] }
+            fixed.push(row)
+        }
+        return Input.Bar(BarInput { steel, geometry, displacements: fixed })
     }
     if !has_concrete { fail InputError.Model { reason: "missing 'concrete' line" } }
     if !has_steel { fail InputError.Model { reason: "missing 'steel' line" } }

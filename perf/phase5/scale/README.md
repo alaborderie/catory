@@ -446,9 +446,10 @@ sans conclusion physique. Aucun autre calcul `ny=1024` n'est lancé dans ce lot.
   `317,459273 J`, énergie `158,729636 J`, ratio `0,999996709` ; écart max des
   5 témoins à l'analytique `1,2108e-4` (tolérance `5e-3`). Charge
   `[1,58, 2,35, 2,74]` → `[1,29, 1,27, 1,43]`. Sortie SHA `a977ebf4…`
-  (non revérifiable après suppression de la sortie brute). Les réactions
-  exactes sont nulles : les valeurs mesurées `~1e-7 N` sont du bruit
-  d'arrondi, et les rapports entre ces bruits ne portent aucune conclusion
+  (non revérifiable après suppression de la sortie brute). La cause des
+  réactions mesurées proches de zéro (`~1e-7 N`) n'est pas établie : le bruit
+  d'arrondi n'est qu'une hypothèse, d'autres erreurs algébriques restent
+  possibles ; les rapports entre ces valeurs ne portent aucune conclusion
   physique.
 - **Décision de PAUSE** (`ny1024-pause.json`, code `1`, `decision=PAUSE`,
   `pause_required=true`, `authorizes_10m=false`,
@@ -466,19 +467,22 @@ sans conclusion physique. Aucun autre calcul `ny=1024` n'est lancé dans ce lot.
   3. **réactions normalisées `/ny²` hors ±20 % vs `ny=768`** : les trois
      rapports normalisés valent environ `-0,000196`, `0,000271` et `0,0000553`
      (soit ~`1e-4×` la référence), très en dessous de la bande `[0,8; 1,2]` ;
-     les réactions exactes étant nulles, ces rapports comparent du bruit
-     d'arrondi de valeurs absolues très différentes : `1,9e-4` à `4,1e-4 N`
-     pour `ny=768` contre l'ordre de `1e-7 N` pour `ny=1024` ; ils ne
-     concluent rien physiquement.
+     la cause des réactions proches de zéro n'est pas établie (bruit
+     d'arrondi seulement hypothèse, autres erreurs algébriques possibles) :
+     ces rapports comparent des valeurs de magnitudes très différentes,
+     `1,9e-4` à `4,1e-4 N` pour `ny=768` contre l'ordre de `1e-7 N` pour
+     `ny=1024`, et ne concluent rien physiquement.
 - **Non déclenchés** : résidu vrai `6,528116e-11 <= 8e-11`, excès
   `4,514302e-11 <= 5e-11`, 3 passes (limite `<= 3`), temps `2433,119 s <=
   3200 s`, RSS `165 880 Kio <= 256 000 Kio`, préflight et contrôles valides,
-  identité/schéma valides. Reproduction vers un autre chemin : sortie
-  identique octet pour octet (SHA-256
+  identité/schéma valides. Seule la **décision PAUSE** (sortie de
+  `pause_gate.py`) a été reproduite vers un autre chemin : sortie identique
+  octet pour octet (SHA-256
   `cf7db04ec16db93c8d6b33339ed8fae64d6ab69769541090718da4139c75ea63`), code
-  `1` ; écrasement refusé code `2`. Tests unitaires du garde seuls :
-  **25/25 OK** ; aucun rejeu du solveur ni montée en charge. Aucun palier 10M
-  ni `ny=1582` n'est lancé.
+  `1` ; la mesure `ny=1024` elle-même n'a pas été reproduite. Écrasement
+  refusé code `2`. Tests unitaires du garde seuls : **25/25 OK** ; aucun
+  rejeu du solveur ni montée en charge. Aucun palier 10M ni `ny=1582` n'est
+  lancé.
 
 ### Rapports historiques conservés (binaires `95e66870…` et `77e04cc1…`)
 

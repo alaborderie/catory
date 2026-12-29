@@ -111,6 +111,28 @@ final state is checked after the damage update. If the force balance then
 needs the displacement allowance, the coupled correction must have been
 checked at the same degradation.
 
+After the cap or an ordinary line-search failure, the solver also runs a
+bounded deterministic one-ulp fallback search restricted to maximum-force
+equations and their T3 element neighborhoods, excluding prescribed degrees of
+freedom. Both directions are tried, and each accepted move recenters the
+search. If single-ulp moves reach a local minimum, a bounded pair search over
+two distinct one-ulp moves in the same critical neighborhood tries to escape
+it. The fallback returns a mechanical state only after a fresh evaluation meets
+both original force criteria with no unresolved load. The outer loop checks
+damage bounds and convergence separately. Equal primary scores are
+ordered by the force residual, fewer tied maximum-force equations, then the
+sum of the two residual maxima; a move that only lowers a non-dominant
+component is not committed. The total is capped at 512 full evaluations,
+including the committed fresh final check, and pair work uses the same
+remaining budget. A range error discards only the affected trial.
+Exhaustion or lack of improvement leaves the starting state intact and returns
+the original mechanical failure. Priority follows the
+critical neighborhood, but element traversal, degree-of-freedom numbering and
+tied candidates can still affect the path. There is no convergence guarantee.
+The 17-way tie test allows either verified success or safe refusal.
+The 520-way tie test requires a safe refusal on exhaustion. The fallback does
+not change the model, thresholds or accepted history.
+
 The same records are emitted for both laws.
 
 ## Unilateral loading

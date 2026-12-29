@@ -3,7 +3,8 @@
 
 Reuses the verified scale preflight parsers/lock (read-only) and adds the
 reduction workspace and per-thread stack reserve to the estimate.  Swap is
-recorded but never counted.  No calculation above ny=256 is allowed.
+recorded but never counted.  No calculation above ny=512 (dofs=1051650) is
+allowed.
 """
 
 from __future__ import annotations
@@ -32,8 +33,14 @@ THREAD_STACK_BYTES = 8 * 1024 * 1024
 SAFETY_FACTOR = 2
 RESERVE_BYTES = 1024 * 1024 * 1024
 BUILD_ESTIMATE_BYTES = 64 * 1024 * 1024
-COMPUTE_MAX_NY = 256
-COMPUTE_MAX_DOFS = 350_000
+COMPUTE_MAX_NY = 512
+COMPUTE_MAX_DOFS = 1_051_650
+TIMEOUT_REFERENCE_NY = 256
+TIMEOUT_REFERENCE_DOFS = 263_682
+TIMEOUT_REFERENCE_SOLVE_S = 19.222150845
+TIMEOUT_SAFETY_FACTOR = 8.0
+TIMEOUT_BASE_S = 120.0
+TIMEOUT_MAX_S = 12.0 * 3600.0
 
 
 def check_compute_allowed(ny):
@@ -42,9 +49,25 @@ def check_compute_allowed(ny):
         raise PreflightError(
             f"refused ny={ny} ({c['dofs']} dofs): this parallel wave computes "
             f"only ny<={COMPUTE_MAX_NY} and dofs<={COMPUTE_MAX_DOFS}; no "
-            "calculation above ny=256 is allowed"
+            f"calculation above ny={COMPUTE_MAX_NY} is allowed"
         )
     return c
+
+
+def case_timeout(ny):
+    """Bounded wall deadline scaling with projected work (ny * dofs)."""
+    c = counts(ny)
+    projected = (
+        TIMEOUT_REFERENCE_SOLVE_S
+        * (ny / TIMEOUT_REFERENCE_NY)
+        * (c["dofs"] / TIMEOUT_REFERENCE_DOFS)
+    )
+    return round(
+        min(TIMEOUT_MAX_S,
+            max(TIMEOUT_BASE_S,
+                TIMEOUT_BASE_S + TIMEOUT_SAFETY_FACTOR * projected)),
+        3,
+    )
 
 PARSE_MEMINFO = base.parse_meminfo
 PARSE_PROC_CGROUP = base.parse_proc_cgroup

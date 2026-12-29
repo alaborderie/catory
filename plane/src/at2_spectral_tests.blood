@@ -488,3 +488,694 @@ test "at2 spectral rejects invalid laws, combinations and Poisson ratios" {
         assert rejected_model
     }
 }
+
+test "at2 spectral roundoff polish accepts feasible one-ulp neighbor" {
+    provide { std.tasks.PoolTasks } {
+        assert at2_spectral_next_up(0.0) == std.f64.from_bits(1)
+        assert at2_spectral_next_down(0.0) == 0.0 - std.f64.from_bits(1)
+        let text = "thickness 1\nmaterial 1 0\nat2_spectral 1 0.1 0.001\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\n"
+        let model = parse(text)?
+        let triangles = at2sp_triangles(model)?
+        let mean_g: Vec<f64> = Vec.new()
+        mean_g.push(0.8)
+        let fixed: Vec<bool> = Vec.new()
+        for i in 0..6u64 { fixed.push(i != 2u64) }
+        let u = fem.zeros(6)
+        u[0] = 1.0
+        u[2] = 1.0 + 0.000001
+        u[4] = 1.0
+        let zero = fem.zeros(6)
+        let probe = at2_spectral_evaluate(
+            model, triangles.view_of(), mean_g.view_of(), u.view_of(),
+            zero.view_of(), fixed.view_of(),
+        )?
+        let base = 0.0 - probe.residual[2]
+        let external = fem.zeros(6)
+        external[2] = base * (1.0 + 2.5e-10)
+        let start_eval = at2_spectral_evaluate(
+            model, triangles.view_of(), mean_g.view_of(), u.view_of(),
+            external.view_of(), fixed.view_of(),
+        )?
+        assert start_eval.worst > AT2_SPECTRAL_MECHANICAL_TOL
+        assert start_eval.needs_correction_check && !start_eval.unresolved_load
+        let before = u.clone()
+        let polished = at2_spectral_roundoff_polish(
+            model, triangles.view_of(), mean_g.view_of(), external.view_of(),
+            fixed.view_of(), u.view_of(),
+        )?
+        let accepted = match polished {
+            .Some(pair) => {
+                let (result_u, eval) = pair
+                let ok = eval.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
+                    && eval.worst <= AT2_SPECTRAL_MECHANICAL_TOL
+                    && !eval.unresolved_load
+                for i in 0..6u64 {
+                    let expected = if i == 2u64 { at2_spectral_next_up(before[i]) } else { before[i] }
+                    if result_u[i] != expected { ok = false }
+                }
+                ok
+            },
+            .None => false,
+        }
+        assert accepted
+        for i in 0..6u64 { assert u[i] == before[i] }
+    }
+}
+
+test "at2 spectral roundoff polish carries multiple ulp moves across rounds" {
+    provide { std.tasks.PoolTasks } {
+        let text = "thickness 1\nmaterial 1 0\nat2_spectral 1 0.1 0.001\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nnode 4 10 0\nnode 5 11 0\nnode 6 10 1\nelement 1 1 2 3\nelement 2 4 5 6\n"
+        let model = parse(text)?
+        let triangles = at2sp_triangles(model)?
+        let mean_g: Vec<f64> = Vec.new()
+        mean_g.push(0.8)
+        mean_g.push(0.8)
+        let fixed: Vec<bool> = Vec.new()
+        for i in 0..12u64 { fixed.push(i != 2u64 && i != 8u64) }
+        let u = fem.zeros(12)
+        u[0] = 1.0
+        u[2] = 1.0 + 0.000001
+        u[4] = 1.0
+        u[6] = 1.0
+        u[8] = 1.0 + 0.000001
+        u[10] = 1.0
+        let zero = fem.zeros(12)
+        let probe = at2_spectral_evaluate(
+            model, triangles.view_of(), mean_g.view_of(), u.view_of(),
+            zero.view_of(), fixed.view_of(),
+        )?
+        let external = fem.zeros(12)
+        external[2] = (0.0 - probe.residual[2]) * (1.0 + 2.4e-10)
+        external[8] = (0.0 - probe.residual[8]) * (1.0 + 3.0e-10)
+        let start_eval = at2_spectral_evaluate(
+            model, triangles.view_of(), mean_g.view_of(), u.view_of(),
+            external.view_of(), fixed.view_of(),
+        )?
+        assert start_eval.worst > AT2_SPECTRAL_MECHANICAL_TOL
+        assert start_eval.needs_correction_check && !start_eval.unresolved_load
+        let before = u.clone()
+        let polished = at2_spectral_roundoff_polish(
+            model, triangles.view_of(), mean_g.view_of(), external.view_of(),
+            fixed.view_of(), u.view_of(),
+        )?
+        let accepted = match polished {
+            .Some(pair) => {
+                let (result_u, eval) = pair
+                let ok = eval.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
+                    && eval.worst <= AT2_SPECTRAL_MECHANICAL_TOL
+                    && !eval.unresolved_load
+                for i in 0..12u64 {
+                    let expected = if i == 2u64 || i == 8u64 {
+                        at2_spectral_next_up(before[i])
+                    } else { before[i] }
+                    if result_u[i] != expected { ok = false }
+                }
+                ok
+            },
+            .None => false,
+        }
+        assert accepted
+        for i in 0..12u64 { assert u[i] == before[i] }
+    }
+}
+
+test "at2 spectral roundoff polish uses unneeded T3 neighbor of critical force" {
+    provide { std.tasks.PoolTasks } {
+        let text = "thickness 1\nmaterial 1 0\nat2_spectral 1 0.1 0.001\nnode 1 0 0\nnode 2 1 0\nnode 3 0 0.01\nelement 1 1 2 3\n"
+        let model = parse(text)?
+        let triangles = at2sp_triangles(model)?
+        let mean_g: Vec<f64> = Vec.new()
+        mean_g.push(1.0)
+        let fixed: Vec<bool> = Vec.new()
+        for i in 0..6u64 { fixed.push(i != 0u64 && i != 3u64) }
+        let u = fem.zeros(6)
+        let translation = 1.0
+        let shear = 3.0e-6
+        u[0] = translation
+        u[1] = translation
+        u[2] = translation
+        u[3] = translation + 2.0 * shear
+        u[4] = translation
+        u[5] = translation
+        let zero = fem.zeros(6)
+        let probe = at2_spectral_evaluate(
+            model, triangles.view_of(), mean_g.view_of(), u.view_of(),
+            zero.view_of(), fixed.view_of(),
+        )?
+        let base_a = 0.0 - probe.residual[0]
+        let base_b = 0.0 - probe.residual[3]
+        let shifted = u.clone()
+        shifted[3] = at2_spectral_next_up(u[3])
+        let probe_b = at2_spectral_evaluate(
+            model, triangles.view_of(), mean_g.view_of(), shifted.view_of(),
+            zero.view_of(), fixed.view_of(),
+        )?
+        let change_b = (0.0 - probe_b.residual[3]) - base_b
+        let external = fem.zeros(6)
+        external[0] = base_a * (1.0 + 2.20e-10)
+        external[3] = base_b + 0.4 * change_b
+        let start_eval = at2_spectral_evaluate(
+            model, triangles.view_of(), mean_g.view_of(), u.view_of(),
+            external.view_of(), fixed.view_of(),
+        )?
+        assert start_eval.force_residual > AT2_SPECTRAL_MECHANICAL_TOL
+        assert start_eval.needs_correction_check && !start_eval.unresolved_load
+        assert start_eval.force_dofs.len() == 1 && start_eval.force_dofs[0] == 0u64
+        assert start_eval.needed_dofs.len() == 1 && start_eval.needed_dofs[0] == 0u64
+        let before = u.clone()
+        let polished = at2_spectral_roundoff_polish(
+            model, triangles.view_of(), mean_g.view_of(), external.view_of(),
+            fixed.view_of(), u.view_of(),
+        )?
+        let accepted = match polished {
+            .Some(pair) => {
+                let (result_u, eval) = pair
+                let ok = eval.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
+                    && eval.worst <= AT2_SPECTRAL_MECHANICAL_TOL
+                    && !eval.unresolved_load
+                for i in 0..6u64 {
+                    let expected = if i == 3u64 {
+                        at2_spectral_next_up(before[i])
+                    } else { before[i] }
+                    if result_u[i] != expected { ok = false }
+                }
+                ok
+            },
+            .None => false,
+        }
+        assert accepted
+        for i in 0..6u64 { assert u[i] == before[i] }
+    }
+}
+
+test "at2 spectral roundoff polish resolves tied force maxima with secondary score" {
+    provide { std.tasks.PoolTasks } {
+        let text = "thickness 1\nmaterial 1 0\nat2_spectral 1 0.1 0.001\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nnode 4 10 0\nnode 5 11 0\nnode 6 10 1\nelement 1 1 2 3\nelement 2 4 5 6\n"
+        let model = parse(text)?
+        let triangles = at2sp_triangles(model)?
+        let mean_g: Vec<f64> = Vec.new()
+        mean_g.push(0.8)
+        mean_g.push(0.8)
+        let fixed: Vec<bool> = Vec.new()
+        for i in 0..12u64 { fixed.push(i != 2u64 && i != 8u64) }
+        let u = fem.zeros(12)
+        u[0] = 1.0
+        u[2] = 1.0 + 0.000001
+        u[4] = 1.0
+        u[6] = 1.0
+        u[8] = 1.0 + 0.000001
+        u[10] = 1.0
+        let zero = fem.zeros(12)
+        let probe = at2_spectral_evaluate(
+            model, triangles.view_of(), mean_g.view_of(), u.view_of(),
+            zero.view_of(), fixed.view_of(),
+        )?
+        let external = fem.zeros(12)
+        external[2] = (0.0 - probe.residual[2]) * (1.0 + 2.5e-10)
+        external[8] = (0.0 - probe.residual[8]) * (1.0 + 2.5e-10)
+        let start_eval = at2_spectral_evaluate(
+            model, triangles.view_of(), mean_g.view_of(), u.view_of(),
+            external.view_of(), fixed.view_of(),
+        )?
+        assert start_eval.force_residual > AT2_SPECTRAL_MECHANICAL_TOL
+        assert start_eval.force_dofs.len() == 2
+        assert start_eval.needs_correction_check && !start_eval.unresolved_load
+        let before = u.clone()
+        let polished = at2_spectral_roundoff_polish(
+            model, triangles.view_of(), mean_g.view_of(), external.view_of(),
+            fixed.view_of(), u.view_of(),
+        )?
+        let accepted = match polished {
+            .Some(pair) => {
+                let (result_u, eval) = pair
+                let ok = eval.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
+                    && eval.worst <= AT2_SPECTRAL_MECHANICAL_TOL
+                    && !eval.unresolved_load
+                for i in 0..12u64 {
+                    let expected = if i == 2u64 || i == 8u64 {
+                        at2_spectral_next_up(before[i])
+                    } else { before[i] }
+                    if result_u[i] != expected { ok = false }
+                }
+                ok
+            },
+            .None => false,
+        }
+        assert accepted
+        for i in 0..12u64 { assert u[i] == before[i] }
+    }
+}
+
+fn at2sp_many_text(count: u64) -> str {
+    let text = "thickness 1\nmaterial 1 0\nat2_spectral 1 0.1 0.001\n"
+    for k in 0..count {
+        text = "${text}node ${3*k+1} ${10*k} 0\nnode ${3*k+2} ${10*k+1} 0\nnode ${3*k+3} ${10*k} 1\n"
+    }
+    for k in 0..count { text = "${text}element ${k+1} ${3*k+1} ${3*k+2} ${3*k+3}\n" }
+    text
+}
+
+fn at2sp_many_state(
+    model: Model, triangles: [Triangle], count: u64, crit: u64, filler: f64,
+) -> (Vec<f64>, Vec<bool>, Vec<f64>) fails { At2SpectralError } {
+    let mean_g: Vec<f64> = Vec.new()
+    for _ in 0..count { mean_g.push(0.8) }
+    let fixed: Vec<bool> = Vec.new()
+    for i in 0..(6 * count) { fixed.push(i % 6 != 2u64) }
+    let u = fem.zeros(6 * count)
+    for k in 0..count {
+        u[6 * k] = 1.0
+        u[6 * k + 2] = 1.0 + 0.000001
+        u[6 * k + 4] = 1.0
+    }
+    let zero = fem.zeros(6 * count)
+    let probe = at2_spectral_evaluate(
+        model, triangles, mean_g.view_of(), u.view_of(),
+        zero.view_of(), fixed.view_of(),
+    )?
+    let external = fem.zeros(6 * count)
+    for k in 0..count {
+        let m = if k == crit { 2.5e-10 } else { filler }
+        external[6 * k + 2] = (0.0 - probe.residual[6 * k + 2]) * (1.0 + m)
+    }
+    (u, fixed, external)
+}
+
+fn at2sp_many_polish_ok(
+    model: Model, triangles: [Triangle], count: u64, crit: u64, filler: f64,
+) -> bool fails { At2SpectralError } {
+    let mean_g: Vec<f64> = Vec.new()
+    for _ in 0..count { mean_g.push(0.8) }
+    let (u, fixed, external) = at2sp_many_state(
+        model, triangles, count, crit, filler,
+    )?
+    let s = at2_spectral_evaluate(
+        model, triangles, mean_g.view_of(), u.view_of(),
+        external.view_of(), fixed.view_of(),
+    )?
+    if !s.needs_correction_check || s.unresolved_load
+        || s.needed_dofs.len() != count { return false }
+    let p = at2_spectral_roundoff_polish(
+        model, triangles, mean_g.view_of(), external.view_of(),
+        fixed.view_of(), u.view_of(),
+    )?
+    p is .Some(_)
+}
+
+test "at2 spectral polish prioritizes critical neighborhood over numbering" {
+    provide { std.tasks.PoolTasks } {
+        let model = parse(at2sp_many_text(520))?
+        let triangles = at2sp_triangles(model)?
+        assert at2sp_many_polish_ok(
+            model, triangles.view_of(), 520, 0, 5.0e-11,
+        )?
+        assert at2sp_many_polish_ok(
+            model, triangles.view_of(), 520, 519, 5.0e-11,
+        )?
+    }
+}
+
+test "at2 spectral polish resolves eight and nine tied maxima" {
+    provide { std.tasks.PoolTasks } {
+        for count in [8u64, 9u64] {
+            let model = parse(at2sp_many_text(count))?
+            let triangles = at2sp_triangles(model)?
+            assert at2sp_many_polish_ok(
+                model, triangles.view_of(), count, 0, 2.5e-10,
+            )?
+        }
+    }
+}
+
+test "at2 spectral polish resolves sixteen tied maxima within evaluation budget" {
+    provide { std.tasks.PoolTasks } {
+        let model = parse(at2sp_many_text(16))?
+        let triangles = at2sp_triangles(model)?
+        assert at2sp_many_polish_ok(
+            model, triangles.view_of(), 16, 0, 2.5e-10,
+        )?
+    }
+}
+
+test "at2 spectral polish exhaustion and Range candidate keep state unchanged" {
+    provide { std.tasks.PoolTasks } {
+        let model = parse(at2sp_many_text(520))?
+        let triangles = at2sp_triangles(model)?
+        let mean_g: Vec<f64> = Vec.new()
+        for _ in 0..520u64 { mean_g.push(0.8) }
+        let (u, fixed, external) = at2sp_many_state(
+            model, triangles.view_of(), 520, 520u64, 2.5e-10,
+        )?
+        let before = u.clone()
+        let polished = at2_spectral_roundoff_polish(
+            model, triangles.view_of(), mean_g.view_of(), external.view_of(),
+            fixed.view_of(), u.view_of(),
+        )?
+        assert polished is .None
+        for i in 0..(6 * 520u64) { assert u[i] == before[i] }
+
+        let text = "thickness 1\nmaterial 1 0\nat2_spectral 1 0.1 0.001\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nnode 4 10 0\nnode 5 11 0\nnode 6 10 1\nelement 1 1 2 3\nelement 2 4 5 6\n"
+        let pair = parse(text)?
+        let pair_triangles = at2sp_triangles(pair)?
+        let pair_g: Vec<f64> = Vec.new()
+        pair_g.push(0.8)
+        pair_g.push(0.8)
+        let pair_fixed: Vec<bool> = Vec.new()
+        for i in 0..12u64 {
+            pair_fixed.push(i != 2u64 && i != 9u64)
+        }
+        let pair_u = fem.zeros(12)
+        pair_u[0] = 1.0
+        pair_u[2] = 1.0 + 0.000001
+        pair_u[4] = 1.0
+        let zero = fem.zeros(12)
+        let probe = at2_spectral_evaluate(
+            pair, pair_triangles.view_of(), pair_g.view_of(),
+            pair_u.view_of(), zero.view_of(), pair_fixed.view_of(),
+        )?
+        let pair_external = fem.zeros(12)
+        pair_external[2] = (0.0 - probe.residual[2]) * (1.0 + 2.5e-10)
+        pair_external[9] = 1.0e-12
+        let pair_before = pair_u.clone()
+        let range_result = try {
+            let p = at2_spectral_roundoff_polish(
+                pair, pair_triangles.view_of(), pair_g.view_of(),
+                pair_external.view_of(), pair_fixed.view_of(),
+                pair_u.view_of(),
+            )?
+            p is .None
+        } catch {
+            At2SpectralError.Range { .. } => false,
+            err => fail err,
+        }
+        assert range_result
+        for i in 0..12u64 { assert pair_u[i] == pair_before[i] }
+    }
+}
+
+test "at2 spectral mechanics accepts polished neighbor fallback" {
+    provide { std.tasks.PoolTasks } {
+        let text = "thickness 1\nmaterial 1 0\nat2_spectral 1 0.1 0.001\nnode 1 0 0\nnode 2 1 0\nnode 3 0 0.01\nelement 1 1 2 3\n"
+        let model = parse(text)?
+        let triangles = at2sp_triangles(model)?
+        let mean_g: Vec<f64> = Vec.new()
+        mean_g.push(1.0)
+        let fixed: Vec<bool> = Vec.new()
+        for i in 0..6u64 { fixed.push(i != 0u64 && i != 3u64) }
+        let u = fem.zeros(6)
+        let translation = 1.0
+        let shear = 3.0e-6
+        u[0] = translation
+        u[1] = translation
+        u[2] = translation
+        u[3] = translation + 2.0 * shear
+        u[4] = translation
+        u[5] = translation
+        let zero = fem.zeros(6)
+        let probe = at2_spectral_evaluate(
+            model, triangles.view_of(), mean_g.view_of(), u.view_of(),
+            zero.view_of(), fixed.view_of(),
+        )?
+        let base_a = 0.0 - probe.residual[0]
+        let base_b = 0.0 - probe.residual[3]
+        let shifted = u.clone()
+        shifted[3] = at2_spectral_next_up(u[3])
+        let probe_b = at2_spectral_evaluate(
+            model, triangles.view_of(), mean_g.view_of(), shifted.view_of(),
+            zero.view_of(), fixed.view_of(),
+        )?
+        let change_b = (0.0 - probe_b.residual[3]) - base_b
+        let external = fem.zeros(6)
+        external[0] = base_a * (1.0 + 2.20e-10)
+        external[3] = base_b + 0.4 * change_b
+        let prescribed = fem.zeros(6)
+        prescribed[1] = translation
+        prescribed[2] = translation
+        prescribed[4] = translation
+        prescribed[5] = translation
+        let method = fem.Method.Pcg
+        let plan = fem.sequential()
+        let factor = fem.wide(model.reference_young).times(fem.wide(model.thickness))
+        let result = at2_spectral_mechanics(
+            model, triangles.view_of(), mean_g.view_of(), external.view_of(),
+            prescribed.view_of(), method, plan, u.view_of(), factor,
+            0.95, 1u64, fixed.view_of(),
+        )?
+        assert result.eval.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
+        assert result.eval.worst <= AT2_SPECTRAL_MECHANICAL_TOL
+        assert !result.eval.unresolved_load
+        assert result.u[3] != u[3]
+    }
+}
+
+fn at2sp_fan_text(n: u64, reverse: bool) -> str {
+    let text = "thickness 1\nmaterial 1 0\nat2_spectral 1 0.1 0.001\nnode 1 0 0\n"
+    for k in 0..n {
+        let a = 6.283185307179586 * k.to_f64() / n.to_f64()
+        text = "${text}node ${k+2} ${std.f64.cos(a)} ${std.f64.sin(a)}\n"
+    }
+    for k in 0..n {
+        let e = if reverse { n - 1 - k } else { k }
+        text = "${text}element ${k+1} 1 ${e+2} ${(e+1)%n+2}\n"
+    }
+    text
+}
+
+fn at2sp_fan_polish(
+    model: Model, triangles: [Triangle], n: u64, shift: f64, bump: f64,
+) -> bool fails { At2SpectralError } {
+    let mean_g: Vec<f64> = Vec.new()
+    for _ in 0..n { mean_g.push(0.8) }
+    let dofs = 2 * n + 2
+    let fixed: Vec<bool> = Vec.new()
+    for i in 0..dofs { fixed.push(i > 1 && i % 3 == 0u64) }
+    let u = fem.zeros(dofs)
+    for i in 0..dofs { u[i] = 1.0 + shift * ((i * 7 + 3) % 11).to_f64() }
+    let zero = fem.zeros(dofs)
+    let p = at2_spectral_evaluate(
+        model, triangles, mean_g.view_of(), u.view_of(),
+        zero.view_of(), fixed.view_of(),
+    )?
+    let external = fem.zeros(dofs)
+    for i in 0..dofs { if !fixed[i] { external[i] = 0.0 - p.residual[i] } }
+    external[0] = external[0] * (1.0 + bump)
+    let before = u.clone()
+    let s = at2_spectral_evaluate(
+        model, triangles, mean_g.view_of(), u.view_of(),
+        external.view_of(), fixed.view_of(),
+    )?
+    if s.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
+        || !s.needs_correction_check || s.unresolved_load { return false }
+    let r = at2_spectral_roundoff_polish(
+        model, triangles, mean_g.view_of(), external.view_of(),
+        fixed.view_of(), u.view_of(),
+    )?
+    for i in 0..dofs { if u[i] != before[i] { return false } }
+    match r {
+        .Some(pair) => {
+            let (ru, ev) = pair
+            for i in 0..dofs {
+                if fixed[i] && ru[i] != before[i] { return false }
+            }
+            let f = at2_spectral_evaluate(
+                model, triangles, mean_g.view_of(), ru.view_of(),
+                external.view_of(), fixed.view_of(),
+            )?
+            f.worst == ev.worst && f.force_residual == ev.force_residual
+                && !f.unresolved_load
+                && f.worst <= AT2_SPECTRAL_MECHANICAL_TOL
+                && f.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
+        },
+        .None => false,
+    }
+}
+
+test "at2 spectral polish preserves prescribed dofs on fan meshes" {
+    provide { std.tasks.PoolTasks } {
+        for n in [12u64, 20u64] {
+            for reverse in [false, true] {
+                let model = parse(at2sp_fan_text(n, reverse))?
+                let triangles = at2sp_triangles(model)?
+                assert at2sp_fan_polish(
+                    model, triangles.view_of(), n, 3.0e-7, 8.0e-10,
+                )?
+            }
+        }
+    }
+}
+
+test "at2 spectral polish handles seventeen tied maxima safely" {
+    provide { std.tasks.PoolTasks } {
+        let model = parse(at2sp_many_text(17))?
+        let triangles = at2sp_triangles(model)?
+        let mean_g: Vec<f64> = Vec.new()
+        for _ in 0..17u64 { mean_g.push(0.8) }
+        let (u, fixed, external) = at2sp_many_state(
+            model, triangles.view_of(), 17, 0, 2.5e-10,
+        )?
+        let before = u.clone()
+        let s = at2_spectral_evaluate(
+            model, triangles.view_of(), mean_g.view_of(), u.view_of(),
+            external.view_of(), fixed.view_of(),
+        )?
+        assert s.needs_correction_check && !s.unresolved_load
+        assert s.force_dofs.len() == 17
+        let p = at2_spectral_roundoff_polish(
+            model, triangles.view_of(), mean_g.view_of(), external.view_of(),
+            fixed.view_of(), u.view_of(),
+        )?
+        for i in 0..(6 * 17u64) { assert u[i] == before[i] }
+        match p {
+            .Some(pair) => {
+                let (ru, ev) = pair
+                assert ev.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
+                assert ev.worst <= AT2_SPECTRAL_MECHANICAL_TOL
+                assert !ev.unresolved_load
+                for i in 0..(6 * 17u64) {
+                    if fixed[i] && ru[i] != before[i] { assert false }
+                }
+            },
+            .None => {},
+        }
+    }
+}
+
+test "at2 spectral polish escapes local minimum with neighbor pair" {
+    provide { std.tasks.PoolTasks } {
+        let text = "thickness 1\nmaterial 1 0\nat2_spectral 1 0.1 0.001\nnode 1 0 0\nnode 2 1 0\nnode 3 1 1\nelement 1 1 2 3\n"
+        let model = parse(text)?
+        let triangles = at2sp_triangles(model)?
+        let mean_g: Vec<f64> = Vec.new()
+        mean_g.push(1.0)
+        let fixed: Vec<bool> = Vec.with_capacity(6)
+        for i in 0..6u64 { fixed.push(i != 2u64 && i != 3u64) }
+        let u = fem.zeros(6)
+        let delta = 5.55e-7
+        u[0] = 1.0
+        u[1] = 1.0
+        u[2] = 1.0 + delta
+        u[3] = 1.0 + delta
+        u[4] = 1.0
+        u[5] = 1.0
+        let zero = fem.zeros(6)
+        let base_probe = at2_spectral_evaluate(
+            model, triangles.view_of(), mean_g.view_of(), u.view_of(),
+            zero.view_of(), fixed.view_of(),
+        )?
+        let f0x = 0.0 - base_probe.residual[2]
+        let f0y = 0.0 - base_probe.residual[3]
+        let ua = u.clone()
+        ua[2] = at2_spectral_next_up(u[2])
+        let pa = at2_spectral_evaluate(
+            model, triangles.view_of(), mean_g.view_of(), ua.view_of(),
+            zero.view_of(), fixed.view_of(),
+        )?
+        let dax = (0.0 - pa.residual[2]) - f0x
+        let day = (0.0 - pa.residual[3]) - f0y
+        let ub = u.clone()
+        ub[3] = at2_spectral_next_up(u[3])
+        let pb = at2_spectral_evaluate(
+            model, triangles.view_of(), mean_g.view_of(), ub.view_of(),
+            zero.view_of(), fixed.view_of(),
+        )?
+        let dbx = (0.0 - pb.residual[2]) - f0x
+        let dby = (0.0 - pb.residual[3]) - f0y
+        let external = fem.zeros(6)
+        external[2] = f0x + 0.6 * (dax + dbx)
+        external[3] = f0y + 0.6 * (day + dby)
+        let start_eval = at2_spectral_evaluate(
+            model, triangles.view_of(), mean_g.view_of(), u.view_of(),
+            external.view_of(), fixed.view_of(),
+        )?
+        assert start_eval.force_residual > AT2_SPECTRAL_MECHANICAL_TOL
+        assert start_eval.needs_correction_check && !start_eval.unresolved_load
+        let before = u.clone()
+        let polished = at2_spectral_roundoff_polish(
+            model, triangles.view_of(), mean_g.view_of(), external.view_of(),
+            fixed.view_of(), u.view_of(),
+        )?
+        let accepted = match polished {
+            .Some(pair) => {
+                let (result_u, eval) = pair
+                let ok = eval.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
+                    && eval.worst <= AT2_SPECTRAL_MECHANICAL_TOL
+                    && !eval.unresolved_load
+                    && result_u[2] == at2_spectral_next_up(before[2])
+                    && result_u[3] == at2_spectral_next_up(before[3])
+                for i in 0..6u64 {
+                    if i != 2u64 && i != 3u64 && result_u[i] != before[i] {
+                        ok = false
+                    }
+                }
+                ok
+            },
+            .None => false,
+        }
+        assert accepted
+        for i in 0..6u64 { assert u[i] == before[i] }
+    }
+}
+
+test "at2 spectral roundoff polish rejects infeasible state without mutation" {
+    provide { std.tasks.PoolTasks } {
+        let text = "thickness 1\nmaterial 1 0\nat2_spectral 1 0.1 0.001\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\n"
+        let model = parse(text)?
+        let triangles = at2sp_triangles(model)?
+        let mean_g: Vec<f64> = Vec.new()
+        mean_g.push(0.8)
+        let fixed: Vec<bool> = Vec.new()
+        for i in 0..6u64 { fixed.push(i != 2u64) }
+        let zero = fem.zeros(6)
+        let u = fem.zeros(6)
+        u[0] = 1.0
+        u[2] = 1.0 + 0.00001
+        u[4] = 1.0
+        let probe = at2_spectral_evaluate(
+            model, triangles.view_of(), mean_g.view_of(), u.view_of(),
+            zero.view_of(), fixed.view_of(),
+        )?
+        let base = 0.0 - probe.residual[2]
+        let external = fem.zeros(6)
+        external[2] = base * (1.0 + 1.0e-4)
+        let start_eval = at2_spectral_evaluate(
+            model, triangles.view_of(), mean_g.view_of(), u.view_of(),
+            external.view_of(), fixed.view_of(),
+        )?
+        assert start_eval.worst > AT2_SPECTRAL_MECHANICAL_TOL
+        assert !start_eval.needs_correction_check
+        let before = u.clone()
+        for _ in 0..2u64 {
+            let polished = at2_spectral_roundoff_polish(
+                model, triangles.view_of(), mean_g.view_of(), external.view_of(),
+                fixed.view_of(), u.view_of(),
+            )?
+            assert polished is .None
+            for i in 0..6u64 { assert u[i] == before[i] }
+        }
+        let unresolved = fem.zeros(6)
+        unresolved[0] = 1.0
+        unresolved[2] = at2_spectral_next_up(1.0)
+        unresolved[4] = 1.0
+        let probe_unres = at2_spectral_evaluate(
+            model, triangles.view_of(), mean_g.view_of(), unresolved.view_of(),
+            zero.view_of(), fixed.view_of(),
+        )?
+        let base_unres = 0.0 - probe_unres.residual[2]
+        let external_unres = fem.zeros(6)
+        external_unres[2] = base_unres * 1.0e-6
+        let start_unres = at2_spectral_evaluate(
+            model, triangles.view_of(), mean_g.view_of(), unresolved.view_of(),
+            external_unres.view_of(), fixed.view_of(),
+        )?
+        assert start_unres.needs_correction_check && start_unres.unresolved_load
+        let before_unres = unresolved.clone()
+        for _ in 0..2u64 {
+            let polished = at2_spectral_roundoff_polish(
+                model, triangles.view_of(), mean_g.view_of(),
+                external_unres.view_of(), fixed.view_of(), unresolved.view_of(),
+            )?
+            assert polished is .None
+            for i in 0..6u64 { assert unresolved[i] == before_unres[i] }
+        }
+    }
+}

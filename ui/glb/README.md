@@ -194,6 +194,12 @@ GLB statiques et le GLB animé sont égaux octet pour octet à ceux de `ba421d3`
 dont les 2 calculs réels. Non-régression de l'exemple élastique seulement : il
 n'exerce pas la plasticité.
 
+L'empreinte ci-dessus identifie le binaire de cet essai historique. La reconstruction
+propre pour la publication 31 produit le même binaire dans les deux archives
+(SHA-256 `500687b50ba930f16018d228011cee8ad0abb2d60fd3f6b3dd8e09f7cf447efb`).
+Les sources de `solid` et de `fem` sont inchangées. Les adresses relatives diffèrent
+dans le code compilé.
+
 ## Limites
 
 - Exemple linéaire élastique 3D à maillage grossier ; aucune estimation

@@ -51,6 +51,9 @@ const AT2_SPECTRAL_MECHANICAL_TOL: f64 = 1e-10
 /// Largest accepted independently recomputed damage KKT residual.
 const AT2_SPECTRAL_DAMAGE_VERIFY_TOL: f64 = 1e-9
 
+/// Bound on full evaluations spent by one one-ulp polish search.
+const AT2_SPECTRAL_POLISH_EVALS: u64 = 512
+
 @derive(Show)
 pub enum At2SpectralError {
     Model { reason: str },
@@ -502,6 +505,8 @@ struct At2SpectralEvaluation {
     residual_sum: f64,
     unresolved_load: bool,
     elastic_energy: f64,
+    needed_dofs: Vec<u64>,
+    force_dofs: Vec<u64>,
 }
 
 // A midpoint tangent at a branch boundary can overestimate the
@@ -661,6 +666,8 @@ fn at2_spectral_evaluate(
     let unresolved = false
     let worst = 0.0
     let residual_sum = 0.0
+    let needed_dofs: Vec<u64> = Vec.new()
+    let force_dofs: Vec<u64> = Vec.new()
     for i in 0..dofs {
         if fixed[i] { continue }
         let load = fem.wide(external[i])
@@ -680,7 +687,13 @@ fn at2_spectral_evaluate(
         }
         let force = wide_add(forces[i], wide_abs(load))
         let strict = wide_abs(diff).over(force).value()
-        force_residual = std.num.max(force_residual, strict)
+        if strict > force_residual {
+            force_residual = strict
+            force_dofs.clear()
+            force_dofs.push(i)
+        } else if strict == force_residual && strict > 0.0 {
+            force_dofs.push(i)
+        }
         if relative <= AT2_SPECTRAL_MECHANICAL_TOL
             && strict > AT2_SPECTRAL_NEWTON_TOL {
             if external[i] != 0.0 && std.f64.abs(value) >= std.f64.abs(external[i]) {
@@ -688,6 +701,7 @@ fn at2_spectral_evaluate(
             }
             probe[i] = value
             needed = true
+            needed_dofs.push(i)
         } else {
             residual_sum = residual_sum + relative
         }
@@ -773,6 +787,8 @@ fn at2_spectral_evaluate(
         residual_sum,
         unresolved_load: unresolved,
         elastic_energy,
+        needed_dofs,
+        force_dofs,
     }
 }
 
@@ -854,6 +870,316 @@ struct At2SpectralMechanics {
     factor_bytes: u64,
 }
 
+fn at2_spectral_next_up(x: f64) -> f64 {
+    if x == 0.0 { return std.f64.from_bits(1) }
+    let bits = std.f64.to_bits(x)
+    if x > 0.0 { std.f64.from_bits(bits + 1) } else { std.f64.from_bits(bits - 1) }
+}
+
+fn at2_spectral_next_down(x: f64) -> f64 {
+    if x == 0.0 { return std.f64.from_bits(0x8000_0000_0000_0001) }
+    let bits = std.f64.to_bits(x)
+    if x > 0.0 { std.f64.from_bits(bits - 1) } else { std.f64.from_bits(bits + 1) }
+}
+
+// After the ordinary fixed-damage Newton path has failed, try a bounded
+// deterministic search over single-ulp moves of the maximum-force equations
+// and their T3 element neighborhoods, excluding prescribed dofs. Each
+// accepted move recenters the search. When no single-ulp move improves the
+// primary score, maximum force or tie count, a bounded pair search over two
+// distinct one-ulp moves in the same critical neighborhood tries to escape the
+// local minimum. Ordering and ties can still depend on element and dof
+// numbering. The search caps total full evaluations at 512, including the
+// committed fresh final check; pair work is bounded by the same remaining
+// budget. Equal primary scores are ordered by force residual, fewer tied
+// maxima, then worst plus force, and a move that only lowers a non-dominant
+// component is not committed. Exhaustion returns no state; the start state is
+// never mutated and Range failures on a trial discard only that candidate.
+fn at2_spectral_polish_candidates(
+    model: Model, eval: At2SpectralEvaluation, fixed: [bool],
+) -> Vec<u64> {
+    let nodes = model.nodes()
+    let elements = model.elements()
+    let dofs = nodes * DIM
+    let critical_nodes: Vec<bool> = Vec.with_capacity(nodes)
+    for _ in 0..nodes { critical_nodes.push(false) }
+    for k in 0..eval.force_dofs.len() {
+        critical_nodes[eval.force_dofs[k] / DIM] = true
+    }
+    let seen: Vec<bool> = Vec.with_capacity(dofs)
+    for _ in 0..dofs { seen.push(false) }
+    let cands: Vec<u64> = Vec.new()
+    for k in 0..eval.force_dofs.len() {
+        let d = eval.force_dofs[k]
+        if !fixed[d] && !seen[d] {
+            seen[d] = true
+            cands.push(d)
+        }
+    }
+    for e in 0..elements {
+        let a = model.conn[3 * e]
+        let b = model.conn[3 * e + 1]
+        let c = model.conn[3 * e + 2]
+        if critical_nodes[a] || critical_nodes[b] || critical_nodes[c] {
+            for j in 0..3u64 {
+                let nd = model.conn[3 * e + j]
+                for axis in 0..2u64 {
+                    let ndof = DIM * nd + axis
+                    if !fixed[ndof] && !seen[ndof] {
+                        seen[ndof] = true
+                        cands.push(ndof)
+                    }
+                }
+            }
+        }
+    }
+    cands
+}
+
+fn at2_spectral_roundoff_polish(
+    model: Model, triangles: [Triangle], mean_g: [f64], external: [f64],
+    fixed: [bool], start_u: [f64],
+) -> Option<(Vec<f64>, At2SpectralEvaluation)>
+    fails { At2SpectralError } {
+    let dofs = start_u.len()
+    let u: Vec<f64> = Vec.with_capacity(dofs)
+    for i in 0..dofs { u.push(start_u[i]) }
+    let trial = fem.zeros(dofs)
+    let evals = 1u64
+    let cur = at2_spectral_evaluate(
+        model, triangles, mean_g, u.view_of(), external, fixed,
+    )?
+    if !cur.needs_correction_check || cur.unresolved_load {
+        return .None
+    }
+    let done = false
+    while !done && evals < AT2_SPECTRAL_POLISH_EVALS {
+        if cur.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
+            && cur.worst <= AT2_SPECTRAL_MECHANICAL_TOL && !cur.unresolved_load {
+            return .Some((u, cur))
+        }
+        let base_score = std.num.max(cur.worst, cur.force_residual)
+        let base_force = cur.force_residual
+        let base_ties = cur.force_dofs.len()
+        let base_worst = cur.worst
+        let local = at2_spectral_polish_candidates(model, cur, fixed)
+        let best_score = base_score
+        let best_force = base_force
+        let best_ties = base_ties
+        let best_secondary = base_worst + base_force
+        let best_d = dofs
+        let best_dir = 0u64
+        let scan_stop = false
+        for idx in 0..local.len() {
+            if scan_stop { break }
+            let d = local[idx]
+            for dir in 0..2u64 {
+                if evals + 2 > AT2_SPECTRAL_POLISH_EVALS {
+                    scan_stop = true
+                    break
+                }
+                for k in 0..dofs { trial[k] = u[k] }
+                trial[d] = if dir == 0 {
+                    at2_spectral_next_up(u[d])
+                } else {
+                    at2_spectral_next_down(u[d])
+                }
+                evals = evals + 1
+                let attempted: Option<At2SpectralEvaluation> = try {
+                    .Some(at2_spectral_evaluate(
+                        model, triangles, mean_g, trial.view_of(), external, fixed,
+                    )?)
+                } catch {
+                    At2SpectralError.Range { .. } => .None,
+                    err => fail err,
+                }
+                match attempted {
+                    .Some(cand) => {
+                        if !cand.unresolved_load {
+                            let score = std.num.max(cand.worst, cand.force_residual)
+                            let ties = cand.force_dofs.len()
+                            let secondary = cand.worst + cand.force_residual
+                            let better = score < best_score
+                                || (score == best_score && (cand.force_residual < best_force
+                                    || (cand.force_residual == best_force && (ties < best_ties
+                                        || (ties == best_ties && secondary < best_secondary)))))
+                            if better {
+                                best_score = score
+                                best_force = cand.force_residual
+                                best_ties = ties
+                                best_secondary = secondary
+                                best_d = d
+                                best_dir = dir
+                            }
+                        }
+                    },
+                    .None => {},
+                }
+            }
+        }
+        if best_d != dofs {
+            let accept = best_score < base_score || best_force < base_force || best_ties < base_ties
+            if accept {
+                u[best_d] = if best_dir == 0 {
+                    at2_spectral_next_up(u[best_d])
+                } else {
+                    at2_spectral_next_down(u[best_d])
+                }
+                if evals + 1 > AT2_SPECTRAL_POLISH_EVALS { return .None }
+                evals = evals + 1
+                let committed: Option<At2SpectralEvaluation> = try {
+                    .Some(at2_spectral_evaluate(
+                        model, triangles, mean_g, u.view_of(), external, fixed,
+                    )?)
+                } catch {
+                    At2SpectralError.Range { .. } => .None,
+                    err => fail err,
+                }
+                match committed {
+                    .Some(eval) => cur = eval,
+                    .None => return .None,
+                }
+                continue
+            }
+        }
+        // Single-ulp local minimum: bounded pair escape over the same local
+        // maximum-force neighborhood, recentered after any accepted pair.
+        let pair_stop = false
+        let pair_found = false
+        let pair_d1 = dofs
+        let pair_d2 = dofs
+        let pair_dir1 = 0u64
+        let pair_dir2 = 0u64
+        let pair_score = base_score
+        let pair_force = base_force
+        let pair_ties = base_ties
+        let pair_secondary = base_worst + base_force
+        let pair_feasible = false
+        let i = 0u64
+        while i < local.len() && !pair_stop {
+            let d1 = local[i]
+            let j = i + 1u64
+            while j < local.len() && !pair_stop {
+                let d2 = local[j]
+                let dir1 = 0u64
+                while dir1 < 2u64 && !pair_stop {
+                    let dir2 = 0u64
+                    while dir2 < 2u64 && !pair_stop {
+                        if evals + 2 > AT2_SPECTRAL_POLISH_EVALS {
+                            pair_stop = true
+                            break
+                        }
+                        for k in 0..dofs { trial[k] = u[k] }
+                        trial[d1] = if dir1 == 0 {
+                            at2_spectral_next_up(u[d1])
+                        } else {
+                            at2_spectral_next_down(u[d1])
+                        }
+                        trial[d2] = if dir2 == 0 {
+                            at2_spectral_next_up(u[d2])
+                        } else {
+                            at2_spectral_next_down(u[d2])
+                        }
+                        evals = evals + 1
+                        let attempted: Option<At2SpectralEvaluation> = try {
+                            .Some(at2_spectral_evaluate(
+                                model, triangles, mean_g, trial.view_of(), external, fixed,
+                            )?)
+                        } catch {
+                            At2SpectralError.Range { .. } => .None,
+                            err => fail err,
+                        }
+                        match attempted {
+                            .Some(cand) => {
+                                if !cand.unresolved_load {
+                                    let score = std.num.max(cand.worst, cand.force_residual)
+                                    let ties = cand.force_dofs.len()
+                                    let secondary = cand.worst + cand.force_residual
+                                    let better = score < pair_score
+                                        || (score == pair_score && (cand.force_residual < pair_force
+                                            || (cand.force_residual == pair_force && (ties < pair_ties
+                                                || (ties == pair_ties && secondary < pair_secondary)))))
+                                    if better {
+                                        pair_score = score
+                                        pair_force = cand.force_residual
+                                        pair_ties = ties
+                                        pair_secondary = secondary
+                                        pair_d1 = d1
+                                        pair_d2 = d2
+                                        pair_dir1 = dir1
+                                        pair_dir2 = dir2
+                                        pair_found = true
+                                    }
+                                    if cand.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
+                                        && cand.worst <= AT2_SPECTRAL_MECHANICAL_TOL {
+                                        pair_score = score
+                                        pair_force = cand.force_residual
+                                        pair_d1 = d1
+                                        pair_d2 = d2
+                                        pair_dir1 = dir1
+                                        pair_dir2 = dir2
+                                        pair_found = true
+                                        pair_feasible = true
+                                        pair_stop = true
+                                        break
+                                    }
+                                }
+                            },
+                            .None => {},
+                        }
+                        dir2 = dir2 + 1
+                    }
+                    dir1 = dir1 + 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+        }
+        let pair_accept = pair_found
+            && (pair_score < base_score || pair_force < base_force || pair_ties < base_ties)
+        if pair_feasible || pair_accept {
+            u[pair_d1] = if pair_dir1 == 0 {
+                at2_spectral_next_up(u[pair_d1])
+            } else {
+                at2_spectral_next_down(u[pair_d1])
+            }
+            u[pair_d2] = if pair_dir2 == 0 {
+                at2_spectral_next_up(u[pair_d2])
+            } else {
+                at2_spectral_next_down(u[pair_d2])
+            }
+            if evals + 1 > AT2_SPECTRAL_POLISH_EVALS { return .None }
+            evals = evals + 1
+            let committed: Option<At2SpectralEvaluation> = try {
+                .Some(at2_spectral_evaluate(
+                    model, triangles, mean_g, u.view_of(), external, fixed,
+                )?)
+            } catch {
+                At2SpectralError.Range { .. } => .None,
+                err => fail err,
+            }
+            match committed {
+                .Some(eval) => {
+                    cur = eval
+                    if cur.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
+                        && cur.worst <= AT2_SPECTRAL_MECHANICAL_TOL
+                        && !cur.unresolved_load {
+                        return .Some((u, cur))
+                    }
+                },
+                .None => return .None,
+            }
+            continue
+        }
+        done = true
+    }
+    if cur.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
+        && cur.worst <= AT2_SPECTRAL_MECHANICAL_TOL && !cur.unresolved_load {
+        return .Some((u, cur))
+    }
+    .None
+}
+
 fn at2_spectral_mechanics(
     model: Model, triangles: [Triangle], mean_g: [f64], external: [f64],
     prescribed: [f64], method: fem.Method, plan: fem.Plan,
@@ -931,6 +1257,14 @@ fn at2_spectral_mechanics(
             if eval.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL && !eval.unresolved_load {
                 return At2SpectralMechanics {
                     u, eval, linear_iterations, factor_bytes,
+                }
+            }
+            let polished = at2_spectral_roundoff_polish(
+                model, triangles, mean_g, external, fixed, u.view_of(),
+            )?
+            if polished is .Some(pair) {
+                return At2SpectralMechanics {
+                    u: pair.0, eval: pair.1, linear_iterations, factor_bytes,
                 }
             }
             fail At2SpectralError.Mechanical {
@@ -1175,6 +1509,14 @@ fn at2_spectral_mechanics(
                     return At2SpectralMechanics {
                         u: best_u, eval: best_eval, linear_iterations, factor_bytes,
                     }
+                }
+            }
+            let polished = at2_spectral_roundoff_polish(
+                model, triangles, mean_g, external, fixed, u.view_of(),
+            )?
+            if polished is .Some(pair) {
+                return At2SpectralMechanics {
+                    u: pair.0, eval: pair.1, linear_iterations, factor_bytes,
                 }
             }
             fail At2SpectralError.Mechanical {

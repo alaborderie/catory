@@ -714,12 +714,14 @@ class ProvenanceWithoutPrivateHistory(unittest.TestCase):
 
 
 class CampaignIdentityAndFingerprints(unittest.TestCase):
-    def test_registered_campaigns_are_unique_and_include_j2(self):
+    def test_registered_campaigns_are_unique_and_include_at2(self):
         entries = bench.SOLVER_VERSIONS
-        self.assertEqual(sorted(entries), ["70f71081", "ba421d34", "e3d01d94"])
-        self.assertEqual(len({entry["commit"] for entry in entries.values()}), 3)
-        self.assertEqual(len({entry["sources_sha256"] for entry in entries.values()}), 3)
-        self.assertEqual(len({entry["binary_sha256"] for entry in entries.values()}), 3)
+        self.assertEqual(
+            sorted(entries), ["70f71081", "93e6d91d", "ba421d34", "e3d01d94"]
+        )
+        self.assertEqual(len({entry["commit"] for entry in entries.values()}), 4)
+        self.assertEqual(len({entry["sources_sha256"] for entry in entries.values()}), 4)
+        self.assertEqual(len({entry["binary_sha256"] for entry in entries.values()}), 4)
         j2 = entries["e3d01d94"]
         self.assertEqual(
             j2["commit"], "e3d01d94ca76d236807e5902ee0047744b5d65b2"
@@ -731,6 +733,18 @@ class CampaignIdentityAndFingerprints(unittest.TestCase):
         self.assertEqual(
             j2["binary_sha256"],
             "8335398af79ecc7a434833748e65ac0550a0319722804a185e140aee935ee9f1",
+        )
+        at2 = entries["93e6d91d"]
+        self.assertEqual(
+            at2["commit"], "93e6d91d1861d458784fe59c2d0f0094d343326d"
+        )
+        self.assertEqual(
+            at2["sources_sha256"],
+            "6a928591e4fa469209f0ded2e06b384cb69c433f66aa6664c26ffc893360219d",
+        )
+        self.assertEqual(
+            at2["binary_sha256"],
+            "084ca858945cbfdeb05de4210d0d0d96253a562ad03d18bf8d6b390a5a98491b",
         )
 
     def test_all_campaigns_accepted_by_exact_hash_without_git(self):
@@ -827,6 +841,7 @@ class CampaignReportIntegrity(unittest.TestCase):
         expected_reports = {
             "ba421d34": HERE / "results" / "bending-ny128-ba421d34.json",
             "e3d01d94": HERE / "results" / "bending-ny128-e3d01d94.json",
+            "93e6d91d": HERE / "results" / "bending-ny128-93e6d91d.json",
         }
         for campaign, path in sorted(expected_reports.items()):
             with self.subTest(campaign=campaign):

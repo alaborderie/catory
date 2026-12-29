@@ -100,8 +100,8 @@ uniquement le produit projeté `P K x`. Il ne fournit ni PCG ni résolution.
 
 ## Commandes de reproduction
 
-Depuis une copie isolée des sources J2 `e3d01d94` (sans dépendance
-`solid`), construire et vérifier proprement sous un seul `flock /tmp/catory-heavy.lock` avec le préflight
+Depuis une copie isolée des sources AT2 `93e6d91d` (sans dépendance
+`solid`, sources SHA-256 `6a928591…`), construire et vérifier proprement sous un seul `flock /tmp/catory-heavy.lock` avec le préflight
 mémoire strict sous ce même verrou. Les tests ne sont pas enveloppés dans un
 `flock` externe : l'intégration lourde de `test_operator.py` lance
 `bench_operator.py`, qui prend lui-même le verrou et refait le préflight sous
@@ -130,17 +130,19 @@ chacune des 6 exécutions. Il plafonne ce jalon à `ny ≤ 128` et
 
 - Le harnais interroge la provenance des sources solveur via les fonctions
   partagées de `perf/phase5/bench.py` (`inspect_solver_provenance` et
-  `validate_solver_provenance`) : trois campagnes sont admises, avec identité
+  `validate_solver_provenance`) : quatre campagnes sont admises, avec identité
   explicite par campagne et SHA-256 exact des sources — `70f71081` :
   `7192d8b46245eaf1472a5477cfcc1f22353d6d2a8c4e37845175048fea7e2c13`,
   `ba421d34` :
-  `12a6dd34fcb960c752f5c2b56359730d6dda3d1d5d653b7c2080aca1715cda37` et
+  `12a6dd34fcb960c752f5c2b56359730d6dda3d1d5d653b7c2080aca1715cda37`,
   `e3d01d94` (J2) :
-  `4be46a69a5c1fa5d48a83738dfd3055f5ffa4d20c1dbdbc45fe71037d031438b`.
+  `4be46a69a5c1fa5d48a83738dfd3055f5ffa4d20c1dbdbc45fe71037d031438b` et
+  `93e6d91d` (AT2) :
+  `6a928591e4fa469209f0ded2e06b384cb69c433f66aa6664c26ffc893360219d`.
   Le contrôle Git n'est fait que quand le dépôt propre est disponible. Une copie
   sans `.git`, un dépôt Git sans l'objet privé de la campagne ou une copie non
   suivie dans un dépôt parent sont acceptés par empreinte
-  (`hash_only_no_git` ou `hash_only_commit_unavailable`), sur les trois versions ;
+  (`hash_only_no_git` ou `hash_only_commit_unavailable`), sur les quatre versions ;
   toute source mutée, divergence ou campagne incohérente est refusée avant toute
   exécution. Le prototype opérateur reste autonome : il ne reconstruit ni
   n'utilise le binaire `plane`, et n'a aucune dépendance aux sources `solid`.
@@ -175,7 +177,7 @@ les bords et appuis, unité sur un appui, coins). **16 cas**, seuil `1e-12` :
   répétitions → code 2, stdout vide, diagnostic stderr court sans
   `blood trap` ni backtrace ;
 - sortie et checksum finis vérifiés avant écriture ; 13 tests Python OK
-  (dont provenance trois campagnes hors Git et rejets de mutations).
+  (dont provenance quatre campagnes hors Git et rejets de mutations).
 
 La commande unittest imprime le détail des 16 cas (erreurs L2 et max de chaque
 opérateur).

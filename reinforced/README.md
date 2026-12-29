@@ -1,11 +1,13 @@
 # Reinforced: uniaxial reinforced-concrete tie (Blood core + Python pilot)
 
 `reinforced` is an autonomous Blood workspace (local `workspace.blood` lists
-only `src`) for the first verifiable reinforced-concrete increment: a
-one-dimensional tie with perfect bond, common imposed strain, net concrete and
-steel sections, tension-damage concrete and elastoplastic steel with linear
-hardening. It adds no external dependency and modifies no shared source,
-global manifest, UI, beam study or performance file.
+only `src`) for reinforced-concrete increments: a one-dimensional tie with
+perfect bond, common imposed strain, net concrete and steel sections,
+tension-damage concrete and elastoplastic steel with linear hardening; an
+embedded steel rebar element and multi-T3 steel assembly; and a coupled 2D
+T3 concrete membrane + straight embedded steel bar tie (`elastic_concrete_ep_steel`).
+It adds no external dependency and modifies no shared source, global manifest,
+UI, beam study or performance file.
 
 ## Equivalent modules already present
 
@@ -33,6 +35,9 @@ make -C reinforced lint
 make -C reinforced test        # builds build/reinforced, then tests/
 make -C reinforced example     # examples/cycle.txt
 make -C reinforced example-bar # examples/bar_t3.txt
+make -C reinforced example-mesh # examples/bar_mesh.txt
+make -C reinforced example-tie2d # examples/tie2d_elastic_local.txt
+make -C reinforced verify-tie2d # 8 steps x 2 net-volume formulations
 ./reinforced/build/reinforced MODEL_FILE
 ```
 
@@ -114,6 +119,49 @@ Wrong counts, unknown keywords, duplicates, missing statements, mixing the
 two model families, non-finite values and underflow to zero are rejected with
 status `2`. Bar steps whose strain, stress, force or tangent leaves the finite
 `f64` range fail with status `1`.
+
+The coupled T3 concrete + embedded rebar tie has its own statement family
+(never mixed with the three older families):
+
+```text
+concrete_elastic Ec_Pa nu
+steel Es_Pa fy_Pa H_Pa
+thickness t_m
+net_volume local_net_volume            # or uniform_smeared_net
+nodes N
+node 0 x_m y_m
+node 1 x_m y_m
+...
+element 0 n1 n2 n3
+element 1 n1 n2 n3
+...
+bar As_m2 px_m py_m qx_m qy_m
+segment n1 n2 n3 x1 y1 x2 y2 x3 y3 px_m py_m qx_m qy_m
+...                                    # one line per owned segment, P -> Q
+fix node x|y
+drive node x|y
+load u_bar_m
+...                                    # one or more load steps
+```
+
+`concrete_elastic` accepts a positive `Ec` and `-1 < nu < 0.5`; the reference
+tie uses `nu = 0`. The keyword `concrete_mazars Ec nu K0 AT BT` is parsed only
+to reject it explicitly: Mazars coupling is reserved for a later increment.
+`thickness` must be positive. Every node index `0..N-1` and element index
+`0..E-1` appears exactly once. The concrete T3 mesh is validated for
+conformity: repeated node triplets are refused regardless of permutation or
+orientation, as are duplicate node coordinates, edges shared by more than two
+triangles, nodes on or inside a non-adjacent triangle (hanging node/overlap),
+and crossing or touching non-adjacent edges; conforming shared edges and
+vertices remain accepted. Segments are validated by the existing
+`mesh_model` chain rules and their owner triangle must match one declared
+element and its global node coordinates. `local_net_volume` subtracts
+`As L_seg` from each owning triangle volume and refuses any non-positive
+concrete thickness; `uniform_smeared_net` subtracts
+`As * total_bar_length / total_area` uniformly and refuses a non-positive
+uniform thickness. Each `fix`/`drive` dof may occur once and cannot be both;
+at least one dof must remain free. `load` steps are `u_bar_m` values applied
+to all `drive` dofs; they are model/loading input, not oracle values.
 
 ## Model, units and hypotheses
 
@@ -274,6 +322,227 @@ strain dimensionless, b 1/m, stresses and moduli Pa, forces N, tangent N/m,
 stored energy density J/m^3 and total bar energy `As L psi_s` J.
 `examples/bar_t3.txt` is a four-step elastic/plastic/unload/reload example.
 
+## Multi-triangle mesh rebar assembly
+
+`solve_bar_mesh` extends the same steel-only rebar contribution to a
+rectilinear bar crossing several conforming 2D T3 triangles. The Python pilot
+owns mesh/geometry validation and partitioning; the mechanical calculation in
+Blood reuses the published single-triangle `rebar_geometry` / `rebar_trial` /
+`rebar_validate` element for every segment. It does not add concrete terms or
+couple to a concrete mesh.
+
+```python
+nodes = [(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (0.0, 1.0)]
+triangles = [(0, 1, 2), (0, 2, 3)]          # 0-based node indices, any orientation
+rebar = pilot.Rebar(0.0005, 0.1, 0.2, 1.8, 0.8)
+# Global nodal displacement u = [u0x, u0y, u1x, u1y, ...] per step:
+steps = [(0, 0, 1e-3, 0, 1e-3, 0, 0, 0)]
+result = pilot.solve_bar_mesh(steel, nodes, triangles, rebar, steps,
+                              binary="reinforced/build/reinforced")
+step = result.steps[0]
+print(result.segments)       # owner triangle, nodes, endpoints, length per segment
+print(step.forces)           # sparse COO: ((row, value), ...)
+print(step.tangent)          # sparse COO: ((row, col, value), ...)
+print(step.segments[0])      # steel history, strain, energy for segment 0
+```
+
+The coupled concrete T3 + rebar tie uses the same pilot conventions:
+
+```python
+nodes = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+triangles = [(0, 1, 2), (0, 2, 3)]
+rebar = pilot.Rebar(3e-4, 0.0, 0.5, 1.0, 0.5)
+model = pilot.CoupledTieModel(
+    pilot.ElasticConcrete(30e9, 0.0),          # plane-stress Ec, nu
+    pilot.Steel(210e9, 500e6, 2e9),
+    0.1, "local_net_volume",                   # or "uniform_smeared_net"
+    nodes, triangles, rebar,
+    fixed=((0, 0), (0, 1), (3, 0)),            # (node, axis 0=x/1=y), u = 0
+    driven=((2, 0),),                          # u = current load step
+)
+result = pilot.solve_coupled_tie(model, [0.0, 1e-4, 2e-4],
+                                 binary="reinforced/build/reinforced")
+print(result.steps[-1].tangent_condensed, result.steps[-1].residual_max)
+```
+
+`partition_bar(nodes, triangles, rebar)` exposes the geometric partition for
+inspection and tests. For conforming T3 meshes it:
+
+- refuses duplicate node coordinates, degenerate or repeated triangles, edges
+  shared by more than two triangles, a node lying on or inside a triangle it is
+  not connected to (hanging node/overlap), and crossing triangle edges;
+- parameterizes the bar `P + t (Q - P)` and breaks it at every zero of a
+  triangle barycentric coordinate on `(0, 1)`;
+- requires every positive sub-interval to be covered; an uncovered interval is
+  a gap and is refused;
+- requires any sub-interval strictly inside a triangle to have that triangle
+  as its unique owner; two strict owners are an ambiguous overlap and are
+  refused;
+- assigns a sub-interval lying on a shared edge or passing through a shared
+  vertex to the adjacent triangle with the smallest element index, so the
+  segment has exactly one owner and its length is never counted twice;
+- merges adjacent sub-intervals with the same owner and emits segments ordered
+  from `P` to `Q`; their lengths sum to `|Q - P|` once.
+
+Blood revalidates the ordered segment chain (`mesh_model`): global node
+indices, distinct triangle nodes, non-degenerate segment geometry, endpoints
+on the bar line and in `P..Q` order, contiguous endpoint matching, positive
+lengths and a total length equal to `|Q - P|`. A missing, reversed, overlapping
+or overlong segment is rejected with status `2`.
+
+The mesh model input format (separate from the uniaxial tie and single-triangle
+rebar families, which are unchanged) is:
+
+```text
+steel Es_Pa fy_Pa H_Pa
+nodes N
+bar As_m2 px_m py_m qx_m qy_m
+segment n1 n2 n3 x1_m y1_m x2_m y2_m x3_m y3_m px_m py_m qx_m qy_m
+...                         # one line per owned segment, ordered P -> Q
+displacement u0x_m u0y_m ... u_{N-1}x_m u_{N-1}y_m
+...                         # one line per step, 2*N components
+```
+
+`n1 n2 n3` are 0-based global node indices matching the triangle coordinates
+`(x1,y1) (x2,y2) (x3,y3)` in that order. Every displacement step has exactly
+`2*N` finite components. Global DOF `2*n` is `u_nx`, `2*n+1` is `u_ny`; limited
+to `1..1_000_000` DOFs.
+
+Each segment keeps its own steel elastoplastic state and history across steps
+(`steel.blood` law via `bar.blood`). Its bonded strain is
+`eps_s = b_s . u_local` from the owning triangle's three nodes, with the same
+`b_s`, `L_s`, `As`, force `N_s L_s b_s` and tangent `As dsigma/deps L_s b_s b_s^T`
+as the published element. The global sparse force and tangent sum all segment
+contributions into global rows/columns, omit exact zeros, and are emitted
+sorted (force by row; tangent row-major). They are composable COO entries:
+sum the same `(row)` or `(row, col)` keys from other elements to assemble a
+global system. Segment lengths, stored energies `As L_s psi_s` and step
+dissipations `As L_s dgamma_s fy` are additive.
+
+Mesh output has these headers followed by per-step data:
+
+```text
+# reinforced embedded rebar mesh: ...
+# steel Es_Pa E fy_Pa fy H_Pa H
+# bar As_m2 As length_m Ltotal segment_count S
+# nodes N
+# segment i n1 n2 n3 x1 y1 x2 y2 x3 y3 px py qx qy length_m b0 .. b5
+...                         # S segment headers
+# segment_columns seg step length_m strain steel_stress_Pa steel_yield_Pa steel_plastic_strain steel_alpha steel_tangent_Pa steel_dissipation_J_m3 steel_dissipation_step_J_m3 steel_energy_J_m3 steel_regime axial_force_N segment_energy_J
+# global_columns global step length_m energy_J dissipation_step_J force_nnz tangent_nnz
+# per step, grouped together:
+segment seg step length strain stress yield eps_p alpha tangent diss ddiss energy_density regime axial seg_energy
+...                         # S lines, seg 0..S-1
+global step length energy dissipation_step nnz_force nnz_tangent
+force step row value         # nnz_force lines, sorted rows
+tangent step row col value   # nnz_tangent lines, sorted row-major
+```
+
+`examples/bar_mesh.txt` is a two-triangle elastic/plastic/unload example. The
+pilot strictly parses and independently replays the steel law, geometry,
+strains, nodal forces, tangent entries, additive segment sums, sparse COO
+ordering and per-step totals; tampering with any of these raises `PilotError`.
+
+Limits of the mesh assembly: conforming straight-sided T3 geometry only, one
+straight bar per model, small deformations and perfect bond, no concrete
+coupling and no structural validation. The steel-only fields still carry no
+transverse/bending/dowel stiffness and no bond-slip DOF. Overlapping meshes are
+rejected rather than resolved; boundary segments on a shared edge use the
+smallest element index as a deterministic ownership convention. The Blood
+internal assembler uses a sparse key map but the global displacement input and
+output include every step component. The limit is 500,000 nodes, with no
+separate cap on the number of steps. Mesh validation is quadratic and runs
+outside the subprocess timeout. Use moderate meshes in local coordinates.
+Very small or far-translated meshes can fail geometric tolerance checks.
+Near a vertex or edge, relative offsets around 1e-13 to 2e-12 can also
+trigger a spurious gap rejection even on a conforming mesh.
+The Python pilot checks mesh conformity. Direct Blood input assumes that
+each repeated global node index refers to the same coordinates across segments.
+
+## Coupled T3 concrete + embedded rebar tie
+
+`solve_coupled_tie` drives the new `coupled` model family. The core is Blood
+(`src/coupled.blood`, `src/input.blood`, `src/main.blood`): a small-strain
+plane-stress elastic concrete T3 membrane with per-element net thickness plus
+one straight embedded steel bar partitioned across the conforming T3 mesh.
+The steel/bar constitutive work is not duplicated: each segment is evaluated
+and validated through the existing `rebar_trial`/`rebar_validate` and
+`steel.blood` routines. Concrete uses the plane-stress matrix
+`D = E/(1-nu^2) [[1,nu,0],[nu,1,0],[0,0,(1-nu)/2]]`; on the reference patch
+(`nu = 0`) it reduces to `diag(E, E, E/2)`.
+
+For the reference 4x3 mesh (20 nodes, 24 T3, 8 steel segments, 31 free DOFs),
+every load step is solved in Blood by:
+
+1. a tangent predictor from the previous accepted displacement and tangent:
+   solve `K_ff du_f = -K_fp du_p` for the prescribed increment `du_p`;
+2. a pivoted dense Gaussian Newton solve (row-normalized partial pivoting) on
+   the real free residual `r_free = f_int_free`, with the consistent tangent
+   and no affine field imposed anywhere;
+3. convergence when `max |r_free| <= 1e-12 * max(prescribed force, 1 N)` and
+   the last correction is `<= 1e-14 * max(|u_bar|, 1 m)`, followed by two
+   polish Newton iterations;
+4. immutable trial states during Newton iterations: no steel or concrete
+   history is mutated by a trial; after convergence every segment is
+   re-trialed and passed through `rebar_validate`, and states are committed only
+   once all segments accept. A failed step exits with status `1` and empty
+   stdout, so no partial/fictitious accumulation is emitted.
+
+The global consistent tangent is assembled over all `2N` DOFs and condensed on
+the imposed `drive` mode by solving the free block:
+`K_cond = t^T (K_pp - K_pf K_ff^{-1} K_fp) t`. The reported real residual is
+the maximum absolute total internal force on free DOFs (total and x/y
+components), and the nodal lines report displacements, concrete and steel
+internal forces and their total at every node. Stored energies and steel
+dissipation are sums of accepted element/segment densities times their net
+volumes (steel `As L` once, concrete `area * thickness` once). The output also
+contains all 24 concrete element states (strain, stress, damage/kappa = 0,
+tangent, secant, energy) and all 8 steel segment states/histories.
+
+The adapter `reinforced/tie2d_adapter.py` converts a coupled result into the
+comparator payload without reading `reference.json`. Before emitting scalar
+concrete/steel states it refuses any non-uniform mechanical state across the 24
+T3 elements or 8 segments (element thickness is allowed to differ in
+`local_net_volume`; a heterogeneous field is never averaged silently). It
+recomputes reactions, real residual and nodal forces from the nodal output,
+and computes external work independently from endpoint stresses/strains with
+explicit cutting at the steel yield threshold, checking the work balance
+`W = U + Phi` at every step. The canonical proof command is:
+
+```sh
+python3 -I reinforced/validation/tie2d_coupled/check.py
+# PASS law=elastic_concrete_ep_steel formulation=local_net_volume steps=8 ...
+# PASS law=elastic_concrete_ep_steel formulation=uniform_smeared_net steps=8 ...
+```
+
+The comparator is called with `reference=load_reference()` and
+`require_right_nodal_reactions_all_steps=True`, without widening tolerances.
+`tests/test_tie2d_coupled.py` additionally verifies both formulations over all
+eight steps against the canonical reference, the two distinct right-edge
+nodal reaction splits, threshold-cut work integration, parser tamper rejection,
+input refusals, direct Blood and pilot rejection of repeated triplets, duplicate
+coordinates, hanging/overlapping triangles and acceptance of conforming shared
+edges, step-subdivision invariance of accepted plastic states, the example, and
+non-affine elastic/plastic paths (including partial steel yielding and
+unloading) against an independent Python dense Newton solver, plus a central
+finite-difference check of the condensed tangent.
+
+Limits: `concrete_mazars` is recognized and refused (not implemented in this
+increment); the concrete element keeps scalar state fields ready for a later
+Mazars plug-in using `concrete.blood`. The coupled dense direct solver is
+capped at 256 nodes. Before pairwise conformity checks it rejects more than
+twice as many triangles as nodes, a loose upper bound for a planar mesh.
+Geometric tolerances can reject conforming meshes only a few micrometres
+across or translated by about 100 km. Use local coordinates.
+There is one straight bar with perfect
+bond, no bond slip, shear-lag, bending/dowel stiffness, spatial crack field,
+nonlocal regularization, dynamics or experimental validation. General `nu` is
+implemented in the T3 matrix but the validated reference case and comparator
+scope remain `nu = 0`. External work integration uses the monotone endpoint
+material path with threshold cuts; more complex non-proportional paths outside
+the verified affine comparison have not been validated as structural work
+histories.
+
 ## Output format
 
 Success writes five `#` header lines and one 20-token record per step:
@@ -316,10 +585,24 @@ stress rounding, coherent stress/energy/force mutations at low strain,
 near-complete damage and zero strain, non-physical
 parameter/malformed input rejection with empty stdout, missing files and
 Python validation. The Python driver enforces a 30 s timeout; all cases are
-small (25 tests across the tie and embedded bar) and need no heavy calculation.
+small (47 tests across the tie, embedded bar, mesh assembly and coupled T3 tie)
+and need no heavy calculation.
+
+The steel patch test applies the two eight-step displacement histories from
+the [analytical tie reference](validation/tie2d_reference/README.md) to the
+24-triangle mesh. It checks all eight steel segments, every nodal force,
+the projected tangent, stored energy and dissipation. The affine field is
+prescribed here, so this test does not establish coupled equilibrium.
+
+The coupled T3 tests cover both net-volume formulations, the canonical
+eight-step comparator history with mandatory right-edge nodal reactions on all
+steps, independent work integration at the yield threshold, element/segment
+uniformity rejection, real residual and condensed tangent checks, input
+tamper/refusal cases, a non-affine elastic/plastic path against an independent
+Newton solver and a finite-difference tangent check; see
+`validation/tie2d_coupled/README.md` for the standalone reproducible proof.
 
 Limits: no bond slip or shear-lag transfer length, no spatial crack field,
 no nonlocal regularization, no compression damage or confinement, no
 cyclic steel kinematic hardening or fatigue, no viscosity, dynamics or thermal
-coupling, and no experimental validation. The tests cover the uniaxial tie and the steel contribution to one T3.
-Validation of a reinforced beam or a complete structure remains open.
+coupling, and no experimental validation. The tests cover the uniaxial tie, the steel contribution to one T3, the steel-only assembly of one rebar across conforming T3 triangles and the coupled elastic-concrete + elastoplastic-steel T3 tie. The Mazars coupled branch, validation of a reinforced beam or a complete structure remains open.

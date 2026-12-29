@@ -1,0 +1,345 @@
+namespace reinforced;
+
+// Assembly of a rectilinear steel reinforcement bar crossing several conforming
+// T3 triangles. The Python driver partitions the bar into segments, each owned
+// by exactly one triangle, and passes the ordered segment chain. This module
+// revalidates the chain (no gap, overlap or double-counted length), reuses the
+// published single-triangle rebar element for every segment, keeps one steel
+// history per segment and assembles global nodal forces and tangents as sorted
+// sparse COO entries. Steel-only contribution; no concrete terms.
+
+const MESH_TOL: f64 = 1e-9
+
+@derive(Show)
+pub enum MeshBarError {
+    Geometry { reason: str },
+    Segment { reason: str },
+    Displacement { reason: str },
+    Range { what: str },
+}
+
+pub fn describe_mesh_bar(error: MeshBarError) -> str {
+    match error {
+        .Geometry { reason } => "rebar mesh geometry: $reason",
+        .Segment { reason } => "rebar mesh segment: $reason",
+        .Displacement { reason } => "rebar mesh displacement: $reason",
+        .Range { what } => "value out of the finite f64 range: $what",
+    }
+}
+
+pub struct MeshSegmentDraft {
+    nodes: [u64; 3],
+    coords: [f64; 6],
+    p: [f64; 2],
+    q: [f64; 2],
+}
+
+pub struct MeshSegment {
+    nodes: [u64; 3],
+    geometry: BarGeometry,
+    p: [f64; 2],
+    q: [f64; 2],
+}
+
+pub struct MeshBarModel {
+    steel: SteelMaterial,
+    node_count: u64,
+    bar_p: [f64; 2],
+    bar_q: [f64; 2],
+    length: f64,
+    segments: Vec<MeshSegment>,
+}
+
+pub struct MeshBarInput {
+    model: MeshBarModel,
+    displacements: Vec<Vec<f64>>,
+}
+
+pub struct MeshStep {
+    segments: Vec<RebarStep>,
+    force_keys: Vec<u64>,
+    force_values: Vec<f64>,
+    tangent_keys: Vec<u64>,
+    tangent_values: Vec<f64>,
+    energy: f64,
+    dissipation_step: f64,
+}
+
+struct SparseAccum {
+    bits: Map<u64, u64>,
+    keys: Vec<u64>,
+}
+
+fn mesh_finite(x: f64) -> bool { std.f64.is_finite(x) }
+
+fn mesh_direction(dx: f64, dy: f64) -> ([f64; 2], f64) fails { MeshBarError } {
+    let ax = std.f64.abs(dx)
+    let ay = std.f64.abs(dy)
+    let scale = std.num.max(ax, ay)
+    if !mesh_finite(scale) || !(scale >= std.f64.MIN_POSITIVE) {
+        fail MeshBarError.Geometry { reason: "zero or non-finite direction" }
+    }
+    let nx = dx / scale
+    let ny = dy / scale
+    let norm = std.f64.sqrt(nx * nx + ny * ny)
+    if !mesh_finite(norm) || !(norm > 0.0) {
+        fail MeshBarError.Geometry { reason: "zero or non-finite direction" }
+    }
+    let length = scale * norm
+    if !mesh_finite(length) || !(length >= std.f64.MIN_POSITIVE) {
+        fail MeshBarError.Geometry { reason: "length is outside the normal f64 range" }
+    }
+    ([nx / norm, ny / norm], length)
+}
+
+fn mesh_point_close(a: [f64; 2], b: [f64; 2], bar_length: f64) -> bool {
+    if !mesh_finite(a[0]) || !mesh_finite(a[1]) || !mesh_finite(b[0]) || !mesh_finite(b[1]) {
+        return false
+    }
+    let size = std.num.max(
+        std.num.max(bar_length, std.f64.abs(a[0])),
+        std.num.max(
+            std.num.max(std.f64.abs(a[1]), std.f64.abs(b[0])),
+            std.f64.abs(b[1]),
+        ),
+    )
+    let tol = MESH_TOL * size
+    std.f64.abs(a[0] - b[0]) <= tol && std.f64.abs(a[1] - b[1]) <= tol
+}
+
+fn mesh_projection(point: [f64; 2], origin: [f64; 2], direction: [f64; 2], bar_length: f64) -> (f64, f64) fails { MeshBarError } {
+    let dx = point[0] - origin[0]
+    let dy = point[1] - origin[1]
+    if !mesh_finite(dx) || !mesh_finite(dy) {
+        fail MeshBarError.Geometry { reason: "bar endpoint difference is not finite" }
+    }
+    let along = dx * direction[0] + dy * direction[1]
+    let perp = std.f64.abs(dx * direction[1] - dy * direction[0])
+    if !mesh_finite(along) || !mesh_finite(perp) {
+        fail MeshBarError.Geometry { reason: "bar projection is not finite" }
+    }
+    let scale = std.num.max(
+        std.num.max(bar_length, std.f64.abs(dx)),
+        std.f64.abs(dy),
+    )
+    if perp > MESH_TOL * scale {
+        fail MeshBarError.Geometry { reason: "segment endpoint does not lie on the bar line" }
+    }
+    (along / bar_length, perp)
+}
+
+/// Builds and validates the ordered segment chain from bar P to bar Q.
+pub fn mesh_model(
+    steel: SteelMaterial, node_count: u64, steel_area: f64,
+    bar_p: [f64; 2], bar_q: [f64; 2], drafts: Vec<MeshSegmentDraft>,
+) -> MeshBarModel fails { MeshBarError } {
+    if !mesh_finite(steel_area) || !(steel_area > 0.0) {
+        fail MeshBarError.Geometry { reason: "steel area As must be finite and greater than zero" }
+    }
+    if !mesh_finite(bar_p[0]) || !mesh_finite(bar_p[1])
+        || !mesh_finite(bar_q[0]) || !mesh_finite(bar_q[1]) {
+        fail MeshBarError.Geometry { reason: "bar endpoints must be finite" }
+    }
+    if node_count == 0 || node_count > 500000 {
+        fail MeshBarError.Geometry { reason: "node count is outside 1..500000" }
+    }
+    let (direction, bar_length) = mesh_direction(
+        bar_q[0] - bar_p[0], bar_q[1] - bar_p[1],
+    )?
+    if drafts.is_empty() {
+        fail MeshBarError.Segment { reason: "at least one segment is required" }
+    }
+    let segments: Vec<MeshSegment> = Vec.new()
+    let length_sum = 0.0
+    let previous_q: [f64; 2] = bar_p
+    let previous_t = 0.0
+    let index = 0u64
+    for draft in drafts {
+        let n0 = draft.nodes[0]
+        let n1 = draft.nodes[1]
+        let n2 = draft.nodes[2]
+        if n0 >= node_count || n1 >= node_count || n2 >= node_count {
+            fail MeshBarError.Segment { reason: "segment $index references a node outside 0..node_count" }
+        }
+        if n0 == n1 || n1 == n2 || n0 == n2 {
+            fail MeshBarError.Segment { reason: "segment $index triangle has repeated global nodes" }
+        }
+        let geometry = try { rebar_geometry(steel_area, draft.coords, draft.p, draft.q)? } catch {
+            e => fail MeshBarError.Geometry { reason: "segment $index: ${describe_rebar(e)}" },
+        }
+        let (tp, _) = mesh_projection(draft.p, bar_p, direction, bar_length)?
+        let (tq, _) = mesh_projection(draft.q, bar_p, direction, bar_length)?
+        if !(tq > tp) {
+            fail MeshBarError.Segment { reason: "segment $index is not oriented from P to Q" }
+        }
+        if tp < 0.0 - MESH_TOL || tq > 1.0 + MESH_TOL {
+            fail MeshBarError.Segment { reason: "segment $index extends outside the bar P..Q" }
+        }
+        if tp < previous_t - MESH_TOL {
+            fail MeshBarError.Segment { reason: "segment $index overlaps a previous segment" }
+        }
+        if !mesh_point_close(draft.p, previous_q, bar_length) {
+            fail MeshBarError.Segment { reason: "segment $index leaves a gap or overlap at its start" }
+        }
+        let seg_length = BarGeometry.length(geometry)
+        length_sum = length_sum + seg_length
+        if !mesh_finite(length_sum) {
+            fail MeshBarError.Range { what: "total segment length" }
+        }
+        segments.push(MeshSegment {
+            nodes: draft.nodes,
+            geometry,
+            p: draft.p,
+            q: draft.q,
+        })
+        previous_q = draft.q
+        previous_t = tq
+        index = index + 1
+    }
+    if length_sum == 0.0 || !mesh_finite(length_sum) {
+        fail MeshBarError.Range { what: "total segment length" }
+    }
+    if !mesh_point_close(bar_p, segments[0].p, bar_length) {
+        fail MeshBarError.Segment { reason: "first segment does not start at bar endpoint P" }
+    }
+    let last = segments.len() - 1
+    if !mesh_point_close(bar_q, segments[last].q, bar_length) {
+        fail MeshBarError.Segment { reason: "last segment does not end at bar endpoint Q" }
+    }
+    let scale = std.num.max(bar_length, length_sum)
+    if !(std.f64.abs(length_sum - bar_length) <= MESH_TOL * scale) {
+        fail MeshBarError.Segment { reason: "sum of segment lengths differs from full bar length (gap or double count)" }
+    }
+    MeshBarModel {
+        steel,
+        node_count,
+        bar_p,
+        bar_q,
+        length: length_sum,
+        segments,
+    }
+}
+
+fn sparse_accum() -> SparseAccum {
+    SparseAccum { bits: Map.new(), keys: Vec.new() }
+}
+
+fn sparse_add(mut acc: SparseAccum, key: u64, value: f64) -> () fails { MeshBarError } {
+    if !mesh_finite(value) {
+        fail MeshBarError.Range { what: "sparse assembly contribution" }
+    }
+    let old = 0.0
+    if acc.bits.lookup(key) is .Some(bits) {
+        old = std.f64.from_bits(bits)
+    } else {
+        acc.keys.push(key)
+    }
+    let sum = old + value
+    if !mesh_finite(sum) {
+        fail MeshBarError.Range { what: "sparse assembly sum" }
+    }
+    acc.bits.insert(key, sum.to_bits())
+}
+
+fn sparse_finish(mut acc: SparseAccum) -> (Vec<u64>, Vec<f64>) {
+    acc.keys.sort()
+    let keys: Vec<u64> = Vec.new()
+    let values: Vec<f64> = Vec.new()
+    for j in 0..acc.keys.len() {
+        let key = acc.keys[j]
+        let value = std.f64.from_bits(acc.bits.lookup(key) ?? 0u64)
+        if value != 0.0 {
+            keys.push(key)
+            values.push(value)
+        }
+    }
+    (keys, values)
+}
+
+/// Runs all displacement steps, keeping one steel state per segment and
+/// returning per-step per-segment histories and sparse global assemblies.
+pub fn mesh_run(model: MeshBarModel, displacements: Vec<Vec<f64>>) -> Vec<MeshStep> fails { MeshBarError } {
+    if model.node_count == 0 || model.node_count > 500000 {
+        fail MeshBarError.Geometry { reason: "global dof count is outside 1..1000000" }
+    }
+    let dof = model.node_count * 2
+    let states: Vec<SteelState> = Vec.new()
+    for _ in 0..model.segments.len() {
+        states.push(initial_steel_state())
+    }
+    let steps: Vec<MeshStep> = Vec.new()
+    let step_index = 0u64
+    for displacement in displacements {
+        step_index = step_index + 1
+        if displacement.len() != dof {
+            fail MeshBarError.Displacement { reason: "step $step_index expects 2*node_count=$dof displacement components" }
+        }
+        for k in 0..displacement.len() {
+            if !mesh_finite(displacement[k]) {
+                fail MeshBarError.Displacement { reason: "step $step_index contains a non-finite displacement" }
+            }
+        }
+        let force_acc = sparse_accum()
+        let tangent_acc = sparse_accum()
+        let segment_steps: Vec<RebarStep> = Vec.new()
+        let energy = 0.0
+        let dissipation_step = 0.0
+        for s in 0..model.segments.len() {
+            let nodes = model.segments[s].nodes
+            let n0 = nodes[0]
+            let n1 = nodes[1]
+            let n2 = nodes[2]
+            let local: [f64; 6] = [
+                displacement[2 * n0], displacement[2 * n0 + 1],
+                displacement[2 * n1], displacement[2 * n1 + 1],
+                displacement[2 * n2], displacement[2 * n2 + 1],
+            ]
+            let candidate = try { rebar_trial(model.segments[s].geometry, model.steel, states[s], local)? } catch {
+                e => fail MeshBarError.Segment { reason: "step $step_index segment $s: ${describe_rebar(e)}" },
+            }
+            let step = try { rebar_validate(model.segments[s].geometry, model.steel, candidate)? } catch {
+                e => fail MeshBarError.Segment { reason: "step $step_index segment $s: ${describe_rebar(e)}" },
+            }
+            states[s] = RebarStep.updated_state(step)
+            let seg_length = BarGeometry.length(model.segments[s].geometry)
+            let area = BarGeometry.steel_area(model.segments[s].geometry)
+            let seg_volume = area * seg_length
+            if !mesh_finite(seg_volume) {
+                fail MeshBarError.Range { what: "segment steel volume" }
+            }
+            let seg_energy = seg_volume * RebarStep.steel_energy(step)
+            let seg_ddiss = seg_volume * RebarStep.steel_step_dissipation(step)
+            if !mesh_finite(seg_energy) || !mesh_finite(seg_ddiss) {
+                fail MeshBarError.Range { what: "segment steel energy" }
+            }
+            energy = energy + seg_energy
+            dissipation_step = dissipation_step + seg_ddiss
+            if !mesh_finite(energy) || !mesh_finite(dissipation_step) {
+                fail MeshBarError.Range { what: "mesh steel energy" }
+            }
+            for i in 0..6u64 {
+                let row = 2 * nodes[i / 2] + i % 2
+                let force_value = step.forces[i]
+                sparse_add(mut force_acc, row, force_value)?
+                for j in 0..6u64 {
+                    let col = 2 * nodes[j / 2] + j % 2
+                    let key = row * dof + col
+                    sparse_add(mut tangent_acc, key, step.tangent[6 * i + j])?
+                }
+            }
+            segment_steps.push(step)
+        }
+        let (force_keys, force_values) = sparse_finish(mut force_acc)
+        let (tangent_keys, tangent_values) = sparse_finish(mut tangent_acc)
+        steps.push(MeshStep {
+            segments: segment_steps,
+            force_keys,
+            force_values,
+            tangent_keys,
+            tangent_values,
+            energy,
+            dissipation_step,
+        })
+    }
+    steps
+}

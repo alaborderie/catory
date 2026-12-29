@@ -54,6 +54,137 @@ fn write_bar_output(steel: SteelMaterial, geometry: BarGeometry, steps: Vec<Reba
     std.sys.Stdio.write_out(out.view_of())?
 }
 
+const MESH_SEGMENT_COLUMNS: str = "seg step length_m strain steel_stress_Pa steel_yield_Pa steel_plastic_strain steel_alpha steel_tangent_Pa steel_dissipation_J_m3 steel_dissipation_step_J_m3 steel_energy_J_m3 steel_regime axial_force_N segment_energy_J"
+const COUPLED_CONCRETE_COLUMNS: str = "step element area_m2 thickness_m volume_m3 exx eyy gamma_xy sxx_Pa syy_Pa sxy_Pa damage kappa tangent_Pa secant_Pa energy_density_J_m3 stored_energy_J"
+const COUPLED_STEEL_COLUMNS: str = "step segment length_m strain steel_stress_Pa steel_yield_Pa steel_plastic_strain steel_alpha steel_tangent_Pa steel_dissipation_J_m3 steel_dissipation_step_J_m3 steel_energy_J_m3 steel_regime axial_force_N segment_energy_J segment_dissipation_step_J"
+const COUPLED_NODE_COLUMNS: str = "step node ux_m uy_m fx_concrete_N fy_concrete_N fx_steel_N fy_steel_N fx_total_N fy_total_N"
+const COUPLED_GLOBAL_COLUMNS: str = "step u_bar_m free_dofs newton_iterations predictor_used residual_max_N residual_x_N residual_y_N tangent_condensed_N_per_m energy_concrete_J energy_steel_J energy_total_J diss_concrete_step_J diss_concrete_cum_J diss_steel_step_J diss_steel_cum_J diss_total_step_J diss_total_cum_J reaction_fixed_x_N reaction_driven_x_N reaction_fixed_y_N reaction_driven_y_N volume_concrete_m3 volume_steel_m3"
+
+fn write_coupled_output(input: CoupledInput, steps: Vec<CoupledStep>) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let model = input.model
+    let out = std.bytes.Bytes.new()
+    let concrete = model.concrete
+    let steel = model.steel
+    let formulation = coupled_formulation_name(model.formulation)
+    let segment_count = model.mesh.segments.len()
+    out.push_str("# reinforced coupled T3 concrete + embedded rebar tie: small strain, perfect bond\n")
+    out.push_str("# concrete elastic Ec_Pa ${concrete.E} nu ${concrete.nu}\n")
+    out.push_str("# steel Es_Pa ${steel.E} fy_Pa ${steel.fy} H_Pa ${steel.H}\n")
+    out.push_str("# model thickness_m ${model.thickness} formulation $formulation nodes ${model.node_count} elements ${model.element_count} segments $segment_count bar_As_m2 ${BarGeometry.steel_area(model.mesh.segments[0].geometry)} bar_length_m ${model.mesh.length}\n")
+    for i in 0..model.node_count {
+        out.push_str("# node_coord $i ${model.coords[2 * i]} ${model.coords[2 * i + 1]}\n")
+    }
+    for e in 0..model.element_count {
+        out.push_str("# element $e ${model.elements[3 * e]} ${model.elements[3 * e + 1]} ${model.elements[3 * e + 2]}\n")
+    }
+    for s in 0..segment_count {
+        write_mesh_segment_header(mut out, s, model.mesh.segments[s])
+    }
+    out.push_str("# concrete_columns $COUPLED_CONCRETE_COLUMNS\n")
+    out.push_str("# steel_columns $COUPLED_STEEL_COLUMNS\n")
+    out.push_str("# node_columns $COUPLED_NODE_COLUMNS\n")
+    out.push_str("# global_columns $COUPLED_GLOBAL_COLUMNS\n")
+    for step in steps {
+        let step_index = step.step
+        for element in step.concrete_elements {
+            out.push_str("concrete $step_index ${element.element} ${element.area} ${element.thickness} ${element.volume} ${element.exx} ${element.eyy} ${element.gxy} ${element.sxx} ${element.syy} ${element.sxy} ${element.damage} ${element.kappa} ${element.tangent} ${element.secant} ${element.energy_density} ${element.stored_energy}\n")
+        }
+        for s in 0..segment_count {
+            let seg_step = step.steel_steps[s]
+            let length = BarGeometry.length(model.mesh.segments[s].geometry)
+            let seg_area = BarGeometry.steel_area(model.mesh.segments[s].geometry)
+            let seg_volume = seg_area * length
+            let regime = if RebarStep.steel_plastic(seg_step) { "plastic" } else { "elastic" }
+            let seg_energy = seg_volume * RebarStep.steel_energy(seg_step)
+            let seg_diss = seg_volume * RebarStep.steel_step_dissipation(seg_step)
+            out.push_str("steel $step_index $s $length ${RebarStep.strain(seg_step)} ${RebarStep.steel_stress(seg_step)} ${RebarStep.steel_yield(seg_step)} ${RebarStep.steel_plastic_strain(seg_step)} ${RebarStep.steel_alpha(seg_step)} ${RebarStep.steel_tangent(seg_step)} ${RebarStep.steel_dissipation(seg_step)} ${RebarStep.steel_step_dissipation(seg_step)} ${RebarStep.steel_energy(seg_step)} $regime ${RebarStep.axial_force(seg_step)} $seg_energy $seg_diss\n")
+        }
+        for node in step.nodes {
+            let fx_total = node.fxc + node.fxs
+            let fy_total = node.fyc + node.fys
+            out.push_str("node $step_index ${node.node} ${node.ux} ${node.uy} ${node.fxc} ${node.fyc} ${node.fxs} ${node.fys} $fx_total $fy_total\n")
+        }
+        let predictor = if step.predictor_used { 1u64 } else { 0u64 }
+        out.push_str("global $step_index ${step.u_bar} ${step.free_dofs} ${step.iterations} $predictor ${step.residual_max} ${step.residual_x} ${step.residual_y} ${step.tangent_condensed} ${step.energy_concrete} ${step.energy_steel} ${step.energy_total} ${step.diss_concrete_step} ${step.diss_concrete_cum} ${step.diss_steel_step} ${step.diss_steel_cum} ${step.diss_total_step} ${step.diss_total_cum} ${step.reaction_fixed_x} ${step.reaction_driven_x} ${step.reaction_fixed_y} ${step.reaction_driven_y} ${step.volume_concrete} ${step.volume_steel}\n")
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+}
+
+fn write_mesh_segment_header(mut out: std.bytes.Bytes, s: u64, segment: MeshSegment) {
+    let n = segment.nodes
+    out.push_str("# segment $s ${n[0]} ${n[1]} ${n[2]} ${segment.geometry.x1} ${segment.geometry.y1} ${segment.geometry.x2} ${segment.geometry.y2} ${segment.geometry.x3} ${segment.geometry.y3} ${segment.p[0]} ${segment.p[1]} ${segment.q[0]} ${segment.q[1]} ${segment.geometry.length} ${segment.geometry.b[0]} ${segment.geometry.b[1]} ${segment.geometry.b[2]} ${segment.geometry.b[3]} ${segment.geometry.b[4]} ${segment.geometry.b[5]}\n")
+}
+
+fn write_mesh_output(model: MeshBarModel, steps: Vec<MeshStep>) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    let steel = model.steel
+    let steel_area = BarGeometry.steel_area(model.segments[0].geometry)
+    let segment_count = model.segments.len()
+    out.push_str("# reinforced embedded rebar mesh: conforming T3 triangles, perfect bond, steel only\n")
+    out.push_str("# steel Es_Pa ${steel.E} fy_Pa ${steel.fy} H_Pa ${steel.H}\n")
+    out.push_str("# bar As_m2 $steel_area length_m ${model.length} segment_count $segment_count\n")
+    out.push_str("# nodes ${model.node_count}\n")
+    for s in 0..model.segments.len() {
+        write_mesh_segment_header(mut out, s, model.segments[s])
+    }
+    out.push_str("# segment_columns $MESH_SEGMENT_COLUMNS\n")
+    out.push_str("# global_columns global step length_m energy_J dissipation_step_J force_nnz tangent_nnz\n")
+    let step_index = 0u64
+    for step in steps {
+        step_index = step_index + 1
+        let force_keys = step.force_keys
+        let force_values = step.force_values
+        let tangent_keys = step.tangent_keys
+        let tangent_values = step.tangent_values
+        let step_energy = step.energy
+        let step_dissipation = step.dissipation_step
+        let segment_steps = step.segments
+        let s_index = 0u64
+        for rs in segment_steps {
+            let seg_length = BarGeometry.length(model.segments[s_index].geometry)
+            let seg_volume = BarGeometry.steel_area(model.segments[s_index].geometry) * seg_length
+            let energy_density = RebarStep.steel_energy(rs)
+            let seg_energy = seg_volume * energy_density
+            let regime = if RebarStep.steel_plastic(rs) { "plastic" } else { "elastic" }
+            out.push_str("segment $s_index $step_index $seg_length ${RebarStep.strain(rs)} ${RebarStep.steel_stress(rs)} ${RebarStep.steel_yield(rs)} ${RebarStep.steel_plastic_strain(rs)} ${RebarStep.steel_alpha(rs)} ${RebarStep.steel_tangent(rs)} ${RebarStep.steel_dissipation(rs)} ${RebarStep.steel_step_dissipation(rs)} $energy_density $regime ${RebarStep.axial_force(rs)} $seg_energy\n")
+            s_index = s_index + 1
+        }
+        let nnz_f = force_keys.len()
+        let nnz_t = tangent_keys.len()
+        out.push_str("global $step_index ${model.length} $step_energy $step_dissipation $nnz_f $nnz_t\n")
+        for i in 0..nnz_f {
+            out.push_str("force $step_index ${force_keys[i]} ${force_values[i]}\n")
+        }
+        for i in 0..nnz_t {
+            let key = tangent_keys[i]
+            let row = key / (2 * model.node_count)
+            let col = key % (2 * model.node_count)
+            out.push_str("tangent $step_index $row $col ${tangent_values[i]}\n")
+        }
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+}
+
+fn run_mesh_bar(input: MeshBarInput) -> u8 needs { std.sys.Stdio } {
+    let steps = try { mesh_run(input.model, input.displacements)? } catch {
+        e => { std.sys.Stdio.eprintln("reinforced: ${describe_mesh_bar(e)}"); return 1 },
+    }
+    try { write_mesh_output(input.model, steps)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("reinforced: cannot write results"); return 1 },
+    }
+    0
+}
+
+fn run_coupled(input: CoupledInput) -> u8 needs { std.sys.Stdio } {
+    let steps = try { coupled_run(input.model, input.loads)? } catch {
+        e => { std.sys.Stdio.eprintln("reinforced: ${describe_coupled(e)}"); return 1 },
+    }
+    try { write_coupled_output(input, steps)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("reinforced: cannot write results"); return 1 },
+    }
+    0
+}
+
 fn run_tie(input: TieInput) -> u8 needs { std.sys.Stdio } {
     let state = initial_tie_state()
     let steps: Vec<TieStep> = Vec.new()
@@ -120,5 +251,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     match input {
         .Tie(tie) => run_tie(tie),
         .Bar(bar) => run_bar(bar),
+        .MeshBar(mesh) => run_mesh_bar(mesh),
+        .Coupled(coupled) => run_coupled(coupled),
     }
 }

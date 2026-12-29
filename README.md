@@ -381,7 +381,7 @@ French.
 | [Offline rendering](ui/bloodshot/README.md) | Stills and film from computed states | Linux x86_64, Vulkan GPU, FFmpeg, network for setup |
 
 The [phase 5 profile](perf/phase5/README.md) times the linear bending case up to
-66,306 degrees of freedom. Six separate studies cover the matrix-vector product,
+66,306 degrees of freedom. Eight separate studies cover the matrix-vector product,
 the conjugate gradient or its stencil prototype on that structured mesh. They are
 not part of the `plane` solver.
 
@@ -391,24 +391,29 @@ not part of the `plane` solver.
 | [Matrix-free PCG](perf/phase5/pcg/README.md) | Jacobi-preconditioned solve on one thread | The bending case only, `ny <= 128` |
 | [Distributed operator](perf/phase5/distributed/README.md) | `Kx` split between local processes with halo exchange | One host, no distributed solve |
 | [Vulkan operator](perf/phase5/gpu/README.md) | FP64 `Kx` on a GPU | Accepts only the PCI id `1002:73bf`; product only |
+| [Hybrid PCG](perf/phase5/gpu_pcg/README.md) | Vulkan FP64 projected product with CPU Jacobi PCG | One trial each at `ny = 8` and `16`, no demonstrated speedup |
+| [Precision study](perf/phase5/precision/README.md) | Paired displacement accumulation compared with the five-vector stencil | Isolated trials through `ny = 768` |
 | [Isolated stencil scale](perf/phase5/scale/README.md) | Matrix-free stencil PCG, one Blood thread, single sequential trials on the bending case up to `ny = 1024` | 4,200,450 total DOFs and 4,200,447 free at `ny = 1024`; no full nodal oracle or determinism proof; PAUSE before 10 million DOFs; not the integrated engine |
-| [Parallel stencil prototype](perf/phase5/parallel/README.md) | Parallel variant of the same stencil PCG prototype, one to 16 threads | `ny <= 256`; `ny = 256` has one trial per configuration; gains are only within this prototype series; not the `plane` solver; no extrapolation beyond `ny = 256` |
+| [Parallel stencil prototype](perf/phase5/parallel/README.md) | Parallel variant of the same stencil PCG prototype, one to 16 threads | Measured through `ny = 256` with one trial per configuration at that level. The new cap is `ny = 512`. Reported gains apply only within this prototype series through `ny = 256`. |
 
 The isolated stencil trials are all sequential one-thread runs; the parallel
-prototype is a separate code path capped at `ny <= 256`. Neither is the
-`plane` solver's sparse PCG, and the `ny = 1024` measurement triggered the explicit
+prototype is a separate code path. Its new `ny = 512` limit remains unmeasured.
+A [single regression run](perf/phase5/parallel/results/ny128-regression-512-cap.json)
+at `ny = 128` reproduced the six archived output hashes. This single run
+cannot establish repeatability. Both prototypes run separately from the
+sparse PCG in `plane`. The sequential `ny = 1024` measurement triggered the explicit
 PAUSE gate before any 10-million-DOF trial. Parallel gains are reported only
 within their own prototype series; no speedup is deduced between the sequential
 trials, the parallel prototype and the integrated engine. The
 [article](article/catory.html) reports the same measurements with their limits.
 
-The [reinforced concrete tie](reinforced/README.md) is a separate uniaxial
-model with perfect bond, Mazars tension damage and an elastoplastic steel. The
-same workspace also adds a perfectly bonded straight steel bar contributing to
-one T3 triangle as a steel-only element, with linear isotropic hardening. It
-models no concrete inside that element and has no bond slip, shear, bending,
-experimental or structural validation. It is not a beam, a reinforced-concrete
-solver or a validated structure.
+The [reinforced concrete tie](reinforced/README.md) includes a uniaxial model
+with Mazars tension damage and a [coupled 2D test](reinforced/validation/tie2d_coupled/README.md).
+The 2D solver assembles elastic concrete triangles and a perfectly bonded
+elastoplastic steel bar. It solves 31 free degrees of freedom at each of
+eight load steps. Both local and uniform reductions of the concrete volume
+agree with the analytical reference at zero Poisson ratio. The coupled model
+does not yet include concrete damage. Experimental validation remains open.
 
 ## Three-dimensional traction at scale
 
@@ -554,7 +559,7 @@ sequential finite element part stays near 90 ms at every thread count. See
 - The Python mesh generators cover rectangles and boxes. Custom meshes require explicit points and connectivity.
 - Mechanics: 2D plane stress supports small-strain von Mises elastoplasticity with
   linear isotropic hardening (`plastic` statements, load control by `fractions`);
-  3D and the other mechanical programs remain linear elastic. Thermal strain is
+  the 3D tetrahedral solver also supports von Mises plasticity through text input. Thermal strain is
   available for plane stress on T3 elements, with isotropic mechanical materials
   assigned per cell (or one global material). There is no deformation feedback
   into conduction.

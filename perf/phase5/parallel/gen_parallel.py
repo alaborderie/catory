@@ -6,7 +6,9 @@ The reference snapshots under reference/ are taken from commit
 tail, scale preflight).  Each is SHA-256 checked before use; the exact scale
 generated source is reproduced and checked, then its verified solver core is
 reused byte-for-byte under the requested namespace, usage and the strict
-parallel/profile compute cap ny<=256.  Only the appended tail differs.
+parallel/profile/reference compute cap ny<=512 (dofs<=1051650).  The frozen
+reference snapshots are never modified; only the bounded cap extension and
+appended tail differ.
 """
 
 from __future__ import annotations
@@ -27,6 +29,16 @@ PCG_MAIN_SHA256 = "5054d80986b5169db1f624be91a33ad6db335c0515271885f336982dc29ec
 SCALE_GEN_SHA256 = "2a31c0e890f7da9ec1b85d46e5cc9272e1d47e82f80a6bf9de188deebf3973f9"
 SCALE_TAIL_SHA256 = "c308ba979b01f2aff53a55e3d1aa734e5e98f0d05a83a71a1c184c62d7ade733"
 SCALE_GENERATED_SHA256 = "a99f1508c446f72f1e6afffaddde47c90ec828ad89a6cb15d0794a3679fb7624"
+COMPUTE_MAX_NY = 512
+COMPUTE_MAX_DOFS = 1051650
+CAP_REPLACEMENTS = (
+    ("const MAX_NY: u64 = 256", f"const MAX_NY: u64 = {COMPUTE_MAX_NY}"),
+    ("const MAX_DOFS: u64 = 350000", f"const MAX_DOFS: u64 = {COMPUTE_MAX_DOFS}"),
+    (
+        '"ny \'$text\' must be an even integer in [2, 256]"',
+        f'"ny \'$text\' must be an even integer in [2, {COMPUTE_MAX_NY}]"',
+    ),
+)
 SPLIT_MARKER = "\nfn command(args: [str]) -> u8 needs { std.sys.Stdio } {"
 REPLACEMENTS = (
     ("namespace p5pcg;", "namespace p5scale;"),
@@ -98,6 +110,28 @@ def scale_generated_full() -> str:
     return generated
 
 
+def apply_compute_cap(source: str) -> str:
+    """Extend the verified 256 cap to the bounded 512 tier without editing frozen sources."""
+    updated = source
+    for old, new in CAP_REPLACEMENTS:
+        if updated.count(old) != 1:
+            raise ValueError(f"expected one occurrence of {old!r} in scale core")
+        updated = updated.replace(old, new, 1)
+    for expected in (
+        f"const MAX_NY: u64 = {COMPUTE_MAX_NY}",
+        f"const MAX_DOFS: u64 = {COMPUTE_MAX_DOFS}",
+        f'"ny \'$text\' must be an even integer in [2, {COMPUTE_MAX_NY}]"',
+    ):
+        if updated.count(expected) != 1:
+            raise ValueError(
+                f"expected one occurrence of {expected!r} after compute cap update")
+    return updated
+
+
+def scale_reference_generated() -> str:
+    return apply_compute_cap(scale_generated_full())
+
+
 def scale_generated() -> str:
     generated = scale_generated_full()
     if generated.count(SCALE_TAIL_HEADER) != 1:
@@ -119,15 +153,8 @@ def generate(tail: Path, namespace: str, usage: str) -> bytes:
     core = core.replace(OLD_USAGE, f'const USAGE: str = "{escaped_usage}"', 1)
     if "p5scale" in core:
         raise ValueError("residual p5scale reference left in generated core")
-    # The parallel and profile binaries keep the strict wave cap ny<=256,
-    # identical to the pinned scale core (no calculation above 256).
-    for expected in (
-        "const MAX_NY: u64 = 256",
-        '"ny \'$text\' must be an even integer in [2, 256]"',
-    ):
-        if core.count(expected) != 1:
-            raise ValueError(
-                f"expected one occurrence of {expected!r} in scale core")
+    # Extend the verified scale core cap coherently to ny<=512 (dofs<=1051650).
+    core = apply_compute_cap(core)
     tail_text = tail.read_text(encoding="utf-8")
     generated = core + "\n" + tail_text
     if not generated.endswith("\n"):
@@ -146,7 +173,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         if args.scale_reference:
-            generated = scale_generated_full().encode("utf-8")
+            generated = scale_reference_generated().encode("utf-8")
         else:
             if not (args.tail and args.namespace and args.usage):
                 raise ValueError("--tail, --namespace and --usage are required")
@@ -164,6 +191,7 @@ def main() -> int:
     print(
         f"reference_commit={REFERENCE_COMMIT} pcg_source_sha256={PCG_MAIN_SHA256} "
         f"scale_source_sha256={SCALE_GENERATED_SHA256} "
+        f"compute_max_ny={COMPUTE_MAX_NY} compute_max_dofs={COMPUTE_MAX_DOFS} "
         f"generated_source_sha256={sha256_bytes(generated)} bytes={len(generated)}"
     )
     return 0

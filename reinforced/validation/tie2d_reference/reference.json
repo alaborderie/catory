@@ -1,0 +1,934 @@
+{
+  "schema_version": 1,
+  "oracle": {
+    "name": "tie2d_reference_decimal_oracle",
+    "decimal_precision": 50,
+    "generator_sha256": "1b385bfa852bcd284a0ac1b15120118b2dd6a63d7eaa1dcdd9f496d8f9efb234",
+    "status": "analytical_patch_reference_only_no_fe_run_no_experimental_validation"
+  },
+  "units": {
+    "length": "m",
+    "area": "m^2",
+    "volume": "m^3",
+    "stress_and_modulus": "Pa",
+    "force": "N",
+    "tangent": "N/m",
+    "energy_and_dissipation": "J",
+    "energy_density": "J/m^3",
+    "strain_and_damage": "dimensionless"
+  },
+  "definitions": {
+    "tangent_N_per_m": "Consistent algorithmic tangent dR_x(L)/du_bar = (Ac_net * d(sigma_c)/d(eps) + As * d(sigma_s)/d(eps)) / L.",
+    "secant_N_per_m": "Secant-concrete + elastic-steel operator stiffness K_S = (Ac_net * (1 - D) * Ec + As * Es) / L. After steel plasticization (eps_p != 0), K_S differs from the chord ratio R_x(L) / u_bar (which is undefined at u_bar = 0).",
+    "y_components_zero_by_hypothesis": "Under nu = 0, affine u_x = eps*x, u_y = 0, and axial bar e = (1, 0), sigma_yy = sigma_xy = 0 and f_{s,y} = 0 identically; nodal y-forces vanish."
+  },
+  "geometry": {
+    "L_m": 0.8,
+    "H_m": 0.15,
+    "t_m": 0.1,
+    "nx": 4,
+    "ny": 3,
+    "hx_m": 0.2,
+    "hy_m": 0.05,
+    "node_count": 20,
+    "element_count": 24,
+    "free_dof_count": 31,
+    "y_bar_m": 0.075,
+    "bar_segment_count": 8,
+    "bar_segment_length_m": 0.1,
+    "As_m2": 0.0003,
+    "A_gross_m2": 0.015,
+    "Ac_net_m2": 0.0147,
+    "reinforcement_ratio": 0.02,
+    "V_gross_m3": 0.012,
+    "Vc_net_m3": 0.01176,
+    "Vs_m3": 0.00024,
+    "t_concrete_outer_strips_m": 0.1,
+    "t_concrete_center_strip_local_net_m": 0.094,
+    "t_concrete_uniform_smeared_net_m": 0.098
+  },
+  "boundary_conditions": {
+    "left_x_0": "u_x = 0 for all nodes on x = 0",
+    "right_x_L": "u_x = u_bar = eps * L for all nodes on x = L",
+    "rigid_y_pin": "u_y = 0 at node 0 = (0, 0) only",
+    "top_and_bottom_edges": "traction-free (y = 0 and y = H)",
+    "exact_patch_field": "u_x(x, y) = eps * x, u_y(x, y) = 0"
+  },
+  "materials": {
+    "concrete_elastic": {
+      "Ec_Pa": 30000000000.0,
+      "nu": 0.0
+    },
+    "concrete_mazars": {
+      "Ec_Pa": 30000000000.0,
+      "nu": 0.0,
+      "K0": 0.0001,
+      "AT": 0.8,
+      "BT": 10000.0
+    },
+    "steel": {
+      "Es_Pa": 210000000000.0,
+      "fy_Pa": 500000000.0,
+      "H_Pa": 2000000000.0
+    }
+  },
+  "discrete_equilibrium_audit_at_elastic_step_3": {
+    "strain": 0.003,
+    "sigma_c_Pa": 90000000.0,
+    "sigma_s_Pa": 501226415.0943396,
+    "formulation_1_local_net_volume": {
+      "formulation": "local_net_volume",
+      "total_concrete_volume_m3": 0.01176,
+      "total_steel_volume_m3": 0.00024,
+      "unique_concrete_thicknesses_m": [
+        0.094,
+        0.1
+      ],
+      "max_free_residual_x_N": 0.0,
+      "max_free_residual_y_N": 0.0,
+      "max_free_concrete_residual_x_N": 0.0,
+      "max_free_steel_residual_x_N": 0.0,
+      "reaction_left_N": -1473367.924528302,
+      "reaction_right_N": 1473367.924528302,
+      "moment_right_about_mid_Nm": 0.0,
+      "moment_left_about_mid_Nm": 0.0,
+      "right_nodal_reactions_N": [
+        {
+          "node": 4,
+          "y_m": 0.0,
+          "Rx_N": 225000.0,
+          "Rx_concrete_N": 225000.0,
+          "Rx_steel_N": 0.0
+        },
+        {
+          "node": 9,
+          "y_m": 0.05,
+          "Rx_N": 511683.96226415096,
+          "Rx_concrete_N": 436500.0,
+          "Rx_steel_N": 75183.96226415095
+        },
+        {
+          "node": 14,
+          "y_m": 0.1,
+          "Rx_N": 511683.96226415096,
+          "Rx_concrete_N": 436500.0,
+          "Rx_steel_N": 75183.96226415095
+        },
+        {
+          "node": 19,
+          "y_m": 0.15,
+          "Rx_N": 225000.0,
+          "Rx_concrete_N": 225000.0,
+          "Rx_steel_N": 0.0
+        }
+      ]
+    },
+    "formulation_2_uniform_smeared_net": {
+      "formulation": "uniform_smeared_net",
+      "total_concrete_volume_m3": 0.01176,
+      "total_steel_volume_m3": 0.00024,
+      "unique_concrete_thicknesses_m": [
+        0.098
+      ],
+      "max_free_residual_x_N": 0.0,
+      "max_free_residual_y_N": 0.0,
+      "max_free_concrete_residual_x_N": 0.0,
+      "max_free_steel_residual_x_N": 0.0,
+      "reaction_left_N": -1473367.924528302,
+      "reaction_right_N": 1473367.924528302,
+      "moment_right_about_mid_Nm": 0.0,
+      "moment_left_about_mid_Nm": 0.0,
+      "right_nodal_reactions_N": [
+        {
+          "node": 4,
+          "y_m": 0.0,
+          "Rx_N": 220500.0,
+          "Rx_concrete_N": 220500.0,
+          "Rx_steel_N": 0.0
+        },
+        {
+          "node": 9,
+          "y_m": 0.05,
+          "Rx_N": 516183.96226415096,
+          "Rx_concrete_N": 441000.0,
+          "Rx_steel_N": 75183.96226415095
+        },
+        {
+          "node": 14,
+          "y_m": 0.1,
+          "Rx_N": 516183.96226415096,
+          "Rx_concrete_N": 441000.0,
+          "Rx_steel_N": 75183.96226415095
+        },
+        {
+          "node": 19,
+          "y_m": 0.15,
+          "Rx_N": 220500.0,
+          "Rx_concrete_N": 220500.0,
+          "Rx_steel_N": 0.0
+        }
+      ]
+    },
+    "local_reduction_limits_audit": {
+      "distorted_interior_node_uniaxial_telescoping": {
+        "shifted_node": 7,
+        "shifted_coords_m": [
+          0.4,
+          0.055
+        ],
+        "unique_concrete_thicknesses_m": [
+          0.09333333333333334,
+          0.094,
+          0.09407407407407407,
+          0.1
+        ],
+        "max_free_residual_x_N": 0.0,
+        "note": "Under pure uniaxial sigma=(sigma_c,0,0), L_e * dN_i/dx = lambda_i(Q)-lambda_i(P) telescopes identically across interior edges even on a distorted mesh."
+      },
+      "transverse_and_shear_non_cancellation": {
+        "test_stress_Pa": 1000000.0,
+        "interior_max_residual_y_under_sigma_yy_local_net_N": 1200.0,
+        "interior_max_residual_y_under_sigma_yy_uniform_smeared_N": 0.0,
+        "interior_max_residual_x_under_sigma_xy_local_net_N": 1200.0,
+        "interior_max_residual_x_under_sigma_xy_uniform_smeared_N": 0.0,
+        "note": "Non-uniform local concrete thickness breaks interior equilibrium as soon as sigma_yy != 0 or sigma_xy != 0 (e.g., nu > 0 with transverse constraint or 2D bending/shear)."
+      },
+      "mesh_refinement_positivity_limit": {
+        "hy_critical_m": 0.003,
+        "example_ny_violating_positivity": 51,
+        "example_hy_m": 0.0029411764705882353,
+        "example_center_strip_thickness_m": -0.002,
+        "note": "Local subtraction V_{c,e} = A_e*t - As*L_e becomes non-positive whenever hy <= As/t (or A_e <= As*L_e/t on general meshes)."
+      }
+    }
+  },
+  "tolerances": {
+    "displacement_rel": 1e-12,
+    "displacement_abs_m": 1e-15,
+    "reaction_rel": 1e-12,
+    "reaction_abs_N": 1e-09,
+    "tangent_analytical_rel": 1e-11,
+    "tangent_fd_f64_rel": 1e-08,
+    "energy_and_dissipation_rel": 1e-12,
+    "energy_and_dissipation_abs_J": 1e-12,
+    "free_nodal_residual_rel_to_reaction": 1e-12,
+    "newton_step_or_polish_note": "Because cond(K_ff) is ~5.6e3 to 1.2e4 on this 4x3 mesh, stopping Newton at |r_free|_inf <= 1e-12 * max(|R_x(L)|, 1 N) alone is insufficient to guarantee the 1e-12 displacement tolerance at steps 4-7 (errors up to 3.6e-14 m observed). Require a tighter step criterion (||du_free||_inf <= 1e-14 * max(u_bar, 1 m)) or 1-2 polishing iterations without relaxing the reference tolerances."
+  },
+  "histories": {
+    "elastic_concrete_ep_steel": {
+      "description": "Primary exact rational patch reference: linear elastic plane-stress concrete (nu=0) + elastoplastic axial steel with linear isotropic hardening. Covers elastic loading, steel yielding/hardening, partial unloading, full unloading to u_bar=0 (residual state), and elastic reloading.",
+      "steps": [
+        {
+          "step": 0,
+          "u_bar_m": 0.0,
+          "strain": 0.0,
+          "concrete": {
+            "regime": "elastic",
+            "kappa": 0.0,
+            "damage": 0.0,
+            "stress_Pa": 0.0,
+            "tangent_Pa": 30000000000.0,
+            "secant_Pa": 30000000000.0,
+            "force_N": 0.0,
+            "energy_density_J_m3": 0.0,
+            "stored_energy_J": 0.0,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 0.0
+          },
+          "steel": {
+            "regime": "elastic",
+            "stress_Pa": 0.0,
+            "yield_Pa": 500000000.0,
+            "plastic_strain": 0.0,
+            "alpha": 0.0,
+            "tangent_Pa": 210000000000.0,
+            "force_N": 0.0,
+            "energy_density_J_m3": 0.0,
+            "stored_energy_J": 0.0,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 0.0
+          },
+          "global": {
+            "reaction_right_N": 0.0,
+            "reaction_left_N": 0.0,
+            "reaction_y_N": 0.0,
+            "tangent_N_per_m": 630000000.0,
+            "secant_N_per_m": 630000000.0,
+            "stored_energy_J": 0.0,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 0.0,
+            "external_work_step_exact_J": 0.0,
+            "external_work_cum_exact_J": 0.0,
+            "energy_balance_error_J": 0.0
+          }
+        },
+        {
+          "step": 1,
+          "u_bar_m": 0.0008,
+          "strain": 0.001,
+          "concrete": {
+            "regime": "elastic",
+            "kappa": 0.0,
+            "damage": 0.0,
+            "stress_Pa": 30000000.0,
+            "tangent_Pa": 30000000000.0,
+            "secant_Pa": 30000000000.0,
+            "force_N": 441000.0,
+            "energy_density_J_m3": 15000.0,
+            "stored_energy_J": 176.4,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 0.0
+          },
+          "steel": {
+            "regime": "elastic",
+            "stress_Pa": 210000000.0,
+            "yield_Pa": 500000000.0,
+            "plastic_strain": 0.0,
+            "alpha": 0.0,
+            "tangent_Pa": 210000000000.0,
+            "force_N": 63000.0,
+            "energy_density_J_m3": 105000.0,
+            "stored_energy_J": 25.2,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 0.0
+          },
+          "global": {
+            "reaction_right_N": 504000.0,
+            "reaction_left_N": -504000.0,
+            "reaction_y_N": 0.0,
+            "tangent_N_per_m": 630000000.0,
+            "secant_N_per_m": 630000000.0,
+            "stored_energy_J": 201.6,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 0.0,
+            "external_work_step_exact_J": 201.6,
+            "external_work_cum_exact_J": 201.6,
+            "energy_balance_error_J": 0.0
+          }
+        },
+        {
+          "step": 2,
+          "u_bar_m": 0.0016,
+          "strain": 0.002,
+          "concrete": {
+            "regime": "elastic",
+            "kappa": 0.0,
+            "damage": 0.0,
+            "stress_Pa": 60000000.0,
+            "tangent_Pa": 30000000000.0,
+            "secant_Pa": 30000000000.0,
+            "force_N": 882000.0,
+            "energy_density_J_m3": 60000.0,
+            "stored_energy_J": 705.6,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 0.0
+          },
+          "steel": {
+            "regime": "elastic",
+            "stress_Pa": 420000000.0,
+            "yield_Pa": 500000000.0,
+            "plastic_strain": 0.0,
+            "alpha": 0.0,
+            "tangent_Pa": 210000000000.0,
+            "force_N": 126000.0,
+            "energy_density_J_m3": 420000.0,
+            "stored_energy_J": 100.8,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 0.0
+          },
+          "global": {
+            "reaction_right_N": 1008000.0,
+            "reaction_left_N": -1008000.0,
+            "reaction_y_N": 0.0,
+            "tangent_N_per_m": 630000000.0,
+            "secant_N_per_m": 630000000.0,
+            "stored_energy_J": 806.4,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 0.0,
+            "external_work_step_exact_J": 604.8,
+            "external_work_cum_exact_J": 806.4,
+            "energy_balance_error_J": 0.0
+          }
+        },
+        {
+          "step": 3,
+          "u_bar_m": 0.0024,
+          "strain": 0.003,
+          "concrete": {
+            "regime": "elastic",
+            "kappa": 0.0,
+            "damage": 0.0,
+            "stress_Pa": 90000000.0,
+            "tangent_Pa": 30000000000.0,
+            "secant_Pa": 30000000000.0,
+            "force_N": 1323000.0,
+            "energy_density_J_m3": 135000.0,
+            "stored_energy_J": 1587.6,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 0.0
+          },
+          "steel": {
+            "regime": "plastic",
+            "stress_Pa": 501226415.0943396,
+            "yield_Pa": 501226415.0943396,
+            "plastic_strain": 0.0006132075471698114,
+            "alpha": 0.0006132075471698114,
+            "tangent_Pa": 1981132075.471698,
+            "force_N": 150367.9245283019,
+            "energy_density_J_m3": 598537.7358490566,
+            "stored_energy_J": 143.64905660377357,
+            "dissipation_step_J": 73.58490566037736,
+            "dissipation_cum_J": 73.58490566037736
+          },
+          "global": {
+            "reaction_right_N": 1473367.924528302,
+            "reaction_left_N": -1473367.924528302,
+            "reaction_y_N": 0.0,
+            "tangent_N_per_m": 551992924.5283018,
+            "secant_N_per_m": 630000000.0,
+            "stored_energy_J": 1731.2490566037736,
+            "dissipation_step_J": 73.58490566037736,
+            "dissipation_cum_J": 73.58490566037736,
+            "external_work_step_exact_J": 998.433962264151,
+            "external_work_cum_exact_J": 1804.8339622641508,
+            "energy_balance_error_J": 0.0
+          }
+        },
+        {
+          "step": 4,
+          "u_bar_m": 0.0032,
+          "strain": 0.004,
+          "concrete": {
+            "regime": "elastic",
+            "kappa": 0.0,
+            "damage": 0.0,
+            "stress_Pa": 120000000.0,
+            "tangent_Pa": 30000000000.0,
+            "secant_Pa": 30000000000.0,
+            "force_N": 1764000.0,
+            "energy_density_J_m3": 240000.0,
+            "stored_energy_J": 2822.4,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 0.0
+          },
+          "steel": {
+            "regime": "plastic",
+            "stress_Pa": 503207547.1698113,
+            "yield_Pa": 503207547.1698113,
+            "plastic_strain": 0.0016037735849056603,
+            "alpha": 0.0016037735849056603,
+            "tangent_Pa": 1981132075.471698,
+            "force_N": 150962.2641509434,
+            "energy_density_J_m3": 605471.6981132076,
+            "stored_energy_J": 145.3132075471698,
+            "dissipation_step_J": 118.86792452830188,
+            "dissipation_cum_J": 192.45283018867926
+          },
+          "global": {
+            "reaction_right_N": 1914962.2641509434,
+            "reaction_left_N": -1914962.2641509434,
+            "reaction_y_N": 0.0,
+            "tangent_N_per_m": 551992924.5283018,
+            "secant_N_per_m": 630000000.0,
+            "stored_energy_J": 2967.71320754717,
+            "dissipation_step_J": 118.86792452830188,
+            "dissipation_cum_J": 192.45283018867926,
+            "external_work_step_exact_J": 1355.332075471698,
+            "external_work_cum_exact_J": 3160.166037735849,
+            "energy_balance_error_J": 0.0
+          }
+        },
+        {
+          "step": 5,
+          "u_bar_m": 0.0016,
+          "strain": 0.002,
+          "concrete": {
+            "regime": "elastic",
+            "kappa": 0.0,
+            "damage": 0.0,
+            "stress_Pa": 60000000.0,
+            "tangent_Pa": 30000000000.0,
+            "secant_Pa": 30000000000.0,
+            "force_N": 882000.0,
+            "energy_density_J_m3": 60000.0,
+            "stored_energy_J": 705.6,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 0.0
+          },
+          "steel": {
+            "regime": "elastic",
+            "stress_Pa": 83207547.16981132,
+            "yield_Pa": 503207547.1698113,
+            "plastic_strain": 0.0016037735849056603,
+            "alpha": 0.0016037735849056603,
+            "tangent_Pa": 210000000000.0,
+            "force_N": 24962.264150943396,
+            "energy_density_J_m3": 19056.603773584906,
+            "stored_energy_J": 4.573584905660377,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 192.45283018867926
+          },
+          "global": {
+            "reaction_right_N": 906962.2641509434,
+            "reaction_left_N": -906962.2641509434,
+            "reaction_y_N": 0.0,
+            "tangent_N_per_m": 630000000.0,
+            "secant_N_per_m": 630000000.0,
+            "stored_energy_J": 710.1735849056604,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 192.45283018867926,
+            "external_work_step_exact_J": -2257.5396226415096,
+            "external_work_cum_exact_J": 902.6264150943397,
+            "energy_balance_error_J": 1e-46
+          }
+        },
+        {
+          "step": 6,
+          "u_bar_m": 0.0,
+          "strain": 0.0,
+          "concrete": {
+            "regime": "elastic",
+            "kappa": 0.0,
+            "damage": 0.0,
+            "stress_Pa": 0.0,
+            "tangent_Pa": 30000000000.0,
+            "secant_Pa": 30000000000.0,
+            "force_N": 0.0,
+            "energy_density_J_m3": 0.0,
+            "stored_energy_J": 0.0,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 0.0
+          },
+          "steel": {
+            "regime": "elastic",
+            "stress_Pa": -336792452.8301887,
+            "yield_Pa": 503207547.1698113,
+            "plastic_strain": 0.0016037735849056603,
+            "alpha": 0.0016037735849056603,
+            "tangent_Pa": 210000000000.0,
+            "force_N": -101037.7358490566,
+            "energy_density_J_m3": 272641.5094339623,
+            "stored_energy_J": 65.43396226415095,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 192.45283018867926
+          },
+          "global": {
+            "reaction_right_N": -101037.7358490566,
+            "reaction_left_N": 101037.7358490566,
+            "reaction_y_N": 0.0,
+            "tangent_N_per_m": 630000000.0,
+            "secant_N_per_m": 630000000.0,
+            "stored_energy_J": 65.43396226415095,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 192.45283018867926,
+            "external_work_step_exact_J": -644.7396226415094,
+            "external_work_cum_exact_J": 257.8867924528302,
+            "energy_balance_error_J": 1.1e-46
+          }
+        },
+        {
+          "step": 7,
+          "u_bar_m": 0.0024,
+          "strain": 0.003,
+          "concrete": {
+            "regime": "elastic",
+            "kappa": 0.0,
+            "damage": 0.0,
+            "stress_Pa": 90000000.0,
+            "tangent_Pa": 30000000000.0,
+            "secant_Pa": 30000000000.0,
+            "force_N": 1323000.0,
+            "energy_density_J_m3": 135000.0,
+            "stored_energy_J": 1587.6,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 0.0
+          },
+          "steel": {
+            "regime": "elastic",
+            "stress_Pa": 293207547.1698113,
+            "yield_Pa": 503207547.1698113,
+            "plastic_strain": 0.0016037735849056603,
+            "alpha": 0.0016037735849056603,
+            "tangent_Pa": 210000000000.0,
+            "force_N": 87962.2641509434,
+            "energy_density_J_m3": 207264.15094339623,
+            "stored_energy_J": 49.74339622641509,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 192.45283018867926
+          },
+          "global": {
+            "reaction_right_N": 1410962.2641509434,
+            "reaction_left_N": -1410962.2641509434,
+            "reaction_y_N": 0.0,
+            "tangent_N_per_m": 630000000.0,
+            "secant_N_per_m": 630000000.0,
+            "stored_energy_J": 1637.343396226415,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 192.45283018867926,
+            "external_work_step_exact_J": 1571.909433962264,
+            "external_work_cum_exact_J": 1829.7962264150945,
+            "energy_balance_error_J": 2e-46
+          }
+        }
+      ]
+    },
+    "mazars_tension_concrete_ep_steel": {
+      "description": "Justified optional companion reference: local Mazars tension-damage concrete (nu=0, K0=1e-4, AT=0.8, BT=10000) + elastoplastic axial steel. Under displacement control, the homogeneous affine field remains an exact discrete equilibrium branch, but at step 2 (eps=2.5e-4) concrete softening makes both K_T < 0 and K_ff indefinite (3 negative eigenvalues observed) and makes the unrelaxed local secant fixed point unstable (spectral radius ~1.33, bifurcating to R ~ 41128 N instead of 44250 N despite a converged residual): require checking the affine displacement field and recommend a pivoted direct tangent solver with tangent or affine predictor. No claim of unique or mesh-independent localization is made.",
+      "min_global_tangent_N_per_m": -68850600.93818633,
+      "steps": [
+        {
+          "step": 0,
+          "u_bar_m": 0.0,
+          "strain": 0.0,
+          "concrete": {
+            "regime": "elastic",
+            "kappa": 0.0,
+            "damage": 0.0,
+            "stress_Pa": 0.0,
+            "tangent_Pa": 30000000000.0,
+            "secant_Pa": 30000000000.0,
+            "force_N": 0.0,
+            "energy_density_J_m3": 0.0,
+            "stored_energy_J": 0.0,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 0.0
+          },
+          "steel": {
+            "regime": "elastic",
+            "stress_Pa": 0.0,
+            "yield_Pa": 500000000.0,
+            "plastic_strain": 0.0,
+            "alpha": 0.0,
+            "tangent_Pa": 210000000000.0,
+            "force_N": 0.0,
+            "energy_density_J_m3": 0.0,
+            "stored_energy_J": 0.0,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 0.0
+          },
+          "global": {
+            "reaction_right_N": 0.0,
+            "reaction_left_N": 0.0,
+            "reaction_y_N": 0.0,
+            "tangent_N_per_m": 630000000.0,
+            "secant_N_per_m": 630000000.0,
+            "stored_energy_J": 0.0,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 0.0,
+            "external_work_step_exact_J": 0.0,
+            "external_work_cum_exact_J": 0.0,
+            "energy_balance_error_J": 0.0
+          }
+        },
+        {
+          "step": 1,
+          "u_bar_m": 4e-05,
+          "strain": 5e-05,
+          "concrete": {
+            "regime": "elastic",
+            "kappa": 5e-05,
+            "damage": 0.0,
+            "stress_Pa": 1500000.0,
+            "tangent_Pa": 30000000000.0,
+            "secant_Pa": 30000000000.0,
+            "force_N": 22050.0,
+            "energy_density_J_m3": 37.5,
+            "stored_energy_J": 0.441,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 0.0
+          },
+          "steel": {
+            "regime": "elastic",
+            "stress_Pa": 10500000.0,
+            "yield_Pa": 500000000.0,
+            "plastic_strain": 0.0,
+            "alpha": 0.0,
+            "tangent_Pa": 210000000000.0,
+            "force_N": 3150.0,
+            "energy_density_J_m3": 262.5,
+            "stored_energy_J": 0.063,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 0.0
+          },
+          "global": {
+            "reaction_right_N": 25200.0,
+            "reaction_left_N": -25200.0,
+            "reaction_y_N": 0.0,
+            "tangent_N_per_m": 630000000.0,
+            "secant_N_per_m": 630000000.0,
+            "stored_energy_J": 0.504,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 0.0,
+            "external_work_step_exact_J": 0.504,
+            "external_work_cum_exact_J": 0.504,
+            "energy_balance_error_J": 0.0
+          }
+        },
+        {
+          "step": 2,
+          "u_bar_m": 0.0002,
+          "strain": 0.00025,
+          "concrete": {
+            "regime": "damage",
+            "kappa": 0.00025,
+            "damage": 0.7414958718812561,
+            "stress_Pa": 1938780.960890579,
+            "tangent_Pa": -8032685765.343473,
+            "secant_Pa": 7755123843.562316,
+            "force_N": 28500.08012509151,
+            "energy_density_J_m3": 242.34762011132239,
+            "stored_energy_J": 2.850008012509151,
+            "dissipation_step_J": 3.4130230134805997,
+            "dissipation_cum_J": 3.4130230134805997
+          },
+          "steel": {
+            "regime": "elastic",
+            "stress_Pa": 52500000.0,
+            "yield_Pa": 500000000.0,
+            "plastic_strain": 0.0,
+            "alpha": 0.0,
+            "tangent_Pa": 210000000000.0,
+            "force_N": 15750.0,
+            "energy_density_J_m3": 6562.5,
+            "stored_energy_J": 1.575,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 0.0
+          },
+          "global": {
+            "reaction_right_N": 44250.08012509151,
+            "reaction_left_N": -44250.08012509151,
+            "reaction_y_N": 0.0,
+            "tangent_N_per_m": -68850600.93818633,
+            "secant_N_per_m": 221250400.62545756,
+            "stored_energy_J": 4.425008012509151,
+            "dissipation_step_J": 3.4130230134805997,
+            "dissipation_cum_J": 3.4130230134805997,
+            "external_work_step_exact_J": 7.334031025989751,
+            "external_work_cum_exact_J": 7.838031025989751,
+            "energy_balance_error_J": 0.0
+          }
+        },
+        {
+          "step": 3,
+          "u_bar_m": 0.0008,
+          "strain": 0.001,
+          "concrete": {
+            "regime": "damage",
+            "kappa": 0.001,
+            "damage": 0.9799012721567306,
+            "stress_Pa": 602961.8352980803,
+            "tangent_Pa": -26656517.68272278,
+            "secant_Pa": 602961835.2980803,
+            "force_N": 8863.538978881781,
+            "energy_density_J_m3": 301.4809176490402,
+            "stored_energy_J": 3.5454155915527124,
+            "dissipation_step_J": 6.796929964825091,
+            "dissipation_cum_J": 10.209952978305692
+          },
+          "steel": {
+            "regime": "elastic",
+            "stress_Pa": 210000000.0,
+            "yield_Pa": 500000000.0,
+            "plastic_strain": 0.0,
+            "alpha": 0.0,
+            "tangent_Pa": 210000000000.0,
+            "force_N": 63000.0,
+            "energy_density_J_m3": 105000.0,
+            "stored_energy_J": 25.2,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 0.0
+          },
+          "global": {
+            "reaction_right_N": 71863.53897888178,
+            "reaction_left_N": -71863.53897888178,
+            "reaction_y_N": 0.0,
+            "tangent_N_per_m": 78260186.48757997,
+            "secant_N_per_m": 89829423.72360222,
+            "stored_energy_J": 28.745415591552714,
+            "dissipation_step_J": 6.796929964825091,
+            "dissipation_cum_J": 10.209952978305692,
+            "external_work_step_exact_J": 31.117337543868654,
+            "external_work_cum_exact_J": 38.9553685698584,
+            "energy_balance_error_J": 1e-48
+          }
+        },
+        {
+          "step": 4,
+          "u_bar_m": 0.0024,
+          "strain": 0.003,
+          "concrete": {
+            "regime": "damage",
+            "kappa": 0.003,
+            "damage": 0.9933333333331298,
+            "stress_Pa": 600000.0000183143,
+            "tangent_Pa": -0.17703912905743382,
+            "secant_Pa": 200000000.0061048,
+            "force_N": 8820.000000269221,
+            "energy_density_J_m3": 900.0000000274716,
+            "stored_energy_J": 10.584000000323066,
+            "dissipation_step_J": 7.077247021348987,
+            "dissipation_cum_J": 17.28719999965468
+          },
+          "steel": {
+            "regime": "plastic",
+            "stress_Pa": 501226415.0943396,
+            "yield_Pa": 501226415.0943396,
+            "plastic_strain": 0.0006132075471698114,
+            "alpha": 0.0006132075471698114,
+            "tangent_Pa": 1981132075.471698,
+            "force_N": 150367.9245283019,
+            "energy_density_J_m3": 598537.7358490566,
+            "stored_energy_J": 143.64905660377357,
+            "dissipation_step_J": 73.58490566037736,
+            "dissipation_cum_J": 73.58490566037736
+          },
+          "global": {
+            "reaction_right_N": 159187.9245285711,
+            "reaction_left_N": -159187.9245285711,
+            "reaction_y_N": 0.0,
+            "tangent_N_per_m": 742924.5250487928,
+            "secant_N_per_m": 82425000.00011218,
+            "stored_energy_J": 154.23305660409665,
+            "dissipation_step_J": 80.66215268172634,
+            "dissipation_cum_J": 90.87210566003203,
+            "external_work_step_exact_J": 206.14979369427027,
+            "external_work_cum_exact_J": 245.1051622641287,
+            "energy_balance_error_J": 0.0
+          }
+        },
+        {
+          "step": 5,
+          "u_bar_m": 0.0032,
+          "strain": 0.004,
+          "concrete": {
+            "regime": "damage",
+            "kappa": 0.004,
+            "damage": 0.995,
+            "stress_Pa": 600000.0000000012,
+            "tangent_Pa": -1.0809137825942776e-05,
+            "secant_Pa": 150000000.00000027,
+            "force_N": 8820.000000000016,
+            "energy_density_J_m3": 1200.0000000000023,
+            "stored_energy_J": 14.112000000000027,
+            "dissipation_step_J": 3.528000000345294,
+            "dissipation_cum_J": 20.815199999999972
+          },
+          "steel": {
+            "regime": "plastic",
+            "stress_Pa": 503207547.1698113,
+            "yield_Pa": 503207547.1698113,
+            "plastic_strain": 0.0016037735849056603,
+            "alpha": 0.0016037735849056603,
+            "tangent_Pa": 1981132075.471698,
+            "force_N": 150962.2641509434,
+            "energy_density_J_m3": 605471.6981132076,
+            "stored_energy_J": 145.3132075471698,
+            "dissipation_step_J": 118.86792452830188,
+            "dissipation_cum_J": 192.45283018867926
+          },
+          "global": {
+            "reaction_right_N": 159782.2641509434,
+            "reaction_left_N": -159782.2641509434,
+            "reaction_y_N": 0.0,
+            "tangent_N_per_m": 742924.5283016881,
+            "secant_N_per_m": 81506250.0,
+            "stored_energy_J": 159.42520754716983,
+            "dissipation_step_J": 122.39592452864719,
+            "dissipation_cum_J": 213.2680301886792,
+            "external_work_step_exact_J": 127.58807547172037,
+            "external_work_cum_exact_J": 372.69323773584904,
+            "energy_balance_error_J": 0.0
+          }
+        },
+        {
+          "step": 6,
+          "u_bar_m": 0.0008,
+          "strain": 0.001,
+          "concrete": {
+            "regime": "secant",
+            "kappa": 0.004,
+            "damage": 0.995,
+            "stress_Pa": 150000.0000000003,
+            "tangent_Pa": 150000000.00000027,
+            "secant_Pa": 150000000.00000027,
+            "force_N": 2205.000000000004,
+            "energy_density_J_m3": 75.00000000000014,
+            "stored_energy_J": 0.8820000000000017,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 20.815199999999972
+          },
+          "steel": {
+            "regime": "elastic",
+            "stress_Pa": -126792452.83018868,
+            "yield_Pa": 503207547.1698113,
+            "plastic_strain": 0.0016037735849056603,
+            "alpha": 0.0016037735849056603,
+            "tangent_Pa": 210000000000.0,
+            "force_N": -38037.735849056604,
+            "energy_density_J_m3": 40849.056603773584,
+            "stored_energy_J": 9.80377358490566,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 192.45283018867926
+          },
+          "global": {
+            "reaction_right_N": -35832.7358490566,
+            "reaction_left_N": 35832.7358490566,
+            "reaction_y_N": 0.0,
+            "tangent_N_per_m": 81506250.0,
+            "secant_N_per_m": 81506250.0,
+            "stored_energy_J": 10.685773584905663,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 213.2680301886792,
+            "external_work_step_exact_J": -148.73943396226417,
+            "external_work_cum_exact_J": 223.95380377358487,
+            "energy_balance_error_J": 0.0
+          }
+        },
+        {
+          "step": 7,
+          "u_bar_m": 0.0,
+          "strain": 0.0,
+          "concrete": {
+            "regime": "secant",
+            "kappa": 0.004,
+            "damage": 0.995,
+            "stress_Pa": 0.0,
+            "tangent_Pa": 150000000.00000027,
+            "secant_Pa": 150000000.00000027,
+            "force_N": 0.0,
+            "energy_density_J_m3": 0.0,
+            "stored_energy_J": 0.0,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 20.815199999999972
+          },
+          "steel": {
+            "regime": "elastic",
+            "stress_Pa": -336792452.8301887,
+            "yield_Pa": 503207547.1698113,
+            "plastic_strain": 0.0016037735849056603,
+            "alpha": 0.0016037735849056603,
+            "tangent_Pa": 210000000000.0,
+            "force_N": -101037.7358490566,
+            "energy_density_J_m3": 272641.5094339623,
+            "stored_energy_J": 65.43396226415095,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 192.45283018867926
+          },
+          "global": {
+            "reaction_right_N": -101037.7358490566,
+            "reaction_left_N": 101037.7358490566,
+            "reaction_y_N": 0.0,
+            "tangent_N_per_m": 81506250.0,
+            "secant_N_per_m": 81506250.0,
+            "stored_energy_J": 65.43396226415095,
+            "dissipation_step_J": 0.0,
+            "dissipation_cum_J": 213.2680301886792,
+            "external_work_step_exact_J": 54.74818867924528,
+            "external_work_cum_exact_J": 278.70199245283015,
+            "energy_balance_error_J": 0.0
+          }
+        }
+      ]
+    }
+  }
+}

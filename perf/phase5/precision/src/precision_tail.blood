@@ -1,0 +1,603 @@
+// ---------------------------------------------------------------------------
+// Isolated six-vector paired-displacement PCG prototype.
+// Hypothesis: cumulative f64 rounding of x += alpha*p limits the physical
+// residual.  The pair x_hi + x_lo is accumulated with Knuth TwoSum as a
+// compensated approximation (rounded product, rounded final normalisation);
+// the true
+// paired residual is assembled from compensated T3 displacement differences
+// without first rounding the pair.  The rounded f64 displacement residual is
+// reported separately, never hidden.  The scale witness is an external frozen
+// five-vector binary, not built or modified here.
+// ---------------------------------------------------------------------------
+
+const MAX_PASSES: u64 = 16
+const MAX_STAGNANT_PASSES: u64 = 2
+const EXPORT_MAX_NY: u64 = 16
+
+@derive(Copy)
+enum PrecSolveError {
+    Breakdown,
+    Range,
+    NotConverged { iterations: u64, residual: f64 },
+    Stagnated { passes: u64, iterations: u64, residual: f64, best: f64 },
+}
+
+fn describe_prec_solve(error: PrecSolveError) -> str {
+    match error {
+        .Breakdown => "PCG breakdown: non-positive or non-finite curvature",
+        .Range => "non-finite intermediate value or residual",
+        .NotConverged { iterations, residual } => {
+            "PCG did not converge after $iterations iterations: true paired relative residual $residual"
+        },
+        .Stagnated { passes, iterations, residual, best } => {
+            "PCG stagnated after $passes passes ($iterations iterations): true paired relative residual $residual, best $best"
+        },
+    }
+}
+
+// Knuth TwoSum: s + e = a + b exactly in the absence of overflow/underflow.
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b
+    let bb = s - a
+    let e = (a - (s - bb)) + (b - bb)
+    (s, e)
+}
+
+fn neumaier_add(sum: f64, comp: f64, value: f64) -> (f64, f64) {
+    let t = sum + value
+    let next_comp = if std.f64.abs(sum) >= std.f64.abs(value) {
+        comp + ((sum - t) + value)
+    } else {
+        comp + ((value - t) + sum)
+    }
+    (t, next_comp)
+}
+
+fn norm_compensated(v: [f64]) -> f64 {
+    let top = 0.0
+    for value in v {
+        if !std.f64.is_finite(value) { return std.f64.INFINITY }
+        top = std.num.max(top, std.f64.abs(value))
+    }
+    if !(top > 0.0) { return top }
+    let sum = 0.0
+    let comp = 0.0
+    for value in v {
+        let s = value / top
+        let (next_sum, next_comp) = neumaier_add(sum, comp, s * s)
+        sum = next_sum
+        comp = next_comp
+    }
+    top * std.f64.sqrt(sum + comp)
+}
+
+// Double-double helpers for the paired residual.  Products use fused
+// multiply-add for the exact product error; no length-dof vector is allocated.
+fn dd_add(ah: f64, al: f64, bh: f64, bl: f64) -> (f64, f64) {
+    let (s, e) = two_sum(ah, bh)
+    let (t, f) = two_sum(al, bl)
+    let (u, g) = two_sum(e, t)
+    let (h, l) = two_sum(s, u)
+    two_sum(h, l + g + f)
+}
+
+fn dd_sub(ah: f64, al: f64, bh: f64, bl: f64) -> (f64, f64) {
+    dd_add(ah, al, 0.0 - bh, 0.0 - bl)
+}
+
+fn dd_mul_f64(ah: f64, al: f64, k: f64) -> (f64, f64) {
+    let p = ah * k
+    let err = std.f64.fma(ah, k, 0.0 - p)
+    let q = al * k
+    let (h, l) = two_sum(p, q)
+    two_sum(h, err + l)
+}
+
+// Approximate double-double update x += alpha*p: the product alpha*p is
+// already rounded to f64 by the caller, and it enters TwoSum against x_hi;
+// the sum error is accumulated in x_lo with a second TwoSum and a
+// renormalisation whose final low-order rounding is discarded.  TwoSum is
+// exact only without overflow/underflow, so x_hi + x_lo is a compensated
+// approximation, not an exact expansion of the accumulated displacement.
+fn pair_accumulate(hi: f64, lo: f64, increment: f64) -> (f64, f64) {
+    let (s, e1) = two_sum(hi, increment)
+    let (l, e2) = two_sum(lo, e1)
+    let (h, el) = two_sum(s, l)
+    two_sum(h, el + e2)
+}
+
+// Rounded f64 displacement assembled by compensated T3 differences (same
+// physical true-residual method as the five-vector witness).
+fn apply_triangle_difference_rounded(
+    ke: [f64; 36], n0: u64, n1: u64, n2: u64,
+    x_hi: [f64], x_lo: [f64], mut out: Vec<f64>, mut comp: Vec<f64>,
+) {
+    let u0x = x_hi[2 * n0] + x_lo[2 * n0]
+    let u0y = x_hi[2 * n0 + 1] + x_lo[2 * n0 + 1]
+    let d1x = (x_hi[2 * n1] + x_lo[2 * n1]) - u0x
+    let d1y = (x_hi[2 * n1 + 1] + x_lo[2 * n1 + 1]) - u0y
+    let d2x = (x_hi[2 * n2] + x_lo[2 * n2]) - u0x
+    let d2y = (x_hi[2 * n2 + 1] + x_lo[2 * n2 + 1]) - u0y
+    let nodes = [n0, n1, n2]
+    for local in 0..3 {
+        let node = nodes[local]
+        for axis in 0..2 {
+            let row = 2 * local + axis
+            let value = ke[row * 6 + 2] * d1x + ke[row * 6 + 3] * d1y
+                + ke[row * 6 + 4] * d2x + ke[row * 6 + 5] * d2y
+            let dof = 2 * node + axis
+            let (next_sum, next_comp) = neumaier_add(out[dof], comp[dof], value)
+            out[dof] = next_sum
+            comp[dof] = next_comp
+        }
+    }
+}
+
+fn apply_difference_rounded(
+    ke1: [f64; 36], ke2: [f64; 36], x_hi: [f64], x_lo: [f64], ny: u64,
+    mut out: Vec<f64>, mut comp: Vec<f64>,
+) {
+    let nx = 2 * ny
+    let stride = nx + 1
+    for i in 0..out.len() {
+        out[i] = 0.0
+        comp[i] = 0.0
+    }
+    for j in 0..ny {
+        for i in 0..nx {
+            let a = j * stride + i
+            let b = a + 1
+            let c = a + stride + 1
+            let d = a + stride
+            apply_triangle_difference_rounded(ke1, a, b, c, x_hi, x_lo, mut out, mut comp)
+            apply_triangle_difference_rounded(ke2, a, c, d, x_hi, x_lo, mut out, mut comp)
+        }
+    }
+}
+
+// Paired T3 residual: displacement differences are double-double differences
+// of the pair (no prior rounding of x_hi+x_lo); each element row is a
+// double-double linear combination accumulated by compensated dd_add.
+fn apply_triangle_difference_pair(
+    ke: [f64; 36], n0: u64, n1: u64, n2: u64,
+    x_hi: [f64], x_lo: [f64], mut out_hi: Vec<f64>, mut out_lo: Vec<f64>,
+) {
+    let (d1xh, d1xl) = dd_sub(x_hi[2 * n1], x_lo[2 * n1], x_hi[2 * n0], x_lo[2 * n0])
+    let (d1yh, d1yl) = dd_sub(x_hi[2 * n1 + 1], x_lo[2 * n1 + 1], x_hi[2 * n0 + 1], x_lo[2 * n0 + 1])
+    let (d2xh, d2xl) = dd_sub(x_hi[2 * n2], x_lo[2 * n2], x_hi[2 * n0], x_lo[2 * n0])
+    let (d2yh, d2yl) = dd_sub(x_hi[2 * n2 + 1], x_lo[2 * n2 + 1], x_hi[2 * n0 + 1], x_lo[2 * n0 + 1])
+    let nodes = [n0, n1, n2]
+    for local in 0..3 {
+        let node = nodes[local]
+        for axis in 0..2 {
+            let row = 2 * local + axis
+            let (p1h, p1l) = dd_mul_f64(d1xh, d1xl, ke[row * 6 + 2])
+            let (p2h, p2l) = dd_mul_f64(d1yh, d1yl, ke[row * 6 + 3])
+            let (p3h, p3l) = dd_mul_f64(d2xh, d2xl, ke[row * 6 + 4])
+            let (p4h, p4l) = dd_mul_f64(d2yh, d2yl, ke[row * 6 + 5])
+            let (s1h, s1l) = dd_add(p1h, p1l, p2h, p2l)
+            let (s2h, s2l) = dd_add(p3h, p3l, p4h, p4l)
+            let (vh, vl) = dd_add(s1h, s1l, s2h, s2l)
+            let dof = 2 * node + axis
+            let (nh, nl) = dd_add(out_hi[dof], out_lo[dof], vh, vl)
+            out_hi[dof] = nh
+            out_lo[dof] = nl
+        }
+    }
+}
+
+fn apply_difference_pair(
+    ke1: [f64; 36], ke2: [f64; 36], x_hi: [f64], x_lo: [f64], ny: u64,
+    mut out_hi: Vec<f64>, mut out_lo: Vec<f64>,
+) {
+    let nx = 2 * ny
+    let stride = nx + 1
+    for i in 0..out_hi.len() {
+        out_hi[i] = 0.0
+        out_lo[i] = 0.0
+    }
+    for j in 0..ny {
+        for i in 0..nx {
+            let a = j * stride + i
+            let b = a + 1
+            let c = a + stride + 1
+            let d = a + stride
+            apply_triangle_difference_pair(ke1, a, b, c, x_hi, x_lo, mut out_hi, mut out_lo)
+            apply_triangle_difference_pair(ke2, a, c, d, x_hi, x_lo, mut out_hi, mut out_lo)
+        }
+    }
+}
+
+// Compute three true relative residuals (all divided by bnorm by caller):
+// returns absolute norms (paired, rounded f64 displacement, true difference
+// vector ||r_pair - r_rounded||).  Uses p/ap as bounded scratch; r receives
+// the rounded representation of the paired residual for restart/acceptance.
+fn compute_pair_residuals(
+    ke1: [f64; 36], ke2: [f64; 36], ny: u64,
+    x_hi: [f64], x_lo: [f64],
+    mut r: Vec<f64>, mut p: Vec<f64>, mut ap: Vec<f64>,
+) -> (f64, f64, f64) {
+    let nodes = (2 * ny + 1) * (ny + 1)
+    // Rounded f64 displacement residual into r (through p sum, ap comp).
+    apply_difference_rounded(ke1, ke2, x_hi, x_lo, ny, mut p, mut ap)
+    for node in 0..nodes {
+        let fx = force_x(node, ny)
+        let ix = 2 * node
+        if fixed_dof(ix, ny) {
+            r[ix] = 0.0
+        } else {
+            r[ix] = fx - (p[ix] + ap[ix])
+        }
+        if fixed_dof(ix + 1, ny) {
+            r[ix + 1] = 0.0
+        } else {
+            r[ix + 1] = 0.0 - (p[ix + 1] + ap[ix + 1])
+        }
+    }
+    let rounded_norm = norm_compensated(r.view_of())
+
+    // Paired T3 assembly without rounding the pair first.
+    apply_difference_pair(ke1, ke2, x_hi, x_lo, ny, mut p, mut ap)
+
+    let top = 0.0
+    let top_diff = 0.0
+    for node in 0..nodes {
+        let fx = force_x(node, ny)
+        let ix = 2 * node
+        for axis in 0..2 {
+            let d = ix + axis
+            let rh = 0.0
+            let rl = 0.0
+            if !fixed_dof(d, ny) {
+                let load = if axis == 0 { fx } else { 0.0 }
+                let (vh, vl) = dd_sub(load, 0.0, p[d], ap[d])
+                rh = vh
+                rl = vl
+            }
+            top = std.num.max(top, std.f64.abs(rh))
+            top = std.num.max(top, std.f64.abs(rl))
+            let dh = rh - r[d]
+            top_diff = std.num.max(top_diff, std.f64.abs(dh))
+            top_diff = std.num.max(top_diff, std.f64.abs(rl))
+        }
+    }
+
+    let pair_sum = 0.0
+    let pair_comp = 0.0
+    let diff_sum = 0.0
+    let diff_comp = 0.0
+    for node in 0..nodes {
+        let fx = force_x(node, ny)
+        let ix = 2 * node
+        for axis in 0..2 {
+            let d = ix + axis
+            let rounded_residual = r[d]
+            let rh = 0.0
+            let rl = 0.0
+            if !fixed_dof(d, ny) {
+                let load = if axis == 0 { fx } else { 0.0 }
+                let (vh, vl) = dd_sub(load, 0.0, p[d], ap[d])
+                rh = vh
+                rl = vl
+            }
+            if top > 0.0 {
+                let s = rh / top
+                let t = rl / top
+                let (ns, nc) = neumaier_add(pair_sum, pair_comp, s * s + 2.0 * s * t + t * t)
+                pair_sum = ns
+                pair_comp = nc
+            }
+            if top_diff > 0.0 {
+                let dh = (rh - rounded_residual) / top_diff
+                let dl = rl / top_diff
+                let (ns, nc) = neumaier_add(diff_sum, diff_comp, dh * dh + 2.0 * dh * dl + dl * dl)
+                diff_sum = ns
+                diff_comp = nc
+            }
+            r[d] = rh + rl
+        }
+    }
+    let pair_norm = if top > 0.0 { top * std.f64.sqrt(pair_sum + pair_comp) } else { 0.0 }
+    let diff_norm = if top_diff > 0.0 { top_diff * std.f64.sqrt(diff_sum + diff_comp) } else { 0.0 }
+    (pair_norm, rounded_norm, diff_norm)
+}
+
+fn emit_prec_pass(
+    index: u64, iterations: u64, total: u64, reported: f64,
+    paired: f64, rounded: f64, diff: f64, best: f64, status: str,
+) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("pass index=$index iterations=$iterations total_iterations=$total reported_relative_residual=$reported true_relative_residual_paired=$paired true_relative_residual_rounded=$rounded residual_difference_relative=$diff best_true_relative_residual=$best status=$status")
+}
+
+fn solve_pair_pcg(
+    ke1: [f64; 36], ke2: [f64; 36], blocks: [f64; 36],
+    ny: u64, max_iterations: u64,
+    mut x_hi: Vec<f64>, mut x_lo: Vec<f64>, mut r: Vec<f64>,
+    mut p: Vec<f64>, mut ap: Vec<f64>, inverse: [f64],
+) -> (u64, f64, f64, f64, f64) needs { std.sys.Stdio } fails { PrecSolveError } {
+    let n = x_hi.len()
+    let nodes = (2 * ny + 1) * (ny + 1)
+    for node in 0..nodes {
+        let fx = force_x(node, ny)
+        let ix = 2 * node
+        if fixed_dof(ix, ny) { r[ix] = 0.0 } else { r[ix] = fx }
+        r[ix + 1] = 0.0
+    }
+    let bnorm = norm(r.view_of())
+    if !std.f64.is_finite(bnorm) { fail PrecSolveError.Range }
+    if bnorm == 0.0 {
+        return (0, 0.0, 0.0, 0.0, 0.0)
+    }
+    let target = PCG_TARGET * bnorm
+    let total = 0u64
+    let reported = 1.0
+    let paired_relative = 1.0
+    let rounded_relative = 1.0
+    let difference_relative = 0.0
+    let pass_index = 0u64
+    let best_true = 1.0
+    let stagnant_passes = 0u64
+    loop {
+        pass_index = pass_index + 1
+        let pass_start = total
+        for i in 0..n { p[i] = inverse[i] * r[i] }
+        let initial_rz = dot(r.view_of(), p.view_of())
+        if !(initial_rz > 0.0 && std.f64.is_finite(initial_rz)) {
+            fail PrecSolveError.Breakdown
+        }
+        let rz = initial_rz
+        let pass_done = false
+        while !pass_done && total < max_iterations {
+            let rnorm = norm(r.view_of())
+            if !std.f64.is_finite(rnorm) { fail PrecSolveError.Range }
+            if rnorm <= target {
+                pass_done = true
+            } else {
+                apply("stencil", ke1, ke2, blocks, p.view_of(), ny, mut ap, true)
+                let curvature = dot(p.view_of(), ap.view_of())
+                if !(curvature > 0.0 && std.f64.is_finite(curvature)) {
+                    fail PrecSolveError.Breakdown
+                }
+                let alpha = rz / curvature
+                for i in 0..n {
+                    let (next_hi, next_lo) = pair_accumulate(x_hi[i], x_lo[i], alpha * p[i])
+                    x_hi[i] = next_hi
+                    x_lo[i] = next_lo
+                    r[i] = r[i] - alpha * ap[i]
+                }
+                let next = weighted_diagonal(r.view_of(), inverse)
+                if !(next >= 0.0 && std.f64.is_finite(next)) { fail PrecSolveError.Range }
+                let beta = if rz > 0.0 { next / rz } else { 0.0 }
+                for i in 0..n {
+                    p[i] = inverse[i] * r[i] + beta * p[i]
+                }
+                if !all_finite(x_hi.view_of()) || !all_finite(x_lo.view_of())
+                    || !all_finite(r.view_of()) || !all_finite(p.view_of()) {
+                    fail PrecSolveError.Range
+                }
+                rz = next
+                total = total + 1
+            }
+        }
+        let final_recursive = norm(r.view_of())
+        if !std.f64.is_finite(final_recursive) { fail PrecSolveError.Range }
+        reported = final_recursive / bnorm
+        let (pair_norm, rounded_norm, diff_norm) = compute_pair_residuals(
+            ke1, ke2, ny, x_hi.view_of(), x_lo.view_of(), mut r, mut p, mut ap,
+        )
+        if !std.f64.is_finite(pair_norm) || !std.f64.is_finite(rounded_norm)
+            || !std.f64.is_finite(diff_norm) {
+            fail PrecSolveError.Range
+        }
+        paired_relative = pair_norm / bnorm
+        rounded_relative = rounded_norm / bnorm
+        difference_relative = diff_norm / bnorm
+        let pass_iterations = total - pass_start
+        let improved = pass_index == 1 || paired_relative < best_true
+        if improved {
+            best_true = paired_relative
+            stagnant_passes = 0
+        } else {
+            stagnant_passes = stagnant_passes + 1
+        }
+        if paired_relative <= PCG_ACCEPT {
+            emit_prec_pass(pass_index, pass_iterations, total, reported,
+                paired_relative, rounded_relative, difference_relative, best_true, "accept")
+            return (total, reported, paired_relative, rounded_relative, difference_relative)
+        }
+        if total >= max_iterations {
+            emit_prec_pass(pass_index, pass_iterations, total, reported,
+                paired_relative, rounded_relative, difference_relative, best_true, "not_converged")
+            fail PrecSolveError.NotConverged { iterations: total, residual: paired_relative }
+        }
+        if stagnant_passes >= MAX_STAGNANT_PASSES || pass_index >= MAX_PASSES {
+            emit_prec_pass(pass_index, pass_iterations, total, reported,
+                paired_relative, rounded_relative, difference_relative, best_true, "stagnated")
+            fail PrecSolveError.Stagnated {
+                passes: pass_index,
+                iterations: total,
+                residual: paired_relative,
+                best: best_true,
+            }
+        }
+        emit_prec_pass(pass_index, pass_iterations, total, reported,
+            paired_relative, rounded_relative, difference_relative, best_true, "restart")
+    }
+}
+
+fn node_xy(node: u64, nx: u64, ny: u64, stride: u64) -> (f64, f64) {
+    let i = node % stride
+    let j = node / stride
+    (
+        LENGTH * i.to_f64() / nx.to_f64(),
+        HEIGHT * (j.to_f64() / ny.to_f64() - 0.5),
+    )
+}
+
+fn push_witness_pair(
+    mut out: std.bytes.Bytes, name: str, node: u64, nx: u64, ny: u64,
+    stride: u64, x_hi: [f64], x_lo: [f64],
+) {
+    let (x, y) = node_xy(node, nx, ny, stride)
+    let ux = x_hi[2 * node] + x_lo[2 * node]
+    let uy = x_hi[2 * node + 1] + x_lo[2 * node + 1]
+    out.push_str("witness $name node $node x_m $x y_m $y ux_m $ux uy_m $uy\n")
+}
+
+fn precision_command(args: [str]) -> u8 needs { std.sys.Stdio } {
+    let start = std.perf.now_ns()
+    if args.len() != 3 {
+        std.sys.Stdio.eprintln("p5prec: $USAGE")
+        return 2
+    }
+    let mode = args[0].clone()
+    if mode != "pair" && mode != "export" {
+        std.sys.Stdio.eprintln("p5prec: mode '$mode' is not pair or export")
+        return 2
+    }
+    let ny = try { parse_ny(args[1].clone())? } catch {
+        e => { std.sys.Stdio.eprintln("p5prec: ${describe_input(e)}"); return 2 },
+    }
+    let max_iterations = try { parse_iterations(args[2].clone())? } catch {
+        e => { std.sys.Stdio.eprintln("p5prec: ${describe_input(e)}"); return 2 },
+    }
+    if mode == "export" && ny > EXPORT_MAX_NY {
+        std.sys.Stdio.eprintln("p5prec: export is bounded to ny <= $EXPORT_MAX_NY")
+        return 2
+    }
+    let nx = 2 * ny
+    let stride = nx + 1
+    let nodes = stride * (ny + 1)
+    let elements = 2 * nx * ny
+    let dofs = DIM * nodes
+    if dofs > MAX_DOFS {
+        std.sys.Stdio.eprintln("p5prec: dofs $dofs exceed the cap $MAX_DOFS")
+        return 2
+    }
+    let free = dofs - 3
+
+    let ke1 = local_matrix(false)
+    let ke2 = local_matrix(true)
+    let blocks = build_stencil_blocks(ke1, ke2)
+    let setup_done = std.perf.now_ns()
+
+    // Strict six-vector allocation: x_hi, x_lo, r, p, ap, inverse.
+    let x_hi = zeros(dofs)
+    let x_lo = zeros(dofs)
+    let r = zeros(dofs)
+    let p = zeros(dofs)
+    let ap = zeros(dofs)
+    let inverse = zeros(dofs)
+    prepare_diagonal(ke1, ke2, ny, mut inverse)
+    if !all_finite(inverse.view_of()) {
+        std.sys.Stdio.eprintln("p5prec: non-finite diagonal")
+        return 1
+    }
+    let assembly_done = std.perf.now_ns()
+
+    let solved = try {
+        solve_pair_pcg(
+            ke1, ke2, blocks, ny, max_iterations,
+            mut x_hi, mut x_lo, mut r, mut p, mut ap, inverse.view_of(),
+        )?
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("p5prec: ${describe_prec_solve(e)}")
+            return 1
+        },
+    }
+    let (iterations, reported, paired_relative, rounded_relative, difference_relative) = solved
+    let solve_done = std.perf.now_ns()
+
+    // Observables on the rounded f64 displacement x = fl(x_hi + x_lo).
+    apply_difference_rounded(ke1, ke2, x_hi.view_of(), x_lo.view_of(), ny, mut p, mut ap)
+    for i in 0..dofs { p[i] = p[i] + ap[i] }
+    let work = 0.0
+    let energy_twice = 0.0
+    let balance_fx = 0.0
+    let balance_fy = 0.0
+    let balance_mz = 0.0
+    for node in 0..nodes {
+        let ix = 2 * node
+        let fx = force_x(node, ny)
+        let kx = p[ix]
+        let ky = p[ix + 1]
+        let ux = x_hi[ix] + x_lo[ix]
+        let uy = x_hi[ix + 1] + x_lo[ix + 1]
+        if !std.f64.is_finite(kx) || !std.f64.is_finite(ky) {
+            std.sys.Stdio.eprintln("p5prec: non-finite reaction")
+            return 1
+        }
+        if !std.f64.is_finite(ux) || !std.f64.is_finite(uy) {
+            std.sys.Stdio.eprintln("p5prec: non-finite displacement")
+            return 1
+        }
+        work = work + fx * ux
+        energy_twice = energy_twice + ux * kx + uy * ky
+        r[ix] = kx - fx
+        r[ix + 1] = ky
+        let (xn, yn) = node_xy(node, nx, ny, stride)
+        balance_fx = balance_fx + kx
+        balance_fy = balance_fy + ky
+        balance_mz = balance_mz + xn * ky - yn * kx
+    }
+    let energy = 0.5 * energy_twice
+    let moment = THICKNESS * YOUNG * CURVATURE * HEIGHT * HEIGHT * HEIGHT / 12.0
+    let exact_energy = moment * CURVATURE * LENGTH / 2.0
+    let energy_ratio = energy / exact_energy
+    if !std.f64.is_finite(work) || !std.f64.is_finite(energy)
+        || !std.f64.is_finite(balance_fx) || !std.f64.is_finite(balance_fy)
+        || !std.f64.is_finite(balance_mz) {
+        std.sys.Stdio.eprintln("p5prec: non-finite energy or balance")
+        return 1
+    }
+    if !all_finite(x_hi.view_of()) || !all_finite(x_lo.view_of())
+        || !all_finite(r.view_of()) {
+        std.sys.Stdio.eprintln("p5prec: non-finite output")
+        return 1
+    }
+    let residual_done = std.perf.now_ns()
+
+    let write_start = std.perf.now_ns()
+    let mid = (ny / 2) * stride
+    let top = ny * stride
+    let out = std.bytes.Bytes.new()
+    out.push_str("# p5prec mode $mode ny $ny nodes $nodes elements $elements dofs $dofs free $free\n")
+    out.push_str("residual iterations $iterations reported_relative_residual $reported true_relative_residual_paired $paired_relative true_relative_residual_rounded $rounded_relative residual_difference_relative $difference_relative\n")
+    out.push_str("energy external_work_J $work strain_energy_J $energy strain_energy_over_exact $energy_ratio\n")
+    out.push_str("reaction rx_middle_N ${r[2 * mid]} ry_middle_N ${r[2 * mid + 1]} rx_top_N ${r[2 * top]}\n")
+    out.push_str("balance total_fx_N $balance_fx total_fy_N $balance_fy total_mz_Nm $balance_mz\n")
+    push_witness_pair(mut out, "left_mid", mid, nx, ny, stride, x_hi.view_of(), x_lo.view_of())
+    push_witness_pair(mut out, "right_mid", mid + nx, nx, ny, stride, x_hi.view_of(), x_lo.view_of())
+    push_witness_pair(mut out, "left_bottom", 0, nx, ny, stride, x_hi.view_of(), x_lo.view_of())
+    push_witness_pair(mut out, "right_top", top + nx, nx, ny, stride, x_hi.view_of(), x_lo.view_of())
+    push_witness_pair(mut out, "center", mid + nx / 2, nx, ny, stride, x_hi.view_of(), x_lo.view_of())
+    if mode == "export" {
+        for node in 0..nodes {
+            let id = node + 1
+            let ix = 2 * node
+            out.push_str("pair node $id ux_hi ${x_hi[ix]} ux_lo ${x_lo[ix]} uy_hi ${x_hi[ix + 1]} uy_lo ${x_lo[ix + 1]}\n")
+        }
+    }
+    try { std.sys.Stdio.write_out(out.view_of())? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("p5prec: cannot write results")
+            return 1
+        },
+    }
+    let write_done = std.perf.now_ns()
+
+    let setup_ns = setup_done - start
+    let assembly_ns = assembly_done - setup_done
+    let solve_ns = solve_done - assembly_done
+    let residual_ns = residual_done - solve_done
+    let write_ns = write_done - write_start
+    let total_ns = write_done - start
+    std.sys.Stdio.eprintln("timing mode=$mode ny=$ny nodes=$nodes elements=$elements dofs=$dofs free=$free iterations=$iterations reported_relative_residual=$reported true_relative_residual_paired=$paired_relative true_relative_residual_rounded=$rounded_relative residual_difference_relative=$difference_relative setup_ns=$setup_ns assembly_ns=$assembly_ns solve_ns=$solve_ns residual_ns=$residual_ns write_ns=$write_ns total_ns=$total_ns")
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    precision_command(args.view_of())
+}

@@ -1,6 +1,6 @@
 BLOOD ?= $(HOME)/.local/bin/blood
 
-.PHONY: reinforced check lint test example example-bar clean
+.PHONY: reinforced check lint test example example-bar example-mesh example-tie2d verify-tie2d clean
 
 reinforced:
 	@mkdir -p build
@@ -20,6 +20,15 @@ example: reinforced
 
 example-bar: reinforced
 	./build/reinforced examples/bar_t3.txt
+
+example-mesh: reinforced
+	./build/reinforced examples/bar_mesh.txt
+
+example-tie2d: reinforced
+	./build/reinforced examples/tie2d_elastic_local.txt
+
+verify-tie2d: reinforced
+	python3 -I validation/tie2d_coupled/check.py --binary build/reinforced
 
 clean:
 	rm -rf build __pycache__ tests/__pycache__

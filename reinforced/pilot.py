@@ -16,6 +16,13 @@ from typing import Iterable, Sequence
 __all__ = [
     "Concrete", "Steel", "Section", "StepRecord", "Result",
     "Triangle", "Rebar", "BarStepRecord", "BarResult",
+    "MeshBarSegment", "MeshBarSegmentStep", "MeshBarStepRecord",
+    "MeshBarResult", "partition_bar", "format_mesh_bar_model",
+    "solve_bar_mesh",
+    "ElasticConcrete", "CoupledTieModel",
+    "CoupledConcreteElementStep", "CoupledSteelSegmentStep",
+    "CoupledNodeStep", "CoupledStepRecord", "CoupledResult",
+    "format_coupled_model", "solve_coupled_tie",
     "InputRejected", "SolveFailed", "PilotError",
     "format_model", "solve", "format_bar_model", "solve_bar",
 ]
@@ -828,3 +835,1693 @@ def solve_bar(
     )
     return BarResult(steel=steel, triangle=triangle, rebar=rebar,
                      steps=records)
+
+
+# ---- Assembly of a rectilinear steel rebar crossing conforming T3 triangles --
+
+_MESH_BARY_TOL = 1e-9
+_MESH_BREAK_TOL = 1e-12
+_MESH_SEGMENT_COLUMNS = (
+    "seg", "step", "length_m", "strain", "steel_stress_Pa",
+    "steel_yield_Pa", "steel_plastic_strain", "steel_alpha",
+    "steel_tangent_Pa", "steel_dissipation_J_m3",
+    "steel_dissipation_step_J_m3", "steel_energy_J_m3",
+    "steel_regime", "axial_force_N", "segment_energy_J",
+)
+_MESH_GLOBAL_COLUMNS = (
+    "global", "step", "length_m", "energy_J",
+    "dissipation_step_J", "force_nnz", "tangent_nnz",
+)
+
+
+@dataclass(frozen=True)
+class MeshBarSegment:
+    """One bar piece owned by exactly one triangle, ordered from P to Q."""
+    index: int
+    nodes: tuple[int, int, int]
+    triangle: Triangle
+    px: float
+    py: float
+    qx: float
+    qy: float
+    length: float
+
+
+@dataclass(frozen=True)
+class MeshBarSegmentStep:
+    step: int
+    segment: int
+    length: float
+    strain: float
+    steel_stress: float
+    steel_yield: float
+    steel_plastic_strain: float
+    steel_alpha: float
+    steel_tangent: float
+    steel_dissipation: float
+    steel_dissipation_step: float
+    steel_energy: float
+    steel_regime: str
+    axial_force: float
+    segment_energy: float
+
+
+@dataclass(frozen=True)
+class MeshBarStepRecord:
+    step: int
+    length: float
+    energy: float
+    dissipation_step: float
+    forces: tuple[tuple[int, float], ...]
+    tangent: tuple[tuple[int, int, float], ...]
+    segments: tuple[MeshBarSegmentStep, ...]
+
+
+@dataclass(frozen=True)
+class MeshBarResult:
+    steel: Steel
+    nodes: tuple[tuple[float, float], ...]
+    triangles: tuple[tuple[int, int, int], ...]
+    rebar: Rebar
+    segments: tuple[MeshBarSegment, ...]
+    length: float
+    steps: tuple[MeshBarStepRecord, ...]
+
+
+def _barycentric_normalized(triangle: Triangle, px: float, py: float):
+    x0, y0, scale, ux, uy, vx, vy, det = _triangle_normalized(triangle)
+    rx = (px - x0) / scale
+    ry = (py - y0) / scale
+    if not (math.isfinite(rx) and math.isfinite(ry)):
+        raise ValueError("normalized point is not finite")
+    l2 = (rx * vy - vx * ry) / det
+    l3 = (ux * ry - rx * uy) / det
+    l1 = 1.0 - l2 - l3
+    if not all(math.isfinite(v) for v in (l1, l2, l3)):
+        raise ValueError("barycentric coordinates are not finite")
+    return (l1, l2, l3)
+
+
+def _triangle_from_nodes(nodes, conn) -> Triangle:
+    (x1, y1), (x2, y2), (x3, y3) = (nodes[conn[0]], nodes[conn[1]],
+                                    nodes[conn[2]])
+    return Triangle(x1, y1, x2, y2, x3, y3)
+
+
+def _segments_touch(a, b, c, d, eps: float) -> bool:
+    def cross(ox, oy, px, py, qx, qy):
+        return (px - ox) * (qy - oy) - (py - oy) * (qx - ox)
+
+    def orient(p, q, r):
+        return cross(p[0], p[1], q[0], q[1], r[0], r[1])
+
+    def on_segment(p, q, r):
+        return (min(p[0], r[0]) - eps <= q[0] <= max(p[0], r[0]) + eps
+                and min(p[1], r[1]) - eps <= q[1] <= max(p[1], r[1]) + eps)
+
+    o1 = orient(a, b, c)
+    o2 = orient(a, b, d)
+    o3 = orient(c, d, a)
+    o4 = orient(c, d, b)
+    scale = max(1.0, abs(a[0]), abs(a[1]), abs(b[0]), abs(b[1]),
+                abs(c[0]), abs(c[1]), abs(d[0]), abs(d[1]))
+    tol = eps * scale * scale
+    if (o1 > tol and o2 < -tol or o1 < -tol and o2 > tol) \
+            and (o3 > tol and o4 < -tol or o3 < -tol and o4 > tol):
+        return True
+    if abs(o1) <= tol and on_segment(a, c, b):
+        return True
+    if abs(o2) <= tol and on_segment(a, d, b):
+        return True
+    if abs(o3) <= tol and on_segment(c, a, d):
+        return True
+    if abs(o4) <= tol and on_segment(c, b, d):
+        return True
+    return False
+
+
+def _prepare_mesh(nodes, triangles):
+    if isinstance(nodes, (str, bytes)):
+        raise ValueError("nodes must be a sequence of (x, y) pairs")
+    node_list = []
+    for item in nodes:
+        try:
+            x, y = item
+        except (TypeError, ValueError) as exc:
+            raise ValueError("each node must be a pair (x, y)") from exc
+        node_list.append((_finite(x, "node x"), _finite(y, "node y")))
+    if len(node_list) < 3:
+        raise ValueError("a conforming mesh needs at least three nodes")
+    span = max(max(abs(x), abs(y)) for x, y in node_list)
+    if not span > 0.0:
+        raise ValueError("mesh has zero extent")
+    coord_tol = 1e-12 * max(1.0, span)
+    for i in range(len(node_list)):
+        for j in range(i + 1, len(node_list)):
+            dx = node_list[i][0] - node_list[j][0]
+            dy = node_list[i][1] - node_list[j][1]
+            if math.hypot(dx, dy) <= coord_tol:
+                raise ValueError("mesh has duplicate node coordinates")
+    try:
+        tri_iter = list(triangles)
+    except TypeError as exc:
+        raise ValueError("triangles must be a sequence of node triples") from exc
+    if not tri_iter:
+        raise ValueError("at least one triangle is required")
+    tri_list = []
+    seen = set()
+    for tri in tri_iter:
+        try:
+            vals = list(tri)
+        except TypeError as exc:
+            raise ValueError("each triangle must contain three node indices") from exc
+        if len(vals) != 3:
+            raise ValueError("each triangle must contain three node indices")
+        for v in vals:
+            if isinstance(v, bool) or not isinstance(v, int):
+                raise ValueError("triangle node indices must be integers")
+            if not 0 <= v < len(node_list):
+                raise ValueError("triangle node index out of range")
+        if len(set(vals)) != 3:
+            raise ValueError("triangle repeats a node")
+        conn = (vals[0], vals[1], vals[2])
+        _triangle_check(_triangle_from_nodes(node_list, conn))
+        key = tuple(sorted(conn))
+        if key in seen:
+            raise ValueError("duplicate triangle in mesh")
+        seen.add(key)
+        tri_list.append(conn)
+    # Conforming triangulation: each edge belongs to at most two triangles.
+    edge_owners: dict[tuple[int, int], list[int]] = {}
+    tri_edges = []
+    for ti, conn in enumerate(tri_list):
+        edges = []
+        for a, b in ((conn[0], conn[1]), (conn[1], conn[2]),
+                     (conn[2], conn[0])):
+            key = (a, b) if a < b else (b, a)
+            edge_owners.setdefault(key, []).append(ti)
+            edges.append(key)
+        tri_edges.append(edges)
+    for key, owners in edge_owners.items():
+        if len(owners) > 2:
+            raise ValueError("non-manifold mesh edge shared by more than two triangles")
+    # No node may lie inside another triangle or in the interior of its edge.
+    tri_objs = [_triangle_from_nodes(node_list, conn) for conn in tri_list]
+    for ni, (x, y) in enumerate(node_list):
+        for ti, conn in enumerate(tri_list):
+            if ni in conn:
+                continue
+            bary = _barycentric_normalized(tri_objs[ti], x, y)
+            if min(bary) >= -_MESH_BARY_TOL:
+                raise ValueError(
+                    "nonconforming mesh: node lies on or inside a triangle "
+                    "it is not connected to"
+                )
+    # Distinct triangle edges may not cross or touch without a shared node.
+    all_edges = []
+    for ti, edges in enumerate(tri_edges):
+        for a, b in edges:
+            all_edges.append((ti, a, b))
+    for i in range(len(all_edges)):
+        ti, a, b = all_edges[i]
+        pa, pb = node_list[a], node_list[b]
+        for j in range(i + 1, len(all_edges)):
+            tj, c, d = all_edges[j]
+            if ti == tj:
+                continue
+            if a == c or a == d or b == c or b == d:
+                continue
+            pc, pd = node_list[c], node_list[d]
+            if _segments_touch(pa, pb, pc, pd, 1e-12):
+                raise ValueError(
+                    "nonconforming mesh: triangle edges cross or touch "
+                    "without a shared node"
+                )
+    return tuple(node_list), tuple(tri_list)
+
+
+def partition_bar(nodes, triangles, rebar: Rebar):
+    """Split a straight bar across conforming T3 triangles.
+
+    Each positive-length piece is owned by exactly one triangle. A piece lying
+    on a shared edge or passing through a vertex is assigned to the triangle
+    with the smallest index; strict interiors must be unique. Gaps and
+    ambiguous overlaps are refused; the piece lengths sum to |Q - P| once.
+    """
+    if not isinstance(rebar, Rebar):
+        raise ValueError("rebar must be a Rebar instance")
+    node_list, tri_list = _prepare_mesh(nodes, triangles)
+    px, py, qx, qy = rebar.px, rebar.py, rebar.qx, rebar.qy
+    dx, dy = qx - px, qy - py
+    if not (math.isfinite(dx) and math.isfinite(dy)):
+        raise ValueError("bar endpoints separation is not finite")
+    scale = max(abs(dx), abs(dy))
+    if not scale > 0.0 or not math.isfinite(scale):
+        raise ValueError("bar has zero or non-finite length")
+    total = scale * math.hypot(dx / scale, dy / scale)
+    if not math.isfinite(total) or total < _MIN_NORMAL:
+        raise ValueError("bar length is outside the normal f64 range")
+    tri_objs = [_triangle_from_nodes(node_list, conn) for conn in tri_list]
+    breaks = [0.0]
+    roots = []
+    for tri in tri_objs:
+        lp = _barycentric_normalized(tri, px, py)
+        lq = _barycentric_normalized(tri, qx, qy)
+        for i in range(3):
+            delta = lq[i] - lp[i]
+            if delta != 0.0:
+                t = -lp[i] / delta
+                if 0.0 < t < 1.0 and math.isfinite(t):
+                    roots.append(t)
+    roots.sort()
+    for t in roots:
+        if t - breaks[-1] > _MESH_BREAK_TOL:
+            breaks.append(t)
+    if 1.0 - breaks[-1] > _MESH_BREAK_TOL:
+        breaks.append(1.0)
+    else:
+        breaks[-1] = 1.0
+    if len(breaks) < 2:
+        raise ValueError("bar partition produced no interval")
+    intervals = []
+    for k in range(len(breaks) - 1):
+        t0, t1 = breaks[k], breaks[k + 1]
+        if not t1 > t0:
+            continue
+        tm = 0.5 * (t0 + t1)
+        mx = px + tm * dx
+        my = py + tm * dy
+        strict = []
+        contained = []
+        for ti, tri in enumerate(tri_objs):
+            bary = _barycentric_normalized(tri, mx, my)
+            if min(bary) < -_BAR_INSIDE_TOL:
+                continue
+            # A T3 is convex. Use the same endpoint test as _bar_geometry
+            # before applying the index tie-break on a shared edge.
+            if any(min(_barycentric_normalized(tri, px + t * dx, py + t * dy))
+                   < -_BAR_INSIDE_TOL for t in (t0, t1)):
+                continue
+            contained.append(ti)
+            if min(bary) > _BAR_INSIDE_TOL:
+                strict.append(ti)
+        if len(strict) > 1:
+            raise ValueError("ambiguous bar overlap: interval lies inside multiple triangles")
+        if len(strict) == 1:
+            owner = strict[0]
+        else:
+            if not contained:
+                raise ValueError("bar gap: an interval is not covered by any triangle")
+            owner = min(contained)
+        intervals.append((t0, t1, owner))
+    merged = []
+    for t0, t1, owner in intervals:
+        if merged and merged[-1][2] == owner:
+            merged[-1] = (merged[-1][0], t1, owner)
+        else:
+            merged.append((t0, t1, owner))
+    segments = []
+    length_sum = 0.0
+    for index, (t0, t1, owner) in enumerate(merged):
+        conn = tri_list[owner]
+        triangle = tri_objs[owner]
+        spx = px + t0 * dx
+        spy = py + t0 * dy
+        sqx = px + t1 * dx
+        sqy = py + t1 * dy
+        seg_rebar = Rebar(rebar.As, spx, spy, sqx, sqy)
+        geometry = _bar_geometry(triangle, seg_rebar)
+        length = geometry["length"]
+        if not length > 0.0:
+            raise ValueError("partition produced a non-positive segment length")
+        length_sum += length
+        segments.append(MeshBarSegment(
+            index=index, nodes=conn, triangle=triangle,
+            px=spx, py=spy, qx=sqx, qy=sqy, length=length,
+        ))
+    if abs(length_sum - total) > 1e-8 * max(total, length_sum):
+        raise ValueError("partition segment lengths do not add up to the full bar length")
+    if not segments:
+        raise ValueError("bar partition produced no segment")
+    return tuple(segments)
+
+
+def _mesh_displacements(displacements, dof: int):
+    out = []
+    if isinstance(displacements, (str, bytes)):
+        raise ValueError("displacements must be a sequence of step vectors")
+    for step in displacements:
+        try:
+            values = list(step)
+        except TypeError as exc:
+            raise ValueError("each displacement step must be a sequence") from exc
+        if len(values) != dof:
+            raise ValueError(
+                f"each mesh displacement step must contain {dof} values"
+            )
+        out.append(tuple(_finite(x, "displacement") for x in values))
+    if not out:
+        raise ValueError("at least one displacement step is required")
+    return tuple(out)
+
+
+def _mesh_segments_for(steel: Steel, nodes, triangles, rebar: Rebar):
+    node_list, tri_list = _prepare_mesh(nodes, triangles)
+    segments = partition_bar(node_list, tri_list, rebar)
+    total = sum(seg.length for seg in segments)
+    return node_list, tri_list, segments, total
+
+
+def format_mesh_bar_model(
+    steel: Steel, nodes, triangles, rebar: Rebar,
+    displacements,
+) -> str:
+    """Format the conforming T3 mesh rebar assembly model."""
+    if not isinstance(steel, Steel):
+        raise ValueError("steel must be a Steel instance")
+    node_list, tri_list, segments, total = _mesh_segments_for(
+        steel, nodes, triangles, rebar,
+    )
+    values = _mesh_displacements(displacements, 2 * len(node_list))
+    lines = [
+        "# reinforced embedded rebar mesh model",
+        "steel " + " ".join(_format_number(x) for x in
+                            (steel.Es, steel.fy, steel.H)),
+        f"nodes {len(node_list)}",
+        "bar " + " ".join(_format_number(x) for x in
+                          (rebar.As, rebar.px, rebar.py, rebar.qx, rebar.qy)),
+    ]
+    for seg in segments:
+        tri = seg.triangle
+        lines.append(
+            "segment "
+            + " ".join(str(v) for v in seg.nodes)
+            + " "
+            + " ".join(_format_number(x) for x in (
+                tri.x1, tri.y1, tri.x2, tri.y2, tri.x3, tri.y3,
+                seg.px, seg.py, seg.qx, seg.qy,
+            ))
+        )
+    for step in values:
+        lines.append("displacement " + " ".join(_format_number(x) for x in step))
+    return "\n".join(lines) + "\n"
+
+
+def _parse_mesh_headers(headers, steel: Steel, nodes, triangles, rebar: Rebar,
+                        segments):
+    if len(headers) != 6 + len(segments):
+        raise PilotError(f"expected {6 + len(segments)} header lines, got {len(headers)}")
+    if not headers[0].startswith("# reinforced embedded rebar mesh:"):
+        raise PilotError("missing embedded rebar mesh identity header")
+    steel_tokens = headers[1].split()
+    if (len(steel_tokens) != 8 or steel_tokens[:3] != ["#", "steel", "Es_Pa"]
+            or steel_tokens[4] != "fy_Pa" or steel_tokens[6] != "H_Pa"):
+        raise PilotError("malformed mesh steel header")
+    _check_header_value(steel_tokens[3], "steel Es_Pa", steel.Es)
+    _check_header_value(steel_tokens[5], "steel fy_Pa", steel.fy)
+    _check_header_value(steel_tokens[7], "steel H_Pa", steel.H)
+    bar_tokens = headers[2].split()
+    if (len(bar_tokens) != 8 or bar_tokens[:3] != ["#", "bar", "As_m2"]
+            or bar_tokens[4] != "length_m" or bar_tokens[6] != "segment_count"):
+        raise PilotError("malformed mesh bar header")
+    _check_header_value(bar_tokens[3], "bar As_m2", rebar.As)
+    total = sum(seg.length for seg in segments)
+    _check_header_value(bar_tokens[5], "bar length_m", total)
+    try:
+        count = int(bar_tokens[7])
+    except ValueError as exc:
+        raise PilotError("malformed segment_count header") from exc
+    if count != len(segments):
+        raise PilotError("segment_count does not match the partition")
+    node_tokens = headers[3].split()
+    if len(node_tokens) != 3 or node_tokens[:2] != ["#", "nodes"]:
+        raise PilotError("malformed nodes header")
+    try:
+        node_count = int(node_tokens[2])
+    except ValueError as exc:
+        raise PilotError("malformed nodes header count") from exc
+    if node_count != len(nodes):
+        raise PilotError("nodes header count does not match the mesh")
+    for i, seg in enumerate(segments):
+        tokens = headers[4 + i].split()
+        if len(tokens) != 23 or tokens[:2] != ["#", "segment"]:
+            raise PilotError(f"malformed segment header {i}")
+        try:
+            header_index = int(tokens[2])
+            header_nodes = (int(tokens[3]), int(tokens[4]), int(tokens[5]))
+        except ValueError as exc:
+            raise PilotError(f"malformed segment header {i}") from exc
+        if header_index != seg.index or header_nodes != seg.nodes:
+            raise PilotError(f"segment header {i} index or nodes mismatch")
+        tri = seg.triangle
+        expected = (
+            tri.x1, tri.y1, tri.x2, tri.y2, tri.x3, tri.y3,
+            seg.px, seg.py, seg.qx, seg.qy, seg.length,
+        )
+        for k, want in enumerate(expected):
+            _check_header_value(tokens[6 + k], f"segment {i} geometry", want)
+        geometry = _bar_geometry(
+            tri, Rebar(rebar.As, seg.px, seg.py, seg.qx, seg.qy),
+        )
+        _check_header_value(tokens[16], f"segment {i} length", geometry["length"])
+        for k in range(6):
+            _check_header_value(tokens[17 + k], f"segment {i} b{k}",
+                                geometry["b"][k])
+    seg_cols = headers[4 + len(segments)].split()
+    if seg_cols[:2] != ["#", "segment_columns"] \
+            or tuple(seg_cols[2:]) != _MESH_SEGMENT_COLUMNS:
+        raise PilotError("unexpected segment column header")
+    glob_cols = headers[5 + len(segments)].split()
+    if glob_cols[:2] != ["#", "global_columns"] \
+            or tuple(glob_cols[2:]) != _MESH_GLOBAL_COLUMNS:
+        raise PilotError("unexpected global column header")
+
+
+def _compare_sparse(reported, reference, what: str, step: int, identity):
+    reported_map = {}
+    previous = None
+    for key in reported:
+        if previous is not None and key <= previous:
+            raise PilotError(f"step {step}: {what} entries are not strictly sorted")
+        previous = key
+    for item in reported:
+        if identity == "force":
+            row, value = item
+            key = row
+        else:
+            row, col, value = item
+            key = (row, col)
+        if key in reported_map:
+            raise PilotError(f"step {step}: duplicate {what} entry")
+        reported_map[key] = value
+    scale = max([abs(v) for v in reported_map.values()] + [0.0])
+    for key in set(reported_map) | set(reference):
+        a = reported_map.get(key, 0.0)
+        b = reference.get(key, 0.0)
+        if abs(a - b) > 1e-8 * max(scale, abs(a), abs(b), 1e-300):
+            raise PilotError(
+                f"step {step}: {what} entry {key} disagrees with segment assembly"
+            )
+
+
+def _parse_mesh_bar_output(
+    stdout: str, steel: Steel, nodes, triangles, rebar: Rebar,
+    segments, displacements,
+):
+    node_list = tuple(nodes)
+    tri_list = tuple(triangles)
+    dof = 2 * len(node_list)
+    lines = stdout.splitlines()
+    headers = [line for line in lines if line.startswith("#")]
+    data = [line for line in lines if not line.startswith("#")]
+    _parse_mesh_headers(headers, steel, node_list, tri_list, rebar, segments)
+    geometries = []
+    for seg in segments:
+        geometry = _bar_geometry(
+            seg.triangle, Rebar(rebar.As, seg.px, seg.py, seg.qx, seg.qy),
+        )
+        geometries.append(geometry)
+    states = [(0.0, 0.0, 0.0) for _ in segments]
+    pos = 0
+    records = []
+    for expected_step, target in enumerate(displacements, 1):
+        seg_records = []
+        force_ref: dict[int, float] = {}
+        tan_ref: dict[tuple[int, int], float] = {}
+        energy_ref = 0.0
+        ddiss_ref = 0.0
+        for s, seg in enumerate(segments):
+            if pos >= len(data):
+                raise PilotError(f"step {expected_step}: missing segment {s} record")
+            fields = data[pos].split()
+            pos += 1
+            if len(fields) != 16 or fields[0] != "segment":
+                raise PilotError(f"step {expected_step}: malformed segment record")
+            try:
+                seg_index = int(fields[1])
+                step_index = int(fields[2])
+            except ValueError as exc:
+                raise PilotError(f"step {expected_step}: invalid segment indices") from exc
+            if seg_index != s or step_index != expected_step:
+                raise PilotError(f"step {expected_step}: segment index/step mismatch")
+            length = _num(fields[3], "segment length")
+            strain = _num(fields[4], "segment strain")
+            s_stress = _num(fields[5], "segment stress")
+            s_yield = _num(fields[6], "segment yield")
+            s_eps_p = _num(fields[7], "segment plastic strain")
+            s_alpha = _num(fields[8], "segment alpha")
+            s_tangent = _num(fields[9], "segment tangent")
+            s_diss = _num(fields[10], "segment dissipation")
+            s_ddiss = _num(fields[11], "segment step dissipation")
+            s_energy = _num(fields[12], "segment energy")
+            regime = fields[13]
+            axial = _num(fields[14], "segment axial force")
+            seg_energy = _num(fields[15], "segment energy total")
+            if regime not in _STEEL_REGIMES:
+                raise PilotError(f"step {expected_step}: invalid segment regime")
+            geometry = geometries[s]
+            b = geometry["b"]
+            local = []
+            for node in seg.nodes:
+                local.extend((target[2 * node], target[2 * node + 1]))
+            strain_terms = [b[i] * local[i] for i in range(6)]
+            strain_ref = sum(strain_terms)
+            strain_scale = max(abs(strain_ref),
+                               sum(abs(v) for v in strain_terms))
+            if abs(strain - strain_ref) > 1e-9 * strain_scale + 1e-300:
+                raise PilotError(
+                    f"step {expected_step}: segment {s} strain does not match "
+                    "bonded interpolation"
+                )
+            ref = _steel_ref_step(steel, states[s], strain)
+            if regime != ref["regime"]:
+                raise PilotError(f"step {expected_step}: segment {s} regime mismatch")
+            if not _close(s_stress, ref["stress"], abs(ref["stress"]), 1e-8):
+                raise PilotError(f"step {expected_step}: segment {s} stress mismatch")
+            if not _close(s_yield, ref["yield"], abs(ref["yield"]), 1e-8):
+                raise PilotError(f"step {expected_step}: segment {s} yield mismatch")
+            if not _close(s_eps_p, ref["eps_p"],
+                          max(abs(ref["eps_p"]), abs(strain)), 1e-8):
+                raise PilotError(f"step {expected_step}: segment {s} plastic strain mismatch")
+            if not _close(s_alpha, ref["alpha"],
+                          max(abs(ref["alpha"]), abs(ref["eps_p"]), abs(strain)), 1e-8):
+                raise PilotError(f"step {expected_step}: segment {s} alpha mismatch")
+            if not _close(s_tangent, ref["tangent"], abs(ref["tangent"]), 1e-8):
+                raise PilotError(f"step {expected_step}: segment {s} tangent mismatch")
+            if not _close(s_diss, ref["dissipation"], abs(ref["dissipation"]), 1e-8):
+                raise PilotError(f"step {expected_step}: segment {s} dissipation mismatch")
+            if not _close(s_ddiss, ref["ddiss"], max(abs(ref["ddiss"]), 1e-300), 1e-8):
+                raise PilotError(f"step {expected_step}: segment {s} step dissipation mismatch")
+            if not _close(s_energy, ref["energy"], abs(ref["energy"]), 1e-8):
+                raise PilotError(f"step {expected_step}: segment {s} energy mismatch")
+            if not _close(length, seg.length, abs(seg.length), 1e-9):
+                raise PilotError(f"step {expected_step}: segment {s} length mismatch")
+            axial_ref = rebar.As * s_stress
+            if not _close(axial, axial_ref, abs(axial_ref)):
+                raise PilotError(f"step {expected_step}: segment {s} axial force mismatch")
+            seg_energy_ref = rebar.As * seg.length * ref["energy"]
+            if not _close(seg_energy, seg_energy_ref, abs(seg_energy_ref), 1e-8):
+                raise PilotError(f"step {expected_step}: segment {s} total energy mismatch")
+            states[s] = ref["state"]
+            energy_ref += seg_energy_ref
+            ddiss_ref += rebar.As * seg.length * ref["ddiss"]
+            f_local = [axial_ref * seg.length * b[i] for i in range(6)]
+            stiffness = rebar.As * ref["tangent"] * seg.length
+            for i in range(6):
+                row = 2 * seg.nodes[i // 2] + i % 2
+                force_ref[row] = force_ref.get(row, 0.0) + f_local[i]
+                for j in range(6):
+                    col = 2 * seg.nodes[j // 2] + j % 2
+                    key = (row, col)
+                    tan_ref[key] = tan_ref.get(key, 0.0) + stiffness * b[i] * b[j]
+            seg_records.append(MeshBarSegmentStep(
+                step=expected_step, segment=s, length=length, strain=strain,
+                steel_stress=s_stress, steel_yield=s_yield,
+                steel_plastic_strain=s_eps_p, steel_alpha=s_alpha,
+                steel_tangent=s_tangent, steel_dissipation=s_diss,
+                steel_dissipation_step=s_ddiss, steel_energy=s_energy,
+                steel_regime=regime, axial_force=axial,
+                segment_energy=seg_energy,
+            ))
+        if pos >= len(data):
+            raise PilotError(f"step {expected_step}: missing global record")
+        fields = data[pos].split()
+        pos += 1
+        if len(fields) != 7 or fields[0] != "global":
+            raise PilotError(f"step {expected_step}: malformed global record")
+        try:
+            g_step = int(fields[1])
+            nnz_f = int(fields[5])
+            nnz_t = int(fields[6])
+        except ValueError as exc:
+            raise PilotError(f"step {expected_step}: invalid global record integers") from exc
+        if g_step != expected_step:
+            raise PilotError(f"step {expected_step}: global step mismatch")
+        g_length = _num(fields[2], "global length")
+        g_energy = _num(fields[3], "global energy")
+        g_ddiss = _num(fields[4], "global step dissipation")
+        total = sum(seg.length for seg in segments)
+        if not _close(g_length, total, total, 1e-9):
+            raise PilotError(f"step {expected_step}: global length mismatch")
+        if not _close(g_energy, energy_ref, abs(energy_ref), 1e-8):
+            raise PilotError(f"step {expected_step}: global energy is not additive")
+        if not _close(g_ddiss, ddiss_ref, abs(ddiss_ref), 1e-8):
+            raise PilotError(f"step {expected_step}: global dissipation is not additive")
+        if nnz_f < 0 or nnz_t < 0:
+            raise PilotError(f"step {expected_step}: negative sparse counts")
+        forces = []
+        prev_row = -1
+        for _ in range(nnz_f):
+            if pos >= len(data):
+                raise PilotError(f"step {expected_step}: missing force entry")
+            fields = data[pos].split()
+            pos += 1
+            if len(fields) != 4 or fields[0] != "force":
+                raise PilotError(f"step {expected_step}: malformed force entry")
+            try:
+                f_step = int(fields[1])
+                row = int(fields[2])
+            except ValueError as exc:
+                raise PilotError(f"step {expected_step}: invalid force indices") from exc
+            if f_step != expected_step or not 0 <= row < dof:
+                raise PilotError(f"step {expected_step}: force step or row out of range")
+            if row <= prev_row:
+                raise PilotError(f"step {expected_step}: force rows not strictly sorted")
+            prev_row = row
+            value = _num(fields[3], "force value")
+            if value == 0.0:
+                raise PilotError(f"step {expected_step}: zero force stored in sparse output")
+            forces.append((row, value))
+        tangent = []
+        prev_key = (-1, -1)
+        for _ in range(nnz_t):
+            if pos >= len(data):
+                raise PilotError(f"step {expected_step}: missing tangent entry")
+            fields = data[pos].split()
+            pos += 1
+            if len(fields) != 5 or fields[0] != "tangent":
+                raise PilotError(f"step {expected_step}: malformed tangent entry")
+            try:
+                t_step = int(fields[1])
+                row = int(fields[2])
+                col = int(fields[3])
+            except ValueError as exc:
+                raise PilotError(f"step {expected_step}: invalid tangent indices") from exc
+            if t_step != expected_step or not 0 <= row < dof or not 0 <= col < dof:
+                raise PilotError(f"step {expected_step}: tangent step or indices out of range")
+            if (row, col) <= prev_key:
+                raise PilotError(f"step {expected_step}: tangent entries not strictly sorted")
+            prev_key = (row, col)
+            value = _num(fields[4], "tangent value")
+            if value == 0.0:
+                raise PilotError(f"step {expected_step}: zero tangent stored in sparse output")
+            tangent.append((row, col, value))
+        _compare_sparse(forces, force_ref, "force", expected_step, "force")
+        _compare_sparse(tangent, tan_ref, "tangent", expected_step, "tangent")
+        records.append(MeshBarStepRecord(
+            step=expected_step, length=g_length, energy=g_energy,
+            dissipation_step=g_ddiss, forces=tuple(forces),
+            tangent=tuple(tangent), segments=tuple(seg_records),
+        ))
+    if pos != len(data):
+        raise PilotError("unexpected extra data lines after the last step")
+    return tuple(records)
+
+
+def solve_bar_mesh(
+    steel: Steel, nodes, triangles, rebar: Rebar, displacements, *,
+    binary: str | Path | None = None, timeout: float = 30.0,
+) -> MeshBarResult:
+    """Partition a bar across a conforming T3 mesh and run the Blood assembly."""
+    if not isinstance(steel, Steel):
+        raise ValueError("steel must be a Steel instance")
+    if not isinstance(rebar, Rebar):
+        raise ValueError("rebar must be a Rebar instance")
+    node_list, tri_list, segments, total = _mesh_segments_for(
+        steel, nodes, triangles, rebar,
+    )
+    displacement_tuple = _mesh_displacements(displacements, 2 * len(node_list))
+    text = format_mesh_bar_model(
+        steel, node_list, tri_list, rebar, displacement_tuple,
+    )
+    if binary is None:
+        binary = Path(__file__).resolve().parent / "build" / "reinforced"
+    binary = Path(binary)
+    if not binary.is_file():
+        raise PilotError(f"reinforced binary not found: {binary}")
+    if not math.isfinite(timeout) or timeout <= 0.0:
+        raise ValueError("timeout must be positive and finite")
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", suffix=".txt", delete=True,
+        ) as handle:
+            handle.write(text)
+            handle.flush()
+            proc = subprocess.run(
+                [str(binary), handle.name],
+                capture_output=True, text=True, timeout=timeout,
+                check=False,
+            )
+    except subprocess.TimeoutExpired as exc:
+        raise SolveFailed("reinforced executable timed out") from exc
+    if proc.returncode == 2:
+        raise InputRejected(proc.stderr.strip() or "input rejected")
+    if proc.returncode != 0:
+        raise SolveFailed(
+            f"exit status {proc.returncode}: {proc.stderr.strip()}"
+        )
+    if proc.stderr:
+        raise PilotError(f"unexpected stderr on success: {proc.stderr!r}")
+    records = _parse_mesh_bar_output(
+        proc.stdout, steel, node_list, tri_list, rebar, segments,
+        displacement_tuple,
+    )
+    return MeshBarResult(
+        steel=steel, nodes=node_list, triangles=tri_list, rebar=rebar,
+        segments=segments, length=total, steps=records,
+    )
+
+
+# ---- Coupled T3 concrete + embedded rebar tie --------------------------------
+
+_COUPLED_FORMULATIONS = ("local_net_volume", "uniform_smeared_net")
+_COUPLED_CONCRETE_COLUMNS = (
+    "step", "element", "area_m2", "thickness_m", "volume_m3", "exx", "eyy",
+    "gamma_xy", "sxx_Pa", "syy_Pa", "sxy_Pa", "damage", "kappa",
+    "tangent_Pa", "secant_Pa", "energy_density_J_m3", "stored_energy_J",
+)
+_COUPLED_STEEL_COLUMNS = (
+    "step", "segment", "length_m", "strain", "steel_stress_Pa",
+    "steel_yield_Pa", "steel_plastic_strain", "steel_alpha",
+    "steel_tangent_Pa", "steel_dissipation_J_m3",
+    "steel_dissipation_step_J_m3", "steel_energy_J_m3", "steel_regime",
+    "axial_force_N", "segment_energy_J", "segment_dissipation_step_J",
+)
+_COUPLED_NODE_COLUMNS = (
+    "step", "node", "ux_m", "uy_m", "fx_concrete_N", "fy_concrete_N",
+    "fx_steel_N", "fy_steel_N", "fx_total_N", "fy_total_N",
+)
+_COUPLED_GLOBAL_COLUMNS = (
+    "step", "u_bar_m", "free_dofs", "newton_iterations", "predictor_used",
+    "residual_max_N", "residual_x_N", "residual_y_N",
+    "tangent_condensed_N_per_m", "energy_concrete_J", "energy_steel_J",
+    "energy_total_J", "diss_concrete_step_J", "diss_concrete_cum_J",
+    "diss_steel_step_J", "diss_steel_cum_J", "diss_total_step_J",
+    "diss_total_cum_J", "reaction_fixed_x_N", "reaction_driven_x_N",
+    "reaction_fixed_y_N", "reaction_driven_y_N", "volume_concrete_m3",
+    "volume_steel_m3",
+)
+
+
+@dataclass(frozen=True)
+class ElasticConcrete:
+    """Plane-stress elastic concrete with Young modulus Ec (Pa) and nu."""
+    Ec: float
+    nu: float = 0.0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "Ec", _finite(self.Ec, "Ec"))
+        object.__setattr__(self, "nu", _finite(self.nu, "nu"))
+        if not self.Ec > 0.0:
+            raise ValueError("Ec must be greater than zero")
+        if not -1.0 < self.nu < 0.5:
+            raise ValueError("nu must satisfy -1 < nu < 0.5")
+
+
+@dataclass(frozen=True)
+class CoupledTieModel:
+    """Coupled T3 concrete membrane plus one straight embedded steel bar."""
+    concrete: ElasticConcrete
+    steel: Steel
+    thickness: float
+    formulation: str
+    nodes: tuple[tuple[float, float], ...]
+    triangles: tuple[tuple[int, int, int], ...]
+    rebar: Rebar
+    fixed: tuple[tuple[int, int], ...]
+    driven: tuple[tuple[int, int], ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.concrete, ElasticConcrete):
+            raise ValueError("concrete must be an ElasticConcrete instance")
+        if not isinstance(self.steel, Steel):
+            raise ValueError("steel must be a Steel instance")
+        if not isinstance(self.rebar, Rebar):
+            raise ValueError("rebar must be a Rebar instance")
+        object.__setattr__(self, "thickness", _finite(self.thickness, "thickness"))
+        if not self.thickness > 0.0:
+            raise ValueError("thickness must be greater than zero")
+        if self.formulation not in _COUPLED_FORMULATIONS:
+            raise ValueError(
+                "formulation must be local_net_volume or uniform_smeared_net"
+            )
+        try:
+            nodes_in = list(self.nodes)
+            tris_in = list(self.triangles)
+        except TypeError as exc:
+            raise ValueError("nodes and triangles must be sequences") from exc
+        nodes = []
+        for item in nodes_in:
+            try:
+                x, y = item
+            except (TypeError, ValueError) as exc:
+                raise ValueError("each node must be a pair (x, y)") from exc
+            nodes.append((_finite(x, "node x"), _finite(y, "node y")))
+        triangles = []
+        for item in tris_in:
+            try:
+                raw = list(item)
+            except TypeError as exc:
+                raise ValueError("each triangle must contain three node indices") from exc
+            if len(raw) != 3:
+                raise ValueError("each triangle must contain three node indices")
+            for value in raw:
+                if isinstance(value, bool) or not isinstance(value, int):
+                    raise ValueError("triangle node indices must be integers")
+            triangles.append((raw[0], raw[1], raw[2]))
+        node_list, tri_list = _prepare_mesh(nodes, triangles)
+        _mesh_segments_for(self.steel, node_list, tri_list, self.rebar)
+        object.__setattr__(self, "nodes", node_list)
+        object.__setattr__(self, "triangles", tri_list)
+
+        def clean(pairs, name):
+            out = []
+            seen = set()
+            try:
+                raw = list(pairs)
+            except TypeError as exc:
+                raise ValueError(f"{name} must be a sequence of (node, axis) pairs") from exc
+            for item in raw:
+                try:
+                    node, axis = item
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"{name} entries must be (node, axis) pairs") from exc
+                if isinstance(node, bool) or not isinstance(node, int):
+                    raise ValueError(f"{name} node index must be an integer")
+                if isinstance(axis, bool) or not isinstance(axis, int) or axis not in (0, 1):
+                    raise ValueError(f"{name} axis must be 0 (x) or 1 (y)")
+                if not 0 <= node < len(node_list):
+                    raise ValueError(f"{name} node index out of range")
+                key = (node, axis)
+                if key in seen:
+                    raise ValueError(f"{name} repeats dof {key}")
+                seen.add(key)
+                out.append(key)
+            return tuple(out)
+
+        fixed = clean(self.fixed, "fixed")
+        driven = clean(self.driven, "driven")
+        overlap = set(fixed) & set(driven)
+        if overlap:
+            raise ValueError("a dof cannot be both fixed and driven")
+        if not (fixed or driven):
+            raise ValueError("at least one fixed or driven dof is required")
+        dof = 2 * len(node_list)
+        prescribed = {(2 * n + a) for n, a in fixed} | {
+            (2 * n + a) for n, a in driven
+        }
+        if len(prescribed) == dof:
+            raise ValueError("the model has no free dof")
+        object.__setattr__(self, "fixed", fixed)
+        object.__setattr__(self, "driven", driven)
+
+
+@dataclass(frozen=True)
+class CoupledConcreteElementStep:
+    step: int
+    element: int
+    area: float
+    thickness: float
+    volume: float
+    exx: float
+    eyy: float
+    gxy: float
+    sxx: float
+    syy: float
+    sxy: float
+    damage: float
+    kappa: float
+    tangent: float
+    secant: float
+    energy_density: float
+    stored_energy: float
+
+
+@dataclass(frozen=True)
+class CoupledSteelSegmentStep:
+    step: int
+    segment: int
+    length: float
+    strain: float
+    steel_stress: float
+    steel_yield: float
+    steel_plastic_strain: float
+    steel_alpha: float
+    steel_tangent: float
+    steel_dissipation: float
+    steel_dissipation_step: float
+    steel_energy: float
+    steel_regime: str
+    axial_force: float
+    segment_energy: float
+    segment_dissipation_step: float
+
+
+@dataclass(frozen=True)
+class CoupledNodeStep:
+    step: int
+    node: int
+    ux: float
+    uy: float
+    fx_concrete: float
+    fy_concrete: float
+    fx_steel: float
+    fy_steel: float
+    fx_total: float
+    fy_total: float
+
+
+@dataclass(frozen=True)
+class CoupledStepRecord:
+    step: int
+    u_bar: float
+    free_dofs: int
+    newton_iterations: int
+    predictor_used: bool
+    residual_max: float
+    residual_x: float
+    residual_y: float
+    tangent_condensed: float
+    energy_concrete: float
+    energy_steel: float
+    energy_total: float
+    diss_concrete_step: float
+    diss_concrete_cum: float
+    diss_steel_step: float
+    diss_steel_cum: float
+    diss_total_step: float
+    diss_total_cum: float
+    reaction_fixed_x: float
+    reaction_driven_x: float
+    reaction_fixed_y: float
+    reaction_driven_y: float
+    volume_concrete: float
+    volume_steel: float
+    concrete_elements: tuple[CoupledConcreteElementStep, ...]
+    steel_segments: tuple[CoupledSteelSegmentStep, ...]
+    nodes: tuple[CoupledNodeStep, ...]
+
+
+@dataclass(frozen=True)
+class CoupledResult:
+    model: CoupledTieModel
+    loads: tuple[float, ...]
+    segments: tuple[MeshBarSegment, ...]
+    length: float
+    steps: tuple[CoupledStepRecord, ...]
+
+
+def _coupled_plane_stress_constants(concrete: ElasticConcrete):
+    E, nu = concrete.Ec, concrete.nu
+    d11 = E / (1.0 - nu * nu)
+    d12 = nu * d11
+    d33 = 0.5 * E / (1.0 + nu)
+    return d11, d12, d33
+
+
+def _coupled_triangle_geometry(nodes, conn):
+    x0, y0 = nodes[conn[0]]
+    x1, y1 = nodes[conn[1]]
+    x2, y2 = nodes[conn[2]]
+    raw = (
+        x1 - x0, y1 - y0, x2 - x0, y2 - y0, x2 - x1, y2 - y1,
+    )
+    if not all(math.isfinite(v) for v in raw):
+        raise PilotError("triangle edge difference is not finite")
+    scale = max(abs(v) for v in raw)
+    if not math.isfinite(scale) or not scale >= _MIN_NORMAL:
+        raise PilotError("triangle has no finite positive extent")
+    ux, uy, vx, vy = (v / scale for v in raw[:4])
+    det = ux * vy - uy * vx
+    edge = max(
+        ux * ux + uy * uy,
+        vx * vx + vy * vy,
+        (vx - ux) ** 2 + (vy - uy) ** 2,
+    )
+    if not math.isfinite(det) or not abs(det) > 1e-10 * edge:
+        raise PilotError("degenerate triangle in coupled mesh")
+    gx = (
+        ((uy - vy) / det) / scale,
+        (vy / det) / scale,
+        (-uy / det) / scale,
+    )
+    gy = (
+        ((vx - ux) / det) / scale,
+        (-vx / det) / scale,
+        (ux / det) / scale,
+    )
+    area = abs(det) * scale * scale * 0.5
+    if not math.isfinite(area) or not area >= _MIN_NORMAL:
+        raise PilotError("triangle area outside the normal f64 range")
+    return gx, gy, area
+
+
+def _coupled_element_thicknesses(model: CoupledTieModel, segments):
+    triangle_count = len(model.triangles)
+    areas = []
+    owned = [0.0] * triangle_count
+    keys = [tuple(sorted(tri)) for tri in model.triangles]
+    if len(set(keys)) != len(keys):
+        raise PilotError("duplicate triangle in coupled mesh")
+    for tri in model.triangles:
+        _, _, area = _coupled_triangle_geometry(model.nodes, tri)
+        areas.append(area)
+    for seg in segments:
+        key = tuple(sorted(seg.nodes))
+        matches = [i for i, tri_key in enumerate(keys) if tri_key == key]
+        if len(matches) != 1:
+            raise PilotError("segment owner triangle is not declared exactly once")
+        owned[matches[0]] += seg.length
+    total_area = math.fsum(areas)
+    total_length = math.fsum(seg.length for seg in segments)
+    if model.formulation == "local_net_volume":
+        thicknesses = [
+            model.thickness - model.rebar.As * owned[i] / areas[i]
+            for i in range(triangle_count)
+        ]
+    else:
+        t_net = model.thickness - model.rebar.As * total_length / total_area
+        thicknesses = [t_net] * triangle_count
+    if any((not math.isfinite(t) or not t > 0.0) for t in thicknesses):
+        raise PilotError("net concrete thickness is not positive and finite")
+    return areas, thicknesses
+
+
+def _dense_solve(a, b, n):
+    mat = [list(a[i * n:(i + 1) * n]) for i in range(n)]
+    rhs = list(b)
+    for row in range(n):
+        scale = max(abs(v) for v in mat[row])
+        if not math.isfinite(scale) or not scale > 0.0:
+            raise PilotError("dense solve singular row")
+        for col in range(n):
+            mat[row][col] /= scale
+        rhs[row] /= scale
+    for col in range(n):
+        pivot = max(range(col, n), key=lambda r: abs(mat[r][col]))
+        best = abs(mat[pivot][col])
+        if not math.isfinite(best) or not best > 1e-14:
+            raise PilotError("dense solve singular pivot")
+        if pivot != col:
+            mat[col], mat[pivot] = mat[pivot], mat[col]
+            rhs[col], rhs[pivot] = rhs[pivot], rhs[col]
+        diagonal = mat[col][col]
+        for row in range(col + 1, n):
+            factor = mat[row][col] / diagonal
+            mat[row][col] = 0.0
+            if factor != 0.0:
+                for k in range(col + 1, n):
+                    mat[row][k] -= factor * mat[col][k]
+                rhs[row] -= factor * rhs[col]
+    x = [0.0] * n
+    for i in range(n - 1, -1, -1):
+        value = (rhs[i] - math.fsum(mat[i][j] * x[j] for j in range(i + 1, n))) / mat[i][i]
+        if not math.isfinite(value):
+            raise PilotError("dense solve produced a non-finite value")
+        x[i] = value
+    return x
+
+
+def format_coupled_model(model: CoupledTieModel, loads) -> str:
+    if not isinstance(model, CoupledTieModel):
+        raise ValueError("model must be a CoupledTieModel instance")
+    if isinstance(loads, (str, bytes)):
+        raise ValueError("loads must be a sequence of u_bar values")
+    try:
+        load_list = list(loads)
+    except TypeError as exc:
+        raise ValueError("loads must be a sequence of u_bar values") from exc
+    if not load_list:
+        raise ValueError("at least one load step is required")
+    values = [_finite(x, "load") for x in load_list]
+    node_list, tri_list, segments, _ = _mesh_segments_for(
+        model.steel, model.nodes, model.triangles, model.rebar,
+    )
+    lines = [
+        "# reinforced coupled T3 tie model",
+        "concrete_elastic " + " ".join(_format_number(x) for x in
+                                       (model.concrete.Ec, model.concrete.nu)),
+        "steel " + " ".join(_format_number(x) for x in
+                            (model.steel.Es, model.steel.fy, model.steel.H)),
+        "thickness " + _format_number(model.thickness),
+        "net_volume " + model.formulation,
+        f"nodes {len(node_list)}",
+    ]
+    for i, (x, y) in enumerate(node_list):
+        lines.append(f"node {i} {_format_number(x)} {_format_number(y)}")
+    for e, conn in enumerate(tri_list):
+        lines.append(f"element {e} {conn[0]} {conn[1]} {conn[2]}")
+    lines.append("bar " + " ".join(_format_number(x) for x in (
+        model.rebar.As, model.rebar.px, model.rebar.py,
+        model.rebar.qx, model.rebar.qy,
+    )))
+    for seg in segments:
+        tri = seg.triangle
+        lines.append(
+            "segment "
+            + " ".join(str(v) for v in seg.nodes)
+            + " "
+            + " ".join(_format_number(x) for x in (
+                tri.x1, tri.y1, tri.x2, tri.y2, tri.x3, tri.y3,
+                seg.px, seg.py, seg.qx, seg.qy,
+            ))
+        )
+    for node, axis in model.fixed:
+        lines.append(f"fix {node} {'x' if axis == 0 else 'y'}")
+    for node, axis in model.driven:
+        lines.append(f"drive {node} {'x' if axis == 0 else 'y'}")
+    for target in values:
+        lines.append("load " + _format_number(target))
+    return "\n".join(lines) + "\n"
+
+
+def _parse_coupled_headers(headers, model: CoupledTieModel, segments):
+    node_count = len(model.nodes)
+    element_count = len(model.triangles)
+    segment_count = len(segments)
+    expected_headers = 8 + node_count + element_count + segment_count
+    if len(headers) != expected_headers:
+        raise PilotError(
+            f"expected {expected_headers} coupled header lines, got {len(headers)}"
+        )
+    if not headers[0].startswith("# reinforced coupled T3 concrete + embedded rebar tie:"):
+        raise PilotError("missing coupled tie identity header")
+    tokens = headers[1].split()
+    if (len(tokens) != 7 or tokens[:4] != ["#", "concrete", "elastic", "Ec_Pa"]
+            or tokens[5] != "nu"):
+        raise PilotError("malformed coupled concrete header")
+    _check_header_value(tokens[4], "concrete Ec_Pa", model.concrete.Ec)
+    _check_header_value(tokens[6], "concrete nu", model.concrete.nu)
+    tokens = headers[2].split()
+    if (len(tokens) != 8 or tokens[:3] != ["#", "steel", "Es_Pa"]
+            or tokens[4] != "fy_Pa" or tokens[6] != "H_Pa"):
+        raise PilotError("malformed coupled steel header")
+    _check_header_value(tokens[3], "steel Es_Pa", model.steel.Es)
+    _check_header_value(tokens[5], "steel fy_Pa", model.steel.fy)
+    _check_header_value(tokens[7], "steel H_Pa", model.steel.H)
+    tokens = headers[3].split()
+    if (len(tokens) != 16 or tokens[:3] != ["#", "model", "thickness_m"]
+            or tokens[4] != "formulation" or tokens[6] != "nodes"
+            or tokens[8] != "elements" or tokens[10] != "segments"
+            or tokens[12] != "bar_As_m2" or tokens[14] != "bar_length_m"):
+        raise PilotError("malformed coupled model header")
+    _check_header_value(tokens[3], "model thickness_m", model.thickness)
+    if tokens[5] != model.formulation:
+        raise PilotError("model formulation header does not match the input")
+    for idx, want in ((7, node_count), (9, element_count), (11, segment_count)):
+        if tokens[idx] != str(want):
+            raise PilotError("coupled model header count mismatch")
+    _check_header_value(tokens[13], "model bar_As_m2", model.rebar.As)
+    _check_header_value(tokens[15], "model bar_length_m",
+                        math.fsum(seg.length for seg in segments))
+    pos = 4
+    for i in range(node_count):
+        tokens = headers[pos].split()
+        pos += 1
+        if len(tokens) != 5 or tokens[:2] != ["#", "node_coord"]:
+            raise PilotError(f"malformed node_coord header {i}")
+        if tokens[2] != str(i):
+            raise PilotError(f"node_coord header {i} index mismatch")
+        _check_header_value(tokens[3], f"node {i} x", model.nodes[i][0])
+        _check_header_value(tokens[4], f"node {i} y", model.nodes[i][1])
+    for i, conn in enumerate(model.triangles):
+        tokens = headers[pos].split()
+        pos += 1
+        if len(tokens) != 6 or tokens[:2] != ["#", "element"]:
+            raise PilotError(f"malformed element header {i}")
+        if tokens[2] != str(i) or tuple(int(t) for t in tokens[3:]) != conn:
+            raise PilotError(f"element header {i} mismatch")
+    for s, seg in enumerate(segments):
+        tokens = headers[pos].split()
+        pos += 1
+        if len(tokens) != 23 or tokens[:2] != ["#", "segment"]:
+            raise PilotError(f"malformed segment header {s}")
+        if int(tokens[2]) != seg.index:
+            raise PilotError(f"segment header {s} index mismatch")
+        if tuple(int(t) for t in tokens[3:6]) != seg.nodes:
+            raise PilotError(f"segment header {s} node mismatch")
+        tri = seg.triangle
+        expected = (
+            tri.x1, tri.y1, tri.x2, tri.y2, tri.x3, tri.y3,
+            seg.px, seg.py, seg.qx, seg.qy, seg.length,
+        )
+        for k, want in enumerate(expected):
+            _check_header_value(tokens[6 + k], f"segment {s} geometry", want)
+        geometry = _bar_geometry(
+            tri, Rebar(model.rebar.As, seg.px, seg.py, seg.qx, seg.qy),
+        )
+        _check_header_value(tokens[16], f"segment {s} length", geometry["length"])
+        for k in range(6):
+            _check_header_value(tokens[17 + k], f"segment {s} b{k}", geometry["b"][k])
+    tokens = headers[pos].split()
+    if tokens[:2] != ["#", "concrete_columns"] or tuple(tokens[2:]) != _COUPLED_CONCRETE_COLUMNS:
+        raise PilotError("unexpected concrete column header")
+    tokens = headers[pos + 1].split()
+    if tokens[:2] != ["#", "steel_columns"] or tuple(tokens[2:]) != _COUPLED_STEEL_COLUMNS:
+        raise PilotError("unexpected steel column header")
+    tokens = headers[pos + 2].split()
+    if tokens[:2] != ["#", "node_columns"] or tuple(tokens[2:]) != _COUPLED_NODE_COLUMNS:
+        raise PilotError("unexpected node column header")
+    tokens = headers[pos + 3].split()
+    if tokens[:2] != ["#", "global_columns"] or tuple(tokens[2:]) != _COUPLED_GLOBAL_COLUMNS:
+        raise PilotError("unexpected global column header")
+
+
+def _parse_coupled_output(stdout: str, model: CoupledTieModel,
+                          loads: tuple[float, ...], segments):
+    node_list = model.nodes
+    tri_list = model.triangles
+    node_count = len(node_list)
+    element_count = len(tri_list)
+    segment_count = len(segments)
+    dof = 2 * node_count
+    fixed_set = {2 * n + a for n, a in model.fixed}
+    driven_set = {2 * n + a for n, a in model.driven}
+    free_idx = [i for i in range(dof) if i not in fixed_set and i not in driven_set]
+    lines = stdout.splitlines()
+    headers = [line for line in lines if line.startswith("#")]
+    data = [line for line in lines if not line.startswith("#")]
+    areas, thicknesses = _coupled_element_thicknesses(model, segments)
+    _parse_coupled_headers(headers, model, segments)
+    geometries = []
+    for seg in segments:
+        geometries.append(_bar_geometry(
+            seg.triangle,
+            Rebar(model.rebar.As, seg.px, seg.py, seg.qx, seg.qy),
+        ))
+    d11, d12, d33 = _coupled_plane_stress_constants(model.concrete)
+    free_count = len(free_idx)
+    pos = 0
+    steel_states = [(0.0, 0.0, 0.0) for _ in segments]
+    concrete_volume = math.fsum(areas[i] * thicknesses[i] for i in range(element_count))
+    steel_volume = model.rebar.As * math.fsum(seg.length for seg in segments)
+    records = []
+    for expected_step, target in enumerate(loads):
+        concrete_raw = []
+        for e in range(element_count):
+            if pos >= len(data):
+                raise PilotError(f"step {expected_step}: missing concrete line {e}")
+            fields = data[pos].split()
+            pos += 1
+            if len(fields) != 18 or fields[0] != "concrete":
+                raise PilotError(f"step {expected_step}: malformed concrete line")
+            try:
+                step_i = int(fields[1])
+                elem_i = int(fields[2])
+            except ValueError as exc:
+                raise PilotError(f"step {expected_step}: invalid concrete indices") from exc
+            if step_i != expected_step or elem_i != e:
+                raise PilotError(f"step {expected_step}: concrete index/step mismatch")
+            vals = [_num(fields[3 + k], "concrete value") for k in range(15)]
+            (area, thick, volume, exx, eyy, gxy, sxx, syy, sxy,
+             damage, kappa, tangent, secant, edens, stored) = vals
+            if not _close(area, areas[e], areas[e], 1e-9):
+                raise PilotError(f"step {expected_step}: concrete element {e} area mismatch")
+            if not _close(thick, thicknesses[e], thicknesses[e], 1e-9):
+                raise PilotError(f"step {expected_step}: concrete element {e} thickness mismatch")
+            if not _close(volume, areas[e] * thicknesses[e], volume, 1e-9):
+                raise PilotError(f"step {expected_step}: concrete element {e} volume mismatch")
+            if not (_close(damage, 0.0, 1.0, 1e-12) and _close(kappa, 0.0, 1.0, 1e-12)):
+                raise PilotError(f"step {expected_step}: elastic concrete has non-zero damage history")
+            if not _close(tangent, model.concrete.Ec, model.concrete.Ec, 1e-12) \
+                    or not _close(secant, model.concrete.Ec, model.concrete.Ec, 1e-12):
+                raise PilotError(f"step {expected_step}: elastic concrete tangent/secant mismatch")
+            sxx_ref = d11 * exx + d12 * eyy
+            syy_ref = d12 * exx + d11 * eyy
+            sxy_ref = d33 * gxy
+            if not _close(sxx, sxx_ref, max(abs(sxx_ref), model.concrete.Ec * abs(exx)), 1e-8) \
+                    or not _close(syy, syy_ref, max(abs(syy_ref), model.concrete.Ec * abs(eyy)), 1e-8) \
+                    or not _close(sxy, sxy_ref, max(abs(sxy_ref), model.concrete.Ec * abs(gxy)), 1e-8):
+                raise PilotError(f"step {expected_step}: concrete element {e} stress mismatch")
+            edens_ref = 0.5 * (sxx_ref * exx + syy_ref * eyy + sxy_ref * gxy)
+            stored_ref = volume * edens_ref
+            if not _close(edens, edens_ref, abs(edens_ref), 1e-8) \
+                    or not _close(stored, stored_ref, abs(stored_ref), 1e-8):
+                raise PilotError(f"step {expected_step}: concrete element {e} energy mismatch")
+            concrete_raw.append((exx, eyy, gxy, sxx_ref, syy_ref, sxy_ref,
+                                 volume, edens_ref, stored_ref))
+        steel_raw = []
+        for s in range(segment_count):
+            if pos >= len(data):
+                raise PilotError(f"step {expected_step}: missing steel line {s}")
+            fields = data[pos].split()
+            pos += 1
+            if len(fields) != 17 or fields[0] != "steel":
+                raise PilotError(f"step {expected_step}: malformed steel line")
+            try:
+                step_i = int(fields[1])
+                seg_i = int(fields[2])
+            except ValueError as exc:
+                raise PilotError(f"step {expected_step}: invalid steel indices") from exc
+            if step_i != expected_step or seg_i != s:
+                raise PilotError(f"step {expected_step}: steel index/step mismatch")
+            length = _num(fields[3], "steel length")
+            strain = _num(fields[4], "steel strain")
+            s_stress = _num(fields[5], "steel stress")
+            s_yield = _num(fields[6], "steel yield")
+            s_eps_p = _num(fields[7], "steel plastic strain")
+            s_alpha = _num(fields[8], "steel alpha")
+            s_tangent = _num(fields[9], "steel tangent")
+            s_diss = _num(fields[10], "steel dissipation")
+            s_ddiss = _num(fields[11], "steel step dissipation")
+            s_energy = _num(fields[12], "steel energy")
+            regime = fields[13]
+            axial = _num(fields[14], "steel axial force")
+            seg_energy = _num(fields[15], "steel segment energy")
+            seg_diss = _num(fields[16], "steel segment dissipation")
+            if regime not in _STEEL_REGIMES:
+                raise PilotError(f"step {expected_step}: invalid steel regime")
+            if not _close(length, segments[s].length, segments[s].length, 1e-9):
+                raise PilotError(f"step {expected_step}: steel segment {s} length mismatch")
+            ref = _steel_ref_step(model.steel, steel_states[s], strain)
+            if regime != ref["regime"]:
+                raise PilotError(f"step {expected_step}: steel segment {s} regime mismatch")
+            for got, key, scale in (
+                (s_stress, "stress", abs(ref["stress"])),
+                (s_yield, "yield", abs(ref["yield"])),
+                (s_tangent, "tangent", abs(ref["tangent"])),
+                (s_diss, "dissipation", abs(ref["dissipation"])),
+                (s_energy, "energy", abs(ref["energy"])),
+                (s_eps_p, "eps_p", max(abs(ref["eps_p"]), abs(strain))),
+                (s_alpha, "alpha", max(abs(ref["alpha"]), abs(ref["eps_p"]), abs(strain))),
+            ):
+                if not _close(got, ref[key], scale, 1e-8):
+                    raise PilotError(f"step {expected_step}: steel segment {s} {key} mismatch")
+            if not _close(s_ddiss, ref["ddiss"], max(abs(ref["ddiss"]), 1e-300), 1e-8):
+                raise PilotError(f"step {expected_step}: steel segment {s} step dissipation mismatch")
+            axial_ref = model.rebar.As * s_stress
+            if not _close(axial, axial_ref, max(abs(axial_ref), 1e-300)):
+                raise PilotError(f"step {expected_step}: steel segment {s} axial force mismatch")
+            seg_energy_ref = model.rebar.As * length * ref["energy"]
+            seg_diss_ref = model.rebar.As * length * ref["ddiss"]
+            if not _close(seg_energy, seg_energy_ref, max(abs(seg_energy_ref), 1e-300), 1e-8) \
+                    or not _close(seg_diss, seg_diss_ref, max(abs(seg_diss_ref), 1e-300), 1e-8):
+                raise PilotError(f"step {expected_step}: steel segment {s} total energy mismatch")
+            steel_states[s] = ref["state"]
+            steel_raw.append((length, strain, s_stress, s_yield, s_eps_p,
+                              s_alpha, s_tangent, s_diss, s_ddiss, s_energy,
+                              regime, axial, seg_energy, seg_diss, ref))
+        node_raw = []
+        for n in range(node_count):
+            if pos >= len(data):
+                raise PilotError(f"step {expected_step}: missing node line {n}")
+            fields = data[pos].split()
+            pos += 1
+            if len(fields) != 11 or fields[0] != "node":
+                raise PilotError(f"step {expected_step}: malformed node line")
+            try:
+                step_i = int(fields[1])
+                node_i = int(fields[2])
+            except ValueError as exc:
+                raise PilotError(f"step {expected_step}: invalid node indices") from exc
+            if step_i != expected_step or node_i != n:
+                raise PilotError(f"step {expected_step}: node index/step mismatch")
+            vals = [_num(fields[3 + k], "node value") for k in range(8)]
+            ux, uy, fxc, fyc, fxs, fys, fxt, fyt = vals
+            if not _close(fxt, fxc + fxs, max(abs(fxt), abs(fxc), abs(fxs), 1e-300), 1e-8) \
+                    or not _close(fyt, fyc + fys, max(abs(fyt), abs(fyc), abs(fys), 1e-300), 1e-8):
+                raise PilotError(f"step {expected_step}: node {n} total force is not the sum of parts")
+            node_raw.append((ux, uy, fxc, fyc, fxs, fys, fxt, fyt))
+        if pos >= len(data):
+            raise PilotError(f"step {expected_step}: missing global line")
+        fields = data[pos].split()
+        pos += 1
+        if len(fields) != 25 or fields[0] != "global":
+            raise PilotError(f"step {expected_step}: malformed global line")
+        try:
+            g_step = int(fields[1])
+            free_dofs = int(fields[3])
+            iterations = int(fields[4])
+            predictor = int(fields[5])
+        except ValueError as exc:
+            raise PilotError(f"step {expected_step}: invalid global integers") from exc
+        if g_step != expected_step or free_dofs != free_count:
+            raise PilotError(f"step {expected_step}: global step/free_dof count mismatch")
+        if iterations < 0 or predictor not in (0, 1):
+            raise PilotError(f"step {expected_step}: invalid iteration/predictor fields")
+        u_bar = _num(fields[2], "u_bar")
+        res_max = _num(fields[6], "residual_max")
+        res_x = _num(fields[7], "residual_x")
+        res_y = _num(fields[8], "residual_y")
+        tan_cond = _num(fields[9], "tangent_condensed")
+        e_c = _num(fields[10], "energy_concrete")
+        e_s = _num(fields[11], "energy_steel")
+        e_tot = _num(fields[12], "energy_total")
+        dc_step = _num(fields[13], "diss_concrete_step")
+        dc_cum = _num(fields[14], "diss_concrete_cum")
+        ds_step = _num(fields[15], "diss_steel_step")
+        ds_cum = _num(fields[16], "diss_steel_cum")
+        dt_step = _num(fields[17], "diss_total_step")
+        dt_cum = _num(fields[18], "diss_total_cum")
+        rf_x = _num(fields[19], "reaction_fixed_x")
+        rd_x = _num(fields[20], "reaction_driven_x")
+        rf_y = _num(fields[21], "reaction_fixed_y")
+        rd_y = _num(fields[22], "reaction_driven_y")
+        vc = _num(fields[23], "volume_concrete")
+        vs = _num(fields[24], "volume_steel")
+        if not math.isclose(u_bar, target, rel_tol=1e-14, abs_tol=1e-15):
+            raise PilotError(f"step {expected_step}: global u_bar does not match input load")
+        u = [0.0] * dof
+        fc_rep = [0.0] * dof
+        fs_rep = [0.0] * dof
+        for n, (ux, uy, fxc, fyc, fxs, fys, fxt, fyt) in enumerate(node_raw):
+            u[2 * n] = ux
+            u[2 * n + 1] = uy
+            fc_rep[2 * n] = fxc
+            fc_rep[2 * n + 1] = fyc
+            fs_rep[2 * n] = fxs
+            fs_rep[2 * n + 1] = fys
+        fc_ref = [0.0] * dof
+        fs_ref = [0.0] * dof
+        tangent_global = [0.0] * (dof * dof)
+        energy_c_ref = 0.0
+        for e, conn in enumerate(tri_list):
+            gx, gy, area = _coupled_triangle_geometry(node_list, conn)
+            n0, n1, n2 = conn
+            exx = gx[0] * u[2 * n0] + gx[1] * u[2 * n1] + gx[2] * u[2 * n2]
+            eyy = gy[0] * u[2 * n0 + 1] + gy[1] * u[2 * n1 + 1] + gy[2] * u[2 * n2 + 1]
+            gxy = (gy[0] * u[2 * n0] + gx[0] * u[2 * n0 + 1]
+                   + gy[1] * u[2 * n1] + gx[1] * u[2 * n1 + 1]
+                   + gy[2] * u[2 * n2] + gx[2] * u[2 * n2 + 1])
+            exx_o, eyy_o, gxy_o, sxx_o, syy_o, sxy_o, vol_o, ed_o, st_o = concrete_raw[e]
+            exx_scale = abs(gx[0] * u[2 * n0]) + abs(gx[1] * u[2 * n1]) + abs(gx[2] * u[2 * n2])
+            eyy_scale = (abs(gy[0] * u[2 * n0 + 1]) + abs(gy[1] * u[2 * n1 + 1])
+                         + abs(gy[2] * u[2 * n2 + 1]))
+            gxy_scale = (
+                abs(gy[0] * u[2 * n0]) + abs(gx[0] * u[2 * n0 + 1])
+                + abs(gy[1] * u[2 * n1]) + abs(gx[1] * u[2 * n1 + 1])
+                + abs(gy[2] * u[2 * n2]) + abs(gx[2] * u[2 * n2 + 1])
+            )
+            for got, want, scale in (
+                (exx_o, exx, max(abs(exx), exx_scale, 1e-300)),
+                (eyy_o, eyy, max(abs(eyy), eyy_scale, 1e-300)),
+                (gxy_o, gxy, max(abs(gxy), gxy_scale, 1e-300)),
+            ):
+                if not _close(got, want, scale, 1e-8):
+                    raise PilotError(f"step {expected_step}: concrete element {e} strain mismatch")
+            vol = areas[e] * thicknesses[e]
+            sxx = d11 * exx + d12 * eyy
+            syy = d12 * exx + d11 * eyy
+            sxy = d33 * gxy
+            edens = 0.5 * (sxx * exx + syy * eyy + sxy * gxy)
+            energy_c_ref += vol * edens
+            for i in range(3):
+                ni = conn[i]
+                fxi = vol * (gx[i] * sxx + gy[i] * sxy)
+                fyi = vol * (gy[i] * syy + gx[i] * sxy)
+                fc_ref[2 * ni] += fxi
+                fc_ref[2 * ni + 1] += fyi
+                for j in range(3):
+                    nj = conn[j]
+                    kxx = vol * (d11 * gx[i] * gx[j] + d33 * gy[i] * gy[j])
+                    kxy = vol * (d12 * gx[i] * gy[j] + d33 * gy[i] * gx[j])
+                    kyx = vol * (d12 * gy[i] * gx[j] + d33 * gx[i] * gy[j])
+                    kyy = vol * (d11 * gy[i] * gy[j] + d33 * gx[i] * gx[j])
+                    tangent_global[(2 * ni) * dof + 2 * nj] += kxx
+                    tangent_global[(2 * ni) * dof + 2 * nj + 1] += kxy
+                    tangent_global[(2 * ni + 1) * dof + 2 * nj] += kyx
+                    tangent_global[(2 * ni + 1) * dof + 2 * nj + 1] += kyy
+        energy_s_ref = 0.0
+        diss_s_step_ref = 0.0
+        diss_s_cum_ref = 0.0
+        for s, seg in enumerate(segments):
+            geom = geometries[s]
+            b = geom["b"]
+            local = []
+            for node in seg.nodes:
+                local.extend((u[2 * node], u[2 * node + 1]))
+            strain = math.fsum(b[i] * local[i] for i in range(6))
+            (length, strain_o, s_stress, s_yield, s_eps_p, s_alpha,
+             s_tangent, s_diss, s_ddiss, s_energy, regime, axial,
+             seg_energy, seg_diss, ref) = steel_raw[s]
+            if not _close(strain_o, strain, max(abs(strain), sum(abs(b[i] * local[i]) for i in range(6)), 1e-300), 1e-8):
+                raise PilotError(f"step {expected_step}: steel segment {s} strain does not match bonded field")
+            f_local = [axial * length * b[i] for i in range(6)]
+            stiffness = model.rebar.As * s_tangent * length
+            for i in range(6):
+                ni = seg.nodes[i // 2]
+                row = 2 * ni + i % 2
+                fs_ref[row] += f_local[i]
+                for j in range(6):
+                    nj = seg.nodes[j // 2]
+                    col = 2 * nj + j % 2
+                    tangent_global[row * dof + col] += stiffness * b[i] * b[j]
+            energy_s_ref += seg_energy
+            diss_s_step_ref += seg_diss
+            diss_s_cum_ref += model.rebar.As * length * s_diss
+        scale_c = max([abs(v) for v in fc_ref] + [1.0])
+        scale_s = max([abs(v) for v in fs_ref] + [1.0])
+        for i in range(dof):
+            if abs(fc_rep[i] - fc_ref[i]) > 1e-8 * max(scale_c, abs(fc_ref[i])):
+                raise PilotError(f"step {expected_step}: concrete nodal force mismatch at dof {i}")
+            if abs(fs_rep[i] - fs_ref[i]) > 1e-8 * max(scale_s, abs(fs_ref[i])):
+                raise PilotError(f"step {expected_step}: steel nodal force mismatch at dof {i}")
+        force_total = [fc_ref[i] + fs_ref[i] for i in range(dof)]
+        res_x_ref = max([abs(force_total[i]) for i in free_idx if i % 2 == 0] + [0.0])
+        res_y_ref = max([abs(force_total[i]) for i in free_idx if i % 2 == 1] + [0.0])
+        res_max_ref = max(res_x_ref, res_y_ref)
+        res_scale = max(res_max_ref, 1.0)
+        if not _close(res_max, res_max_ref, res_scale, 1e-7) \
+                or not _close(res_x, res_x_ref, res_scale, 1e-7) \
+                or not _close(res_y, res_y_ref, res_scale, 1e-7):
+            raise PilotError(f"step {expected_step}: reported real residual mismatch")
+        rf_x_ref = sum(force_total[i] for i in fixed_set if i % 2 == 0)
+        rd_x_ref = sum(force_total[i] for i in driven_set if i % 2 == 0)
+        rf_y_ref = sum(force_total[i] for i in fixed_set if i % 2 == 1)
+        rd_y_ref = sum(force_total[i] for i in driven_set if i % 2 == 1)
+        for got, want, label in (
+            (rf_x, rf_x_ref, "fixed x reaction"),
+            (rd_x, rd_x_ref, "driven x reaction"),
+            (rf_y, rf_y_ref, "fixed y reaction"),
+            (rd_y, rd_y_ref, "driven y reaction"),
+        ):
+            if not _close(got, want, max(abs(want), 1.0), 1e-8):
+                raise PilotError(f"step {expected_step}: {label} mismatch")
+        nfree = len(free_idx)
+        a_free = [0.0] * (nfree * nfree)
+        rhs = [0.0] * nfree
+        for i, row in enumerate(free_idx):
+            for j, col in enumerate(free_idx):
+                a_free[i * nfree + j] = tangent_global[row * dof + col]
+            rhs[i] = math.fsum(
+                tangent_global[row * dof + col]
+                for col in range(dof) if col in driven_set
+            )
+        x = _dense_solve(a_free, rhs, nfree)
+        direct = math.fsum(
+            tangent_global[i * dof + j]
+            for i in driven_set for j in driven_set
+        )
+        coupling = math.fsum(rhs[k] * x[k] for k in range(nfree))
+        tan_ref = direct - coupling
+        if not _close(tan_cond, tan_ref, max(abs(tan_ref), 1e-300), 1e-8):
+            raise PilotError(f"step {expected_step}: condensed tangent mismatch")
+        if not _close(e_c, energy_c_ref, max(abs(energy_c_ref), 1e-300), 1e-8) \
+                or not _close(e_s, energy_s_ref, max(abs(energy_s_ref), 1e-300), 1e-8):
+            raise PilotError(f"step {expected_step}: component energy mismatch")
+        if not _close(e_tot, energy_c_ref + energy_s_ref,
+                      max(abs(energy_c_ref + energy_s_ref), 1e-300), 1e-8):
+            raise PilotError(f"step {expected_step}: total energy mismatch")
+        if not (_close(dc_step, 0.0, 1.0, 1e-12) and _close(dc_cum, 0.0, 1.0, 1e-12)):
+            raise PilotError(f"step {expected_step}: elastic concrete dissipation is non-zero")
+        if not _close(ds_step, diss_s_step_ref, max(abs(diss_s_step_ref), 1e-300), 1e-8) \
+                or not _close(ds_cum, diss_s_cum_ref, max(abs(diss_s_cum_ref), 1e-300), 1e-8) \
+                or not _close(dt_step, diss_s_step_ref, max(abs(diss_s_step_ref), 1e-300), 1e-8) \
+                or not _close(dt_cum, diss_s_cum_ref, max(abs(diss_s_cum_ref), 1e-300), 1e-8):
+            raise PilotError(f"step {expected_step}: steel dissipation mismatch")
+        if not _close(vc, concrete_volume, concrete_volume, 1e-9) \
+                or not _close(vs, steel_volume, steel_volume, 1e-9):
+            raise PilotError(f"step {expected_step}: volume mismatch")
+        concrete_records = []
+        for e in range(element_count):
+            exx, eyy, gxy, sxx, syy, sxy, vol, edens, stored = concrete_raw[e]
+            concrete_records.append(CoupledConcreteElementStep(
+                step=expected_step, element=e, area=areas[e],
+                thickness=thicknesses[e], volume=vol, exx=exx, eyy=eyy,
+                gxy=gxy, sxx=sxx, syy=syy, sxy=sxy, damage=0.0, kappa=0.0,
+                tangent=model.concrete.Ec, secant=model.concrete.Ec,
+                energy_density=edens, stored_energy=stored,
+            ))
+        steel_records = []
+        for s in range(segment_count):
+            (length, strain, s_stress, s_yield, s_eps_p, s_alpha, s_tangent,
+             s_diss, s_ddiss, s_energy, regime, axial, seg_energy, seg_diss, ref) = steel_raw[s]
+            steel_records.append(CoupledSteelSegmentStep(
+                step=expected_step, segment=s, length=length, strain=strain,
+                steel_stress=s_stress, steel_yield=s_yield,
+                steel_plastic_strain=s_eps_p, steel_alpha=s_alpha,
+                steel_tangent=s_tangent, steel_dissipation=s_diss,
+                steel_dissipation_step=s_ddiss, steel_energy=s_energy,
+                steel_regime=regime, axial_force=axial,
+                segment_energy=seg_energy,
+                segment_dissipation_step=seg_diss,
+            ))
+        node_records = []
+        for n, (ux, uy, fxc, fyc, fxs, fys, fxt, fyt) in enumerate(node_raw):
+            node_records.append(CoupledNodeStep(
+                step=expected_step, node=n, ux=ux, uy=uy,
+                fx_concrete=fxc, fy_concrete=fyc, fx_steel=fxs, fy_steel=fys,
+                fx_total=fxt, fy_total=fyt,
+            ))
+        records.append(CoupledStepRecord(
+            step=expected_step, u_bar=u_bar, free_dofs=free_dofs,
+            newton_iterations=iterations, predictor_used=bool(predictor),
+            residual_max=res_max_ref, residual_x=res_x_ref, residual_y=res_y_ref,
+            tangent_condensed=tan_cond, energy_concrete=energy_c_ref,
+            energy_steel=energy_s_ref, energy_total=energy_c_ref + energy_s_ref,
+            diss_concrete_step=0.0, diss_concrete_cum=0.0,
+            diss_steel_step=diss_s_step_ref, diss_steel_cum=diss_s_cum_ref,
+            diss_total_step=diss_s_step_ref, diss_total_cum=diss_s_cum_ref,
+            reaction_fixed_x=rf_x_ref, reaction_driven_x=rd_x_ref,
+            reaction_fixed_y=rf_y_ref, reaction_driven_y=rd_y_ref,
+            volume_concrete=concrete_volume, volume_steel=steel_volume,
+            concrete_elements=tuple(concrete_records),
+            steel_segments=tuple(steel_records), nodes=tuple(node_records),
+        ))
+    if pos != len(data):
+        raise PilotError("unexpected extra coupled data lines after the last step")
+    return tuple(records)
+
+
+def solve_coupled_tie(
+    model: CoupledTieModel, loads,
+    *, binary: str | Path | None = None, timeout: float = 30.0,
+) -> CoupledResult:
+    """Run a coupled T3 concrete + embedded rebar tie model through Blood."""
+    if not isinstance(model, CoupledTieModel):
+        raise ValueError("model must be a CoupledTieModel instance")
+    if isinstance(loads, (str, bytes)):
+        raise ValueError("loads must be a sequence of u_bar values")
+    try:
+        load_tuple = tuple(_finite(x, "load") for x in loads)
+    except TypeError as exc:
+        raise ValueError("loads must be a sequence of u_bar values") from exc
+    if not load_tuple:
+        raise ValueError("at least one load step is required")
+    text = format_coupled_model(model, load_tuple)
+    node_list, tri_list, segments, total = _mesh_segments_for(
+        model.steel, model.nodes, model.triangles, model.rebar,
+    )
+    if binary is None:
+        binary = Path(__file__).resolve().parent / "build" / "reinforced"
+    binary = Path(binary)
+    if not binary.is_file():
+        raise PilotError(f"reinforced binary not found: {binary}")
+    if not math.isfinite(timeout) or timeout <= 0.0:
+        raise ValueError("timeout must be positive and finite")
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", suffix=".txt", delete=True,
+        ) as handle:
+            handle.write(text)
+            handle.flush()
+            proc = subprocess.run(
+                [str(binary), handle.name],
+                capture_output=True, text=True, timeout=timeout,
+                check=False,
+            )
+    except subprocess.TimeoutExpired as exc:
+        raise SolveFailed("reinforced executable timed out") from exc
+    if proc.returncode == 2:
+        raise InputRejected(proc.stderr.strip() or "input rejected")
+    if proc.returncode != 0:
+        raise SolveFailed(
+            f"exit status {proc.returncode}: {proc.stderr.strip()}"
+        )
+    if proc.stderr:
+        raise PilotError(f"unexpected stderr on success: {proc.stderr!r}")
+    records = _parse_coupled_output(proc.stdout, model, load_tuple, segments)
+    return CoupledResult(
+        model=model, loads=load_tuple, segments=segments, length=total,
+        steps=records,
+    )

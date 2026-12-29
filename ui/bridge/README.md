@@ -122,3 +122,54 @@ Binaire `plane` compilé à `e3d01d9`, SHA-256
 fichiers sont égaux octet pour octet à ceux de `ba421d3` : `elastic.txt`
 `edd3cd9a…`, `at2.txt` `9c7b026f…`. Les 14 tests passent. Non-régression de ces
 deux exemples seulement, qui n'exercent pas la plasticité.
+
+## Campagne `93e6d91` du 29 décembre 2026
+
+Campagne originale : binaire compilé depuis l'archive de `93e6d91` dans
+`ui/bridge/out/93e6d91/bin/plane`, sorties écrites dans
+`ui/bridge/out/93e6d91/`. Empreintes SHA-256 complètes vérifiées localement :
+
+- `ui/bridge/out/93e6d91/bin/plane` :
+  `084ca858945cbfdeb05de4210d0d0d96253a562ad03d18bf8d6b390a5a98491b`
+- `ui/bridge/out/93e6d91/elastic.txt` (100 µm) :
+  `edd3cd9a757c592278359248e29fc370390ed34aa5a9f517ec4a4843c582f0f0`
+- `ui/bridge/out/93e6d91/at2.txt` (300 µm) :
+  `9c7b026f8ba8cc4759b23b886f54840cc80164f779c4e2cb1fdebab4ce03e083`
+
+Les deux fichiers étaient égaux octet pour octet à ceux de `e3d01d9`. Les 14
+tests du pont passaient. Non-régression de ces deux exemples seulement, sans
+exercer l'AT2 spectral ; `solid` n'a été ni recompilé ni retesté.
+
+### Reproduction depuis un ZIP public
+
+La reproduction ne nécessite ni `.git`, ni `tools/`, ni le SHA privé
+`93e6d91` : extraire un ZIP public frais dans un nouveau dossier de travail,
+avec Blood `0.0.22` (`blood 0.0.22 (#22a8a91f, store vintage #97d9c993)`) et
+Python 3. Blood est cherché par défaut dans `~/.local/bin/blood` ; passer
+l'option `BLOOD=/chemin/vers/blood` à `make` si nécessaire. Le cache Blood
+global n'est pas vérifié. Compilation sous verrou, puis binaire local absolu et
+sorties dans un répertoire neuf créé par `mktemp -d`, sans écraser
+d'artefacts historiques :
+
+```sh
+WORK=$(mktemp -d)
+unzip -q /chemin/vers/archive-publique.zip -d "$WORK"
+cd "$WORK" # ou "$WORK/<dossier-racine>" si le ZIP contient un dossier racine
+flock /tmp/catory-heavy.lock make -C plane plane
+OUT=$(mktemp -d)
+PLANE="$PWD/plane/build/plane"
+CATORY_PLANE="$PLANE" python3 ui/bridge/run.py elastic-strip 100 "$OUT/elastic.txt"
+CATORY_PLANE="$PLANE" python3 ui/bridge/run.py at2-strip 300 "$OUT/at2.txt"
+TMPDIR="$OUT" CATORY_PLANE="$PLANE" python3 -m unittest discover -s ui/bridge/tests -v
+sha256sum "$PLANE" "$OUT/elastic.txt" "$OUT/at2.txt"
+```
+
+Aucun `flock` externe n'entoure les calculs ni les tests : `ui.solver` prend
+lui-même le verrou partagé. Si le verrou est occupé, relancer les commandes
+`run.py` après sa libération. Le SHA-256 du binaire n'est comparable à celui de
+la campagne originale que si les sources `plane` et `fem` correspondent à
+`93e6d91` et que l'environnement de construction est identique ; sinon
+comparer seulement les deux sorties, notamment avec les ZIP antérieurs. Si les
+sorties historiques `ui/bridge/out/e3d01d9/` sont présentes localement, `cmp`
+en lecture seule permet de vérifier l'égalité octet pour octet sans les
+modifier.
