@@ -718,11 +718,12 @@ class CampaignIdentityAndFingerprints(unittest.TestCase):
         entries = bench.SOLVER_VERSIONS
         self.assertEqual(
             sorted(entries),
-            ["70f71081", "93e6d91d", "a49697d", "ba421d34", "d1ddcd1", "e3d01d94"],
+            ["70f71081", "93e6d91d", "a49697d", "ba421d34", "d1ddcd1", "e3d01d94",
+             "e4a4f23"],
         )
-        self.assertEqual(len({entry["commit"] for entry in entries.values()}), 6)
-        self.assertEqual(len({entry["sources_sha256"] for entry in entries.values()}), 6)
-        self.assertEqual(len({entry["binary_sha256"] for entry in entries.values()}), 6)
+        self.assertEqual(len({entry["commit"] for entry in entries.values()}), 7)
+        self.assertEqual(len({entry["sources_sha256"] for entry in entries.values()}), 7)
+        self.assertEqual(len({entry["binary_sha256"] for entry in entries.values()}), 7)
         j2 = entries["e3d01d94"]
         self.assertEqual(
             j2["commit"], "e3d01d94ca76d236807e5902ee0047744b5d65b2"
@@ -772,6 +773,19 @@ class CampaignIdentityAndFingerprints(unittest.TestCase):
         self.assertEqual(
             a49697d["binary_sha256"],
             "505ba9a60bdb5f93c0364e49aeea02daaa0716454e07e3d4bd43d19d5ce54d38",
+        )
+        e4a4f23 = entries["e4a4f23"]
+        self.assertEqual(
+            e4a4f23["commit"],
+            "e4a4f238d60eb2b389f7d87d48e3ba923880d3e6",
+        )
+        self.assertEqual(
+            e4a4f23["sources_sha256"],
+            "55fed97d6ec05722ccea1dca3efb6b1a609ff8ce3568ab1cdf427db5b2fca1c1",
+        )
+        self.assertEqual(
+            e4a4f23["binary_sha256"],
+            "f0968d1c8798feaa856fb689312872bebf1bebb52574814e7d31b1ca32ce3549",
         )
 
     def test_all_campaigns_accepted_by_exact_hash_without_git(self):

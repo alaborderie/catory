@@ -207,8 +207,9 @@ class Article(unittest.TestCase):
                 if op == "ratio":
                     value /= resolve(key, second)
                 value = {"mib": value / 2 ** 20, "pct": value * 100, "ns": value / 1e9,
-                         "mega": value / 1e6, "kilo": value / 1e3, "mm": value * 1e3,
-                         "giga": value / 1e9, "micro": value * 1e6}.get(op, value)
+                         "mega": value / 1e6, "kilo": value / 1e3, "milli": value * 1e3,
+                         "mm": value * 1e3, "giga": value / 1e9,
+                         "micro": value * 1e6}.get(op, value)
                 self.assertEqual(float(item["value"]), value)
                 number, half = shown(item["text"])
                 self.assertLessEqual(abs(number - value), half * 1.000001)
@@ -241,13 +242,14 @@ class Article(unittest.TestCase):
 
     def test_nothing_private(self):
         for pattern in (r"/(?:home|Users|root)/", r"\.t3\b", r"\.claude", r"\.agents",
-                        r"[\w.+-]+@[\w-]+\.\w+", r"cast3m_data", r"\bGOAL(?:\.md)?\b"):
+                        r"[\w.+-]+@[\w-]+\.\w+", r"cast3m_data", r"\bGOAL(?:\.md)?\b",
+                        r"T3-P6-worker", r"attestation_operator", r"stderr_text"):
             self.assertIsNone(re.search(pattern, self.text), pattern)
 
     def test_bilayer_section_is_rendered_with_its_source(self):
         self.assertIn('id="bicouche"', self.text)
         self.assertIn("plane/validation/bilayer/results.json", self.text)
-        self.assertIn("python3 -I plane/validation/bilayer/measure.py", self.text)
+        self.assertIn("python3 -I -B plane/validation/bilayer/measure.py", self.text)
         self.assertIn("python/examples/bilayer.py", self.text)
 
     def test_plastic_section_is_rendered_with_its_source(self):
@@ -354,6 +356,15 @@ class Article(unittest.TestCase):
                 "perf/pcg/results/bending-ny512-t8.json",
                 "perf/pcg/results/ny512.json",
                 "CATORY_THREADS=4 BLOOD_THREADS=4 nice -n 10",
+                "CATORY_THREADS=1 BLOOD_THREADS=1 python3 -I -B plane/validation/bending.py "
+                "--ny 8 16 32 64 128 256 --repeat 3 --json plane/validation/results.new.json",
+                "python3 -I -B plane/validation/thermoelastic/measure.py "
+                "--json plane/validation/thermoelastic/results.new.json",
+                "python3 -I -B plane/validation/bilayer/measure.py "
+                "--json plane/validation/bilayer/results.new.json",
+                "python3 -I -B plane/validation/bending.py --ny 256 512 --repeat 1 "
+                "--json perf/pcg/results/bending-integrated-ny512-t4.new.json",
+                "55fed97d6ec05722", "f0968d1c8798feaa",
                 "quatre tâches demandées", "un seul essai partagé",
                 "historique à huit tâches demandées", "Aucune accélération",
                 "Ces trois validations restent unidimensionnelles",
@@ -406,6 +417,53 @@ class Article(unittest.TestCase):
                 "plane/validation/history/results-12a6dd34.json",
                 "perf/pcg/results/history/bending-integrated-ny512-t4-12a6dd34.json"):
             self.assertIn(text, self.text)
+
+    def test_h8_nested_refinement_and_tie2d_are_rendered_with_public_proofs(self):
+        for text in (
+                "python/studies/notched_beam/h8_refinement/bisect1_proof.json",
+                "python/studies/notched_beam/h8_refinement/bisect2_proof.json",
+                "python/studies/notched_beam/h8_refinement/bisect3_refusal.json",
+                "python/studies/notched_beam/h8_refinement/README.md",
+                "python/studies/notched_beam/h8_refinement/BISECT2_NOTICE.md",
+                "python/studies/notched_beam/h8_refinement/BISECT3_REFUSAL_NOTICE.md",
+                "reinforced/validation/tie2d_nonaffine/PROOF.json",
+                "reinforced/validation/tie2d_nonaffine/RESULTATS.md",
+                "reinforced/validation/tie2d_nonaffine/README.md",
+                "Raffinement emboîté du pas de charge à huit millimètres",
+                "Le bilan énergétique n'est pas monotone",
+                "Aucune extrapolation vers zéro n'est permise",
+                "L'écart absolu maximal de dommage entre",
+                "en comparaison directe", "après réflexion",
+                "passent la stabilité mais échouent la convergence",
+                "échoue aux deux seuils",
+                "L'unique tentative <code>bisect-3</code>",
+                "résidus sans dimension",
+                "plafond Newton",
+                "distinct du compteur d'alternance",
+                "sans sortie vérifiable",
+                "aucune sortie\nexploitable",
+                "validation expérimentale ou structurelle",
+                "aucune relance n'est autorisée",
+                'data-s="h8_bisect1"', 'data-s="h8_bisect2"', 'data-s="h8_bisect3"',
+                'data-p="energy_and_drop_checks/baseline_final/work_gap_J"',
+                'data-p="energy_and_drop_checks/baseline_final/gap_rel_stored"',
+                'data-p="pair_bisect1_to_bisect2/work_gap_J_max_relative_difference"',
+                'data-p="failure_diagnostic/alternation_counter/used"',
+                'data-p="failure_diagnostic/alternation_counter/limit"',
+                'data-p="failure_diagnostic/newton_correction_cap/used"',
+                'data-p="failure_diagnostic/newton_correction_cap/limit"',
+                'data-s="tie2d_proof"',
+                "Tirant T3 armé : contrôle élastique non affine",
+                "six cas réels", "× deux domaines",
+                "dommage nul est imposé par la loi élastique",
+                "ne démontrent aucun ordre de convergence spatiale",
+                "ni une validation expérimentale ni une validation structurelle",
+                "recharges non affines"):
+            self.assertIn(text, self.text)
+        for obsolete in ("Le dommage local n'est pas unique",
+                         "Aucune branche nodale unique n'est établie",
+                         "aucun dommage ni aucune dissipation ne sont mesurés"):
+            self.assertNotIn(obsolete, self.text)
 
     def test_j2_definition_and_high_p_limits_are_not_hydrostatic_pressure(self):
         self.assertIn("déformation plastique équivalente cumulée", self.text)
@@ -1548,6 +1606,399 @@ class SpatialOnly(unittest.TestCase):
                 self.render()
         finally:
             path.write_bytes(original)
+
+
+class MemoryDoc(build.Doc):
+    """Doc en mémoire : aucune copie ni écriture sur disque."""
+
+    def __init__(self, root=ROOT):
+        super().__init__(root)
+        self.overrides = {}
+
+    def text(self, key):
+        if key in self.overrides:
+            return self.overrides[key]
+        return super().text(key)
+
+
+class UncertaintyOnly(unittest.TestCase):
+    """Contrôle pur de la section de confrontation et de son rejeu."""
+
+    def render(self, change=None, overrides=None):
+        doc = MemoryDoc()
+        if change is not None:
+            data = json.loads((ROOT / build.SOURCES["uncertainty"][0]).read_text(encoding="utf-8"))
+            change(data)
+            doc.overrides["uncertainty"] = json.dumps(data)
+        for key, value in (overrides or {}).items():
+            doc.overrides[key] = value
+        return build.uncertainty_study(doc)
+
+    def refused(self, change=None, overrides=None):
+        with self.assertRaisesRegex(SystemExit, "ne soutiennent plus"):
+            self.render(change, overrides)
+
+    def test_uncertainty_section_renders_aggregates_and_public_links(self):
+        text = self.render()
+        page = Page(text)
+        self.assertEqual(page.errors, [])
+        self.assertNotIn("<svg", text)
+        for chunk in page.prose:
+            left = re.sub(NAMES, "", chunk)
+            self.assertIsNone(re.search(r"\d", left), chunk.strip())
+        for pattern in (r"/(?:home|Users|root)/", r"\.t3\b", r"\.claude", r"\.agents",
+                        r"[\w.+-]+@[\w-]+\.\w+", r"cast3m_data", r"\bGOAL(?:\.md)?\b"):
+            self.assertIsNone(re.search(pattern, text), pattern)
+        for expected in (
+                "python/studies/notched_beam/uncertainty/results.json",
+                "python/studies/notched_beam/uncertainty/README.md",
+                "python/studies/notched_beam/uncertainty/provenance.json",
+                "python/studies/notched_beam/uncertainty/replay/README.md",
+                "python/studies/notched_beam/uncertainty/replay/replay.py",
+                "python/studies/notched_beam/uncertainty/replay/minimal_histories.json",
+                "Calage <code>Ep134</code>", "à l'écart des contrôles",
+                "rapport d'épaisseur", "presque exactement le pic mesuré",
+                "hors du domaine", "aucune extrapolation",
+                ">101</data> points", "interpolation linéaire",
+                "interéprouvettes", "incertitude instrumentale",
+                "indisponibles et non estimées", "Aucune courbe individuelle",
+                ">8</data> mm", "isolé", "diagnostics hérités",
+                "Aucun ordre de convergence", "convergence spatiale",
+                "sensibilité numérique", "pas de charge",
+                "report_identical_to_results_json: true",
+                "python3 -I python/studies/notched_beam/uncertainty/replay/replay.py",
+                "zenodo.24785838.zip",
+                "10.5281/zenodo.24785838", "CC BY 4.0", "10.1002/nag.2180"):
+            self.assertIn(expected, text)
+
+    def test_energy_conformity_and_interior_peak_qualification_match_json(self):
+        raw = json.loads((ROOT / build.SOURCES["uncertainty"][0]).read_text(encoding="utf-8"))
+        text = self.render()
+        flat = re.sub(r"\s+", " ", text)
+        controls = raw["controls"]
+        levels = raw["numerical_sensitivity"]["mesh"][0]["levels"]
+        h20 = controls["Ep121-h20-direct"]
+        self.assertIs(h20["predicted_peak_is_boundary"], True)
+        self.assertIs(h20["diagnostics"]["meets_documented_diagnostics"], True)
+        self.assertIs(h20["diagnostics"]["energy_global_gap_within_5pct"], True)
+        self.assertIn("n'est qu'une borne inférieure de pic ; sa conformité énergétique", flat)
+        self.assertIn(
+            'data-p="controls/Ep121-h20-direct/diagnostics/energy_max_gap_rel_stored_over_path"',
+            flat)
+        interior = [level for level in levels if not level["predicted_peak_is_boundary"]]
+        qualifying = [level for level in interior
+                      if controls[level["label"]]["diagnostics"]["meets_documented_diagnostics"]]
+        self.assertEqual([level["label"] for level in qualifying], ["Ep121-h10-direct"])
+        self.assertIn("Parmi les trois niveaux à pic intérieur, seul h = ", flat)
+        self.assertIn('data-p="numerical_sensitivity/mesh/0/levels/3/h_m"', flat)
+        named = flat.split("les niveaux à h = ", 1)[1].split("dépassent le critère global", 1)[0]
+        self.assertIn('data-p="numerical_sensitivity/mesh/0/levels/1/h_m"', named)
+        self.assertIn('data-p="numerical_sensitivity/mesh/0/levels/2/h_m"', named)
+        global_gap = flat.split("dépassent le critère global", 1)[1].split(
+            "tout en restant", 1)[0]
+        self.assertIn(
+            'data-p="controls/Ep121-h15-direct/diagnostics/energy_max_gap_rel_stored_over_path"',
+            global_gap)
+        self.assertIn(
+            'data-p="controls/Ep121-h12p5-direct/diagnostics/energy_max_gap_rel_stored_over_path"',
+            global_gap)
+        block = re.search(r'<table><caption>Sensibilité spatiale.*?</table>', text, re.S)
+        self.assertIsNotNone(block)
+        for index, level in enumerate(levels):
+            row = next((line for line in re.findall(r"<tr>.*?</tr>", block.group(0), re.S)
+                        if f'levels/{index}/h_m"' in line), None)
+            self.assertIsNotNone(row)
+            expected = ("conformes" if controls[level["label"]]["diagnostics"]
+                        ["meets_documented_diagnostics"] else "écart global signalé")
+            self.assertIn(f"<td>{expected}</td>", row)
+        for wrong in ("Seul le niveau de référence satisfait",
+                      "les deux niveaux grossiers dépassent"):
+            self.assertNotIn(wrong, flat)
+
+    def test_uncertainty_mutations_stop_the_section(self):
+        changes = [
+            lambda d: d.update(schema="autre"),
+            lambda d: d.update(non_blind=False),
+            lambda d: d["specimen_roles"].update(Ep134="control"),
+            lambda d: d["criteria"]["common_domain_metrics"].update(grid_points=100),
+            lambda d: d["criteria"]["common_domain_metrics"].update(extrapolation=True),
+            lambda d: d["criteria"]["documented_diagnostic_flags_inherited"].update(
+                global_absolute_relative_energy_gap_max=0.1),
+            lambda d: d["criteria"].update(predictive_accuracy_pass_fail_threshold=0.1),
+            lambda d: d["inputs"].update(provenance_manifest_sha256="0" * 64),
+            lambda d: d["solver_fingerprints"].update(
+                {"Ep121-h8-direct": d["solver_fingerprints"]["Ep121-h10-direct"]}),
+            lambda d: d["calibration_ep134"].update(separate_from_controls=False),
+            lambda d: d["calibration_ep134"].update(matches_preserved_fit_report=False),
+            lambda d: d["calibration_ep134"]["parameters_recomputed_from_ep134_peak_only"].update(
+                scale=0.5),
+            lambda d: d["calibration_ep134"]["case"].update(
+                calibration_peak_is_imposed_by_fit=False),
+            lambda d: d["calibration_ep134"]["case"]["coverage"].update(
+                observed_peak_outside_common_m=0.0),
+            lambda d: d["controls"]["Ep235-h10-direct"].update(source_sha256="0" * 64),
+            lambda d: d["controls"]["Ep235-h10-direct"].update(relative_peak_error=0.0),
+            lambda d: d["controls"]["Ep235-h10-direct"]["coverage"].update(
+                observed_peak_in_common_domain="outside_above"),
+            lambda d: d["controls"]["Ep235-h10-direct"].update(
+                thickness_ratio_ep235_over_ep134=1.0),
+            lambda d: d["controls"]["Ep235-h10-direct"].update(
+                ep134_thickness_scaled_peak_N=1.0),
+            lambda d: d["controls"]["Ep121-h10-direct"]["coverage"].update(
+                observed_peak_outside_common_m=0.0),
+            lambda d: d["controls"]["Ep121-h10-direct"]["diagnostics"].update(
+                energy_global_gap_within_5pct=False),
+            lambda d: d["controls"]["Ep121-h10-pcg"].update(
+                common_domain_metrics=dict(
+                    d["controls"]["Ep121-h10-direct"]["common_domain_metrics"], rms_N=0.0)),
+            lambda d: d["numerical_sensitivity"]["solver_method"][0].update(
+                peak_force_difference_pcg_minus_direct_N=1.0),
+            lambda d: d["numerical_sensitivity"]["mesh"][0]["levels"][0].update(h_m=0.03),
+            lambda d: d["numerical_sensitivity"]["mesh"][0].update(
+                predicted_peak_range_all_levels_N=1.0),
+            lambda d: d["numerical_sensitivity"]["mesh"][0].update(
+                levels_meeting_documented_diagnostics_h_m=[0.01, 0.0125]),
+            lambda d: d["numerical_sensitivity"]["changed_solver_isolated"][0].update(
+                changed_solver_sha256=d["solver_fingerprints"]["Ep121-h10-direct"]),
+            lambda d: d["numerical_sensitivity"]["changed_solver_isolated"][0].update(
+                peak_force_difference_changed_minus_baseline_N=0.0),
+            lambda d: d["numerical_sensitivity"]["load_step"][0]["grids"][1].update(n_steps=27),
+            lambda d: d["numerical_sensitivity"]["load_step"][0].update(
+                peak_force_difference_refined_minus_baseline_N=0.0),
+            lambda d: d["experimental_group_dispersion"]["groups"][0].update(n_specimens=1),
+            lambda d: d["experimental_group_dispersion"]["groups"][0]["peak_force_N"].update(
+                coefficient_of_variation=0.0),
+            lambda d: d["experimental_group_dispersion"]["criteria"].update(
+                individual_curves_published=True),
+            lambda d: d["experimental_group_dispersion"]["groups"][6].update(n_specimens=3),
+            lambda d: d["repeatability"].update(comparable_repetitions_available=True),
+            lambda d: d["experimental_uncertainty"].update(available=True),
+            lambda d: d["instrumental_uncertainty"].update(estimated=True),
+            lambda d: d["experimental_uncertainty"].update(
+                reason=d["instrumental_uncertainty"]["reason"]),
+            lambda d: d["limitations"].pop(),
+            lambda d: d["limitations"].__setitem__(0, "autre"),
+        ]
+        for index, change in enumerate(changes):
+            with self.subTest(mutation=index):
+                self.refused(change)
+
+    def test_uncertainty_note_and_replay_tampering_stop_the_section(self):
+        note = (ROOT / build.SOURCES["uncertainty_note"][0]).read_text(encoding="utf-8")
+        replay_note = (ROOT / build.SOURCES["uncertainty_replay_note"][0]).read_text(
+            encoding="utf-8")
+        replay_code = (ROOT / build.SOURCES["uncertainty_replay"][0]).read_text(
+            encoding="utf-8")
+        self.refused(overrides={
+            "uncertainty_note": note.replace("between-specimen", "other")})
+        self.refused(overrides={
+            "uncertainty_note": note.replace("No extrapolation", "Extrapolation")})
+        self.refused(overrides={
+            "uncertainty_replay_note": replay_note.replace(
+                "report_identical_to_results_json: true",
+                "report_identical_to_results_json: false")})
+        self.refused(overrides={
+            "uncertainty_replay_note": replay_note.replace(
+                "842e7d8ef03f4ef414460741177a190ee22dfc5f58fd683f4bb2d763b516f859",
+                "0" * 64)})
+        self.refused(overrides={
+            "uncertainty_replay": replay_code.replace("840fc43072393531", "0000000000000000")})
+        prov = json.loads((ROOT / build.SOURCES["uncertainty_provenance"][0]).read_text(
+            encoding="utf-8"))
+        prov["inputs"]["Ep121-h8-direct"]["solver_sha256"] = "0" * 64
+        self.refused(overrides={"uncertainty_provenance": json.dumps(prov)})
+
+    def test_missing_uncertainty_inputs_stop_the_section(self):
+        with self.assertRaisesRegex(SystemExit, "absent"):
+            build.uncertainty_study(type("MissingDoc", (build.Doc,), {
+                "text": lambda self, key: (_ for _ in ()).throw(SystemExit("résultat absent"))
+            })(ROOT))
+
+
+class H8RefinementOnly(unittest.TestCase):
+    """Contrôle pur de la section de raffinement emboîté à huit millimètres."""
+
+    def render(self, key=None, change=None):
+        doc = MemoryDoc()
+        if key is not None:
+            data = json.loads((ROOT / build.SOURCES[key][0]).read_text(encoding="utf-8"))
+            change(data)
+            doc.overrides[key] = json.dumps(data)
+        return build.h8_refinement(doc)
+
+    def refused(self, key, change):
+        with self.assertRaisesRegex(SystemExit, "ne soutiennent plus"):
+            self.render(key, change)
+
+    def test_h8_section_renders_public_proofs_and_limits(self):
+        text = self.render()
+        page = Page(text)
+        self.assertEqual(page.errors, [])
+        for pattern in (r"/(?:home|Users|root)/", r"\.t3\b", r"\.claude", r"\.agents",
+                        r"[\w.+-]+@[\w-]+\.\w+", r"T3-P6-worker",
+                        r"attestation_operator", r"stderr_text"):
+            self.assertIsNone(re.search(pattern, text), pattern)
+        for chunk in page.prose:
+            left = re.sub(NAMES, "", chunk)
+            self.assertIsNone(re.search(r"\d", left), chunk.strip())
+        for expected in (
+                'data-s="h8_bisect1"', 'data-s="h8_bisect2"', 'data-s="h8_bisect3"',
+                'data-p="energy_and_drop_checks/baseline_final/work_gap_J"',
+                'data-p="energy_and_drop_checks/baseline_final/gap_rel_stored"',
+                'data-p="pair_bisect1_to_bisect2/work_gap_J_max_relative_difference"',
+                'data-p="failure_diagnostic/alternation_counter/used"',
+                'data-p="failure_diagnostic/alternation_counter/limit"',
+                'data-p="failure_diagnostic/newton_correction_cap/used"',
+                'data-p="failure_diagnostic/newton_correction_cap/limit"',
+                "Raffinement emboîté du pas de charge à huit millimètres",
+                "Le bilan énergétique n'est pas monotone",
+                "Aucune extrapolation vers zéro n'est permise",
+                "L'écart absolu maximal de dommage entre",
+                "passent la stabilité mais échouent la convergence",
+                "échoue aux deux seuils",
+                "résidus sans dimension",
+                "plafond Newton",
+                "distinct du compteur d'alternance",
+                "validation expérimentale ou structurelle",
+                "sans sortie vérifiable", "aucune relance n'est autorisée"):
+            self.assertIn(expected, text)
+        self.assertNotIn("Le dommage local n'est pas unique", text)
+        self.assertNotIn("Aucune branche nodale unique n'est établie", text)
+
+    def test_h8_mutations_stop_the_section(self):
+        changes = [
+            ("h8_bisect1", lambda d: d["frozen_protocol_unchanged"].update(
+                thresholds_modified=True)),
+            ("h8_bisect1", lambda d: d["prefix_up_to_0_90"].update(fraction_count=17)),
+            ("h8_bisect1", lambda d: d["energy_and_drop_checks"]["baseline_final"].update(
+                work_gap_J=0.001)),
+            ("h8_bisect1", lambda d: d["energy_and_drop_checks"]["baseline_final"].update(
+                gap_rel_stored=0.04)),
+            ("h8_bisect1", lambda d: d["energy_and_drop_checks"]["bisect_dominant_drop"].update(
+                drop_N=1.0)),
+            ("h8_bisect1", lambda d: d["energy_and_drop_checks"]["bisect_dominant_drop"].update(
+                grid_resolution=0.00625)),
+            ("h8_bisect1", lambda d: d["successive_pair_reference_to_bisect1"]["amplitude"].update(
+                stability_pass=False)),
+            ("h8_bisect1", lambda d: d["successive_pair_reference_to_bisect1"]["amplitude"].update(
+                convergence_pass=True)),
+            ("h8_bisect1", lambda d: d["successive_pair_reference_to_bisect1"]
+             ["convergence_failing_fields"]["work_trapezoid_J"].update(
+                 max_relative_difference=0.06)),
+            ("h8_bisect1", lambda d: d["successive_pair_reference_to_bisect1"]
+             ["convergence_failing_fields"]["work_trapezoid_J"].update(
+                 max_relative_difference=0.005)),
+            ("h8_bisect1", lambda d: d["frozen_verdict"].update(global_pass=True)),
+            ("h8_bisect1", lambda d: d["local_field_comparison"]["field_maxima"]["damage"]
+             ["mirrored"].update(value=0.5)),
+            ("h8_bisect2", lambda d: d["localization_only"]["dominant_drop"].update(
+                grid_resolution_within_target=True)),
+            ("h8_bisect2", lambda d: d["localization_only"].update(target_reached=True)),
+            ("h8_bisect2", lambda d: d["work_balance_and_gaps"]["gap_evolution"].update(
+                monotonic_toward_zero=True)),
+            ("h8_bisect2", lambda d: d["pair_bisect1_to_bisect2"].update(
+                work_gap_J_max_relative_difference=0.0)),
+            ("h8_bisect2", lambda d: (
+                d["pair_bisect1_to_bisect2"].update(
+                    work_gap_J_max_relative_difference=0.04),
+                d["work_balance_and_gaps"]["gap_evolution"].update(
+                    pair12_work_gap_J_max_relative_difference=0.04))),
+            ("h8_bisect2", lambda d: d["pair_bisect1_to_bisect2"]["amplitude"].update(
+                convergence_pass=False)),
+            ("h8_bisect2", lambda d: d["conclusion"].update(
+                stability_or_convergence_or_validation_claimed=True)),
+            ("h8_bisect2", lambda d: d["local_field_comparisons"]["bisect2_vs_bisect1"]
+             ["field_maxima"]["damage"]["mirrored"].update(value=0.0)),
+            ("h8_bisect3", lambda d: d.update(outcome="accepted")),
+            ("h8_bisect3", lambda d: d["run_refusal"].update(stdout_size_bytes=1)),
+            ("h8_bisect3", lambda d: d["run_refusal"].update(accepted_steps=1)),
+            ("h8_bisect3", lambda d: d["run_refusal"].update(solver_returncode=2)),
+            ("h8_bisect3", lambda d: d["failure_diagnostic"].update(
+                residual_after_displacement_allowance=1e-10)),
+            ("h8_bisect3", lambda d: d["failure_diagnostic"].update(newton_count=49)),
+            ("h8_bisect3", lambda d: d["failure_diagnostic"].update(
+                alternation_and_newton_cap_distinct=False)),
+            ("h8_bisect3", lambda d: d["failure_diagnostic"].update(residual_units="Pa")),
+            ("h8_bisect3", lambda d: d["failure_diagnostic"]["alternation_counter"].update(
+                limit=50)),
+            ("h8_bisect3", lambda d: d["failure_diagnostic"]["newton_correction_cap"].update(
+                limit=49)),
+            ("h8_bisect3", lambda d: d["failure_diagnostic"]["newton_correction_cap"].update(
+                used=49)),
+            ("h8_bisect3", lambda d: d["failure_diagnostic_scope"].update(
+                preceding_planned_fraction_count=25)),
+            ("h8_bisect3", lambda d: d["failure_diagnostic_scope"]["not_inferred"].remove(
+                "localization")),
+            ("h8_bisect3", lambda d: d["last_accepted_localization"].update(target_reached=True)),
+            ("h8_bisect3", lambda d: d["conclusion"].update(bisect3_accepted=True)),
+        ]
+        for index, (key, change) in enumerate(changes):
+            with self.subTest(mutation=index, key=key):
+                self.refused(key, change)
+
+
+class Tie2dOnly(unittest.TestCase):
+    """Contrôle pur de la section du tirant élastique non affine."""
+
+    def render(self, change=None):
+        doc = MemoryDoc()
+        if change is not None:
+            data = json.loads((ROOT / build.SOURCES["tie2d_proof"][0]).read_text(
+                encoding="utf-8"))
+            change(data)
+            doc.overrides["tie2d_proof"] = json.dumps(data)
+        return build.tie2d_nonaffine(doc)
+
+    def refused(self, change):
+        with self.assertRaisesRegex(SystemExit, "ne soutiennent plus"):
+            self.render(change)
+
+    def test_tie2d_section_renders_proof_without_validation_claim(self):
+        text = self.render()
+        page = Page(text)
+        self.assertEqual(page.errors, [])
+        for pattern in (r"/(?:home|Users|root)/", r"\.t3\b", r"\.claude", r"\.agents",
+                        r"[\w.+-]+@[\w-]+\.\w+", r"T3-P6-worker",
+                        r"attestation_operator", r"stderr_text"):
+            self.assertIsNone(re.search(pattern, text), pattern)
+        for chunk in page.prose:
+            left = re.sub(NAMES, "", chunk)
+            self.assertIsNone(re.search(r"\d", left), chunk.strip())
+        for expected in (
+                'data-s="tie2d_proof"',
+                "Tirant T3 armé : contrôle élastique non affine",
+                "six cas réels", "× deux domaines",
+                "dommage nul est imposé par la loi élastique",
+                "recharges non affines",
+                "ne démontrent aucun ordre de convergence spatiale",
+                "ni une validation expérimentale ni une validation structurelle"):
+            self.assertIn(expected, text)
+        self.assertNotIn("aucun dommage ni aucune dissipation ne sont mesurés", text)
+
+    def test_tie2d_mutations_stop_the_section(self):
+        changes = [
+            lambda d: d["interpretation"].update(convergence_order_proven=True),
+            lambda d: d["interpretation"].update(experimental_validation=True),
+            lambda d: d["interpretation"].update(elastic_only=False),
+            lambda d: d["criteria"].update(nonaffinity_min=0.2),
+            lambda d: d["study"].update(passed=False),
+            lambda d: d["study"].update(failures=1),
+            lambda d: d["cases"][0].update(nonaffinity=1e-5),
+            lambda d: d["cases"][3].update(nonaffinity=1e-3),
+            lambda d: d["cases"][0].update(passed=False),
+            lambda d: d["cases"][0]["elasticity"].update(all_steel_regime_elastic=False),
+            lambda d: d["cases"][0]["elasticity"].update(max_abs_steel_plastic_strain=1e-6),
+            lambda d: d["cases"][0]["elasticity"].update(max_damage=1e-6),
+            lambda d: d["cases"][0]["elasticity"].update(max_kappa=1e-6),
+            lambda d: d["cases"][1]["elasticity"].update(max_abs_steel_strain=1.0),
+            lambda d: d["cases"][1].update(max_ratio=2.0),
+            lambda d: d["study"]["energies_J"]["trapezoid"].update(L1=0.5),
+            lambda d: d["study"]["energies_J"]["rectangle"].update(L2=0.535),
+            lambda d: d["study"]["pairs"][0].update(abs_difference_over_tolerance=2.0),
+        ]
+        for index, change in enumerate(changes):
+            with self.subTest(mutation=index):
+                self.refused(change)
 
 
 if __name__ == "__main__":

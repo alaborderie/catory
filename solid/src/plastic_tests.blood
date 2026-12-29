@@ -880,3 +880,325 @@ test "hyperelastic rejects non-positive determinant, invalid material and invali
     }
     assert rejected
 }
+
+fn close_ratio(got: f64, want: f64, tol: f64) -> bool {
+    std.f64.abs(got - want) <= tol * std.f64.abs(want)
+}
+
+fn noise_single_tet_model(size: f64, young: f64, poisson: f64) -> Model {
+    let sy = 1000.0 * young
+    let coords: Vec<f64> = Vec.new()
+    for point in [
+        [0.0f64, 0.0, 0.0],
+        [size, 0.0, 0.0],
+        [0.0, size, 0.0],
+        [0.0, 0.0, size],
+    ] {
+        for value in point { coords.push(value) }
+    }
+    let conn: Vec<u64> = Vec.new()
+    for node in 0..CORNERS { conn.push(node) }
+    let fixed: Vec<bool> = Vec.new()
+    let prescribed: Vec<f64> = Vec.new()
+    let force: Vec<f64> = Vec.new()
+    for _ in 0..(CORNERS * DIM) {
+        fixed.push(false)
+        prescribed.push(0.0)
+        force.push(0.0)
+    }
+    let element_sy: Vec<f64> = Vec.new()
+    let element_hardening: Vec<f64> = Vec.new()
+    element_sy.push(sy)
+    element_hardening.push(0.0)
+    Model {
+        young: young,
+        poisson: poisson,
+        has_hyperelastic: false,
+        has_plastic: true,
+        plastic_sy: sy,
+        plastic_hardening: 0.0,
+        element_sy: element_sy,
+        element_hardening: element_hardening,
+        friction_nodes: Vec.new(),
+        friction_gaps: Vec.new(),
+        friction_mus: Vec.new(),
+        fractions: Vec.new(),
+        coords: coords,
+        conn: conn,
+        fixed: fixed,
+        prescribed: prescribed,
+        force: force,
+    }
+}
+
+fn noise_single_tet_evaluation(model: Model, travel: f64) -> Evaluation fails { ElementError, EvalError } {
+    let tetrahedra: Vec<Tetrahedron> = Vec.new()
+    tetrahedra.push(tetrahedron(model, 0)?)
+    let states: Vec<PlasticState> = Vec.new()
+    states.push(initial_plastic_state())
+    let dofs = CORNERS * DIM
+    let u: Vec<f64> = fem.zeros(dofs)
+    u[DIM] = travel
+    let external: Vec<f64> = fem.zeros(dofs)
+    evaluate(model, tetrahedra.view_of(), states.view_of(), u.view_of(), external.view_of())?
+}
+
+fn noise_mixed_tet_model(first: f64, second: f64, young: f64, poisson: f64) -> Model {
+    let sy = 1000.0 * young
+    let coords: Vec<f64> = Vec.new()
+    for point in [
+        [0.0f64, 0.0, 0.0],
+        [first, 0.0, 0.0], [0.0, first, 0.0], [0.0, 0.0, first],
+        [second, 0.0, 0.0], [0.0, second, 0.0], [0.0, 0.0, second],
+    ] {
+        for value in point { coords.push(value) }
+    }
+    let conn: Vec<u64> = Vec.new()
+    for node in [0u64, 1, 2, 3, 0, 4, 5, 6] { conn.push(node) }
+    let fixed: Vec<bool> = Vec.new()
+    let prescribed: Vec<f64> = Vec.new()
+    let force: Vec<f64> = Vec.new()
+    for _ in 0..(7u64 * DIM) {
+        fixed.push(false)
+        prescribed.push(0.0)
+        force.push(0.0)
+    }
+    let element_sy: Vec<f64> = Vec.new()
+    let element_hardening: Vec<f64> = Vec.new()
+    for _ in 0..2u64 {
+        element_sy.push(sy)
+        element_hardening.push(0.0)
+    }
+    Model {
+        young: young,
+        poisson: poisson,
+        has_hyperelastic: false,
+        has_plastic: true,
+        plastic_sy: sy,
+        plastic_hardening: 0.0,
+        element_sy: element_sy,
+        element_hardening: element_hardening,
+        friction_nodes: Vec.new(),
+        friction_gaps: Vec.new(),
+        friction_mus: Vec.new(),
+        fractions: Vec.new(),
+        coords: coords,
+        conn: conn,
+        fixed: fixed,
+        prescribed: prescribed,
+        force: force,
+    }
+}
+
+fn noise_mixed_tet_evaluation(
+    model: Model, first: f64, second: f64, strain: f64,
+) -> Evaluation fails { ElementError, EvalError } {
+    let tetrahedra: Vec<Tetrahedron> = Vec.new()
+    tetrahedra.push(tetrahedron(model, 0)?)
+    tetrahedra.push(tetrahedron(model, 1)?)
+    let states: Vec<PlasticState> = Vec.new()
+    states.push(initial_plastic_state())
+    states.push(initial_plastic_state())
+    let dofs = model.nodes() * DIM
+    let u: Vec<f64> = fem.zeros(dofs)
+    u[DIM] = strain * first
+    u[DIM * 4] = strain * second
+    let external: Vec<f64> = fem.zeros(dofs)
+    evaluate(model, tetrahedra.view_of(), states.view_of(), u.view_of(), external.view_of())?
+}
+
+/// Reference tetrahedron noise contribution for one nodal dof: normalized
+/// volume 1/6, gsum 6, and corner share 3 at the origin or 1 at other corners.
+fn expected_reference_noise(size: f64, travel: f64, share: f64, young: f64, poisson: f64) -> f64 {
+    let eps = 2.220446049250313e-16
+    let d_inf = young * (1.0 - poisson) / ((1.0 + poisson) * (1.0 - 2.0 * poisson))
+    let stress_noise = 16.0 * eps * d_inf * 6.0 * (travel / size)
+    let geom = size * size / 6.0
+    geom * share * stress_noise
+}
+
+test "Newton noise is a force scaling as size squared under uniform scaling" {
+    let young = 210e9
+    let nu = 0.3
+    let strain = 0.003
+    let base_model = noise_single_tet_model(1.0, young, nu)
+    let base = noise_single_tet_evaluation(base_model, strain)?
+    assert base.noise[0] > 0.0
+    for scale in [1.0f64 / 1024.0, 1.0, 1024.0] {
+        let model = noise_single_tet_model(scale, young, nu)
+        let evaluation = noise_single_tet_evaluation(model, strain * scale)?
+        let origin = expected_reference_noise(scale, strain * scale, 3.0, young, nu)
+        let corner = expected_reference_noise(scale, strain * scale, 1.0, young, nu)
+        for axis in 0..DIM {
+            assert close_ratio(evaluation.noise[axis], origin, 1e-12)
+            assert close_ratio(evaluation.noise[axis], base.noise[axis] * scale * scale, 1e-12)
+        }
+        for node in 1..CORNERS {
+            for axis in 0..DIM {
+                let dof = DIM * node + axis
+                assert close_ratio(evaluation.noise[dof], corner, 1e-12)
+                assert close_ratio(evaluation.noise[dof], base.noise[dof] * scale * scale, 1e-12)
+            }
+        }
+    }
+}
+
+test "Newton noise is invariant between m/Pa and mm/MPa" {
+    let nu = 0.3
+    let strain = 0.003
+    let metre_model = noise_single_tet_model(1.0, 210e9, nu)
+    let metre = noise_single_tet_evaluation(metre_model, strain)?
+    let millimetre_model = noise_single_tet_model(1000.0, 210e3, nu)
+    let millimetre = noise_single_tet_evaluation(millimetre_model, strain * 1000.0)?
+    for i in 0..(CORNERS * DIM) {
+        let share = if i < DIM { 3.0 } else { 1.0 }
+        let expected_metre = expected_reference_noise(1.0, strain, share, 210e9, nu)
+        let expected_millimetre = expected_reference_noise(
+            1000.0, strain * 1000.0, share, 210e3, nu)
+        assert close_ratio(metre.noise[i], expected_metre, 1e-12)
+        assert close_ratio(millimetre.noise[i], expected_millimetre, 1e-12)
+        assert close_ratio(millimetre.noise[i], metre.noise[i], 1e-12)
+    }
+}
+
+test "Newton noise sums per-element size-squared floors in mixed-size meshes" {
+    let young = 210e9
+    let nu = 0.3
+    let strain = 0.003
+    for sizes in [[1.0f64, 1024.0], [1.0, 1.0 / 1024.0], [1024.0, 1.0 / 1024.0]] {
+        let first = sizes[0]
+        let second = sizes[1]
+        let model = noise_mixed_tet_model(first, second, young, nu)
+        let evaluation = noise_mixed_tet_evaluation(model, first, second, strain)?
+        let first_corner = expected_reference_noise(first, strain * first, 1.0, young, nu)
+        let second_corner = expected_reference_noise(second, strain * second, 1.0, young, nu)
+        let origin = expected_reference_noise(first, strain * first, 3.0, young, nu)
+            + expected_reference_noise(second, strain * second, 3.0, young, nu)
+        for axis in 0..DIM {
+            assert close_ratio(evaluation.noise[axis], origin, 1e-12)
+        }
+        for node in [1u64, 2, 3] {
+            for axis in 0..DIM {
+                assert close_ratio(evaluation.noise[DIM * node + axis], first_corner, 1e-12)
+            }
+        }
+        for node in [4u64, 5, 6] {
+            for axis in 0..DIM {
+                assert close_ratio(evaluation.noise[DIM * node + axis], second_corner, 1e-12)
+            }
+        }
+    }
+}
+
+test "step_improves uses the size-aware force floor and refuses above-noise stalls" {
+    let young = 210e9
+    let nu = 0.3
+    let strain = 0.003
+    for scale in [1.0f64 / 1024.0, 1024.0] {
+        let model = noise_single_tet_model(scale, young, nu)
+        let evaluation = noise_single_tet_evaluation(model, strain * scale)?
+        let graph = connectivity(model)
+        let parts = fem.components(graph, model.fixed.view_of())
+        assert parts.count() == 1
+        let noise_norms = parts.norms(evaluation.noise.view_of())
+        let floor = noise_norms[0]
+        let expected_origin = expected_reference_noise(scale, strain * scale, 3.0, young, nu)
+        assert close_ratio(evaluation.noise[0], expected_origin, 1e-12)
+        assert close_ratio(floor, 2.0 * expected_origin, 1e-12)
+        assert floor > 0.0
+        let current: Vec<f64> = Vec.new()
+        let trial: Vec<f64> = Vec.new()
+        let comp_ok: Vec<bool> = Vec.new()
+        current.push(0.5 * floor)
+        trial.push(0.9 * floor)
+        comp_ok.push(false)
+        // At the floor, an individual equation's new low accepts a step
+        // whose component norm did not decrease.
+        let accepted = step_improves(parts, trial.view_of(), current.view_of(),
+            noise_norms.view_of(), comp_ok.view_of(), true, 1.0)?
+        assert accepted
+        // Noise alone cannot justify an unchanged component.
+        let unchanged = step_improves(parts, trial.view_of(), current.view_of(),
+            noise_norms.view_of(), comp_ok.view_of(), false, 1.0)?
+        assert !unchanged
+        // Above the floor, the same non-decreasing step is refused even when
+        // an equation claims progress.
+        current[0] = floor
+        trial[0] = 2.0 * floor
+        let refused = step_improves(parts, trial.view_of(), current.view_of(),
+            noise_norms.view_of(), comp_ok.view_of(), true, 1.0)?
+        assert !refused
+        // A sufficient component decrease supplies progress without noise.
+        current[0] = 4.0 * floor
+        trial[0] = 3.9 * floor
+        let decreased = step_improves(parts, trial.view_of(), current.view_of(),
+            noise_norms.view_of(), comp_ok.view_of(), false, 1.0)?
+        assert decreased
+        // A converged component cannot veto or supply progress.
+        comp_ok[0] = true
+        current[0] = floor
+        trial[0] = 4.0 * floor
+        let skipped = step_improves(parts, trial.view_of(), current.view_of(),
+            noise_norms.view_of(), comp_ok.view_of(), false, 1.0)?
+        assert !skipped
+        let skipped_progress = step_improves(parts, trial.view_of(), current.view_of(),
+            noise_norms.view_of(), comp_ok.view_of(), true, 1.0)?
+        assert skipped_progress
+    }
+}
+
+test "stalled_at_noise accepts force-free dofs at the size-aware floor and refuses loaded ones" {
+    let young = 210e9
+    let nu = 0.3
+    let strain = 0.003
+    for scale in [1.0f64 / 1024.0, 1024.0] {
+        let model = noise_single_tet_model(scale, young, nu)
+        let evaluation = noise_single_tet_evaluation(model, strain * scale)?
+        let expected_origin = expected_reference_noise(scale, strain * scale, 3.0, young, nu)
+        let expected_corner = expected_reference_noise(scale, strain * scale, 1.0, young, nu)
+        assert close_ratio(evaluation.noise[0], expected_origin, 1e-12)
+        assert close_ratio(evaluation.noise[DIM], expected_corner, 1e-12)
+        let dofs = CORNERS * DIM
+        let residual: Vec<f64> = fem.zeros(dofs)
+        let reference: Vec<f64> = fem.zeros(dofs)
+        let terms: Vec<f64> = fem.zeros(dofs)
+        let external: Vec<f64> = fem.zeros(dofs)
+        let fixed: Vec<bool> = Vec.new()
+        for _ in 0..dofs { fixed.push(false) }
+        for i in 0..dofs { residual[i] = 0.5 * evaluation.noise[i] }
+        // Below its own floor and force free: accepted.
+        let relaxed = stalled_at_noise(residual.view_of(), reference.view_of(),
+            terms.view_of(), evaluation.noise.view_of(), external.view_of(),
+            fixed.view_of())?
+        assert relaxed
+        // A loaded dof is refused even below its floor.
+        external[0] = 1.0
+        let loaded = stalled_at_noise(residual.view_of(), reference.view_of(),
+            terms.view_of(), evaluation.noise.view_of(), external.view_of(),
+            fixed.view_of())?
+        assert !loaded
+        external[0] = 0.0
+        // Above its own floor a force-free dof is refused.
+        for i in 0..dofs { residual[i] = 2.0 * evaluation.noise[i] }
+        let above = stalled_at_noise(residual.view_of(), reference.view_of(),
+            terms.view_of(), evaluation.noise.view_of(), external.view_of(),
+            fixed.view_of())?
+        assert !above
+        // A dof already satisfying the primary rule passes even when loaded.
+        for i in 0..dofs { residual[i] = 0.0 }
+        reference[0] = 1.0
+        residual[0] = 5e-15
+        external[0] = 1.0
+        let satisfied = stalled_at_noise(residual.view_of(), reference.view_of(),
+            terms.view_of(), evaluation.noise.view_of(), external.view_of(),
+            fixed.view_of())?
+        assert satisfied
+        // Prescribed dofs are ignored by the relief check.
+        fixed[0] = true
+        residual[0] = 1e100
+        let fixed_ignored = stalled_at_noise(residual.view_of(), reference.view_of(),
+            terms.view_of(), evaluation.noise.view_of(), external.view_of(),
+            fixed.view_of())?
+        assert fixed_ignored
+    }
+}

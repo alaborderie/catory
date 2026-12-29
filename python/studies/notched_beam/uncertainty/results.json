@@ -1,0 +1,1428 @@
+{
+  "schema": "catory-notched-beam-uncertainty-confrontation-2",
+  "study": "python/studies/notched_beam/uncertainty",
+  "measurement_status": "offline_aggregate_recomputed_from_preserved_outputs",
+  "non_blind": true,
+  "non_blind_reason": "All three measured peaks were inspected before specimens were assigned to calibration (Ep134), same-size control (Ep235) and size-transfer control (Ep121). Ep235 and Ep121 are non-blind checks, not blind validation.",
+  "specimen_roles": {
+    "Ep134": "calibration only; excluded from control conclusions",
+    "Ep235": "same-size control with frozen parameters",
+    "Ep121": "size-transfer control with frozen parameters"
+  },
+  "criteria": {
+    "common_domain_metrics": {
+      "method": "first strictly increasing CMOD crossing, linear interpolation on a uniform inclusive grid",
+      "grid_points": 101,
+      "extrapolation": false,
+      "residual_definition": "simulated minus experimental force_N",
+      "aggregation": [
+        "bias_N",
+        "rms_N",
+        "maximum_absolute_residual_N"
+      ],
+      "domain": "intersection of first-increasing-crossing CMOD intervals of both series"
+    },
+    "peak_metrics": {
+      "definition": "maximum sampled force_N; first occurrence on tie",
+      "relative_error": "predicted/observed - 1",
+      "boundary_rule": "a maximum at the first or last sample is reported as a boundary value, not an interior peak; interior relative error is null"
+    },
+    "documented_diagnostic_flags_inherited": {
+      "prepeak_absolute_relative_energy_gap_max": 0.001,
+      "global_absolute_relative_energy_gap_max": 0.05,
+      "mechanical_residual_max": 1e-10,
+      "damage_residual_max": 1e-09,
+      "force_balance_abs_N": 1e-05,
+      "force_balance_relative": 1e-09,
+      "unilateral_tension_abs_N": 1e-05,
+      "unilateral_tension_relative": 1e-09,
+      "status": "diagnostic flags only; failing a flag excludes a case from claims that require that criterion but does not alter or discard its reported numbers"
+    },
+    "predictive_accuracy_pass_fail_threshold": null,
+    "threshold_policy": "No predictive accuracy pass/fail cutoff is applied; peak and common-domain discrepancies are reported directly. Only the inherited protocol diagnostic thresholds listed above are evaluated as flags.",
+    "repeatability_definition": "distinct runs with identical specimen, role, mesh, load-step fraction grid, AT2 parameters, geometry, platen width, final travel, linear solver method and solver binary SHA-256",
+    "experimental_uncertainty": "requires documented replicate acquisitions of the same specimen or instrumental uncertainty; between-specimen group dispersion and numerical sensitivity are reported separately and not substituted"
+  },
+  "inputs": {
+    "archive": {
+      "sha256": "842e7d8ef03f4ef414460741177a190ee22dfc5f58fd683f4bb2d763b516f859",
+      "samples_redistributed": false,
+      "record_digests": {
+        "Ep121": "515cdefe2a9b3b52dc3562d2d41237836a01721fd6c8e7f24bc1625c402fc5fc",
+        "Ep134": "c5a6f1846ad5b9693584eff5403e1d3da4964a9277b2c7c3eee3421f9dc9a6ac",
+        "Ep235": "9aae4f1113a0c3035dbaccb8828910c00eaac33eae106cb8b962e9851800eceb"
+      }
+    },
+    "provenance_manifest_sha256": "05200b69c4f1bad519f108aa49d4ed8e7449165a4aa092129221678aa4823dd0",
+    "reference_sha256": "986cadd6130363864568e856a624524c4c1cb04e0a1030e047481109cc319add",
+    "fit_report_sha256": "17e05fbdc75c0f3ed14ce7762ceb4894c8665691dd6841a874f02baa9d135c15",
+    "calibration_case_sha256": "f0b07e14e58bb822d2ca71e80943c8cb07a806ee968313fe16153687aed8c12e",
+    "control_cases": {
+      "Ep235-h10-direct": {
+        "sha256": "f5b7045f6f4a3ba5fc3ec473a72eec88b9663cd022e13a73523d20125e7b74df",
+        "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+        "input_sha256": null,
+        "format": "full_simulation_json",
+        "specimen": "Ep235",
+        "method": "direct",
+        "h_m": 0.01,
+        "n_steps": 20
+      },
+      "Ep121-h10-direct": {
+        "sha256": "ff1bb608841886d0a25e86aa0efff8614bde037a9e14231a9676a6336fd19424",
+        "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+        "input_sha256": null,
+        "format": "full_simulation_json",
+        "specimen": "Ep121",
+        "method": "direct",
+        "h_m": 0.01,
+        "n_steps": 20
+      },
+      "Ep121-h10-pcg": {
+        "sha256": "3e78f4efc5412e30e9e9d6698afd671b73fe50c9e0b2393cdad16a40a5f30745",
+        "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+        "input_sha256": null,
+        "format": "full_simulation_json",
+        "specimen": "Ep121",
+        "method": "pcg",
+        "h_m": 0.01,
+        "n_steps": 20
+      },
+      "Ep121-h20-direct": {
+        "sha256": "35f892368c22481876e905683b7998e549808b943b14c15c1be0b4070edeb211",
+        "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+        "input_sha256": null,
+        "format": "full_simulation_json",
+        "specimen": "Ep121",
+        "method": "direct",
+        "h_m": 0.02,
+        "n_steps": 20
+      },
+      "Ep121-h15-direct": {
+        "sha256": "4cfaddae552ff0663884a18553e466a2080fb8d9f9d2ff9b5133d7af67394269",
+        "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+        "input_sha256": null,
+        "format": "full_simulation_json",
+        "specimen": "Ep121",
+        "method": "direct",
+        "h_m": 0.015,
+        "n_steps": 20
+      },
+      "Ep121-h12p5-direct": {
+        "sha256": "904ba639fba229db248b2b25cf0d79132fdaab65f2bc3d9bd806952f927107f2",
+        "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+        "input_sha256": null,
+        "format": "full_simulation_json",
+        "specimen": "Ep121",
+        "method": "direct",
+        "h_m": 0.0125,
+        "n_steps": 20
+      },
+      "Ep121-h8-direct": {
+        "sha256": "4d5e7afd39d10f5a2a0f903e723c298b92332c71c4ea70ccd881d968e76aac08",
+        "solver_sha256": "505ba9a60bdb5f93c0364e49aeea02daaa0716454e07e3d4bd43d19d5ce54d38",
+        "input_sha256": "3dadf50680c8972ae4ad76986d9dc1ba19e7b2b11d17b03e240509e456c90f72",
+        "format": "h8_direct_aggregate",
+        "specimen": "Ep121",
+        "method": "direct",
+        "h_m": 0.008,
+        "n_steps": 20
+      },
+      "Ep121-h10-refined28-direct": {
+        "sha256": "ccdebc071e013dcfce8a099cdbfa09f6726006cc2cf927b9f2477111686b412c",
+        "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+        "input_sha256": null,
+        "format": "full_simulation_json",
+        "specimen": "Ep121",
+        "method": "direct",
+        "h_m": 0.01,
+        "n_steps": 28
+      }
+    }
+  },
+  "solver_fingerprints": {
+    "Ep134-reference": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+    "fit-report": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+    "Ep134-calibration": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+    "Ep235-h10-direct": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+    "Ep121-h10-direct": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+    "Ep121-h10-pcg": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+    "Ep121-h20-direct": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+    "Ep121-h15-direct": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+    "Ep121-h12p5-direct": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+    "Ep121-h8-direct": "505ba9a60bdb5f93c0364e49aeea02daaa0716454e07e3d4bd43d19d5ce54d38",
+    "Ep121-h10-refined28-direct": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b"
+  },
+  "calibration_ep134": {
+    "role": "calibration",
+    "specimen": "Ep134",
+    "separate_from_controls": true,
+    "comparable_experimental_group": "half_notched_n3",
+    "parameters_recomputed_from_ep134_peak_only": {
+      "scale": 0.3084863443309796,
+      "gc_J_m2": 9.51638246386917,
+      "travel_m": 3.084863443309796e-05,
+      "reference_gc_J_m2": 100.0,
+      "measured_peak_N": 1712.5900000000001,
+      "reference_peak_N": 5551.590958472174
+    },
+    "matches_preserved_fit_report": true,
+    "reference_solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+    "fit_report_solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+    "fit_report_sha256": "17e05fbdc75c0f3ed14ce7762ceb4894c8665691dd6841a874f02baa9d135c15",
+    "reference_case_sha256": "986cadd6130363864568e856a624524c4c1cb04e0a1030e047481109cc319add",
+    "limitations": [
+      "Ep134 is the calibration specimen; no Ep235 or Ep121 result enters the fit.",
+      "The fitted Ep134 peak is imposed by construction and is not an independent validation.",
+      "Only the Ep134 peak is used; openings and post-peak paths are not fitted.",
+      "The half-notched n=3 dispersion group contains only two specimens (Ep134 and Ep235); its sample standard deviation is descriptive and Ep134 is not an independent control."
+    ],
+    "case": {
+      "specimen": "Ep134",
+      "role": "calibration",
+      "source_format": "full_simulation_json",
+      "source_sha256": "f0b07e14e58bb822d2ca71e80943c8cb07a806ee968313fe16153687aed8c12e",
+      "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+      "input_sha256": null,
+      "comparable_experimental_group": "half_notched_n3",
+      "method": "direct",
+      "h_m": 0.01,
+      "n_steps": 20,
+      "predicted_peak_N": 1712.5899999999988,
+      "predicted_peak_cmod_m": 2.2989888271112087e-05,
+      "predicted_peak_position": "interior",
+      "predicted_peak_boundary_end": null,
+      "predicted_peak_is_boundary": false,
+      "observed_peak_N": 1712.5900000000001,
+      "observed_peak_cmod_m": 4.97e-05,
+      "peak_force_difference_N": -1.3642420526593924e-12,
+      "relative_peak_error": -7.771561172376096e-16,
+      "relative_peak_error_interior": -7.771561172376096e-16,
+      "cmod_at_peak_difference_simulated_minus_observed_m": -2.6710111728887915e-05,
+      "coverage": {
+        "experimental_increasing_coverage_m": [
+          -2e-08,
+          0.00126592
+        ],
+        "simulated_increasing_coverage_m": [
+          1.6286050297843545e-06,
+          4.834780258897118e-05
+        ],
+        "common_domain_m": [
+          1.6286050297843545e-06,
+          4.834780258897118e-05
+        ],
+        "common_domain_width_m": 4.671919755918682e-05,
+        "experimental_cmod_reversals": 3,
+        "simulated_cmod_reversals": 0,
+        "observed_peak_in_common_domain": "outside_above",
+        "predicted_peak_in_common_domain": "interior",
+        "observed_peak_outside_common_m": 1.352197411028825e-06,
+        "common_upper_over_observed_peak_cmod": 0.9727928086312108,
+        "predicted_peak_in_common": true
+      },
+      "common_domain_metrics": {
+        "evaluated_points": 101,
+        "residual_definition": "simulated minus experimental",
+        "bias_N": -435.0905690328107,
+        "rms_N": 769.8134128408273,
+        "maximum_absolute_residual_N": 1348.5321699553083,
+        "units": "N"
+      },
+      "diagnostics": {
+        "peak_step_index_zero_based": 12,
+        "peak_load_fraction_from_travel": 0.65,
+        "energy_max_gap_rel_stored_prepeak": 0.0009420160397182442,
+        "energy_max_gap_rel_stored_prepeak_signed": -0.0009420160397182442,
+        "energy_max_gap_rel_stored_prepeak_fraction": 0.65,
+        "energy_max_gap_rel_stored_over_path": 0.03272968618508082,
+        "energy_max_gap_rel_stored_over_path_signed": 0.03272968618508082,
+        "energy_max_gap_rel_stored_over_path_fraction": 0.8,
+        "energy_prepeak_gap_within_0_1pct": true,
+        "energy_global_gap_within_5pct": true,
+        "max_mechanical_residual": 9.602318582173206e-11,
+        "mechanical_within_1e-10": true,
+        "max_damage_residual": 9.972086752632664e-11,
+        "damage_within_1e-9": true,
+        "max_abs_force_imbalance_N": 1.1351062312314752e-09,
+        "force_balance_within_tolerance": true,
+        "max_tensile_pad_N": 0.0,
+        "unilateral_no_tension_within_tolerance": true,
+        "min_pad_gap_m": 0.0,
+        "min_pad_gap_within_tolerance": true,
+        "irreversibility_checked": true,
+        "meets_documented_diagnostics": true
+      },
+      "qualifiers": [],
+      "label": "Ep134-calibration",
+      "calibration_peak_is_imposed_by_fit": true
+    },
+    "record_digest": "c5a6f1846ad5b9693584eff5403e1d3da4964a9277b2c7c3eee3421f9dc9a6ac"
+  },
+  "experimental_group_dispersion": {
+    "archive_sha256": "842e7d8ef03f4ef414460741177a190ee22dfc5f58fd683f4bb2d763b516f859",
+    "units": {
+      "peak_force": "N",
+      "peak_cmod": "m",
+      "coefficient_of_variation": "1"
+    },
+    "criteria": {
+      "grouping": "12 configuration-by-size-index groups from the archive README section 3 correspondence table; no pooling across groups",
+      "peak_definition": "maximum raw observed force in acquisition order, first occurrence on tie; no self-weight, sign, tare or smoothing correction",
+      "sample_standard_deviation": "sqrt(sum((x - mean)^2) / (n - 1)); denominator n-1",
+      "coefficient_of_variation": "sample_standard_deviation / arithmetic_mean",
+      "minimum_count": "groups of 2 to 5 specimens; n=2 sample standard deviations are descriptive only",
+      "comparability_limits": "Members share the archive group's nominal configuration and size index, but can differ in batch, measured dimensions, age and loading rate as documented in the archive README. This is between-specimen scatter, not same-specimen repeatability, instrumental uncertainty or pure material variability.",
+      "envelope_interpretation": "For the four n=2 groups, minimum and maximum coincide with the two individual specimen peaks and peak CMODs; for n>2 groups they are the two extreme individual values. No individual curves are published and the dispersion block stores only unlabelled envelopes and group aggregates with no explicit specimen-to-value table. However, target specimens Ep134 and Ep235 belong to half_notched_n3 (n=2), and their nominal peaks appear in the calibration/control sections of this same report, so those two values are identifiable there as the group minimum and maximum.",
+      "individual_curves_published": false,
+      "explicit_specimen_to_value_mapping_table_stored": false,
+      "n2_individual_values_published_as_min_max": true,
+      "target_n2_values_identifiable_from_calibration_controls": true
+    },
+    "groups": [
+      {
+        "key": "half_notched_n1",
+        "configuration": "Half-notched",
+        "size_index": 1,
+        "n_specimens": 3,
+        "peak_force_N": {
+          "count": 3,
+          "minimum": 4496.17,
+          "maximum": 5970.799999999999,
+          "range": 1474.6299999999992,
+          "mean": 5188.666666666667,
+          "sample_standard_deviation": 741.3902199471833,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.14288646150851533
+        },
+        "peak_cmod_m": {
+          "count": 3,
+          "minimum": 7.84e-05,
+          "maximum": 9.948e-05,
+          "range": 2.1080000000000008e-05,
+          "mean": 9.036e-05,
+          "sample_standard_deviation": 1.0823160351764178e-05,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.11977822434444642
+        }
+      },
+      {
+        "key": "fifth_notched_n1",
+        "configuration": "Fifth-notched",
+        "size_index": 1,
+        "n_specimens": 3,
+        "peak_force_N": {
+          "count": 3,
+          "minimum": 12612.61,
+          "maximum": 14931.42,
+          "range": 2318.8099999999995,
+          "mean": 14044.026666666667,
+          "sample_standard_deviation": 1251.4755269014784,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.08911087657444007
+        },
+        "peak_cmod_m": {
+          "count": 3,
+          "minimum": 5.7889999999999996e-05,
+          "maximum": 7.374e-05,
+          "range": 1.585e-05,
+          "mean": 6.328666666666666e-05,
+          "sample_standard_deviation": 9.054448262226326e-06,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.14307039285093742
+        }
+      },
+      {
+        "key": "un_notched_n1",
+        "configuration": "Un-notched",
+        "size_index": 1,
+        "n_specimens": 2,
+        "peak_force_N": {
+          "count": 2,
+          "minimum": 24424.170000000002,
+          "maximum": 26028.59,
+          "range": 1604.4199999999983,
+          "mean": 25226.38,
+          "sample_standard_deviation": 1134.4962618713193,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.04497261445642693
+        },
+        "peak_cmod_m": {
+          "count": 2,
+          "minimum": 5.044e-05,
+          "maximum": 5.257e-05,
+          "range": 2.1300000000000016e-06,
+          "mean": 5.1505e-05,
+          "sample_standard_deviation": 1.5061374439273474e-06,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.029242548178377775
+        }
+      },
+      {
+        "key": "half_notched_n2",
+        "configuration": "Half-notched",
+        "size_index": 2,
+        "n_specimens": 5,
+        "peak_force_N": {
+          "count": 5,
+          "minimum": 2741.55,
+          "maximum": 3287.87,
+          "range": 546.3199999999997,
+          "mean": 3007.0240000000003,
+          "sample_standard_deviation": 241.1525061657042,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.08019640221218859
+        },
+        "peak_cmod_m": {
+          "count": 5,
+          "minimum": 5.724e-05,
+          "maximum": 6.653e-05,
+          "range": 9.29e-06,
+          "mean": 5.9776000000000005e-05,
+          "sample_standard_deviation": 3.846398315307452e-06,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.0643468668915192
+        }
+      },
+      {
+        "key": "fifth_notched_n2",
+        "configuration": "Fifth-notched",
+        "size_index": 2,
+        "n_specimens": 3,
+        "peak_force_N": {
+          "count": 3,
+          "minimum": 7306.48,
+          "maximum": 8346.6,
+          "range": 1040.1200000000008,
+          "mean": 7778.73,
+          "sample_standard_deviation": 526.6116139053529,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.06769891922014942
+        },
+        "peak_cmod_m": {
+          "count": 3,
+          "minimum": 2.792e-05,
+          "maximum": 4.2029999999999996e-05,
+          "range": 1.4109999999999995e-05,
+          "mean": 3.501333333333333e-05,
+          "sample_standard_deviation": 7.0553124192577965e-06,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.2015035915629607
+        }
+      },
+      {
+        "key": "un_notched_n2",
+        "configuration": "Un-notched",
+        "size_index": 2,
+        "n_specimens": 3,
+        "peak_force_N": {
+          "count": 3,
+          "minimum": 13662.53,
+          "maximum": 15718.87,
+          "range": 2056.34,
+          "mean": 14464.473333333333,
+          "sample_standard_deviation": 1100.3040775319037,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.07606941864908806
+        },
+        "peak_cmod_m": {
+          "count": 3,
+          "minimum": 3.029e-05,
+          "maximum": 3.234e-05,
+          "range": 2.049999999999999e-06,
+          "mean": 3.1083333333333334e-05,
+          "sample_standard_deviation": 1.1007421738687635e-06,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.03541261685368676
+        }
+      },
+      {
+        "key": "half_notched_n3",
+        "configuration": "Half-notched",
+        "size_index": 3,
+        "n_specimens": 2,
+        "peak_force_N": {
+          "count": 2,
+          "minimum": 1577.41,
+          "maximum": 1712.5900000000001,
+          "range": 135.18000000000006,
+          "mean": 1645.0,
+          "sample_standard_deviation": 95.58669468079754,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.05810741317981613
+        },
+        "peak_cmod_m": {
+          "count": 2,
+          "minimum": 3.574e-05,
+          "maximum": 4.97e-05,
+          "range": 1.3960000000000002e-05,
+          "mean": 4.272e-05,
+          "sample_standard_deviation": 9.871210665364204e-06,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.23106766538773887
+        }
+      },
+      {
+        "key": "fifth_notched_n3",
+        "configuration": "Fifth-notched",
+        "size_index": 3,
+        "n_specimens": 3,
+        "peak_force_N": {
+          "count": 3,
+          "minimum": 4282.41,
+          "maximum": 4731.16,
+          "range": 448.75,
+          "mean": 4519.0,
+          "sample_standard_deviation": 225.37027155328187,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.04987171311203405
+        },
+        "peak_cmod_m": {
+          "count": 3,
+          "minimum": 2.407e-05,
+          "maximum": 2.9520000000000002e-05,
+          "range": 5.45e-06,
+          "mean": 2.7626666666666668e-05,
+          "sample_standard_deviation": 3.0823097400055903e-06,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.11157009194035679
+        }
+      },
+      {
+        "key": "un_notched_n3",
+        "configuration": "Un-notched",
+        "size_index": 3,
+        "n_specimens": 3,
+        "peak_force_N": {
+          "count": 3,
+          "minimum": 7618.58,
+          "maximum": 8771.29,
+          "range": 1152.710000000001,
+          "mean": 8129.613333333334,
+          "sample_standard_deviation": 587.354957783906,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.07224881844941038
+        },
+        "peak_cmod_m": {
+          "count": 3,
+          "minimum": 1.661e-05,
+          "maximum": 2.122e-05,
+          "range": 4.610000000000002e-06,
+          "mean": 1.828333333333333e-05,
+          "sample_standard_deviation": 2.5514766966079344e-06,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.1395520526859399
+        }
+      },
+      {
+        "key": "half_notched_n4",
+        "configuration": "Half-notched",
+        "size_index": 4,
+        "n_specimens": 3,
+        "peak_force_N": {
+          "count": 3,
+          "minimum": 941.92,
+          "maximum": 1114.32,
+          "range": 172.39999999999998,
+          "mean": 1000.2399999999999,
+          "sample_standard_deviation": 98.80446953453064,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.09878076215161426
+        },
+        "peak_cmod_m": {
+          "count": 3,
+          "minimum": 1.735e-05,
+          "maximum": 2.125e-05,
+          "range": 3.9e-06,
+          "mean": 1.9186666666666667e-05,
+          "sample_standard_deviation": 1.9598554368456195e-06,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.10214673923795793
+        }
+      },
+      {
+        "key": "fifth_notched_n4",
+        "configuration": "Fifth-notched",
+        "size_index": 4,
+        "n_specimens": 2,
+        "peak_force_N": {
+          "count": 2,
+          "minimum": 2373.62,
+          "maximum": 2656.19,
+          "range": 282.57000000000016,
+          "mean": 2514.9049999999997,
+          "sample_standard_deviation": 199.80716315988286,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.07944918919795495
+        },
+        "peak_cmod_m": {
+          "count": 2,
+          "minimum": 2.128e-05,
+          "maximum": 2.632e-05,
+          "range": 5.039999999999999e-06,
+          "mean": 2.38e-05,
+          "sample_standard_deviation": 3.563818177180199e-06,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.1497402595453865
+        }
+      },
+      {
+        "key": "un_notched_n4",
+        "configuration": "Un-notched",
+        "size_index": 4,
+        "n_specimens": 2,
+        "peak_force_N": {
+          "count": 2,
+          "minimum": 4280.160000000001,
+          "maximum": 5212.799999999999,
+          "range": 932.6399999999985,
+          "mean": 4746.48,
+          "sample_standard_deviation": 659.4760684058207,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.13894002890685744
+        },
+        "peak_cmod_m": {
+          "count": 2,
+          "minimum": 1.239e-05,
+          "maximum": 1.424e-05,
+          "range": 1.8499999999999992e-06,
+          "mean": 1.3315e-05,
+          "sample_standard_deviation": 1.3081475451951124e-06,
+          "sample_standard_deviation_denominator": "n-1",
+          "coefficient_of_variation": 0.09824615435186725
+        }
+      }
+    ],
+    "specimen_groups": {
+      "Ep121": "half_notched_n2",
+      "Ep134": "half_notched_n3",
+      "Ep235": "half_notched_n3"
+    }
+  },
+  "controls": {
+    "Ep235-h10-direct": {
+      "specimen": "Ep235",
+      "role": "same_size_check",
+      "source_format": "full_simulation_json",
+      "source_sha256": "f5b7045f6f4a3ba5fc3ec473a72eec88b9663cd022e13a73523d20125e7b74df",
+      "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+      "input_sha256": null,
+      "comparable_experimental_group": "half_notched_n3",
+      "method": "direct",
+      "h_m": 0.01,
+      "n_steps": 20,
+      "predicted_peak_N": 1709.178466135458,
+      "predicted_peak_cmod_m": 2.2989888271112087e-05,
+      "predicted_peak_position": "interior",
+      "predicted_peak_boundary_end": null,
+      "predicted_peak_is_boundary": false,
+      "observed_peak_N": 1577.41,
+      "observed_peak_cmod_m": 3.574e-05,
+      "peak_force_difference_N": 131.76846613545786,
+      "relative_peak_error": 0.08353469683560899,
+      "relative_peak_error_interior": 0.08353469683560899,
+      "cmod_at_peak_difference_simulated_minus_observed_m": -1.2750111728887913e-05,
+      "coverage": {
+        "experimental_increasing_coverage_m": [
+          2.7e-07,
+          0.0009295
+        ],
+        "simulated_increasing_coverage_m": [
+          1.6286050297843547e-06,
+          4.834780258897118e-05
+        ],
+        "common_domain_m": [
+          1.6286050297843547e-06,
+          4.834780258897118e-05
+        ],
+        "common_domain_width_m": 4.671919755918682e-05,
+        "experimental_cmod_reversals": 9,
+        "simulated_cmod_reversals": 0,
+        "observed_peak_in_common_domain": "interior",
+        "predicted_peak_in_common_domain": "interior",
+        "observed_peak_outside_common_m": 0.0,
+        "common_upper_over_observed_peak_cmod": 1.3527644820641067,
+        "predicted_peak_in_common": true
+      },
+      "common_domain_metrics": {
+        "evaluated_points": 101,
+        "residual_definition": "simulated minus experimental",
+        "bias_N": -329.09658901520396,
+        "rms_N": 681.8134218241559,
+        "maximum_absolute_residual_N": 1162.7391066364485,
+        "units": "N"
+      },
+      "diagnostics": {
+        "peak_step_index_zero_based": 12,
+        "peak_load_fraction_from_travel": 0.65,
+        "energy_max_gap_rel_stored_prepeak": 0.0009420160397168748,
+        "energy_max_gap_rel_stored_prepeak_signed": -0.0009420160397168748,
+        "energy_max_gap_rel_stored_prepeak_fraction": 0.65,
+        "energy_max_gap_rel_stored_over_path": 0.03272968618501686,
+        "energy_max_gap_rel_stored_over_path_signed": 0.03272968618501686,
+        "energy_max_gap_rel_stored_over_path_fraction": 0.8,
+        "energy_prepeak_gap_within_0_1pct": true,
+        "energy_global_gap_within_5pct": true,
+        "max_mechanical_residual": 9.602387838561424e-11,
+        "mechanical_within_1e-10": true,
+        "max_damage_residual": 9.974155266690399e-11,
+        "damage_within_1e-9": true,
+        "max_abs_force_imbalance_N": 1.132690385929891e-09,
+        "force_balance_within_tolerance": true,
+        "max_tensile_pad_N": 0.0,
+        "unilateral_no_tension_within_tolerance": true,
+        "min_pad_gap_m": 0.0,
+        "min_pad_gap_within_tolerance": true,
+        "irreversibility_checked": true,
+        "meets_documented_diagnostics": true
+      },
+      "qualifiers": [],
+      "label": "Ep235-h10-direct",
+      "thickness_ratio_ep235_over_ep134": 0.9980079681274899,
+      "ep134_thickness_scaled_peak_N": 1709.1784661354582,
+      "predicted_peak_relative_to_thickness_scaled_ep134": -1.1102230246251565e-16
+    },
+    "Ep121-h10-direct": {
+      "specimen": "Ep121",
+      "role": "size_transfer_check",
+      "source_format": "full_simulation_json",
+      "source_sha256": "ff1bb608841886d0a25e86aa0efff8614bde037a9e14231a9676a6336fd19424",
+      "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+      "input_sha256": null,
+      "comparable_experimental_group": "half_notched_n2",
+      "method": "direct",
+      "h_m": 0.01,
+      "n_steps": 20,
+      "predicted_peak_N": 2445.5628289103815,
+      "predicted_peak_cmod_m": 3.0140592076149464e-05,
+      "predicted_peak_position": "interior",
+      "predicted_peak_boundary_end": null,
+      "predicted_peak_is_boundary": false,
+      "observed_peak_N": 2836.06,
+      "observed_peak_cmod_m": 5.867e-05,
+      "peak_force_difference_N": -390.4971710896184,
+      "relative_peak_error": -0.1376900245726883,
+      "relative_peak_error_interior": -0.1376900245726883,
+      "cmod_at_peak_difference_simulated_minus_observed_m": -2.8529407923850535e-05,
+      "coverage": {
+        "experimental_increasing_coverage_m": [
+          1.34e-06,
+          0.00149996
+        ],
+        "simulated_increasing_coverage_m": [
+          1.5648213697669792e-06,
+          4.148944364142579e-05
+        ],
+        "common_domain_m": [
+          1.5648213697669792e-06,
+          4.148944364142579e-05
+        ],
+        "common_domain_width_m": 3.992462227165881e-05,
+        "experimental_cmod_reversals": 44,
+        "simulated_cmod_reversals": 0,
+        "observed_peak_in_common_domain": "outside_above",
+        "predicted_peak_in_common_domain": "interior",
+        "observed_peak_outside_common_m": 1.718055635857421e-05,
+        "common_upper_over_observed_peak_cmod": 0.7071662458057916,
+        "predicted_peak_in_common": true
+      },
+      "common_domain_metrics": {
+        "evaluated_points": 101,
+        "residual_definition": "simulated minus experimental",
+        "bias_N": 40.324468365640826,
+        "rms_N": 537.3662278694502,
+        "maximum_absolute_residual_N": 1411.453981064453,
+        "units": "N"
+      },
+      "diagnostics": {
+        "peak_step_index_zero_based": 17,
+        "peak_load_fraction_from_travel": 0.9,
+        "energy_max_gap_rel_stored_prepeak": 0.0004552222328079847,
+        "energy_max_gap_rel_stored_prepeak_signed": -0.0004552222328079847,
+        "energy_max_gap_rel_stored_prepeak_fraction": 0.9,
+        "energy_max_gap_rel_stored_over_path": 0.04941949376793263,
+        "energy_max_gap_rel_stored_over_path_signed": 0.04941949376793263,
+        "energy_max_gap_rel_stored_over_path_fraction": 1.0,
+        "energy_prepeak_gap_within_0_1pct": true,
+        "energy_global_gap_within_5pct": true,
+        "max_mechanical_residual": 9.533988700707708e-11,
+        "mechanical_within_1e-10": true,
+        "max_damage_residual": 9.92093245717953e-11,
+        "damage_within_1e-9": true,
+        "max_abs_force_imbalance_N": 5.297806637827307e-11,
+        "force_balance_within_tolerance": true,
+        "max_tensile_pad_N": 0.0,
+        "unilateral_no_tension_within_tolerance": true,
+        "min_pad_gap_m": 0.0,
+        "min_pad_gap_within_tolerance": true,
+        "irreversibility_checked": true,
+        "meets_documented_diagnostics": true
+      },
+      "qualifiers": [],
+      "label": "Ep121-h10-direct"
+    },
+    "Ep121-h10-pcg": {
+      "specimen": "Ep121",
+      "role": "size_transfer_check",
+      "source_format": "full_simulation_json",
+      "source_sha256": "3e78f4efc5412e30e9e9d6698afd671b73fe50c9e0b2393cdad16a40a5f30745",
+      "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+      "input_sha256": null,
+      "comparable_experimental_group": "half_notched_n2",
+      "method": "pcg",
+      "h_m": 0.01,
+      "n_steps": 20,
+      "predicted_peak_N": 2445.5628289103834,
+      "predicted_peak_cmod_m": 3.0140592076149467e-05,
+      "predicted_peak_position": "interior",
+      "predicted_peak_boundary_end": null,
+      "predicted_peak_is_boundary": false,
+      "observed_peak_N": 2836.06,
+      "observed_peak_cmod_m": 5.867e-05,
+      "peak_force_difference_N": -390.4971710896166,
+      "relative_peak_error": -0.13769002457268764,
+      "relative_peak_error_interior": -0.13769002457268764,
+      "cmod_at_peak_difference_simulated_minus_observed_m": -2.8529407923850532e-05,
+      "coverage": {
+        "experimental_increasing_coverage_m": [
+          1.34e-06,
+          0.00149996
+        ],
+        "simulated_increasing_coverage_m": [
+          1.564821369766979e-06,
+          4.148944364142586e-05
+        ],
+        "common_domain_m": [
+          1.564821369766979e-06,
+          4.148944364142586e-05
+        ],
+        "common_domain_width_m": 3.9924622271658876e-05,
+        "experimental_cmod_reversals": 44,
+        "simulated_cmod_reversals": 0,
+        "observed_peak_in_common_domain": "outside_above",
+        "predicted_peak_in_common_domain": "interior",
+        "observed_peak_outside_common_m": 1.718055635857414e-05,
+        "common_upper_over_observed_peak_cmod": 0.7071662458057927,
+        "predicted_peak_in_common": true
+      },
+      "common_domain_metrics": {
+        "evaluated_points": 101,
+        "residual_definition": "simulated minus experimental",
+        "bias_N": 40.32446836554911,
+        "rms_N": 537.3662278696105,
+        "maximum_absolute_residual_N": 1411.4539810644865,
+        "units": "N"
+      },
+      "diagnostics": {
+        "peak_step_index_zero_based": 17,
+        "peak_load_fraction_from_travel": 0.9,
+        "energy_max_gap_rel_stored_prepeak": 0.0004552222328077053,
+        "energy_max_gap_rel_stored_prepeak_signed": -0.0004552222328077053,
+        "energy_max_gap_rel_stored_prepeak_fraction": 0.9,
+        "energy_max_gap_rel_stored_over_path": 0.04941949376787629,
+        "energy_max_gap_rel_stored_over_path_signed": 0.04941949376787629,
+        "energy_max_gap_rel_stored_over_path_fraction": 1.0,
+        "energy_prepeak_gap_within_0_1pct": true,
+        "energy_global_gap_within_5pct": true,
+        "max_mechanical_residual": 9.475641293413222e-11,
+        "mechanical_within_1e-10": true,
+        "max_damage_residual": 9.921540999991377e-11,
+        "damage_within_1e-9": true,
+        "max_abs_force_imbalance_N": 3.660716174636036e-11,
+        "force_balance_within_tolerance": true,
+        "max_tensile_pad_N": 0.0,
+        "unilateral_no_tension_within_tolerance": true,
+        "min_pad_gap_m": 0.0,
+        "min_pad_gap_within_tolerance": true,
+        "irreversibility_checked": true,
+        "meets_documented_diagnostics": true
+      },
+      "qualifiers": [
+        "alternate_linear_solver_not_a_repeatability_run"
+      ],
+      "label": "Ep121-h10-pcg"
+    },
+    "Ep121-h20-direct": {
+      "specimen": "Ep121",
+      "role": "size_transfer_check",
+      "source_format": "full_simulation_json",
+      "source_sha256": "35f892368c22481876e905683b7998e549808b943b14c15c1be0b4070edeb211",
+      "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+      "input_sha256": null,
+      "comparable_experimental_group": "half_notched_n2",
+      "method": "direct",
+      "h_m": 0.02,
+      "n_steps": 20,
+      "predicted_peak_N": 2819.309727637858,
+      "predicted_peak_cmod_m": 3.400059382463782e-05,
+      "predicted_peak_position": "boundary",
+      "predicted_peak_boundary_end": "end",
+      "predicted_peak_is_boundary": true,
+      "observed_peak_N": 2836.06,
+      "observed_peak_cmod_m": 5.867e-05,
+      "peak_force_difference_N": -16.750272362141914,
+      "relative_peak_error": -0.005906177006883451,
+      "relative_peak_error_interior": null,
+      "cmod_at_peak_difference_simulated_minus_observed_m": -2.466940617536218e-05,
+      "coverage": {
+        "experimental_increasing_coverage_m": [
+          1.34e-06,
+          0.00149996
+        ],
+        "simulated_increasing_coverage_m": [
+          1.561351079860915e-06,
+          3.400059382463782e-05
+        ],
+        "common_domain_m": [
+          1.561351079860915e-06,
+          3.400059382463782e-05
+        ],
+        "common_domain_width_m": 3.24392427447769e-05,
+        "experimental_cmod_reversals": 44,
+        "simulated_cmod_reversals": 0,
+        "observed_peak_in_common_domain": "outside_above",
+        "predicted_peak_in_common_domain": "upper_boundary",
+        "observed_peak_outside_common_m": 2.466940617536218e-05,
+        "common_upper_over_observed_peak_cmod": 0.5795226491330803,
+        "predicted_peak_in_common": true
+      },
+      "common_domain_metrics": {
+        "evaluated_points": 101,
+        "residual_definition": "simulated minus experimental",
+        "bias_N": 467.66270126713283,
+        "rms_N": 516.232916386125,
+        "maximum_absolute_residual_N": 713.6838993158292,
+        "units": "N"
+      },
+      "diagnostics": {
+        "peak_step_index_zero_based": 19,
+        "peak_load_fraction_from_travel": 1.0,
+        "energy_max_gap_rel_stored_prepeak": 0.0005589366292027256,
+        "energy_max_gap_rel_stored_prepeak_signed": -0.0005589366292027256,
+        "energy_max_gap_rel_stored_prepeak_fraction": 1.0,
+        "energy_max_gap_rel_stored_over_path": 0.0005589366292027256,
+        "energy_max_gap_rel_stored_over_path_signed": -0.0005589366292027256,
+        "energy_max_gap_rel_stored_over_path_fraction": 1.0,
+        "energy_prepeak_gap_within_0_1pct": true,
+        "energy_global_gap_within_5pct": true,
+        "max_mechanical_residual": 9.810835166250355e-11,
+        "mechanical_within_1e-10": true,
+        "max_damage_residual": 9.964293034234116e-11,
+        "damage_within_1e-9": true,
+        "max_abs_force_imbalance_N": 2.9103830456733704e-11,
+        "force_balance_within_tolerance": true,
+        "max_tensile_pad_N": 0.0,
+        "unilateral_no_tension_within_tolerance": true,
+        "min_pad_gap_m": 0.0,
+        "min_pad_gap_within_tolerance": true,
+        "irreversibility_checked": true,
+        "meets_documented_diagnostics": true
+      },
+      "qualifiers": [
+        "sampled_peak_at_boundary_is_only_a_lower_bound",
+        "non_baseline_mesh_not_a_repeatability_run"
+      ],
+      "label": "Ep121-h20-direct"
+    },
+    "Ep121-h15-direct": {
+      "specimen": "Ep121",
+      "role": "size_transfer_check",
+      "source_format": "full_simulation_json",
+      "source_sha256": "4cfaddae552ff0663884a18553e466a2080fb8d9f9d2ff9b5133d7af67394269",
+      "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+      "input_sha256": null,
+      "comparable_experimental_group": "half_notched_n2",
+      "method": "direct",
+      "h_m": 0.015,
+      "n_steps": 20,
+      "predicted_peak_N": 2670.8906220486456,
+      "predicted_peak_cmod_m": 3.193642313435572e-05,
+      "predicted_peak_position": "interior",
+      "predicted_peak_boundary_end": null,
+      "predicted_peak_is_boundary": false,
+      "observed_peak_N": 2836.06,
+      "observed_peak_cmod_m": 5.867e-05,
+      "peak_force_difference_N": -165.16937795135436,
+      "relative_peak_error": -0.05823902807111081,
+      "relative_peak_error_interior": -0.05823902807111081,
+      "cmod_at_peak_difference_simulated_minus_observed_m": -2.673357686564428e-05,
+      "coverage": {
+        "experimental_increasing_coverage_m": [
+          1.34e-06,
+          0.00149996
+        ],
+        "simulated_increasing_coverage_m": [
+          1.5624035772549423e-06,
+          4.1836050040997615e-05
+        ],
+        "common_domain_m": [
+          1.5624035772549423e-06,
+          4.1836050040997615e-05
+        ],
+        "common_domain_width_m": 4.027364646374267e-05,
+        "experimental_cmod_reversals": 44,
+        "simulated_cmod_reversals": 0,
+        "observed_peak_in_common_domain": "outside_above",
+        "predicted_peak_in_common_domain": "interior",
+        "observed_peak_outside_common_m": 1.6833949959002384e-05,
+        "common_upper_over_observed_peak_cmod": 0.7130739737684952,
+        "predicted_peak_in_common": true
+      },
+      "common_domain_metrics": {
+        "evaluated_points": 101,
+        "residual_definition": "simulated minus experimental",
+        "bias_N": 182.60144483136537,
+        "rms_N": 532.3661475617822,
+        "maximum_absolute_residual_N": 1426.457191990878,
+        "units": "N"
+      },
+      "diagnostics": {
+        "peak_step_index_zero_based": 18,
+        "peak_load_fraction_from_travel": 0.95,
+        "energy_max_gap_rel_stored_prepeak": 0.0004066291833551093,
+        "energy_max_gap_rel_stored_prepeak_signed": -0.0004066291833551093,
+        "energy_max_gap_rel_stored_prepeak_fraction": 0.95,
+        "energy_max_gap_rel_stored_over_path": 0.08601100501957053,
+        "energy_max_gap_rel_stored_over_path_signed": 0.08601100501957053,
+        "energy_max_gap_rel_stored_over_path_fraction": 1.0,
+        "energy_prepeak_gap_within_0_1pct": true,
+        "energy_global_gap_within_5pct": false,
+        "max_mechanical_residual": 9.241492913724207e-11,
+        "mechanical_within_1e-10": true,
+        "max_damage_residual": 9.992839774931563e-11,
+        "damage_within_1e-9": true,
+        "max_abs_force_imbalance_N": 9.254108590539545e-11,
+        "force_balance_within_tolerance": true,
+        "max_tensile_pad_N": 0.0,
+        "unilateral_no_tension_within_tolerance": true,
+        "min_pad_gap_m": 0.0,
+        "min_pad_gap_within_tolerance": true,
+        "irreversibility_checked": true,
+        "meets_documented_diagnostics": false
+      },
+      "qualifiers": [
+        "global_energy_gap_above_inherited_5pct_flag",
+        "non_baseline_mesh_not_a_repeatability_run"
+      ],
+      "label": "Ep121-h15-direct"
+    },
+    "Ep121-h12p5-direct": {
+      "specimen": "Ep121",
+      "role": "size_transfer_check",
+      "source_format": "full_simulation_json",
+      "source_sha256": "904ba639fba229db248b2b25cf0d79132fdaab65f2bc3d9bd806952f927107f2",
+      "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+      "input_sha256": null,
+      "comparable_experimental_group": "half_notched_n2",
+      "method": "direct",
+      "h_m": 0.0125,
+      "n_steps": 20,
+      "predicted_peak_N": 2515.168920333821,
+      "predicted_peak_cmod_m": 3.003943944179644e-05,
+      "predicted_peak_position": "interior",
+      "predicted_peak_boundary_end": null,
+      "predicted_peak_is_boundary": false,
+      "observed_peak_N": 2836.06,
+      "observed_peak_cmod_m": 5.867e-05,
+      "peak_force_difference_N": -320.89107966617894,
+      "relative_peak_error": -0.11314678803205114,
+      "relative_peak_error_interior": -0.11314678803205114,
+      "cmod_at_peak_difference_simulated_minus_observed_m": -2.863056055820356e-05,
+      "coverage": {
+        "experimental_increasing_coverage_m": [
+          1.34e-06,
+          0.00149996
+        ],
+        "simulated_increasing_coverage_m": [
+          1.5655840273409304e-06,
+          4.1306241021230054e-05
+        ],
+        "common_domain_m": [
+          1.5655840273409304e-06,
+          4.1306241021230054e-05
+        ],
+        "common_domain_width_m": 3.9740656993889124e-05,
+        "experimental_cmod_reversals": 44,
+        "simulated_cmod_reversals": 0,
+        "observed_peak_in_common_domain": "outside_above",
+        "predicted_peak_in_common_domain": "interior",
+        "observed_peak_outside_common_m": 1.7363758978769945e-05,
+        "common_upper_over_observed_peak_cmod": 0.7040436512907798,
+        "predicted_peak_in_common": true
+      },
+      "common_domain_metrics": {
+        "evaluated_points": 101,
+        "residual_definition": "simulated minus experimental",
+        "bias_N": 73.52494649898726,
+        "rms_N": 546.3840946120177,
+        "maximum_absolute_residual_N": 1345.590256703913,
+        "units": "N"
+      },
+      "diagnostics": {
+        "peak_step_index_zero_based": 17,
+        "peak_load_fraction_from_travel": 0.9,
+        "energy_max_gap_rel_stored_prepeak": 0.00037793756967720695,
+        "energy_max_gap_rel_stored_prepeak_signed": -0.00037793756967720695,
+        "energy_max_gap_rel_stored_prepeak_fraction": 0.9,
+        "energy_max_gap_rel_stored_over_path": 0.05051667300977321,
+        "energy_max_gap_rel_stored_over_path_signed": 0.05051667300977321,
+        "energy_max_gap_rel_stored_over_path_fraction": 0.95,
+        "energy_prepeak_gap_within_0_1pct": true,
+        "energy_global_gap_within_5pct": false,
+        "max_mechanical_residual": 8.966311569066294e-11,
+        "mechanical_within_1e-10": true,
+        "max_damage_residual": 9.990625288178875e-11,
+        "damage_within_1e-9": true,
+        "max_abs_force_imbalance_N": 5.1727511163335294e-11,
+        "force_balance_within_tolerance": true,
+        "max_tensile_pad_N": 0.0,
+        "unilateral_no_tension_within_tolerance": true,
+        "min_pad_gap_m": 0.0,
+        "min_pad_gap_within_tolerance": true,
+        "irreversibility_checked": true,
+        "meets_documented_diagnostics": false
+      },
+      "qualifiers": [
+        "global_energy_gap_above_inherited_5pct_flag",
+        "non_baseline_mesh_not_a_repeatability_run"
+      ],
+      "label": "Ep121-h12p5-direct"
+    },
+    "Ep121-h8-direct": {
+      "specimen": "Ep121",
+      "role": "size_transfer_check",
+      "source_format": "h8_direct_aggregate",
+      "source_sha256": "4d5e7afd39d10f5a2a0f903e723c298b92332c71c4ea70ccd881d968e76aac08",
+      "solver_sha256": "505ba9a60bdb5f93c0364e49aeea02daaa0716454e07e3d4bd43d19d5ce54d38",
+      "input_sha256": "3dadf50680c8972ae4ad76986d9dc1ba19e7b2b11d17b03e240509e456c90f72",
+      "comparable_experimental_group": "half_notched_n2",
+      "method": "direct",
+      "h_m": 0.008,
+      "n_steps": 20,
+      "predicted_peak_N": 2398.3916386316478,
+      "predicted_peak_cmod_m": 3.017315312035717e-05,
+      "predicted_peak_position": "interior",
+      "predicted_peak_boundary_end": null,
+      "predicted_peak_is_boundary": false,
+      "observed_peak_N": 2836.06,
+      "observed_peak_cmod_m": 5.867e-05,
+      "peak_force_difference_N": -437.6683613683522,
+      "relative_peak_error": -0.1543226734865808,
+      "relative_peak_error_interior": -0.1543226734865808,
+      "cmod_at_peak_difference_simulated_minus_observed_m": -2.849684687964283e-05,
+      "coverage": {
+        "experimental_increasing_coverage_m": [
+          1.34e-06,
+          0.00149996
+        ],
+        "simulated_increasing_coverage_m": [
+          1.56244627078558e-06,
+          4.1573143521826676e-05
+        ],
+        "common_domain_m": [
+          1.56244627078558e-06,
+          4.1573143521826676e-05
+        ],
+        "common_domain_width_m": 4.0010697251041095e-05,
+        "experimental_cmod_reversals": 44,
+        "simulated_cmod_reversals": 0,
+        "observed_peak_in_common_domain": "outside_above",
+        "predicted_peak_in_common_domain": "interior",
+        "observed_peak_outside_common_m": 1.7096856478173323e-05,
+        "common_upper_over_observed_peak_cmod": 0.708592867254588,
+        "predicted_peak_in_common": true
+      },
+      "common_domain_metrics": {
+        "evaluated_points": 101,
+        "residual_definition": "simulated minus experimental",
+        "bias_N": 12.500942009313205,
+        "rms_N": 543.7515352985454,
+        "maximum_absolute_residual_N": 1452.0280618533766,
+        "units": "N"
+      },
+      "diagnostics": {
+        "peak_step_index_zero_based": 17,
+        "peak_load_fraction_from_travel": 0.9,
+        "energy_max_gap_rel_stored_prepeak": 0.0005170258123629528,
+        "energy_max_gap_rel_stored_prepeak_signed": -0.0005170258123629528,
+        "energy_max_gap_rel_stored_prepeak_fraction": 0.9,
+        "energy_max_gap_rel_stored_over_path": 0.045254075886902875,
+        "energy_max_gap_rel_stored_over_path_signed": 0.045254075886902875,
+        "energy_max_gap_rel_stored_over_path_fraction": 0.95,
+        "energy_prepeak_gap_within_0_1pct": true,
+        "energy_global_gap_within_5pct": true,
+        "max_mechanical_residual": 9.904325381427045e-11,
+        "mechanical_within_1e-10": true,
+        "max_damage_residual": 9.924547099197558e-11,
+        "damage_within_1e-9": true,
+        "max_abs_force_imbalance_N": 4.661160346586257e-11,
+        "force_balance_within_tolerance": true,
+        "max_tensile_pad_N": 0.0,
+        "unilateral_no_tension_within_tolerance": true,
+        "min_pad_gap_m": 0.0,
+        "min_pad_gap_within_tolerance": true,
+        "irreversibility_checked": true,
+        "meets_documented_diagnostics": true
+      },
+      "qualifiers": [
+        "non_baseline_mesh_not_a_repeatability_run",
+        "aggregate_per_step_history_without_nodal_fields_from_separate_run"
+      ],
+      "label": "Ep121-h8-direct"
+    },
+    "Ep121-h10-refined28-direct": {
+      "specimen": "Ep121",
+      "role": "size_transfer_check",
+      "source_format": "full_simulation_json",
+      "source_sha256": "ccdebc071e013dcfce8a099cdbfa09f6726006cc2cf927b9f2477111686b412c",
+      "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+      "input_sha256": null,
+      "comparable_experimental_group": "half_notched_n2",
+      "method": "direct",
+      "h_m": 0.01,
+      "n_steps": 28,
+      "predicted_peak_N": 2447.102851012848,
+      "predicted_peak_cmod_m": 3.0604507745543805e-05,
+      "predicted_peak_position": "interior",
+      "predicted_peak_boundary_end": null,
+      "predicted_peak_is_boundary": false,
+      "observed_peak_N": 2836.06,
+      "observed_peak_cmod_m": 5.867e-05,
+      "peak_force_difference_N": -388.95714898715187,
+      "relative_peak_error": -0.13714700993178985,
+      "relative_peak_error_interior": -0.13714700993178985,
+      "cmod_at_peak_difference_simulated_minus_observed_m": -2.8065492254456194e-05,
+      "coverage": {
+        "experimental_increasing_coverage_m": [
+          1.34e-06,
+          0.00149996
+        ],
+        "simulated_increasing_coverage_m": [
+          1.5648213697669792e-06,
+          4.149026603484884e-05
+        ],
+        "common_domain_m": [
+          1.5648213697669792e-06,
+          4.149026603484884e-05
+        ],
+        "common_domain_width_m": 3.992544466508186e-05,
+        "experimental_cmod_reversals": 44,
+        "simulated_cmod_reversals": 0,
+        "observed_peak_in_common_domain": "outside_above",
+        "predicted_peak_in_common_domain": "interior",
+        "observed_peak_outside_common_m": 1.717973396515116e-05,
+        "common_upper_over_observed_peak_cmod": 0.7071802630790667,
+        "predicted_peak_in_common": true
+      },
+      "common_domain_metrics": {
+        "evaluated_points": 101,
+        "residual_definition": "simulated minus experimental",
+        "bias_N": 37.12448852251084,
+        "rms_N": 557.1953585350095,
+        "maximum_absolute_residual_N": 1411.3272732457565,
+        "units": "N"
+      },
+      "diagnostics": {
+        "peak_step_index_zero_based": 18,
+        "peak_load_fraction_from_travel": 0.91,
+        "energy_max_gap_rel_stored_prepeak": 0.0004552222328079847,
+        "energy_max_gap_rel_stored_prepeak_signed": -0.0004552222328079847,
+        "energy_max_gap_rel_stored_prepeak_fraction": 0.9,
+        "energy_max_gap_rel_stored_over_path": 0.04946256081277197,
+        "energy_max_gap_rel_stored_over_path_signed": 0.04946256081277197,
+        "energy_max_gap_rel_stored_over_path_fraction": 0.93,
+        "energy_prepeak_gap_within_0_1pct": true,
+        "energy_global_gap_within_5pct": true,
+        "max_mechanical_residual": 9.995984015831611e-11,
+        "mechanical_within_1e-10": true,
+        "max_damage_residual": 9.92093245717953e-11,
+        "damage_within_1e-9": true,
+        "max_abs_force_imbalance_N": 4.888534022029489e-11,
+        "force_balance_within_tolerance": true,
+        "max_tensile_pad_N": 0.0,
+        "unilateral_no_tension_within_tolerance": true,
+        "min_pad_gap_m": 0.0,
+        "min_pad_gap_within_tolerance": true,
+        "irreversibility_checked": true,
+        "meets_documented_diagnostics": true
+      },
+      "qualifiers": [
+        "non_baseline_load_grid_not_a_repeatability_run"
+      ],
+      "label": "Ep121-h10-refined28-direct"
+    }
+  },
+  "numerical_sensitivity": {
+    "solver_method": [
+      {
+        "specimen": "Ep121",
+        "h_m": 0.01,
+        "n_steps": 20,
+        "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+        "basis": "same specimen, mesh, parameters, load grid and solver fingerprint; direct versus PCG method",
+        "direct_label": "Ep121-h10-direct",
+        "pcg_label": "Ep121-h10-pcg",
+        "direct_predicted_peak_N": 2445.5628289103815,
+        "pcg_predicted_peak_N": 2445.5628289103834,
+        "peak_force_difference_pcg_minus_direct_N": 1.8189894035458565e-12,
+        "peak_force_relative_difference": 7.437917284489909e-16,
+        "peak_cmod_difference_pcg_minus_direct_m": 3.3881317890172014e-21,
+        "final_force_difference_pcg_minus_direct_N": -3.1604940886609256e-11,
+        "final_cmod_difference_pcg_minus_direct_m": 6.776263578034403e-20,
+        "common_domain_rms_difference_pcg_minus_direct_N": 1.602984411874786e-10,
+        "common_domain_bias_difference_pcg_minus_direct_N": -9.171685633191373e-11,
+        "interpretation": "numerical solver-method sensitivity, not repeatability or experimental uncertainty"
+      }
+    ],
+    "mesh": [
+      {
+        "specimen": "Ep121",
+        "method": "direct",
+        "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+        "n_steps": 20,
+        "levels": [
+          {
+            "label": "Ep121-h20-direct",
+            "h_m": 0.02,
+            "predicted_peak_N": 2819.309727637858,
+            "predicted_peak_cmod_m": 3.400059382463782e-05,
+            "predicted_peak_is_boundary": true,
+            "common_domain_rms_N": 516.232916386125,
+            "energy_prepeak_gap_within_0_1pct": true,
+            "energy_global_gap_within_5pct": true,
+            "meets_documented_diagnostics": true
+          },
+          {
+            "label": "Ep121-h15-direct",
+            "h_m": 0.015,
+            "predicted_peak_N": 2670.8906220486456,
+            "predicted_peak_cmod_m": 3.193642313435572e-05,
+            "predicted_peak_is_boundary": false,
+            "common_domain_rms_N": 532.3661475617822,
+            "energy_prepeak_gap_within_0_1pct": true,
+            "energy_global_gap_within_5pct": false,
+            "meets_documented_diagnostics": false
+          },
+          {
+            "label": "Ep121-h12p5-direct",
+            "h_m": 0.0125,
+            "predicted_peak_N": 2515.168920333821,
+            "predicted_peak_cmod_m": 3.003943944179644e-05,
+            "predicted_peak_is_boundary": false,
+            "common_domain_rms_N": 546.3840946120177,
+            "energy_prepeak_gap_within_0_1pct": true,
+            "energy_global_gap_within_5pct": false,
+            "meets_documented_diagnostics": false
+          },
+          {
+            "label": "Ep121-h10-direct",
+            "h_m": 0.01,
+            "predicted_peak_N": 2445.5628289103815,
+            "predicted_peak_cmod_m": 3.0140592076149464e-05,
+            "predicted_peak_is_boundary": false,
+            "common_domain_rms_N": 537.3662278694502,
+            "energy_prepeak_gap_within_0_1pct": true,
+            "energy_global_gap_within_5pct": true,
+            "meets_documented_diagnostics": true
+          }
+        ],
+        "interior_levels_h_m": [
+          0.015,
+          0.0125,
+          0.01
+        ],
+        "levels_meeting_documented_diagnostics_h_m": [
+          0.01
+        ],
+        "predicted_peak_range_all_levels_N": 373.7468987274765,
+        "predicted_peak_range_all_levels_relative_to_h10": 0.15282653723273965,
+        "predicted_peak_range_interior_levels_N": 225.32779313826404,
+        "predicted_peak_range_interior_levels_relative_to_h10": 0.0921373969519559,
+        "predicted_peak_range_diagnostic_pass_interior_N": null,
+        "interpretation": "same-solver spatial discretization sensitivity; not repeatability, convergence order or experimental uncertainty",
+        "no_convergence_claim": true
+      }
+    ],
+    "changed_solver_isolated": [
+      {
+        "specimen": "Ep121",
+        "method": "direct",
+        "n_steps": 20,
+        "baseline_label": "Ep121-h10-direct",
+        "baseline_h_m": 0.01,
+        "baseline_solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+        "baseline_predicted_peak_N": 2445.5628289103815,
+        "changed_label": "Ep121-h8-direct",
+        "changed_h_m": 0.008,
+        "changed_solver_sha256": "505ba9a60bdb5f93c0364e49aeea02daaa0716454e07e3d4bd43d19d5ce54d38",
+        "changed_predicted_peak_N": 2398.3916386316478,
+        "peak_force_difference_changed_minus_baseline_N": -47.171190278733775,
+        "peak_force_relative_difference": -0.01928848023084766,
+        "common_domain_rms_difference_changed_minus_baseline_N": 6.385307429095178,
+        "interpretation": "mixed mesh and solver-fingerprint change; isolated from same-solver spatial mesh sensitivity and from repeatability"
+      }
+    ],
+    "load_step": [
+      {
+        "specimen": "Ep121",
+        "method": "direct",
+        "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b",
+        "h_m": 0.01,
+        "grids": [
+          {
+            "label": "Ep121-h10-direct",
+            "n_steps": 20,
+            "predicted_peak_N": 2445.5628289103815,
+            "predicted_peak_cmod_m": 3.0140592076149464e-05,
+            "final_force_N": 1117.714816798865,
+            "final_cmod_m": 4.148944364142579e-05,
+            "common_domain_rms_N": 537.3662278694502
+          },
+          {
+            "label": "Ep121-h10-refined28-direct",
+            "n_steps": 28,
+            "predicted_peak_N": 2447.102851012848,
+            "predicted_peak_cmod_m": 3.0604507745543805e-05,
+            "final_force_N": 1117.8636264408058,
+            "final_cmod_m": 4.149026603484884e-05,
+            "common_domain_rms_N": 557.1953585350095
+          }
+        ],
+        "baseline_label": "Ep121-h10-direct",
+        "refined_label": "Ep121-h10-refined28-direct",
+        "peak_force_difference_refined_minus_baseline_N": 1.540022102466537,
+        "peak_force_relative_difference": 0.0006297209314195753,
+        "peak_cmod_difference_refined_minus_baseline_m": 4.6391566939434117e-07,
+        "final_force_difference_refined_minus_baseline_N": 0.14880964194071566,
+        "final_cmod_difference_refined_minus_baseline_m": 8.223934230483575e-10,
+        "interpretation": "load-step discretization sensitivity; not repeatability or convergence"
+      }
+    ]
+  },
+  "repeatability": {
+    "comparable_repetitions_available": false,
+    "definition": "identical specimen, role, mesh, load-step fraction grid, AT2 parameters, geometry, platen width, final travel, linear solver method and solver binary SHA-256",
+    "groups_with_repeats": [],
+    "reason": "No distinct repeated runs with an identical configuration and solver fingerprint are documented in the supplied inputs. Direct versus PCG methods, mesh levels, load-step grids, different solver fingerprints and different specimens are not repetitions; no simulation dispersion value is fabricated."
+  },
+  "experimental_uncertainty": {
+    "available": false,
+    "estimated": false,
+    "reason": "The archive supplies one force-travel-CMOD acquisition series per specimen and documents no repeated acquisitions of the same specimen or measurement uncertainty. Between-specimen scatter is reported separately in experimental_group_dispersion; Ep134, Ep235 and Ep121 are different specimens with different roles and are not same-specimen repeats. No experimental uncertainty value was estimated."
+  },
+  "instrumental_uncertainty": {
+    "available": false,
+    "estimated": false,
+    "reason": "The archive documents no instrument calibration, resolution or measurement uncertainty. Between-specimen group dispersion includes material, batch, geometry and loading-rate variation and is not an instrumental uncertainty estimate; no value was invented."
+  },
+  "limitations": [
+    "Offline re-analysis of preserved outputs only; no solver, compilation, VM or network run was performed.",
+    "Raw experimental samples, interpolated series, nodal damage fields and simulated point/cell arrays are not stored here.",
+    "All measured peaks were inspected before role assignment; Ep235 and Ep121 are non-blind controls.",
+    "Peak and common-domain comparisons cover only the retained paths; no extrapolation beyond the common increasing-crossing CMOD domain and no physically validated fracture claim.",
+    "Experimental group dispersion is between-specimen descriptive scatter for the archive groups, with 2 to 5 specimens and within-group batch/dimension/age/rate differences; it is not same-specimen repeatability or instrumental uncertainty.",
+    "Ep121 spatial and load-step cases are numerical sensitivity studies, not repeats; current inputs contain no comparable simulated repetitions and no instrumental uncertainty estimate.",
+    "The h = 8 mm Ep121 input is an aggregate of 20 per-step rows from a separate direct run with a different solver binary SHA-256; it is isolated from same-solver spatial mesh sensitivity metrics and its nodal fields are absent.",
+    "For the homogeneous model, the Ep235 predicted peak follows the Ep134 measured peak scaled by the measured thickness ratio; the +8.35 % observed peak difference largely reflects the Ep134/Ep235 measured peak difference at nearly identical thickness."
+  ]
+}

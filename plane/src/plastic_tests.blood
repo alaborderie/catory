@@ -12,6 +12,51 @@ fn close_rel(got: f64, want: f64, tol: f64) -> bool {
     std.f64.abs(got - want) <= tol * std.num.max(std.f64.abs(want), 1.0)
 }
 
+fn nl_relative(got: f64, want: f64, tol: f64) -> bool {
+    if got == want { return true }
+    std.f64.abs(got - want) <= tol * std.num.max(std.f64.abs(got), std.f64.abs(want))
+}
+
+fn nl_noise_model(
+    size: f64, thickness: f64, young: f64, poisson: f64,
+    sy: f64, hardening: f64, force_x: f64,
+) -> Model fails { fem.InputError } {
+    parse(
+        "thickness $thickness\nmaterial $young $poisson\nplastic $sy $hardening\nnode 1 0 0\nnode 2 $size 0\nnode 3 0 $size\nelement 1 1 2 3\nforce 3 x $force_x\n",
+    )?
+}
+
+fn nl_evaluate(
+    model: Model, node2_ux: f64, node3_uy: f64, force_x: f64,
+) -> Evaluation fails { Degenerate, EvalError } {
+    let triangles: Vec<Triangle> = Vec.new()
+    triangles.push(triangle(model, 0)?)
+    let states: Vec<PlasticState> = Vec.new()
+    states.push(initial_plastic_state())
+    let u: Vec<f64> = fem.zeros(6)
+    u[2] = node2_ux
+    u[5] = node3_uy
+    let external: Vec<f64> = fem.zeros(6)
+    external[4] = force_x
+    evaluate(model, triangles.view_of(), states.view_of(), u.view_of(), external.view_of())?
+}
+
+fn nl_expected_noise(
+    size: f64, thickness: f64, young: f64, poisson: f64, travel: f64,
+) -> Vec<f64> {
+    let d_inf = young / (1.0 - poisson)
+    let stress_noise = 16.0 * 2.220446049250313e-16 * d_inf * 4.0 * (travel / size)
+    let geom = thickness * 0.5 * size
+    let shares = [2.0f64, 1.0, 1.0]
+    let out: Vec<f64> = Vec.new()
+    for corner in 0..3u64 {
+        let value = geom * shares[corner] * stress_noise
+        out.push(value)
+        out.push(value)
+    }
+    out
+}
+
 fn update_material(material: PlasticMaterial, previous: PlasticState, strain: [f64; 3]) -> PlasticStep fails { PlasticError } {
     let candidate = plastic_trial(material, previous, strain)?
     plastic_validate(material, candidate)?
@@ -608,4 +653,131 @@ test "hyperelastic rejects non-positive determinant and invalid states" {
         err => fail err,
     }
     assert rejected
+}
+
+test "nonlinear noise normalizes travel by element size at 2^-10, 1 and 2^10" {
+    let sizes = [0.0009765625f64, 1.0, 1024.0]
+    let strain = 0.0009765625
+    let lateral = -0.00048828125
+    let thickness = 0.1
+    let young = 1000.0
+    let poisson = 0.3
+    for size in sizes {
+        let travel = strain * size
+        let model = nl_noise_model(
+            size, thickness, young, poisson, 100.0, 100.0, 0.0,
+        )?
+        let evaluation = nl_evaluate(model, travel, lateral * size, 0.0)?
+        let want = nl_expected_noise(size, thickness, young, poisson, travel)
+        for i in 0..6u64 {
+            assert want[i] > 0.0
+            assert nl_relative(evaluation.noise[i], want[i], 1e-12)
+        }
+    }
+}
+
+test "nonlinear noise force is invariant under m/Pa to mm/MPa conversion" {
+    let si = nl_noise_model(
+        1.0, 0.1, 210e9, 0.3, 500e6, 2e9, 1234.5,
+    )?
+    let metric = nl_noise_model(
+        1000.0, 100.0, 210000.0, 0.3, 500.0, 2000.0, 1234.5,
+    )?
+    let a = nl_evaluate(si, 0.001, -0.0002, 1234.5)?
+    let b = nl_evaluate(metric, 1.0, -0.2, 1234.5)?
+    for i in 0..6u64 {
+        assert a.noise[i] > 0.0
+        assert nl_relative(b.noise[i], a.noise[i], 1e-12)
+        assert nl_relative(b.terms[i], a.terms[i], 1e-10)
+        assert nl_relative(b.residual[i], a.residual[i], 1e-10)
+    }
+}
+
+test "nonlinear noise branches of step_improves and stalled_at_noise reject loaded dofs" {
+    let sizes = [0.0009765625f64, 1.0, 1024.0]
+    let strain = 0.0009765625
+    let lateral = -0.00048828125
+    let thickness = 0.1
+    let young = 1000.0
+    let poisson = 0.3
+    for size in sizes {
+        let travel = strain * size
+        let model = nl_noise_model(
+            size, thickness, young, poisson, 100.0, 100.0, 0.0,
+        )?
+        let evaluation = nl_evaluate(model, travel, lateral * size, 0.0)?
+        let want = nl_expected_noise(size, thickness, young, poisson, travel)
+        let fixed: Vec<bool> = Vec.new()
+        for _ in 0..6u64 { fixed.push(false) }
+        let parts = fem.components(connectivity(model), fixed.view_of())
+        assert parts.count() == 1u64
+        let zero = fem.zeros(6)
+        let reference = fem.zeros(6)
+        let terms = fem.zeros(6)
+        let unloaded = fem.zeros(6)
+        let loaded = fem.zeros(6)
+        loaded[4] = 1234.5
+        let half: Vec<f64> = Vec.new()
+        let twice: Vec<f64> = Vec.new()
+        let near_twice: Vec<f64> = Vec.new()
+        for i in 0..6u64 {
+            half.push(0.5 * want[i])
+            twice.push(2.0 * want[i])
+            near_twice.push(1.99999 * want[i])
+        }
+        let within = stalled_at_noise(
+            half.view_of(), reference.view_of(), terms.view_of(),
+            evaluation.noise.view_of(), unloaded.view_of(), fixed.view_of(),
+        )?
+        assert within
+        let above = stalled_at_noise(
+            twice.view_of(), reference.view_of(), terms.view_of(),
+            evaluation.noise.view_of(), unloaded.view_of(), fixed.view_of(),
+        )?
+        assert !above
+        let loaded_half = stalled_at_noise(
+            half.view_of(), reference.view_of(), terms.view_of(),
+            evaluation.noise.view_of(), loaded.view_of(), fixed.view_of(),
+        )?
+        assert !loaded_half
+
+        let comp_fail: Vec<bool> = Vec.new()
+        comp_fail.push(false)
+        let comp_ok: Vec<bool> = Vec.new()
+        comp_ok.push(true)
+        let zero_norms = parts.norms(zero.view_of())
+        let twice_norms = parts.norms(twice.view_of())
+        let want_norms = parts.norms(want.view_of())
+        let noise_norms = parts.norms(evaluation.noise.view_of())
+        let above_step = step_improves(
+            parts, twice.view_of(), zero_norms.view_of(), noise_norms.view_of(),
+            comp_fail.view_of(), true, 1.0,
+        )?
+        assert !above_step
+        let within_progress = step_improves(
+            parts, half.view_of(), zero_norms.view_of(), noise_norms.view_of(),
+            comp_fail.view_of(), true, 1.0,
+        )?
+        assert within_progress
+        let within_no_progress = step_improves(
+            parts, half.view_of(), zero_norms.view_of(), noise_norms.view_of(),
+            comp_fail.view_of(), false, 1.0,
+        )?
+        assert !within_no_progress
+        let decreased = step_improves(
+            parts, half.view_of(), want_norms.view_of(), noise_norms.view_of(),
+            comp_fail.view_of(), false, 1.0,
+        )?
+        assert decreased
+        let tiny_decrease = step_improves(
+            parts, near_twice.view_of(), twice_norms.view_of(), noise_norms.view_of(),
+            comp_fail.view_of(), true, 1.0,
+        )?
+        assert !tiny_decrease
+        let converged_skip = step_improves(
+            parts, twice.view_of(), zero_norms.view_of(), noise_norms.view_of(),
+            comp_ok.view_of(), true, 1.0,
+        )?
+        assert converged_skip
+    }
 }

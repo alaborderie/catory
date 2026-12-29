@@ -1,0 +1,828 @@
+{
+  "cases": [
+    {
+      "domain": "trapezoid",
+      "elasticity": {
+        "all_steel_regime_elastic": true,
+        "max_abs_global_dissipation_J": 0.0,
+        "max_abs_segment_dissipation_step_J": 0.0,
+        "max_abs_steel_alpha": 0.0,
+        "max_abs_steel_dissipation_density_J_m3": 0.0,
+        "max_abs_steel_plastic_strain": 0.0,
+        "max_abs_steel_strain": 5.952336091026656e-05,
+        "max_damage": 0.0,
+        "max_kappa": 0.0,
+        "yield_strain": 0.002380952380952381,
+        "yield_strain_fraction": 0.024999811582311956
+      },
+      "failures": 0,
+      "formulation": {
+        "concrete_volume_m3": 0.010160000000000002,
+        "formulation": "uniform_smeared_net",
+        "gross_volume_m3": 0.010400000000000001,
+        "steel_volume_m3": 0.00023999999999999998,
+        "uniform_thickness_m": 0.0976923076923077
+      },
+      "geometry": {
+        "area_m2": 0.10400000000000001,
+        "bar_min_vertex_clearance_m": 0.00317,
+        "free_dofs": 35,
+        "min_node_distance_m": 0.05,
+        "nodes": 21,
+        "triangles": 24
+      },
+      "key": "trapezoid|L0",
+      "level": 0,
+      "max_ratio": 0.024999811582311956,
+      "max_ratio_by_category": {
+        "coherence": 5.421010862427522e-08,
+        "energy": 0.0001707404996040164,
+        "equilibrium": 0.0009947598300641403,
+        "force": 0.0009777068044058979,
+        "formulation": 0.00016680033422853912,
+        "nonaffinity": 0.000855316538863931,
+        "plasticity": 0.024999811582311956,
+        "work": 2.5345538628559714e-08
+      },
+      "nonaffinity": 0.11691577966307586,
+      "partition": {
+        "max_endpoint_outside": 6.357367284119545e-16,
+        "max_length_m": 0.12769777777777774,
+        "min_length_m": 0.005635555555555556,
+        "segments": 12,
+        "total_length_m": 0.8
+      },
+      "passed": true,
+      "raw": {
+        "input_bytes": 3853,
+        "input_sha256": "19d11673fc41bee0ec0efe4cbb291506fb8f9585701358dfff6cbe5776153ba0",
+        "solver_returncode": 0,
+        "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_bytes": 22798,
+        "stdout_sha256": "9c10f4336562073e70f97cf3e1d02336af70a08948cd930d231aef6fd0a6d768"
+      },
+      "reactions_by_step": [
+        {
+          "energy_total_J": 0.0,
+          "reaction_driven_x_N": 0.0,
+          "reaction_driven_y_N": 0.0,
+          "reaction_fixed_x_N": 0.0,
+          "reaction_fixed_y_N": 0.0,
+          "residual_max_N": 0.0,
+          "step": 0,
+          "u_bar_m": 0.0
+        },
+        {
+          "energy_total_J": 0.43803489083248015,
+          "reaction_driven_x_N": 21901.744541624004,
+          "reaction_driven_y_N": 0.0,
+          "reaction_fixed_x_N": -21901.744541624004,
+          "reaction_fixed_y_N": 3.126388037344441e-13,
+          "residual_max_N": 1.6370904631912708e-11,
+          "step": 1,
+          "u_bar_m": 4e-05
+        }
+      ],
+      "stored_energy_J": 0.43803489083248015,
+      "stored_energy_by_step_J": [
+        0.0,
+        0.43803489083248015
+      ]
+    },
+    {
+      "domain": "trapezoid",
+      "elasticity": {
+        "all_steel_regime_elastic": true,
+        "max_abs_global_dissipation_J": 0.0,
+        "max_abs_segment_dissipation_step_J": 0.0,
+        "max_abs_steel_alpha": 0.0,
+        "max_abs_steel_dissipation_density_J_m3": 0.0,
+        "max_abs_steel_plastic_strain": 0.0,
+        "max_abs_steel_strain": 5.994024544627905e-05,
+        "max_damage": 0.0,
+        "max_kappa": 0.0,
+        "yield_strain": 0.002380952380952381,
+        "yield_strain_fraction": 0.0251749030874372
+      },
+      "failures": 0,
+      "formulation": {
+        "concrete_volume_m3": 0.010160000000000002,
+        "formulation": "uniform_smeared_net",
+        "gross_volume_m3": 0.010400000000000001,
+        "steel_volume_m3": 0.00023999999999999998,
+        "uniform_thickness_m": 0.0976923076923077
+      },
+      "geometry": {
+        "area_m2": 0.10400000000000004,
+        "bar_min_vertex_clearance_m": 0.00317,
+        "free_dofs": 119,
+        "min_node_distance_m": 0.025,
+        "nodes": 65,
+        "triangles": 96
+      },
+      "key": "trapezoid|L1",
+      "level": 1,
+      "max_ratio": 0.0251749030874372,
+      "max_ratio_by_category": {
+        "coherence": 1.9989977555201488e-07,
+        "energy": 0.000853702498020082,
+        "equilibrium": 0.00023305801732931286,
+        "force": 0.0018602008822199423,
+        "formulation": 0.00016680033422853912,
+        "geometry": 2.7755575615628914e-05,
+        "nonaffinity": 0.00083993817239104,
+        "partition": 8.673617379884035e-06,
+        "plasticity": 0.0251749030874372,
+        "work": 3.803722605389745e-08
+      },
+      "nonaffinity": 0.11905638210885384,
+      "partition": {
+        "max_endpoint_outside": 1.1679814312684756e-15,
+        "max_length_m": 0.0610311111111111,
+        "min_length_m": 0.005635555555555556,
+        "segments": 24,
+        "total_length_m": 0.8
+      },
+      "passed": true,
+      "raw": {
+        "input_bytes": 9596,
+        "input_sha256": "0e1dbfce42dbe73dc4b0923f90fb016248313809c0a3f3f6feeba778bf60f2e1",
+        "solver_returncode": 0,
+        "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_bytes": 71075,
+        "stdout_sha256": "85b8e18daeab8b103bb05fad7809bb1b84f1da93a35ec42e380791bb77e155bf"
+      },
+      "reactions_by_step": [
+        {
+          "energy_total_J": 0.0,
+          "reaction_driven_x_N": 0.0,
+          "reaction_driven_y_N": 0.0,
+          "reaction_fixed_x_N": 0.0,
+          "reaction_fixed_y_N": 0.0,
+          "residual_max_N": 0.0,
+          "step": 0,
+          "u_bar_m": 0.0
+        },
+        {
+          "energy_total_J": 0.4378170307629722,
+          "reaction_driven_x_N": 21890.8515381486,
+          "reaction_driven_y_N": 0.0,
+          "reaction_fixed_x_N": -21890.8515381486,
+          "reaction_fixed_y_N": 1.4921397450962104e-13,
+          "residual_max_N": 4.899902705801651e-11,
+          "step": 1,
+          "u_bar_m": 4e-05
+        }
+      ],
+      "stored_energy_J": 0.4378170307629722,
+      "stored_energy_by_step_J": [
+        0.0,
+        0.4378170307629722
+      ]
+    },
+    {
+      "domain": "trapezoid",
+      "elasticity": {
+        "all_steel_regime_elastic": true,
+        "max_abs_global_dissipation_J": 0.0,
+        "max_abs_segment_dissipation_step_J": 0.0,
+        "max_abs_steel_alpha": 0.0,
+        "max_abs_steel_dissipation_density_J_m3": 0.0,
+        "max_abs_steel_plastic_strain": 0.0,
+        "max_abs_steel_strain": 5.990937666633129e-05,
+        "max_damage": 0.0,
+        "max_kappa": 0.0,
+        "yield_strain": 0.002380952380952381,
+        "yield_strain_fraction": 0.025161938199859138
+      },
+      "failures": 0,
+      "formulation": {
+        "concrete_volume_m3": 0.010160000000000002,
+        "formulation": "uniform_smeared_net",
+        "gross_volume_m3": 0.010400000000000001,
+        "steel_volume_m3": 0.00023999999999999998,
+        "uniform_thickness_m": 0.0976923076923077
+      },
+      "geometry": {
+        "area_m2": 0.10399999999999987,
+        "bar_min_vertex_clearance_m": 0.00317,
+        "free_dofs": 431,
+        "min_node_distance_m": 0.012499999999999997,
+        "nodes": 225,
+        "triangles": 384
+      },
+      "key": "trapezoid|L2",
+      "level": 2,
+      "max_ratio": 0.025161938199859138,
+      "max_ratio_by_category": {
+        "coherence": 5.370188885592264e-07,
+        "energy": 0.0015366644964361477,
+        "equilibrium": 0.00011368683772161603,
+        "force": 0.002114575181622058,
+        "formulation": 0.00016680033422853912,
+        "geometry": 0.00013877787807814457,
+        "nonaffinity": 0.0008352674247338954,
+        "partition": 4.336808689942018e-06,
+        "plasticity": 0.025161938199859138,
+        "work": 3.804293840312353e-08
+      },
+      "nonaffinity": 0.11972213573617889,
+      "partition": {
+        "max_endpoint_outside": 2.3655320126956466e-15,
+        "max_length_m": 0.027697777777777797,
+        "min_length_m": 0.00563555555555553,
+        "segments": 48,
+        "total_length_m": 0.8
+      },
+      "passed": true,
+      "raw": {
+        "input_bytes": 28311,
+        "input_sha256": "918ec19861eeeadc8ca02730106daf3dff2fe64f8435e7d51a431e6c45bff81a",
+        "solver_returncode": 0,
+        "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_bytes": 252036,
+        "stdout_sha256": "98a569dbe42c4b12f83e51742b73909cb484384effdb4bc41ed0076694aa5d44"
+      },
+      "reactions_by_step": [
+        {
+          "energy_total_J": 0.0,
+          "reaction_driven_x_N": 0.0,
+          "reaction_driven_y_N": 0.0,
+          "reaction_fixed_x_N": 0.0,
+          "reaction_fixed_y_N": 0.0,
+          "residual_max_N": 0.0,
+          "step": 0,
+          "u_bar_m": 0.0
+        },
+        {
+          "energy_total_J": 0.4377512902108007,
+          "reaction_driven_x_N": 21887.564510540033,
+          "reaction_driven_y_N": 0.0,
+          "reaction_fixed_x_N": -21887.56451054003,
+          "reaction_fixed_y_N": -2.4868995751603507e-14,
+          "residual_max_N": 3.9108272176235914e-11,
+          "step": 1,
+          "u_bar_m": 4e-05
+        }
+      ],
+      "stored_energy_J": 0.4377512902108007,
+      "stored_energy_by_step_J": [
+        0.0,
+        0.4377512902108007
+      ]
+    },
+    {
+      "domain": "rectangle",
+      "elasticity": {
+        "all_steel_regime_elastic": true,
+        "max_abs_global_dissipation_J": 0.0,
+        "max_abs_segment_dissipation_step_J": 0.0,
+        "max_abs_steel_alpha": 0.0,
+        "max_abs_steel_dissipation_density_J_m3": 0.0,
+        "max_abs_steel_plastic_strain": 0.0,
+        "max_abs_steel_strain": 5.000000000000002e-05,
+        "max_damage": 0.0,
+        "max_kappa": 0.0,
+        "yield_strain": 0.002380952380952381,
+        "yield_strain_fraction": 0.021000000000000008
+      },
+      "failures": 0,
+      "formulation": {
+        "concrete_volume_m3": 0.01256,
+        "formulation": "uniform_smeared_net",
+        "gross_volume_m3": 0.0128,
+        "steel_volume_m3": 0.00023999999999999998,
+        "uniform_thickness_m": 0.098125
+      },
+      "geometry": {
+        "area_m2": 0.12799999999999997,
+        "bar_min_vertex_clearance_m": 0.00317,
+        "free_dofs": 35,
+        "min_node_distance_m": 0.08,
+        "nodes": 21,
+        "triangles": 24
+      },
+      "key": "rectangle|L0",
+      "level": 0,
+      "max_ratio": 0.021000000000000008,
+      "max_ratio_by_category": {
+        "affine": 0.0013552527156068805,
+        "coherence": 4.235164736271502e-08,
+        "energy": 0.0005524597057250979,
+        "equilibrium": 0.0004649674559492698,
+        "force": 0.0008543693979919427,
+        "formulation": 0.00010842021724855043,
+        "geometry": 2.7755575615628914e-05,
+        "partition": 1.0842021724855044e-06,
+        "plasticity": 0.021000000000000008
+      },
+      "nonaffinity": 7.987301563021228e-16,
+      "partition": {
+        "max_endpoint_outside": 8.326672684688669e-16,
+        "max_length_m": 0.1280500000000001,
+        "min_length_m": 0.005283333333333307,
+        "segments": 12,
+        "total_length_m": 0.8
+      },
+      "passed": true,
+      "raw": {
+        "input_bytes": 3930,
+        "input_sha256": "6313541fc60403ca53e082531a5fb31a0ef289374aada7fc842be92bdcfc3aa3",
+        "solver_returncode": 0,
+        "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_bytes": 21479,
+        "stdout_sha256": "6177d32fc232bdb6b104b6c5b12781bae1b111fe8e32c9d3f8f2365faa9d4aa0"
+      },
+      "reactions_by_step": [
+        {
+          "energy_total_J": 0.0,
+          "reaction_driven_x_N": 0.0,
+          "reaction_driven_y_N": 0.0,
+          "reaction_fixed_x_N": 0.0,
+          "reaction_fixed_y_N": 0.0,
+          "residual_max_N": 0.0,
+          "step": 0,
+          "u_bar_m": 0.0
+        },
+        {
+          "energy_total_J": 0.534,
+          "reaction_driven_x_N": 26700.0,
+          "reaction_driven_y_N": 0.0,
+          "reaction_fixed_x_N": -26700.000000000004,
+          "reaction_fixed_y_N": 3.8077511514226597e-13,
+          "residual_max_N": 3.456079866737127e-11,
+          "step": 1,
+          "u_bar_m": 4e-05
+        }
+      ],
+      "stored_energy_J": 0.534,
+      "stored_energy_by_step_J": [
+        0.0,
+        0.534
+      ]
+    },
+    {
+      "domain": "rectangle",
+      "elasticity": {
+        "all_steel_regime_elastic": true,
+        "max_abs_global_dissipation_J": 0.0,
+        "max_abs_segment_dissipation_step_J": 0.0,
+        "max_abs_steel_alpha": 0.0,
+        "max_abs_steel_dissipation_density_J_m3": 0.0,
+        "max_abs_steel_plastic_strain": 0.0,
+        "max_abs_steel_strain": 5.000000000000013e-05,
+        "max_damage": 0.0,
+        "max_kappa": 0.0,
+        "yield_strain": 0.002380952380952381,
+        "yield_strain_fraction": 0.021000000000000053
+      },
+      "failures": 0,
+      "formulation": {
+        "concrete_volume_m3": 0.01256,
+        "formulation": "uniform_smeared_net",
+        "gross_volume_m3": 0.0128,
+        "steel_volume_m3": 0.00023999999999999998,
+        "uniform_thickness_m": 0.098125
+      },
+      "geometry": {
+        "area_m2": 0.12800000000000022,
+        "bar_min_vertex_clearance_m": 0.00317,
+        "free_dofs": 119,
+        "min_node_distance_m": 0.04,
+        "nodes": 65,
+        "triangles": 96
+      },
+      "key": "rectangle|L1",
+      "level": 1,
+      "max_ratio": 0.021000000000000008,
+      "max_ratio_by_category": {
+        "affine": 0.002032879073410321,
+        "coherence": 1.8634724839594607e-07,
+        "energy": 0.0009668044850189212,
+        "equilibrium": 0.00021953931321526746,
+        "force": 0.002329340604949326,
+        "formulation": 2.7105054312137607e-05,
+        "geometry": 0.0002220446049250313,
+        "partition": 1.0842021724855044e-06,
+        "plasticity": 0.021000000000000008,
+        "work": 6.237208003512115e-08
+      },
+      "nonaffinity": 3.340339747749174e-15,
+      "partition": {
+        "max_endpoint_outside": 1.6653345369377338e-15,
+        "max_length_m": 0.061383333333333456,
+        "min_length_m": 0.005283333333333251,
+        "segments": 24,
+        "total_length_m": 0.8
+      },
+      "passed": true,
+      "raw": {
+        "input_bytes": 9792,
+        "input_sha256": "6159f5e17cdee1a06ad65bfe4bf129ea78bd9fa76af171cf39c809b7bf467062",
+        "solver_returncode": 0,
+        "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_bytes": 68605,
+        "stdout_sha256": "804e24681796f12fe2adb1f81177b9f492508808ca4bdb6746bef030222020a1"
+      },
+      "reactions_by_step": [
+        {
+          "energy_total_J": 0.0,
+          "reaction_driven_x_N": 0.0,
+          "reaction_driven_y_N": 0.0,
+          "reaction_fixed_x_N": 0.0,
+          "reaction_fixed_y_N": 0.0,
+          "residual_max_N": 0.0,
+          "step": 0,
+          "u_bar_m": 0.0
+        },
+        {
+          "energy_total_J": 0.534,
+          "reaction_driven_x_N": 26700.00000000002,
+          "reaction_driven_y_N": 0.0,
+          "reaction_fixed_x_N": -26700.000000000004,
+          "reaction_fixed_y_N": 0.0,
+          "residual_max_N": 2.1373125491663814e-11,
+          "step": 1,
+          "u_bar_m": 4e-05
+        }
+      ],
+      "stored_energy_J": 0.534,
+      "stored_energy_by_step_J": [
+        0.0,
+        0.534
+      ]
+    },
+    {
+      "domain": "rectangle",
+      "elasticity": {
+        "all_steel_regime_elastic": true,
+        "max_abs_global_dissipation_J": 0.0,
+        "max_abs_segment_dissipation_step_J": 0.0,
+        "max_abs_steel_alpha": 0.0,
+        "max_abs_steel_dissipation_density_J_m3": 0.0,
+        "max_abs_steel_plastic_strain": 0.0,
+        "max_abs_steel_strain": 5.000000000000013e-05,
+        "max_damage": 0.0,
+        "max_kappa": 0.0,
+        "yield_strain": 0.002380952380952381,
+        "yield_strain_fraction": 0.021000000000000053
+      },
+      "failures": 0,
+      "formulation": {
+        "concrete_volume_m3": 0.01256,
+        "formulation": "uniform_smeared_net",
+        "gross_volume_m3": 0.0128,
+        "steel_volume_m3": 0.00023999999999999998,
+        "uniform_thickness_m": 0.098125
+      },
+      "geometry": {
+        "area_m2": 0.1280000000000007,
+        "bar_min_vertex_clearance_m": 0.00317,
+        "free_dofs": 431,
+        "min_node_distance_m": 0.019999999999999997,
+        "nodes": 225,
+        "triangles": 384
+      },
+      "key": "rectangle|L2",
+      "level": 2,
+      "max_ratio": 0.0210000000000001,
+      "max_ratio_by_category": {
+        "affine": 0.006522153693858113,
+        "coherence": 3.9302328752599536e-07,
+        "energy": 0.0066295164687011745,
+        "equilibrium": 0.0003151109583827718,
+        "force": 0.004912791094074942,
+        "formulation": 0.00014142968466562505,
+        "geometry": 0.0006938893903907228,
+        "partition": 1.0842021724855044e-06,
+        "plasticity": 0.0210000000000001,
+        "work": 3.742324802107258e-07
+      },
+      "nonaffinity": 2.7019700879675918e-15,
+      "partition": {
+        "max_endpoint_outside": 1.0753930298340599e-14,
+        "max_length_m": 0.028050000000000352,
+        "min_length_m": 0.005283333333333029,
+        "segments": 48,
+        "total_length_m": 0.8
+      },
+      "passed": true,
+      "raw": {
+        "input_bytes": 26909,
+        "input_sha256": "0f8b7457876bab1c7c328339c08bafda108bf5f01a3f14e207e3919c003b764f",
+        "solver_returncode": 0,
+        "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_bytes": 248593,
+        "stdout_sha256": "be208cb0837f8b23017e29e5d0f9f62dd7b908abec43fe2e7f6601972704e4e0"
+      },
+      "reactions_by_step": [
+        {
+          "energy_total_J": 0.0,
+          "reaction_driven_x_N": 0.0,
+          "reaction_driven_y_N": 0.0,
+          "reaction_fixed_x_N": 0.0,
+          "reaction_fixed_y_N": 0.0,
+          "residual_max_N": 0.0,
+          "step": 0,
+          "u_bar_m": 0.0
+        },
+        {
+          "energy_total_J": 0.5340000000000016,
+          "reaction_driven_x_N": 26699.999999999975,
+          "reaction_driven_y_N": 0.0,
+          "reaction_fixed_x_N": -26700.000000000004,
+          "reaction_fixed_y_N": 7.103643711309e-14,
+          "residual_max_N": 4.774847184307873e-11,
+          "step": 1,
+          "u_bar_m": 4e-05
+        }
+      ],
+      "stored_energy_J": 0.5340000000000016,
+      "stored_energy_by_step_J": [
+        0.0,
+        0.5340000000000016
+      ]
+    }
+  ],
+  "criteria": {
+    "affine_disp_abs_m": 1e-14,
+    "affine_disp_rel": 1e-12,
+    "affine_energy_abs_J": 1e-09,
+    "affine_energy_rel": 1e-08,
+    "affine_nonaffinity_max": 1e-07,
+    "affine_reaction_abs_N": 0.0001,
+    "affine_reaction_rel": 1e-08,
+    "bar_clearance_min_m": 1e-09,
+    "bar_y_m": 0.00317,
+    "blood_max_nodes": 256,
+    "coherence_abs": 1e-08,
+    "coherence_rel": 1e-08,
+    "combined_tolerance": "abs(got-want) <= max(abs_tol, rel_tol*abs(want))",
+    "displacement_abs_m": 1e-14,
+    "displacement_rel": 1e-12,
+    "energy_abs_J": 1e-12,
+    "energy_decrease_min_J": 1e-08,
+    "energy_density_abs_J_m3": 1e-09,
+    "energy_identity_abs_J": 1e-09,
+    "energy_identity_rel": 1e-06,
+    "energy_monotone_tol_abs_J": 1e-09,
+    "energy_monotone_tol_rel": 1e-09,
+    "energy_rel": 1e-09,
+    "force_abs_N": 1e-08,
+    "force_rel": 1e-09,
+    "formulation": "uniform_smeared_net",
+    "global_balance_rel": 1e-09,
+    "levels": [
+      0,
+      1,
+      2
+    ],
+    "loads_m": [
+      0.0,
+      4e-05
+    ],
+    "mesh_area_abs_m2": 1e-12,
+    "moment_rel": 1e-09,
+    "nonaffinity_min": 0.0001,
+    "partition_length_rel": 1e-12,
+    "residual_abs_N": 1e-08,
+    "residual_rel_to_reaction": 1e-10,
+    "right_disp_m": 4e-05,
+    "state_abs": 1e-12,
+    "strain_abs": 1e-12,
+    "strain_rel": 1e-09,
+    "stress_abs_Pa": 1e-06,
+    "stress_rel": 1e-09,
+    "thickness_rel": 1e-12,
+    "volume_rel": 1e-12,
+    "work_abs_J": 1e-09,
+    "work_rel": 1e-08
+  },
+  "criteria_sha256": "0650f99ea1176441500967464ef90751718363d0d0fa290dd58df8e89bb2cc39",
+  "interpretation": {
+    "convergence_order_proven": false,
+    "elastic_only": true,
+    "experimental_validation": false,
+    "nonaffinity_meaning": "heterogeneity of the strain field, not a numerical error",
+    "scope_kind": "offline spatial verification on three nested meshes",
+    "solver_rerun_by_generator": false
+  },
+  "kind": "tie2d_nonaffine_compact_spatial_proof",
+  "links": {
+    "generator": "proof.py",
+    "notice": "RESULTATS.md",
+    "readme": "README.md"
+  },
+  "memory": {
+    "counted_total_dofs": 495,
+    "estimated_peak_bytes": 77739040,
+    "max_elements": 384,
+    "max_free_dofs": 431,
+    "max_output_records": 1314,
+    "minimum_available_bytes": 4294967296,
+    "required_MiB": 404.27545166015625,
+    "required_bytes": 423913536
+  },
+  "preflights": [
+    {
+      "ancestor_count": 8,
+      "cgroup_v2_verified": true,
+      "effective_available_bytes": 14018465792,
+      "finite_limit_present": true,
+      "key": "trapezoid|L0",
+      "margin_bytes": 9723498496,
+      "margin_ok": true,
+      "minimum_available_bytes": 4294967296,
+      "requested_bytes": 423913536,
+      "required_bytes": 4294967296,
+      "swap_excluded": true
+    },
+    {
+      "ancestor_count": 8,
+      "cgroup_v2_verified": true,
+      "effective_available_bytes": 14021197824,
+      "finite_limit_present": true,
+      "key": "trapezoid|L1",
+      "margin_bytes": 9726230528,
+      "margin_ok": true,
+      "minimum_available_bytes": 4294967296,
+      "requested_bytes": 423913536,
+      "required_bytes": 4294967296,
+      "swap_excluded": true
+    },
+    {
+      "ancestor_count": 8,
+      "cgroup_v2_verified": true,
+      "effective_available_bytes": 14065332224,
+      "finite_limit_present": true,
+      "key": "trapezoid|L2",
+      "margin_bytes": 9770364928,
+      "margin_ok": true,
+      "minimum_available_bytes": 4294967296,
+      "requested_bytes": 423913536,
+      "required_bytes": 4294967296,
+      "swap_excluded": true
+    },
+    {
+      "ancestor_count": 8,
+      "cgroup_v2_verified": true,
+      "effective_available_bytes": 14058409984,
+      "finite_limit_present": true,
+      "key": "rectangle|L0",
+      "margin_bytes": 9763442688,
+      "margin_ok": true,
+      "minimum_available_bytes": 4294967296,
+      "requested_bytes": 423913536,
+      "required_bytes": 4294967296,
+      "swap_excluded": true
+    },
+    {
+      "ancestor_count": 8,
+      "cgroup_v2_verified": true,
+      "effective_available_bytes": 14056841216,
+      "finite_limit_present": true,
+      "key": "rectangle|L1",
+      "margin_bytes": 9761873920,
+      "margin_ok": true,
+      "minimum_available_bytes": 4294967296,
+      "requested_bytes": 423913536,
+      "required_bytes": 4294967296,
+      "swap_excluded": true
+    },
+    {
+      "ancestor_count": 8,
+      "cgroup_v2_verified": true,
+      "effective_available_bytes": 13966221312,
+      "finite_limit_present": true,
+      "key": "rectangle|L2",
+      "margin_bytes": 9671254016,
+      "margin_ok": true,
+      "minimum_available_bytes": 4294967296,
+      "requested_bytes": 423913536,
+      "required_bytes": 4294967296,
+      "swap_excluded": true
+    }
+  ],
+  "provenance": {
+    "base_commit": "8442108274efd8bf3160a4639106c54d45b50eba",
+    "binary_sha256": "8558b14852625d0d6ad9eb1c444d7d6cfac307f8ffbeb6c0a45cdbf949264b61",
+    "binary_sha256_prelock": "8558b14852625d0d6ad9eb1c444d7d6cfac307f8ffbeb6c0a45cdbf949264b61",
+    "binary_size_bytes": 527752,
+    "binary_verified_under_lock": true,
+    "branch": "main",
+    "clean": true,
+    "nonaffine_path": "reinforced/validation/tie2d_nonaffine/nonaffine.py",
+    "nonaffine_sha256": "fdf93b410d644809654b5a683cbf9e6d67a76aebc6b68a1d885007912842bcdf",
+    "pilot_path": "reinforced/pilot.py",
+    "pilot_sha256": "b321806395bd0016527b7b45b33638b7798ec967245106c84adb46dba9e470d0",
+    "preflight_commit": "af585a6",
+    "preflight_path": "reinforced/validation/tie2d_refinement/preflight.py",
+    "preflight_sha256": "a0af5e69a4736e632adcfdc0073e8cb145adc7e6631c8257e7aba3e5251da38f",
+    "status_porcelain_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "schema_version": 1,
+  "scope": "offline spatial verification of elastic coupled T3 tie: non-affine trapezoid and rectangular affine control; no convergence-order proof and no experimental validation",
+  "source_report_sha256": "9814effa4c181f0ed48567c4229bf06b679b59f23d9a333ba286dcb6f3b78356",
+  "study": {
+    "energies_J": {
+      "rectangle": {
+        "L0": 0.534,
+        "L1": 0.534,
+        "L2": 0.5340000000000016
+      },
+      "trapezoid": {
+        "L0": 0.43803489083248015,
+        "L1": 0.4378170307629722,
+        "L2": 0.4377512902108007,
+        "total_decrease_L0_L2": 0.0002836006216794251
+      }
+    },
+    "failures": 0,
+    "max_ratio": 3.1086244689504425e-06,
+    "max_ratios": {
+      "study:rectangle.L1_energy_equals_L0": 0.0,
+      "study:rectangle.L2_energy_equals_L0": 2.9106970683056537e-07,
+      "study:rectangle.identity.L0-L1": 7.389581305315899e-22,
+      "study:rectangle.identity.L0-L2": 3.1086244689504425e-06,
+      "study:rectangle.identity.L1-L2": 3.1086244689504425e-06,
+      "study:trapezoid.identity.L0-L1": 1.5498670055680286e-07,
+      "study:trapezoid.identity.L0-L2": 3.0682921481339775e-08,
+      "study:trapezoid.identity.L1-L2": 1.241682538039024e-07
+    },
+    "pairs": [
+      {
+        "I_concrete_J": 0.00040407279866881067,
+        "I_steel_J": 3.16473403472825e-05,
+        "I_total_J": 0.0004357201390160932,
+        "Q_J": 0.0004357201390159382,
+        "abs_difference_over_tolerance": 1.5498670055680286e-07,
+        "coarse_level": 0,
+        "difference_J": -1.5498670055680286e-16,
+        "fine_level": 1,
+        "pair": "trapezoid|L0-L1",
+        "tolerance_J": 1e-09
+      },
+      {
+        "I_concrete_J": 0.00012377955553902328,
+        "I_steel_J": 7.701548803764592e-06,
+        "I_total_J": 0.00013148110434278788,
+        "Q_J": 0.00013148110434291205,
+        "abs_difference_over_tolerance": 1.241682538039024e-07,
+        "coarse_level": 1,
+        "difference_J": 1.241682538039024e-16,
+        "fine_level": 2,
+        "pair": "trapezoid|L1-L2",
+        "tolerance_J": 1e-09
+      },
+      {
+        "I_concrete_J": 0.0005280823697326779,
+        "I_steel_J": 3.911887362620304e-05,
+        "I_total_J": 0.0005672012433588809,
+        "Q_J": 0.0005672012433588502,
+        "abs_difference_over_tolerance": 3.0682921481339775e-08,
+        "coarse_level": 0,
+        "difference_J": -3.0682921481339775e-17,
+        "fine_level": 2,
+        "pair": "trapezoid|L0-L2",
+        "tolerance_J": 1e-09
+      },
+      {
+        "I_concrete_J": 6.794032980012623e-31,
+        "I_steel_J": 5.955483253032767e-32,
+        "I_total_J": 7.389581305315899e-31,
+        "Q_J": 0.0,
+        "abs_difference_over_tolerance": 7.389581305315899e-22,
+        "coarse_level": 0,
+        "difference_J": -7.389581305315899e-31,
+        "fine_level": 1,
+        "pair": "rectangle|L0-L1",
+        "tolerance_J": 1e-09
+      },
+      {
+        "I_concrete_J": 4.0293954703318514e-30,
+        "I_steel_J": 3.9708190905582165e-31,
+        "I_total_J": 4.426477379387673e-30,
+        "Q_J": -3.1086244689504383e-15,
+        "abs_difference_over_tolerance": 3.1086244689504425e-06,
+        "coarse_level": 1,
+        "difference_J": -3.1086244689504427e-15,
+        "fine_level": 2,
+        "pair": "rectangle|L1-L2",
+        "tolerance_J": 1e-09
+      },
+      {
+        "I_concrete_J": 4.0026601173254015e-30,
+        "I_steel_J": 3.808319853526494e-31,
+        "I_total_J": 4.383492102678051e-30,
+        "Q_J": -3.1086244689504383e-15,
+        "abs_difference_over_tolerance": 3.1086244689504425e-06,
+        "coarse_level": 0,
+        "difference_J": -3.1086244689504427e-15,
+        "fine_level": 2,
+        "pair": "rectangle|L0-L2",
+        "tolerance_J": 1e-09
+      }
+    ],
+    "passed": true
+  }
+}

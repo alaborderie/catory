@@ -221,8 +221,11 @@ fn evaluate(
         if !std.f64.is_finite(geom) { fail EvalError.Range { what: "element internal force factor" } }
         // Rounding scale of this element's strain and stress evaluation, in
         // the style of the 3D solver: the strain is a sum of gradient times
-        // displacement differences taken to corner 0. This sizes the per-dof
-        // noise floor in judge_free and never depends on another dof's load.
+        // displacement differences taken to corner 0. This sizes the noise
+        // floor: judge_free is unchanged and does not use it; step_improves
+        // uses component noise norms for loaded and unloaded dofs, while
+        // stalled_at_noise admits only force-free dofs below it after a stall.
+        // It never depends on another dof's load.
         let first = model.conn[3 * e]
         let travel = 0.0
         for corner in 1..3u64 {
@@ -240,7 +243,7 @@ fn evaluate(
         let nu = material.poisson
         let d_inf = material.young / (1.0 - nu)
         if !std.f64.is_finite(d_inf) { fail EvalError.Range { what: "elasticity rounding scale" } }
-        let stress_noise = NEWTON_STRAIN_ROUNDOFF * NEWTON_MACHINE_EPS * d_inf * gsum * travel
+        let stress_noise = NEWTON_STRAIN_ROUNDOFF * NEWTON_MACHINE_EPS * d_inf * gsum * (travel / t.size)
         if !std.f64.is_finite(stress_noise) { fail EvalError.Range { what: "stress rounding scale" } }
         for corner in 0..3u64 {
             let node = model.conn[3 * e + corner]

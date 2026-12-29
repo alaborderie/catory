@@ -14,7 +14,7 @@ PCG and LDLt.  The analytical reference comes from the independent oracle
 
     make -C plane plane && make -C thermal thermal
     python3 -I plane/validation/bilayer/measure.py \
-        --json plane/validation/bilayer/results.json
+        --json plane/validation/bilayer/results.new.json
 """
 
 import argparse

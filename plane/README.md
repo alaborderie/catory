@@ -440,7 +440,22 @@ contact `(T, N)` values live in the diagnostics above.
   force-free and at or below the rounding scale of its own strain and
   stress evaluation; a dof with external action, or any dof above its own
   noise, keeps the primary requirement and the run fails honestly. The
-  reported residual norm stays per connected
+  stress noise is `16 eps E/(1-nu) * (sum_i (|gx_i| + |gy_i|))
+  * (max_i |u_i - u_0| / size)` with the dimensionless size-scaled T3
+  gradients and corner-0 displacement differences, and the nodal force
+  noise multiplies it by `thickness * (area / size^2) * size`
+  times `(|gx_i| + |gy_i|)` at each corner. It is a roundoff scale in
+  newtons, not a material tolerance, invariant under a coherent unit
+  change such as m/Pa to mm/MPa with forces unchanged, and independent of
+  another dof's load. `judge_free` does not use it: primary acceptance
+  stays per dof against its target and force terms. During the line
+  search, `step_improves` uses component noise norms as a floor for any
+  unconverged component, including components containing loaded dofs,
+  but noise alone cannot justify an unchanged iterate. After a stall,
+  `stalled_at_noise` uses per-dof noise for final relief only: a dof
+  failing the primary rule must be force-free and at or below its own
+  noise, while a loaded or above-noise dof is refused. The reported
+  residual norm stays per connected
   component, `||r||_c / ||r_initial||_c`, robust against one slowly
   converging dof. The line search tries at most 40 step lengths per
   correction. An unconverged component must reduce its residual norm
@@ -886,7 +901,7 @@ output with code of its own. Standard library only; it needs Linux and GNU
 ```sh
 make plane
 python3 -m unittest discover -s validation -v        # the checker itself
-python3 validation/bending.py --json validation/results.json
+CATORY_THREADS=1 BLOOD_THREADS=1 python3 -I -B validation/bending.py --ny 8 16 32 64 128 256 --repeat 3 --json validation/results.new.json
 python3 validation/bending.py --ny 512 --repeat 1    # 1,051,650 dofs
 python3 validation/bending.py --ny 512 --write model.txt   # model only
 ```
@@ -952,10 +967,11 @@ convergence order.
 
 Measured with `blood build` of the sources listed in `results.json`: `workspace.blood`,
 `fem/` and `plane/src/`, with the direct solver and the parallel PCG merged (SHA-256 of
-paths, lengths and contents `c4380be4a5dc42bb...`; executable `505ba9a60bdb5f93...`).
+paths, lengths and contents `55fed97d6ec05722...`; executable `f0968d1c8798feaa...`).
 A test fails when the sources no longer match the recorded hash. Both reports record
 `requested_thread_environment`; this field records the requested settings, not the
-active thread count. The previous records on sources `ab2ec602...` are archived as the
+active thread count. The preceding records on sources `c4380be4a5dc42bb...` are archived
+privately; their physical indicators are unchanged. The older records on sources `ab2ec602...` are archived as the
 [six-level study](validation/history/results-ab2ec602.json) and the
 [combined run](../perf/pcg/results/history/bending-integrated-ny512-t4-ab2ec602.json).
 The earlier records on sources `6a928591...` are archived as the
@@ -975,10 +991,12 @@ Full data, hardware and versions are in
 [`../perf/pcg/results/bending-integrated-ny512-t4.json`](../perf/pcg/results/bending-integrated-ny512-t4.json).
 All criteria pass.
 
+The commands below write separate `.new.json` reports; compare them with the current records before replacing one.
+
 ```sh
 make -C plane plane
-CATORY_THREADS=1 BLOOD_THREADS=1 python3 -I plane/validation/bending.py --ny 8 16 32 64 128 256 --repeat 3 --json plane/validation/results.json
-CATORY_THREADS=4 BLOOD_THREADS=4 nice -n 10 python3 -I plane/validation/bending.py --ny 256 512 --repeat 1 --json perf/pcg/results/bending-integrated-ny512-t4.json
+CATORY_THREADS=1 BLOOD_THREADS=1 python3 -I -B plane/validation/bending.py --ny 8 16 32 64 128 256 --repeat 3 --json plane/validation/results.new.json
+CATORY_THREADS=4 BLOOD_THREADS=4 nice -n 10 python3 -I -B plane/validation/bending.py --ny 256 512 --repeat 1 --json perf/pcg/results/bending-integrated-ny512-t4.new.json
 ```
 
 | ny | dofs | raw u error, relative | order | rigid-removed error (m²) | order | stress error, relative | order |
@@ -1005,12 +1023,12 @@ from 0.9502 to 0.99995 of the exact value.
 
 | dofs | CG iterations | solver residual | global residual (Python) | wall s, median (min to max) | CPU s | peak MiB |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 306 | 173 | 3.8e-11 | 3.8e-11 | below 0.01 | below 0.01 | 3.2 |
-| 1,122 | 369 | 4.6e-11 | 4.6e-11 | below 0.01 | below 0.01 | 3.8 |
-| 4,290 | 763 | 5.0e-11 | 5.0e-11 | 0.05 (0.05 to 0.05) | 0.05 | 6.1 |
-| 16,770 | 1,545 | 4.9e-11 | 4.9e-11 | 0.42 (0.42 to 0.42) | 0.41 | 13.8 |
-| 66,306 | 3,107 | 5.8e-11 | 5.8e-11 | 3.90 (3.89 to 3.92) | 3.90 | 45.1 |
-| 263,682 | 6,239 | 1.3e-10 | 1.3e-10 | 34.87 (34.55 to 35.04) | 34.85 | 154.6 |
+| 306 | 173 | 3.8e-11 | 3.8e-11 | below 0.01 | below 0.01 | 3.1 |
+| 1,122 | 369 | 4.6e-11 | 4.6e-11 | below 0.01 | below 0.01 | 3.7 |
+| 4,290 | 763 | 5.0e-11 | 5.0e-11 | 0.05 (0.05 to 0.05) | 0.05 | 5.6 |
+| 16,770 | 1,545 | 4.9e-11 | 4.9e-11 | 0.42 (0.42 to 0.42) | 0.41 | 14.2 |
+| 66,306 | 3,107 | 5.8e-11 | 5.8e-11 | 3.85 (3.82 to 3.93) | 3.85 | 44.9 |
+| 263,682 | 6,239 | 1.3e-10 | 1.3e-10 | 34.06 (34.06 to 34.16) | 34.05 | 159.6 |
 
 On the largest mesh the residual is above the `1e-10` target and below the accepted
 `1e-8`. GNU time reports hundredths of a second: "below 0.01" means under its resolution,
@@ -1028,14 +1046,14 @@ cover the solver process only: reading the model, solving and writing results.
   diagonal mesh family. It says nothing about distorted meshes, singularities, `nu`
   near 0.5, slender parts or mixed-material costs.
 - The machine was shared. Load averages over 1, 5 and 15 minutes were
-  3.6, 3.0, 1.9 before and 1.7, 2.4, 1.8 after the six-level run,
-  and 2.5, 1.4, 1.2 before and 3.6, 3.0, 1.9 after the combined run.
+  0.4, 0.4, 0.5 before and 1.0, 0.6, 0.6 after the six-level run,
+  and 1.2, 1.0, 0.8 before and 2.9, 2.4, 1.4 after the combined run.
   These timings do not establish a speedup.
 - The combined [256 and 512 run](../perf/pcg/results/bending-integrated-ny512-t4.json) requested
   `CATORY_THREADS=4` and `BLOOD_THREADS=4`, one run per mesh. At 263,682 dofs its
   physical indicators agree with the six-level run. At 1,051,650 dofs (1,051,647
   free) it reached a recomputed relative residual of 4.63e-10 in 12,508 iterations,
-  with wall time 176.67 s, CPU time 680.66 s and peak RSS 599.8 MiB. Both studies
+  with wall time 174.05 s, CPU time 674.53 s and peak RSS 599.9 MiB. Both studies
   used the same executable and sources. The requested settings alone do not
   establish the active thread count.
 - The earlier [four-thread regression](validation/bending-ny512-t4.json)

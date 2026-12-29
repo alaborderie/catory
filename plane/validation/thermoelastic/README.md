@@ -56,7 +56,7 @@ Depuis la racine du dépôt :
 make -C plane plane
 make -C thermal thermal
 python3 -I plane/validation/thermoelastic/measure.py \
-  --json plane/validation/thermoelastic/results.json
+  --json plane/validation/thermoelastic/results.new.json
 ```
 
 Le script échoue avec un code non nul si un seuil, un ordre ou un accord
@@ -349,7 +349,7 @@ PYTHONPATH=python python3 python/examples/thermoelastic.py out.vtu
 
 # Mesure couplée reproductible (binaires reconstruits à l'étape précédente).
 python3 -I plane/validation/thermoelastic/measure.py \
-  --json plane/validation/thermoelastic/results.json
+  --json plane/validation/thermoelastic/results.new.json
 ```
 
 Limites : maillage rectangulaire structuré, matériau unique, alpha scalaire,

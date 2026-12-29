@@ -353,8 +353,15 @@ A closed pipe ends the program with SIGPIPE.
   force-free and at or below the rounding scale of its own strain and
   stress evaluation; a dof with external action, or any dof above its own
   noise, keeps the primary requirement and the run fails honestly. The
-  reported residual norm stays per connected
-  component, `||r||_c / ||r_initial||_c`, robust against one slowly
+  element stress noise is
+  `16 eps * E (1 - nu) / ((1 + nu)(1 - 2 nu)) * sum|g| * (travel / size)` in Pa,
+  multiplied by the dimensionless nodal `|g|` share and the element force area
+  `(volume / size^3) * size^2` in m^2, so the per-dof floor is a force in N.
+  Under uniform coordinate and displacement scaling by `s` at constant `E` it
+  scales as `s^2`; converting m/Pa to mm/MPa leaves it unchanged. Omitting the
+  size division would leave a Pa*m quantity and scale the floor as `s^3`
+  instead (1000 times too large in mm/MPa). The reported residual norm stays
+  per connected component, `||r||_c / ||r_initial||_c`, robust against one slowly
   converging dof. The line search tries at most 40 step lengths per
   correction. An unconverged component must reduce its residual norm
   by a fraction of at least `1e-4 * alpha` or reach its rounding scale.
@@ -501,6 +508,11 @@ A closed pipe ends the program with SIGPIPE.
 - T4 elements are very stiff in bending (shear locking) and lock as `nu` nears 0.5.
   Refine and check convergence. There is no error estimate or convergence study.
 - A small residual is not a small error on ill-conditioned models.
+- The nonlinear Newton noise floor is a per-element rounding scale in N, not an error estimate or convergence proof.
+  step_improves uses it during line search; final acceptance after stagnation is separate,
+  only for force-free dofs at or below their floor, primary rule unchanged. Mixed element sizes
+  get separate size-squared contributions summed at shared nodes, so a coarse
+  element's floor can dominate a fine neighbour's roundoff at a shared dof.
 - Weakly coupled systems are judged together, so a very small load can be lost in
   the residual of a much larger one coupled to it.
 - Not detected: overlapping or duplicated elements, hanging nodes, duplicate

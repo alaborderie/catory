@@ -131,8 +131,8 @@ chacune des 6 exécutions. Il plafonne ce jalon à `ny ≤ 128` et
 - Le harnais interroge la provenance des sources solveur via les fonctions
   partagées de `perf/phase5/bench.py` (`inspect_solver_provenance` et
   `validate_solver_provenance`) : quatre campagnes mesurées et les identités de
-  build non mesurées `d1ddcd1` et `a49697d` sont admises, avec identité
-  explicite par version et SHA-256 exact des sources — `70f71081` :
+  build non mesurées `d1ddcd1`, `a49697d` et `e4a4f23` sont admises, avec
+  identité explicite par version et SHA-256 exact des sources — `70f71081` :
   `7192d8b46245eaf1472a5477cfcc1f22353d6d2a8c4e37845175048fea7e2c13`,
   `ba421d34` :
   `12a6dd34fcb960c752f5c2b56359730d6dda3d1d5d653b7c2080aca1715cda37`,
@@ -145,11 +145,16 @@ chacune des 6 exécutions. Il plafonne ce jalon à `ny ≤ 128` et
   `a49697d` (commit de référence `a49697deb637258165f5a8c2554601e8947e67a3`,
   sources identiques à l'archive `6f2f987`, binaire partagé `505ba9a6…`
   construit depuis `6f2f987`, sans reconstruction de `a49697d`) :
-  `c4380be4a5dc42bba34312e5e03b50e3b4e65d96869681d05cb44966a7962777`.
+  `c4380be4a5dc42bba34312e5e03b50e3b4e65d96869681d05cb44966a7962777`, et
+  `e4a4f23` (commit candidat J2 `e4a4f238d60eb2b389f7d87d48e3ba923880d3e6`,
+  sources identiques à `dbc909f`, binaire `f0968d1c…` reconstruit sur
+  `dbc909f`, identité de build non mesurée sans campagne phase5 ni résultat
+  attribué ; la campagne J2 historique `e3d01d94` reste inchangée) :
+  `55fed97d6ec05722ccea1dca3efb6b1a609ff8ce3568ab1cdf427db5b2fca1c1`.
   Le contrôle Git n'est fait que quand le dépôt propre est disponible. Une copie
   sans `.git`, un dépôt Git sans l'objet privé de la campagne ou une copie non
   suivie dans un dépôt parent sont acceptés par empreinte
-  (`hash_only_no_git` ou `hash_only_commit_unavailable`), sur les six versions ;
+  (`hash_only_no_git` ou `hash_only_commit_unavailable`), sur les sept versions ;
   toute source mutée, divergence ou campagne incohérente est refusée avant toute
   exécution. Le prototype opérateur reste autonome : il ne reconstruit ni
   n'utilise le binaire `plane`, et n'a aucune dépendance aux sources `solid`.
@@ -184,7 +189,7 @@ les bords et appuis, unité sur un appui, coins). **16 cas**, seuil `1e-12` :
   répétitions → code 2, stdout vide, diagnostic stderr court sans
   `blood trap` ni backtrace ;
 - sortie et checksum finis vérifiés avant écriture ; 13 tests Python OK
-  (dont provenance six versions hors Git et rejets de mutations).
+  (dont provenance sept versions hors Git et rejets de mutations).
 
 La commande unittest imprime le détail des 16 cas (erreurs L2 et max de chaque
 opérateur).

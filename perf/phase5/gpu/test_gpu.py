@@ -271,7 +271,8 @@ class ProvenanceBiVersion(Base):
         names = sorted(bench.SOLVER_VERSIONS)
         self.assertEqual(
             names,
-            ["70f71081", "93e6d91d", "a49697d", "ba421d34", "d1ddcd1", "e3d01d94"],
+            ["70f71081", "93e6d91d", "a49697d", "ba421d34", "d1ddcd1", "e3d01d94",
+             "e4a4f23"],
         )
         commits = {
             bench.SOLVER_VERSIONS[name]["commit"] for name in names
@@ -282,9 +283,9 @@ class ProvenanceBiVersion(Base):
         binaries = {
             bench.SOLVER_VERSIONS[name]["binary_sha256"] for name in names
         }
-        self.assertEqual(len(commits), 6)
-        self.assertEqual(len(sources), 6)
-        self.assertEqual(len(binaries), 6)
+        self.assertEqual(len(commits), 7)
+        self.assertEqual(len(sources), 7)
+        self.assertEqual(len(binaries), 7)
         campaign, entry = current_solver_campaign()
         env, prov = bench_gpu.build_provenance(REFERENCE, SHADER, SCRIPT)
         self.assertEqual(prov["campaign"], campaign)

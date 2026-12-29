@@ -37,6 +37,21 @@ mécanique spectrale, recherche par triplets et classement mécanique des correc
 états, les bilans, les points de référence
 et les empreintes du rapport `benchmarks/cohesive/results.json`, ainsi que la concordance des
 sources présentes, depuis `benchmarks/cohesive/README.md` et `damage/README.md`.
+La section de confrontation quantitative vient de
+`python/studies/notched_beam/uncertainty/results.json`, de son README et de son manifeste
+`provenance.json` ; elle contrôle les rôles non aveugles, le calage `Ep134` séparé, les
+contrôles `Ep235` et `Ep121`, la dispersion interéprouvettes, les sensibilités numériques,
+le niveau `h = 8 mm` isolé et l’absence d’extrapolation ou de convergence. Le rejeu hors
+ligne minimal est documenté depuis
+`python/studies/notched_beam/uncertainty/replay/README.md`, `replay.py` et
+`minimal_histories.json` ; aucune courbe tierce ni aucun chemin privé n’est publié.
+Le raffinement emboîté du pas de charge à huit millimètres vient des preuves compactes
+`python/studies/notched_beam/h8_refinement/bisect1_proof.json`,
+`bisect2_proof.json` et `bisect3_refusal.json`, avec leurs notices ; il ne démontre ni
+convergence ni validation. Le contrôle élastique du tirant T3 non affine vient de
+`reinforced/validation/tie2d_nonaffine/PROOF.json` et de ses notices, avec six cas réels
+sur trois maillages et deux domaines, sans ordre de convergence ni validation
+expérimentale ou structurelle. Ces lots ne relancent aucun solveur.
 
 ## Cas publics de référence
 

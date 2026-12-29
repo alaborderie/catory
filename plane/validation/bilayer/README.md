@@ -81,7 +81,7 @@ Depuis la racine du dépôt :
 make -C plane plane
 make -C thermal thermal
 python3 -I plane/validation/bilayer/measure.py \
-  --json plane/validation/bilayer/results.json
+  --json plane/validation/bilayer/results.new.json
 python3 -m unittest discover -s plane/validation/bilayer -v
 PYTHONPATH=python python3 python/examples/bilayer.py bilayer.vtu
 ```

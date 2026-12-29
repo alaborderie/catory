@@ -12,7 +12,7 @@ const NEWTON_MAX: u64 = 50
 /// fraction, same scale-aware form as fem/solve.blood and below its
 /// accepted 1e-8 / target 1e-10 so reactions stay balanced when the final
 /// stress level vanishes (elastic unloading to zero load); the rounding floor
-/// 1.5e-14 of the force terms still bounds the last iteration.
+/// 1.5e-13 of the force terms still bounds the last iteration.
 const NEWTON_TARGET: f64 = 1e-14
 
 /// Rounding floor on the free residual of one dof, relative to that dof's own
@@ -26,8 +26,8 @@ const NEWTON_ROUNDING: f64 = 1.5e-13
 /// Width of the strain-rounding floor in machine epsilons. The strain of an
 /// element is a sum of gradient times displacement differences, so its
 /// rounding is a few epsilons of the gradient coefficient sum times the
-/// displacement difference magnitude; the stress evaluation adds the
-/// elasticity row sums. Sixteen epsilons keep a margin over the chained
+/// displacement difference magnitude; the stress evaluation scales with the
+/// elasticity diagonal D11. Sixteen epsilons keep a margin over the chained
 /// sums while staying far below any load that moves a node more than the
 /// displacement rounding itself.
 const NEWTON_STRAIN_ROUNDOFF: f64 = 16.0
@@ -255,12 +255,13 @@ fn evaluate(
         let geom = t.volume * size * size
         if !std.f64.is_finite(geom) { fail EvalError.Range { what: "element internal force factor" } }
         // Rounding scale of this element's strain and stress evaluation: the
-        // strain is a sum of gradient times displacement differences taken to
-        // corner 0, so its rounding is bounded by eps times the gradient
-        // coefficient sum times the displacement difference magnitude, and
-        // the stress rounding adds the elasticity row sums. This sizes the
-        // per-dof noise floor in judge_free: it never depends on another
-        // dof's load, only on the representable resolution of this element.
+        // strain is a sum of dimensionless gradient times displacement
+        // differences taken to corner 0 divided by the element size, so its
+        // rounding is bounded by eps times the gradient coefficient sum times
+        // travel / size, and the stress scale is the elasticity diagonal D11
+        // (Pa). This sizes the per-dof force floor used by step_improves and
+        // stalled_at_noise: it never depends on another dof's load, only on
+        // the representable resolution of this element.
         let first = model.conn[CORNERS * e]
         let travel = 0.0
         for corner in 1..CORNERS {
@@ -278,7 +279,8 @@ fn evaluate(
         let nu = material.poisson
         let d_inf = material.young * (1.0 - nu) / ((1.0 + nu) * (1.0 - 2.0 * nu))
         if !std.f64.is_finite(d_inf) { fail EvalError.Range { what: "elasticity rounding scale" } }
-        let stress_noise = NEWTON_STRAIN_ROUNDOFF * NEWTON_MACHINE_EPS * d_inf * gsum * travel
+        let stress_noise = NEWTON_STRAIN_ROUNDOFF * NEWTON_MACHINE_EPS
+            * d_inf * gsum * (travel / t.size)
         if !std.f64.is_finite(stress_noise) { fail EvalError.Range { what: "stress rounding scale" } }
         for corner in 0..CORNERS {
             let node = model.conn[CORNERS * e + corner]

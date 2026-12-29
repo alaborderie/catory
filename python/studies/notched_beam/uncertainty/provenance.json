@@ -1,0 +1,74 @@
+{
+  "schema": "catory-notched-beam-uncertainty-provenance-1",
+  "note": "Portable provenance manifest: logical input roles only, no local paths. Each SHA-256 binds the exact input file to the verified Catory solver binary SHA-256 used to produce it.",
+  "archive_sha256": "842e7d8ef03f4ef414460741177a190ee22dfc5f58fd683f4bb2d763b516f859",
+  "inputs": {
+    "Ep134-reference": {
+      "role": "ep134_reference",
+      "kind": "preserved_external",
+      "sha256": "986cadd6130363864568e856a624524c4c1cb04e0a1030e047481109cc319add",
+      "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b"
+    },
+    "fit-report": {
+      "role": "fit_report",
+      "kind": "preserved_external",
+      "sha256": "17e05fbdc75c0f3ed14ce7762ceb4894c8665691dd6841a874f02baa9d135c15",
+      "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b"
+    },
+    "Ep134-calibration": {
+      "role": "ep134_calibration_case",
+      "kind": "preserved_external",
+      "sha256": "f0b07e14e58bb822d2ca71e80943c8cb07a806ee968313fe16153687aed8c12e",
+      "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b"
+    },
+    "Ep235-h10-direct": {
+      "role": "control_case",
+      "kind": "preserved_external",
+      "sha256": "f5b7045f6f4a3ba5fc3ec473a72eec88b9663cd022e13a73523d20125e7b74df",
+      "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b"
+    },
+    "Ep121-h10-direct": {
+      "role": "control_case",
+      "kind": "preserved_external",
+      "sha256": "ff1bb608841886d0a25e86aa0efff8614bde037a9e14231a9676a6336fd19424",
+      "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b"
+    },
+    "Ep121-h10-pcg": {
+      "role": "control_case",
+      "kind": "preserved_external",
+      "sha256": "3e78f4efc5412e30e9e9d6698afd671b73fe50c9e0b2393cdad16a40a5f30745",
+      "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b"
+    },
+    "Ep121-h20-direct": {
+      "role": "control_case",
+      "kind": "preserved_external",
+      "sha256": "35f892368c22481876e905683b7998e549808b943b14c15c1be0b4070edeb211",
+      "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b"
+    },
+    "Ep121-h15-direct": {
+      "role": "control_case",
+      "kind": "preserved_external",
+      "sha256": "4cfaddae552ff0663884a18553e466a2080fb8d9f9d2ff9b5133d7af67394269",
+      "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b"
+    },
+    "Ep121-h12p5-direct": {
+      "role": "control_case",
+      "kind": "preserved_external",
+      "sha256": "904ba639fba229db248b2b25cf0d79132fdaab65f2bc3d9bd806952f927107f2",
+      "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b"
+    },
+    "Ep121-h10-refined28-direct": {
+      "role": "control_case",
+      "kind": "preserved_external",
+      "sha256": "ccdebc071e013dcfce8a099cdbfa09f6726006cc2cf927b9f2477111686b412c",
+      "solver_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b"
+    },
+    "Ep121-h8-direct": {
+      "role": "h8_direct_aggregate",
+      "kind": "committed_in_repository",
+      "sha256": "4d5e7afd39d10f5a2a0f903e723c298b92332c71c4ea70ccd881d968e76aac08",
+      "solver_sha256": "505ba9a60bdb5f93c0364e49aeea02daaa0716454e07e3d4bd43d19d5ce54d38",
+      "input_sha256": "3dadf50680c8972ae4ad76986d9dc1ba19e7b2b11d17b03e240509e456c90f72"
+    }
+  }
+}

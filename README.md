@@ -83,6 +83,27 @@ corrections. Its sampled peak was 2,398.39 N, 1.93% below the 10 mm result.
 The sharp drop between 90% and 95% of the prescribed travel remains
 unresolved. These non-nested meshes do not establish spatial convergence.
 
+The [Ep121 h8 load-step refinement study](python/studies/notched_beam/h8_refinement/README.md)
+records the `bisect-1` localization-only run; the separate
+[bisect-2 notice](python/studies/notched_beam/h8_refinement/BISECT2_NOTICE.md)
+records the `bisect-2` localization-only run. The
+[bisect-3 refusal notice](python/studies/notched_beam/h8_refinement/BISECT3_REFUSAL_NOTICE.md)
+distinguishes the single refused `bisect-3` attempt (no accepted step or
+success proof) from those accepted runs, and the compact
+[bisect-1 proof](python/studies/notched_beam/h8_refinement/bisect1_proof.json),
+[bisect-2 proof](python/studies/notched_beam/h8_refinement/bisect2_proof.json) and
+[bisect-3 refusal record](python/studies/notched_beam/h8_refinement/bisect3_refusal.json)
+accompany them.
+The frozen global verdict already fails at `baseline -> bisect-1`, the last
+accepted drop interval stays at 0.0125 above the 0.00625 target, and the single
+`bisect-3` attempt was refused with no accepted step and no relaunch. These are
+localization observations only: no stability, convergence, spatial convergence
+or experimental validation is claimed. Provenance commits cited there (such as
+`029fb5f`, `44bd53b` and `f7ee418…`) belong to the private development history,
+not to public snapshots, and are not linked here; the raw proofs need private
+run artifacts absent from this archive, while the offline tests use synthetic
+fixtures and pinned hashes.
+
 The [interfaces and prototypes](#interfaces-and-prototypes) below are local
 tools around these solvers.
 
@@ -166,7 +187,7 @@ a [bilayer section](article/catory.html#bicouche). Reproduce it from the reposit
 
 ```sh
 make -C plane plane && make -C thermal thermal
-python3 -I plane/validation/bilayer/measure.py --json plane/validation/bilayer/results.json
+python3 -I plane/validation/bilayer/measure.py --json plane/validation/bilayer/results.new.json
 python3 -m unittest discover -s plane/validation/bilayer -v
 PYTHONPATH=python python3 python/examples/bilayer.py bilayer.vtu
 ```
@@ -426,6 +447,19 @@ degrees of freedom and eight load steps. At zero Poisson ratio, both concrete
 laws match their analytical histories with either local or uniform steel
 volume subtraction. Newton can fail on non-affine reloads even when an
 equilibrium exists. Experimental validation remains open.
+
+The [reinforced tie spatial verification](reinforced/validation/tie2d_nonaffine/README.md)
+and its [results notice](reinforced/validation/tie2d_nonaffine/RESULTATS.md)
+with [compact proof](reinforced/validation/tie2d_nonaffine/PROOF.json) report
+six elastic numerical cases on three nested meshes: a spatially non-affine
+trapezoid and an affine rectangular control. Equilibrium, work and energy
+balance, nested-mesh Galerkin identity and the affine control pass; the
+trapezoid non-affinity measures strain heterogeneity and is not a solver error.
+Concrete is linear elastic and steel stays below yield, so plasticity is not
+exercised. There is no convergence order and no experimental or structural
+validation. The provenance commits `8442108` and `af585a6` are private
+development references without public links, and verifying the stored proof
+against the full private report requires that unpublished report.
 
 ## Three-dimensional traction at scale
 

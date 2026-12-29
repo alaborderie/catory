@@ -1,0 +1,724 @@
+namespace plane;
+
+// Global Newton-Raphson for the 2D plane-stress T3 elastoplastic model.
+// Accepted history is one PlasticState per element; every Newton iteration
+// works on trial states and history is written back only when a fraction has
+// converged and every element candidate has passed validation.
+
+/// Maximum Newton corrections per load fraction (brief: 50).
+const NEWTON_MAX: u64 = 50
+
+/// Target of the free residual, relative to the initial free residual of the
+/// fraction, same scale-aware form as fem/solve.blood and below its
+/// accepted 1e-8 / target 1e-10 so reactions stay balanced when the final
+/// stress level vanishes (elastic unloading to zero load); the rounding floor
+/// 1.5e-14 of the force terms still bounds the last iteration.
+const NEWTON_TARGET: f64 = 1e-14
+
+/// Rounding floor on the free residual, relative to the sum of absolute
+/// element force contributions and applied forces (fem ROUNDING = 1.5e-14).
+const NEWTON_ROUNDING: f64 = 1.5e-13
+
+/// Width of the strain-rounding floor in machine epsilons. The strain of an
+/// element is a sum of gradient times displacement differences, so its
+/// rounding is a few epsilons of the gradient coefficient sum times the
+/// displacement difference magnitude; the stress evaluation adds the
+/// elasticity row sums. Sixteen epsilons keep a margin over the chained
+/// sums while staying far below any load that moves a node more than the
+/// displacement rounding itself.
+const NEWTON_STRAIN_ROUNDOFF: f64 = 16.0
+
+/// IEEE-754 f64 machine epsilon, 2^-52 (same value as PLASTIC_MACHINE_EPS).
+const NEWTON_MACHINE_EPS: f64 = 2.220446049250313e-16
+/// Failure of the nonlinear solve. `fraction` and `iteration` are always named
+/// in the diagnostic.
+pub struct NonlinearError {
+    fraction: f64,
+    iteration: u64,
+    reason: str,
+}
+
+pub fn describe_nonlinear(error: NonlinearError) -> str {
+    let fraction = error.fraction
+    let iteration = error.iteration
+    let reason = error.reason
+    "fraction $fraction: iteration $iteration: $reason"
+}
+
+enum EvalError {
+    Constitutive { element: u64, reason: str },
+    Range { what: str },
+}
+
+fn describe_eval(error: EvalError) -> str {
+    match error {
+        .Constitutive { element, reason } => {
+            let shown = element + 1
+            "element $shown: $reason"
+        },
+        .Range { what } => "value out of the finite f64 range: $what",
+    }
+}
+
+struct Evaluation {
+    trials: Vec<PlasticTrial>,
+    tangents: Vec<PlasticMatrix>,
+    residual: Vec<f64>,
+    terms: Vec<f64>,
+    noise: Vec<f64>,
+}
+
+struct NewtonResult {
+    u: Vec<f64>,
+    stresses: Vec<Stress>,
+    reactions: Vec<f64>,
+    balance: Balance,
+    fraction: f64,
+    iterations: u64,
+    residual: f64,
+    factor_bytes: u64,
+}
+
+fn element_material(model: Model, e: u64) -> PlasticMaterial fails { EvalError } {
+    let material = try {
+        PlasticMaterial.new(
+            model.element_young[e], model.element_poisson[e],
+            model.element_sy[e], model.element_hardening[e],
+        )?
+    } catch {
+        err => fail EvalError.Constitutive { element: e, reason: describe_plastic(err) },
+    }
+    material
+}
+
+/// Mechanical strain of one element: B u minus the full thermal strain when
+/// `expansion` is present. Differences are taken to corner 0 so a rigid
+/// translation does not cancel digits.
+fn element_strain(model: Model, t: Triangle, e: u64, u: [f64]) -> [f64; 3] fails { EvalError } {
+    let first = model.conn[3 * e]
+    let exx = 0.0
+    let eyy = 0.0
+    let gxy = 0.0
+    for i in 1..3u64 {
+        let node = model.conn[3 * e + i]
+        let dux = u[DIM * node] - u[DIM * first]
+        let duy = u[DIM * node + 1] - u[DIM * first + 1]
+        if !std.f64.is_finite(dux) || !std.f64.is_finite(duy) {
+            fail EvalError.Range { what: "displacement difference" }
+        }
+        exx = exx + t.gx[i] * dux
+        eyy = eyy + t.gy[i] * duy
+        gxy = gxy + t.gy[i] * dux + t.gx[i] * duy
+    }
+    let sx = exx / t.size
+    let sy = eyy / t.size
+    let sg = gxy / t.size
+    if model.has_expansion {
+        let eth = thermal_strain(model, e).value()
+        if !std.f64.is_finite(eth) { fail EvalError.Range { what: "thermal strain" } }
+        sx = sx - eth
+        sy = sy - eth
+    }
+    if !std.f64.is_finite(sx) || !std.f64.is_finite(sy) || !std.f64.is_finite(sg) {
+        fail EvalError.Range { what: "element strain" }
+    }
+    [sx, sy, sg]
+}
+
+/// Builds the CSR tangent normalized by E_ref, so physical K = E_ref t * CSR.
+fn assemble_tangent(model: Model, triangles: [Triangle], tangents: [PlasticMatrix]) -> fem.Csr fails { EvalError } {
+    let nodes = model.nodes()
+    let k = fem.pattern(nodes, model.conn.view_of(), 3, DIM)
+    let reference = model.reference_young
+    if !(reference > 0.0) || !std.f64.is_finite(reference) {
+        fail EvalError.Range { what: "reference Young modulus" }
+    }
+    for e in 0..model.elements() {
+        let t = triangles[e]
+        let c = tangents[e]
+        let ce = [0.0f64; 9]
+        for i in 0..9u64 {
+            let value = c.m[i] / reference
+            if !std.f64.is_finite(value) { fail EvalError.Range { what: "element tangent" } }
+            ce[i] = value
+        }
+        for p in 0..3 * DIM {
+            let corner_p = p / DIM
+            let axis_p = p % DIM
+            let bp = if axis_p == 0 {
+                [t.gx[corner_p], 0.0, t.gy[corner_p]]
+            } else {
+                [0.0f64, t.gy[corner_p], t.gx[corner_p]]
+            }
+            let row = DIM * model.conn[3 * e + corner_p] + axis_p
+            for q in 0..3 * DIM {
+                let corner_q = q / DIM
+                let axis_q = q % DIM
+                let bq = if axis_q == 0 {
+                    [t.gx[corner_q], 0.0, t.gy[corner_q]]
+                } else {
+                    [0.0f64, t.gy[corner_q], t.gx[corner_q]]
+                }
+                let column = DIM * model.conn[3 * e + corner_q] + axis_q
+                let sum = 0.0
+                for a in 0..3u64 {
+                    for b in 0..3u64 { sum = sum + bp[a] * ce[3 * a + b] * bq[b] }
+                }
+                let entry = t.area * sum
+                if !std.f64.is_finite(entry) { fail EvalError.Range { what: "tangent entry" } }
+                k.add(row, column, entry)
+            }
+        }
+    }
+    k
+}
+
+/// Connectivity graph with unit entries, independent of the tangent values, for
+/// the per-component residual norms.
+fn connectivity(model: Model) -> fem.Csr {
+    let nodes = model.nodes()
+    let k = fem.pattern(nodes, model.conn.view_of(), 3, DIM)
+    for e in 0..model.elements() {
+        for p in 0..3 * DIM {
+            let corner_p = p / DIM
+            let axis_p = p % DIM
+            let row = DIM * model.conn[3 * e + corner_p] + axis_p
+            for q in 0..3 * DIM {
+                let corner_q = q / DIM
+                let axis_q = q % DIM
+                let column = DIM * model.conn[3 * e + corner_q] + axis_q
+                k.add(row, column, 1.0)
+            }
+        }
+    }
+    k
+}
+
+/// Evaluates trial states, internal forces and free residual at `u` with the
+/// accepted history `states` fixed. Does not mutate accepted history.
+fn evaluate(
+    model: Model, triangles: [Triangle], states: [PlasticState],
+    u: [f64], external: [f64],
+) -> Evaluation fails { EvalError } {
+    let nodes = model.nodes()
+    let dofs = nodes * DIM
+    let trials: Vec<PlasticTrial> = Vec.with_capacity(model.elements())
+    let tangents: Vec<PlasticMatrix> = Vec.with_capacity(model.elements())
+    let internal: Vec<f64> = fem.zeros(dofs)
+    let terms: Vec<f64> = fem.zeros(dofs)
+    let noise: Vec<f64> = fem.zeros(dofs)
+    for e in 0..model.elements() {
+        let t = triangles[e]
+        let strain = element_strain(model, t, e, u)?
+        let material = element_material(model, e)?
+        let candidate = try { plastic_trial(material, states[e], strain)? } catch {
+            err => fail EvalError.Constitutive { element: e, reason: describe_plastic(err) },
+        }
+        let sxx = candidate.stress[0]
+        let syy = candidate.stress[1]
+        let sxy = candidate.stress[2]
+        let geom = model.thickness * t.area * t.size
+        if !std.f64.is_finite(geom) { fail EvalError.Range { what: "element internal force factor" } }
+        // Rounding scale of this element's strain and stress evaluation, in
+        // the style of the 3D solver: the strain is a sum of gradient times
+        // displacement differences taken to corner 0. This sizes the per-dof
+        // noise floor in judge_free and never depends on another dof's load.
+        let first = model.conn[3 * e]
+        let travel = 0.0
+        for corner in 1..3u64 {
+            let node = model.conn[3 * e + corner]
+            for axis in 0..DIM {
+                let moved = std.f64.abs(u[DIM * node + axis] - u[DIM * first + axis])
+                if !std.f64.is_finite(moved) { fail EvalError.Range { what: "displacement difference" } }
+                travel = std.num.max(travel, moved)
+            }
+        }
+        let gsum = 0.0
+        for corner in 0..3u64 {
+            gsum = gsum + std.f64.abs(t.gx[corner]) + std.f64.abs(t.gy[corner])
+        }
+        let nu = material.poisson
+        let d_inf = material.young / (1.0 - nu)
+        if !std.f64.is_finite(d_inf) { fail EvalError.Range { what: "elasticity rounding scale" } }
+        let stress_noise = NEWTON_STRAIN_ROUNDOFF * NEWTON_MACHINE_EPS * d_inf * gsum * travel
+        if !std.f64.is_finite(stress_noise) { fail EvalError.Range { what: "stress rounding scale" } }
+        for corner in 0..3u64 {
+            let node = model.conn[3 * e + corner]
+            let gx = t.gx[corner]
+            let gy = t.gy[corner]
+            let tx = geom * gx * sxx
+            let ty = geom * gy * sxy
+            let fx = tx + ty
+            let ux = geom * gy * syy
+            let uy = geom * gx * sxy
+            let fy = ux + uy
+            if !std.f64.is_finite(fx) || !std.f64.is_finite(fy) {
+                fail EvalError.Range { what: "element internal force" }
+            }
+            let dx = DIM * node
+            let dy = DIM * node + 1
+            internal[dx] = internal[dx] + fx
+            internal[dy] = internal[dy] + fy
+            terms[dx] = terms[dx] + (std.f64.abs(tx) + std.f64.abs(ty))
+            terms[dy] = terms[dy] + (std.f64.abs(ux) + std.f64.abs(uy))
+            let share = std.f64.abs(gx) + std.f64.abs(gy)
+            noise[dx] = noise[dx] + geom * share * stress_noise
+            noise[dy] = noise[dy] + geom * share * stress_noise
+        }
+        let tangent = PlasticMatrix { m: candidate.tangent.m }
+        trials.push(move candidate)
+        tangents.push(move tangent)
+    }
+    let residual: Vec<f64> = fem.zeros(dofs)
+    for i in 0..dofs {
+        if !std.f64.is_finite(internal[i]) || !std.f64.is_finite(terms[i]) {
+            fail EvalError.Range { what: "assembled internal force" }
+        }
+        if model.fixed[i] {
+            residual[i] = 0.0
+        } else {
+            let value = external[i] - internal[i]
+            if !std.f64.is_finite(value) { fail EvalError.Range { what: "free residual" } }
+            residual[i] = value
+        }
+    }
+    Evaluation { trials, tangents, residual, terms, noise }
+}
+
+/// Check free equations and report the worst relative component norm.
+/// Record each equation's best residual only at accepted iterates. Once
+/// satisfied it cannot earn progress again by oscillating at roundoff.
+fn judge_free(
+    parts: fem.Components, residual: [f64], reference: [f64], terms: [f64],
+    fixed: [bool], mut comp_ok: Vec<bool>, mut best: Vec<f64>, record: bool,
+) -> (bool, f64, bool) fails { NonlinearError } {
+    let count = residual.len()
+    let converged = true
+    let improved = false
+    let components = parts.count()
+    for c in 0..components { comp_ok[c] = true }
+    for i in 0..count {
+        if fixed[i] { continue }
+        if !std.f64.is_finite(residual[i]) || !std.f64.is_finite(terms[i])
+            || !std.f64.is_finite(reference[i]) {
+            fail NonlinearError { fraction: 0.0, iteration: 0, reason: "non-finite residual" }
+        }
+        // Primary acceptance, per degree of freedom, with no magnitude
+        // classification and no pessimistic floor: every free dof must
+        // resolve its own initial imbalance down to its relative target or
+        // its own force-term rounding. A prescribed displacement can create
+        // a genuine imbalance far below any worst-case rounding bound while
+        // its response stays exactly computable (review round 3), so no dof
+        // is ever short-circuited by magnitude: the chase runs first and
+        // the noise relief below only applies after the chase has stalled.
+        let allowed = std.num.max(
+            NEWTON_TARGET * std.f64.abs(reference[i]),
+            NEWTON_ROUNDING * terms[i],
+        )
+        let magnitude = std.f64.abs(residual[i])
+        let satisfied = magnitude <= allowed
+        if !satisfied {
+            converged = false
+            comp_ok[parts.of(i)] = false
+        }
+        let remaining = if satisfied { 0.0 } else { magnitude }
+        if remaining < best[i] {
+            improved = true
+            if record { best[i] = remaining }
+        }
+    }
+    let size = parts.norms(residual)
+    let around = parts.norms(reference)
+    let worst = 0.0
+    for c in 0..size.len() {
+        if around[c] > 0.0 {
+            worst = std.num.max(worst, size[c] / around[c])
+        }
+    }
+    (converged, worst, improved)
+}
+
+/// At roundoff a single component norm can hide a resolved equation.
+/// A new low for one unsatisfied equation also counts as progress.
+/// Above roundoff the component decrease remains mandatory.
+/// Only the per-dof checks decide whether a stalled state is acceptable.
+fn step_improves(
+    parts: fem.Components, trial: [f64], current: [f64], noise: [f64],
+    comp_ok: [bool], equation_progress: bool, alpha: f64,
+) -> bool fails { NonlinearError } {
+    let trial_norms = parts.norms(trial)
+    let progress = equation_progress
+    for c in 0..trial_norms.len() {
+        if !std.f64.is_finite(trial_norms[c]) || !std.f64.is_finite(current[c])
+            || !std.f64.is_finite(noise[c]) {
+            fail NonlinearError { fraction: 0.0, iteration: 0, reason: "non-finite step norm" }
+        }
+        // A converged component cannot veto a step or supply its progress.
+        // Recheck every equation at the next iterate.
+        if comp_ok[c] { continue }
+        if trial_norms[c] < current[c] && trial_norms[c] <= current[c] * (1.0 - 1e-4 * alpha) {
+            progress = true
+        } else if trial_norms[c] > noise[c] {
+            return false
+        }
+    }
+    // Noise alone cannot justify accepting an unchanged iterate.
+    progress
+}
+
+/// Noise relief after a stalled chase: true when every dof that fails the
+/// primary acceptance is force-free and sits at or below the rounding scale
+/// of its own strain and stress evaluation. A dof with external action, or
+/// any dof above its own noise, keeps the primary requirement and the run
+/// fails honestly.
+fn stalled_at_noise(
+    residual: [f64], reference: [f64], terms: [f64], noise: [f64],
+    external: [f64], fixed: [bool],
+) -> bool fails { NonlinearError } {
+    let count = residual.len()
+    for i in 0..count {
+        if fixed[i] { continue }
+        if !std.f64.is_finite(residual[i]) || !std.f64.is_finite(terms[i])
+            || !std.f64.is_finite(reference[i]) || !std.f64.is_finite(noise[i]) {
+            fail NonlinearError { fraction: 0.0, iteration: 0, reason: "non-finite residual" }
+        }
+        let allowed = std.num.max(
+            NEWTON_TARGET * std.f64.abs(reference[i]),
+            NEWTON_ROUNDING * terms[i],
+        )
+        if !(std.f64.abs(residual[i]) <= allowed) {
+            if external[i] != 0.0 { return false }
+            if !(std.f64.abs(residual[i]) <= noise[i]) { return false }
+        }
+    }
+    true
+}
+
+fn fail_eval(error: EvalError, fraction: f64, iteration: u64) -> NonlinearError {
+    NonlinearError { fraction, iteration, reason: describe_eval(error) }
+}
+
+/// Global Newton-Raphson over all fractions, with accepted history updated only
+/// after each fraction converges and validates. Diagnostics are written to
+/// stderr as `#` comment lines.
+pub fn solve_plastic(
+    model: Model, triangles: [Triangle], method: fem.Method, plan: fem.Plan,
+) -> NewtonResult needs { std.sys.Stdio, std.tasks.Tasks } fails { NonlinearError } {
+    let nodes = model.nodes()
+    let dofs = nodes * DIM
+    let states: Vec<PlasticState> = Vec.with_capacity(model.elements())
+    for _ in 0..model.elements() { states.push(initial_plastic_state()) }
+    let u: Vec<f64> = fem.zeros(dofs)
+    let graph = connectivity(model)
+    let parts = fem.components(graph, model.fixed.view_of())
+    let stiffness = fem.wide(model.reference_young).times(fem.wide(model.thickness))
+    let prescribed_zero = fem.zeros(dofs)
+    let fraction_count = if model.fractions.is_empty() { 1u64 } else { model.fractions.len() }
+    let final_fraction = if model.fractions.is_empty() { 1.0 } else { model.fractions[fraction_count - 1] }
+
+    let iterations_out = 0u64
+    let residual_out = 0.0
+    let factor_bytes = 0u64
+    let final_u: Vec<f64> = Vec.new()
+    let final_stresses: Vec<Stress> = Vec.new()
+    let final_reactions: Vec<f64> = Vec.new()
+    let final_balance = Balance { fx: 0.0, fy: 0.0, mz: 0.0 }
+
+    for f in 0..fraction_count {
+        let fraction = if model.fractions.is_empty() { 1.0 } else { model.fractions[f] }
+        // A factor size belongs to the fraction that produced it: an
+        // uncorrected fraction reports zero even after a corrected one.
+        factor_bytes = 0u64
+        let external: Vec<f64> = fem.zeros(dofs)
+        let zero_target = true
+        for i in 0..dofs {
+            let value = model.force[i] * fraction
+            if !std.f64.is_finite(value) {
+                fail NonlinearError { fraction, iteration: 0, reason: "applied force leaves the f64 range" }
+            }
+            external[i] = value
+            if value != 0.0 { zero_target = false }
+            if model.fixed[i] {
+                let pres = model.prescribed[i] * fraction
+                if !std.f64.is_finite(pres) {
+                    fail NonlinearError { fraction, iteration: 0, reason: "prescribed displacement leaves the f64 range" }
+                }
+                u[i] = pres
+                if pres != 0.0 { zero_target = false }
+            }
+        }
+        // On a zero-target fraction with a virgin material the unique solution
+        // is exactly zero displacement and zero stress; snap the free dofs so
+        // rounding noise from a previous elastic fraction cannot leave a
+        // spurious self-stress that the resultant check would refuse.
+        if zero_target {
+            let virgin = true
+            for e in 0..model.elements() {
+                let state = states[e]
+                if state.p != 0.0 || state.eps_p[0] != 0.0 || state.eps_p[1] != 0.0 || state.eps_p[2] != 0.0 {
+                    virgin = false
+                }
+            }
+            if virgin {
+                for i in 0..dofs { u[i] = 0.0 }
+            }
+        }
+        let evaluation = try { evaluate(model, triangles, states.view_of(), u.view_of(), external.view_of())? } catch {
+            err => fail fail_eval(err, fraction, 0)
+        }
+        let reference: Vec<f64> = fem.zeros(dofs)
+        for i in 0..dofs { reference[i] = evaluation.residual[i] }
+        for i in 0..dofs {
+            if !std.f64.is_finite(reference[i]) {
+                fail NonlinearError { fraction, iteration: 0, reason: "non-finite initial residual" }
+            }
+        }
+        let evaluation_now = evaluation
+        let iteration = 0u64
+        let best = fem.zeros(dofs)
+        for i in 0..dofs { best[i] = std.f64.abs(reference[i]) }
+        let comp_ok: Vec<bool> = Vec.filled(parts.count(), true)
+        let trial_ok_flags: Vec<bool> = Vec.filled(parts.count(), true)
+
+        for correction in 0..(NEWTON_MAX + 1) {
+            iteration = correction
+            let terms = fem.zeros(dofs)
+            for i in 0..dofs {
+                terms[i] = evaluation_now.terms[i] + std.f64.abs(external[i])
+            }
+            let outcome = try {
+                judge_free(parts, evaluation_now.residual.view_of(), reference.view_of(), terms.view_of(), model.fixed.view_of(), mut comp_ok, mut best, true)?
+            } catch {
+                err => fail NonlinearError { fraction, iteration, reason: err.reason }
+            }
+            let ok = outcome.0
+            let worst = outcome.1
+            std.sys.Stdio.eprintln("# fraction $fraction: iteration $iteration residual_norm $worst")
+            if ok {
+                break
+            } else {
+                if iteration >= NEWTON_MAX {
+                    let relaxed = try {
+                        stalled_at_noise(evaluation_now.residual.view_of(), reference.view_of(), terms.view_of(), evaluation_now.noise.view_of(), external.view_of(), model.fixed.view_of())?
+                    } catch {
+                        err => fail NonlinearError { fraction, iteration, reason: err.reason }
+                    }
+                    if relaxed {
+                        break
+                    } else {
+                        fail NonlinearError {
+                            fraction,
+                            iteration,
+                            reason: "Newton did not converge after $NEWTON_MAX iterations (residual_norm $worst)",
+                        }
+                    }
+                }
+                let current_norms = parts.norms(evaluation_now.residual.view_of())
+                let noise_norms = parts.norms(evaluation_now.noise.view_of())
+                for c in 0..current_norms.len() {
+                    if !std.f64.is_finite(current_norms[c]) || !std.f64.is_finite(noise_norms[c]) {
+                        fail NonlinearError { fraction, iteration, reason: "non-finite component norm" }
+                    }
+                }
+                let tangent = try { assemble_tangent(model, triangles, evaluation_now.tangents.view_of())? } catch {
+                    err => fail fail_eval(err, fraction, iteration)
+                }
+                let next_iteration = iteration + 1
+                let solution = try {
+                    fem.solve_planned(
+                        tangent, model.fixed.view_of(), prescribed_zero.view_of(),
+                        evaluation_now.residual.view_of(), stiffness, method, plan,
+                    )?
+                } catch {
+                    err => fail NonlinearError {
+                        fraction,
+                        iteration: next_iteration,
+                        reason: "tangent solve failed: ${fem.describe_solve(err)}",
+                    },
+                }
+                factor_bytes = solution.factor_bytes
+                // Backtracking line search on the scale-aware free residual
+                // norm. Full Newton steps are accepted near convergence.
+                let alpha = 1.0
+                let accepted_step = false
+                let tries = 0u64
+                let chosen: Option<Evaluation> = .None
+                let line_reason = "Newton line search failed to reduce the free residual"
+                while !accepted_step && tries < 40 {
+                    let trial_u: Vec<f64> = Vec.with_capacity(dofs)
+                    for i in 0..dofs { trial_u.push(u[i]) }
+                    let finite_step = true
+                    for i in 0..dofs {
+                        if !model.fixed[i] {
+                            let next = u[i] + alpha * solution.u[i]
+                            if !std.f64.is_finite(next) {
+                                finite_step = false
+                                line_reason = "displacement update leaves the f64 range"
+                            } else {
+                                trial_u[i] = next
+                            }
+                        }
+                    }
+                    if finite_step {
+                        let eval_reason = ""
+                        let attempt: Option<Evaluation> = try {
+                            .Some(evaluate(model, triangles, states.view_of(), trial_u.view_of(), external.view_of())?)
+                        } catch {
+                            err => { eval_reason = describe_eval(err); .None }
+                        }
+                        match attempt {
+                            .Some(trial_eval) => {
+                                let trial_terms = fem.zeros(dofs)
+                                for i in 0..dofs {
+                                    trial_terms[i] = trial_eval.terms[i] + std.f64.abs(external[i])
+                                }
+                                let trial_outcome = try {
+                                    judge_free(parts, trial_eval.residual.view_of(), reference.view_of(), trial_terms.view_of(), model.fixed.view_of(), mut trial_ok_flags, mut best, false)?
+                                } catch {
+                                    err => fail NonlinearError { fraction, iteration: next_iteration, reason: err.reason }
+                                }
+                                let trial_ok = trial_outcome.0
+                                let step_ok = try {
+                                    step_improves(parts, trial_eval.residual.view_of(), current_norms.view_of(), noise_norms.view_of(), comp_ok.view_of(), trial_outcome.2, alpha)?
+                                } catch {
+                                    err => fail NonlinearError { fraction, iteration: next_iteration, reason: err.reason }
+                                }
+                                if trial_ok || step_ok {
+                                    for i in 0..dofs { u[i] = trial_u[i] }
+                                    chosen = .Some(move trial_eval)
+                                    accepted_step = true
+                                } else {
+                                    alpha = 0.5 * alpha
+                                    tries = tries + 1
+                                }
+                            },
+                            .None => {
+                                if !eval_reason.is_empty() { line_reason = eval_reason.clone() }
+                                alpha = 0.5 * alpha
+                                tries = tries + 1
+                            },
+                        }
+                    } else {
+                        alpha = 0.5 * alpha
+                        tries = tries + 1
+                    }
+                }
+                if !accepted_step {
+                    let relaxed = try {
+                        stalled_at_noise(evaluation_now.residual.view_of(), reference.view_of(), terms.view_of(), evaluation_now.noise.view_of(), external.view_of(), model.fixed.view_of())?
+                    } catch {
+                        err => fail NonlinearError { fraction, iteration: next_iteration, reason: err.reason }
+                    }
+                    if relaxed {
+                        break
+                    } else {
+                        fail NonlinearError {
+                            fraction,
+                            iteration: next_iteration,
+                            reason: "$line_reason",
+                        }
+                    }
+                }
+                let next_eval = match chosen {
+                    .Some(value) => value,
+                    .None => fail NonlinearError { fraction, iteration: next_iteration, reason: "$line_reason" },
+                }
+                evaluation_now = next_eval
+            }
+        }
+
+        let converged_evaluation = evaluation_now
+        // Validate every candidate before mutating any accepted history.
+        let steps: Vec<PlasticStep> = Vec.with_capacity(model.elements())
+        for e in 0..model.elements() {
+            let material = try { element_material(model, e)? } catch {
+                err => fail NonlinearError { fraction, iteration, reason: describe_eval(err) },
+            }
+            let step = try { plastic_validate(material, converged_evaluation.trials[e])? } catch {
+                err => fail NonlinearError {
+                    fraction,
+                    iteration,
+                    reason: "element ${e + 1}: ${describe_plastic(err)}",
+                },
+            }
+            steps.push(move step)
+        }
+        let stresses: Vec<Stress> = Vec.with_capacity(model.elements())
+        for e in 0..model.elements() {
+            let step = steps[e]
+            states[e] = step.state
+            let stress = step.stress
+            let vm = von_mises(stress)
+            if !std.f64.is_finite(vm) {
+                fail NonlinearError { fraction, iteration, reason: "non-finite von Mises stress" }
+            }
+            stresses.push(Stress { xx: stress[0], yy: stress[1], xy: stress[2], von_mises: vm })
+        }
+        // Recompute the final verdict for the accepted residual diagnostic.
+        let terms = fem.zeros(dofs)
+        for i in 0..dofs {
+            terms[i] = converged_evaluation.terms[i] + std.f64.abs(external[i])
+        }
+        let final_outcome = try {
+            judge_free(parts, converged_evaluation.residual.view_of(), reference.view_of(), terms.view_of(), model.fixed.view_of(), mut comp_ok, mut best, true)?
+        } catch {
+            err => fail NonlinearError { fraction, iteration, reason: err.reason }
+        }
+        let accepted = final_outcome.1
+        iterations_out = iteration
+        residual_out = accepted
+        let tangent = try { assemble_tangent(model, triangles, converged_evaluation.tangents.view_of())? } catch {
+            err => fail fail_eval(err, fraction, iteration)
+        }
+        let (reactions, balance) = try {
+            equilibrium_final(
+                model, triangles, stresses.view_of(), external.view_of(),
+                tangent, u.view_of(), stiffness, .Some(reference.view_of()),
+            )?
+        } catch {
+            err => fail NonlinearError {
+                fraction,
+                iteration,
+                reason: fem.describe_balance(err),
+            },
+        }
+        let sum_rx = try {
+            reaction_resultant(model, reactions.view_of(), 0)?
+        } catch {
+            err => fail NonlinearError {
+                fraction,
+                iteration,
+                reason: fem.describe_balance(err),
+            },
+        }
+        let sum_fy = try {
+            reaction_resultant(model, reactions.view_of(), 1)?
+        } catch {
+            err => fail NonlinearError {
+                fraction,
+                iteration,
+                reason: fem.describe_balance(err),
+            },
+        }
+        std.sys.Stdio.eprintln(
+            "# fraction $fraction: newton iterations $iteration accepted_residual_norm $accepted sum_rx_N $sum_rx sum_fy_N $sum_fy",
+        )
+        if f + 1 == fraction_count {
+            for i in 0..dofs { final_u.push(u[i]) }
+            for s in stresses { final_stresses.push(move s) }
+            for r in reactions { final_reactions.push(r) }
+            final_balance = balance
+        }
+    }
+
+    NewtonResult {
+        u: final_u,
+        stresses: final_stresses,
+        reactions: final_reactions,
+        balance: final_balance,
+        fraction: final_fraction,
+        iterations: iterations_out,
+        residual: residual_out,
+        factor_bytes,
+    }
+}

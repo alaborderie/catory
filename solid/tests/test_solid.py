@@ -2571,6 +2571,109 @@ fractions 1.0
         self.assertAlmostEqual(rows[6][3], 3.6e-22, delta=1e-34)
         self.assertAlmostEqual(rows[6][6], 0.0, delta=1e-15)
 
+    def test_near_noise_neighbor_physical_response_is_unit_invariant(self):
+        # End-to-end physical invariance of the two-tet near-noise-neighbor
+        # cases (slow chase and tiny prescribed/forced action), run in m/Pa
+        # and mm/MPa. This checks only observable success and physical outputs:
+        # it does not prove that stalled_at_noise ran and does not guarantee
+        # detection of the old noise-floor defect, which dedicated Blood tests
+        # cover directly.
+        nodes = [(0.0, 1.0, 0.0), (1.0, 1.0, 0.0), (0.0, 2.0, 0.0), (0.0, 1.0, 1.0),
+                 (3.0, 1.0, 0.0), (4.0, 1.0, 0.0), (3.0, 2.0, 0.0), (3.0, 1.0, 1.0)]
+        elements = [(0, 1, 2, 3), (4, 5, 6, 7)]
+
+        def fixes(y1, x1, y2):
+            return {
+                (0, 0): 0.0, (0, 1): y1, (0, 2): 0.0,
+                (1, 0): x1, (1, 1): y1, (1, 2): 0.0,
+                (2, 0): 0.0, (2, 2): 0.0,
+                (3, 0): 0.0, (3, 1): y1, (3, 2): -0.001,
+                (4, 0): 0.0, (4, 1): 0.0, (4, 2): 0.0,
+                (5, 0): 0.0035, (5, 1): y2, (5, 2): 0.0,
+                (6, 1): -0.001, (6, 2): 0.0,
+                (7, 0): 0.0, (7, 1): 0.0, (7, 2): -0.001,
+            }
+
+        cases = (
+            ("slow_chase", 0.000999999999999976, 0.003499999999999916, 0.001,
+             {}, -0.001, 1e-15),
+            ("tiny_prescribed", 0.0010000000000000007, 0.0035000000000000022, 1e-22,
+             {}, -1e-22, 1e-35),
+            ("tiny_forced", 0.0010000000000000007, 0.0035000000000000022, 0.0,
+             {(6, 0): 1e-12}, 3.6e-22, 1e-34),
+        )
+        units = (("m/Pa", 1.0, 1.0), ("mm/MPa", 1000.0, 1e6))
+        for label, y1, x1, y2, forces, expected, delta in cases:
+            measured = {}
+            for name, length_scale, stress_divisor in units:
+                with self.subTest(case=label, units=name):
+                    scaled_nodes = [tuple(length_scale * v for v in p) for p in nodes]
+                    table = {key: length_scale * value
+                             for key, value in fixes(y1, x1, y2).items()}
+                    text = model_text(
+                        scaled_nodes, elements, table, forces,
+                        e=1e11 / stress_divisor, nu=0.0,
+                        plastic=(1e8 / stress_divisor, 2.5e10 / stress_divisor),
+                        fractions=[1.0])
+                    result = run(text)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    rows, out_elements, info = parse(result.stdout)
+                    self.assertEqual([len(row) for row in rows], [9] * len(nodes))
+                    self.assertEqual([len(row) for row in out_elements], [7] * len(elements))
+                    self.assertEqual(len(info["equilibrium"]), 6)
+                    self.assertAlmostEqual(rows[6][3] / length_scale, expected, delta=delta)
+                    self.assertAlmostEqual(rows[6][6], 0.0, delta=1e-15)
+                    measured[name] = (rows, out_elements, info)
+            if len(measured) != len(units):
+                continue
+            base_rows, base_elements, base_info = measured["m/Pa"]
+            mm_rows, mm_elements, mm_info = measured["mm/MPa"]
+            with self.subTest(case=label):
+                self.assertEqual(len(base_rows), len(nodes))
+                self.assertEqual(len(mm_rows), len(nodes))
+                self.assertEqual([len(row) for row in base_rows], [9] * len(nodes))
+                self.assertEqual([len(row) for row in mm_rows], [9] * len(nodes))
+                self.assertEqual(len(base_elements), len(elements))
+                self.assertEqual(len(mm_elements), len(elements))
+                self.assertEqual([len(row) for row in base_elements], [7] * len(elements))
+                self.assertEqual([len(row) for row in mm_elements], [7] * len(elements))
+                self.assertEqual(len(base_info["equilibrium"]), 6)
+                self.assertEqual(len(mm_info["equilibrium"]), 6)
+                disp_scale = max(abs(value) for row in base_rows for value in row[3:6])
+                self.assertGreater(disp_scale, 0.0)
+                # 1e-12 of the displacement scale stays above binary64 rounding
+                # and accepted noise-limited offsets while checking the move.
+                disp_tol = 1e-12 * disp_scale
+                self.assertLessEqual(
+                    abs(mm_rows[2][4] / 1000.0 - base_rows[2][4]), disp_tol)
+                self.assertAlmostEqual(mm_rows[6][3] / 1000.0, base_rows[6][3], delta=delta)
+                force_scale = max(abs(value) for row in base_rows for value in row[6:9])
+                self.assertGreater(force_scale, 0.0)
+                # Forces stay in N in both systems. 1e-12 of the force scale
+                # covers binary64 rounding and the accepted free-dof noise
+                # imbalance, including rows[2][7], without masking O(1) changes.
+                force_tol = 1e-12 * force_scale
+                for base_row, mm_row in zip(base_rows, mm_rows):
+                    for column in (6, 7, 8):
+                        self.assertLessEqual(
+                            abs(mm_row[column] - base_row[column]), force_tol)
+                for base_row, mm_row in zip(base_elements, mm_elements):
+                    level = max(abs(value) for value in base_row)
+                    self.assertGreater(level, 0.0)
+                    # Stress components compare against their element scale,
+                    # not a 1 Pa floor: 1e-9*level covers rounding and accepted
+                    # noise offsets of near-zero components while checking the
+                    # O(1e8 Pa) stresses to 1e-9 relative.
+                    for base_value, mm_value in zip(base_row, mm_row):
+                        self.assertLessEqual(
+                            abs(mm_value * 1e6 - base_value), 1e-9 * level)
+                coord_scale = max(abs(value) for row in base_rows for value in row[0:3])
+                for index, (base_eq, mm_eq) in enumerate(
+                        zip(base_info["equilibrium"], mm_info["equilibrium"])):
+                    factor = 1.0 if index < 3 else 1e-3
+                    scale = force_scale if index < 3 else force_scale * coord_scale
+                    self.assertLessEqual(abs(mm_eq * factor - base_eq), 1e-12 * scale)
+
     def test_plastic_direct_and_threads_agree(self):
         text = uniaxial_cube_text(0.3, [0.5, 1.0, 0.4, 0.0])
         cg = run(text)

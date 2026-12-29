@@ -529,11 +529,12 @@ class OperatorCampaignIdentity(unittest.TestCase):
         entries = bench.SOLVER_VERSIONS
         self.assertEqual(
             sorted(entries),
-            ["70f71081", "93e6d91d", "a49697d", "ba421d34", "d1ddcd1", "e3d01d94"],
+            ["70f71081", "93e6d91d", "a49697d", "ba421d34", "d1ddcd1", "e3d01d94",
+             "e4a4f23"],
         )
         for field in ("commit", "sources_sha256", "binary_sha256"):
             self.assertEqual(
-                len({entry[field] for entry in entries.values()}), 6
+                len({entry[field] for entry in entries.values()}), 7
             )
         a49697d = entries["a49697d"]
         self.assertEqual(

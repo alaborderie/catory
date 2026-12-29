@@ -1,0 +1,197 @@
+{
+  "schema": "h8_bisect2_localization_plan_v1",
+  "status": "prepared_not_launched",
+  "scope": "single bisect-2 direct run to observe dominant-drop localization only; frozen thresholds and protocol unchanged; no bisect-3, no relaunch, no convergence or validation claim",
+  "level": "bisect-2",
+  "depth": 2,
+  "steps": 23,
+  "fractions": [
+    0.05,
+    0.1,
+    0.15,
+    0.2,
+    0.25,
+    0.3,
+    0.35,
+    0.4,
+    0.45,
+    0.5,
+    0.55,
+    0.6,
+    0.65,
+    0.7,
+    0.75,
+    0.8,
+    0.85,
+    0.9,
+    0.9125,
+    0.925,
+    0.9375,
+    0.95,
+    1.0
+  ],
+  "extra_fractions_beyond_baseline": [
+    0.9125,
+    0.925,
+    0.9375
+  ],
+  "new_fractions_beyond_bisect_1": [
+    0.9125,
+    0.9375
+  ],
+  "input_sha256": "09010e74bdabcd0125a098aae42b30b4a81e6afb39fa23c2637adce441fe232e",
+  "model_identity": {
+    "specimen": "Ep121",
+    "h_m": 0.008,
+    "nodes": 4755,
+    "triangles": 9144,
+    "points_sha256": "891164e549f09f68c5818ccd657bb422c94dfc741da7e603b9d45fa11a70f41e",
+    "cells_sha256": "9c8fefe0463447dfbda8405cf091852f15b36545ff56073f476e5f934084a482",
+    "platen_nodes": [
+      4687,
+      4688,
+      4689,
+      4690,
+      4691,
+      4692,
+      4693
+    ],
+    "geometry_m": {
+      "length": 0.7,
+      "height": 0.2011,
+      "span": 0.5,
+      "thickness": 0.0531,
+      "notch_width": 0.002,
+      "notch_depth": 0.0996
+    },
+    "at2": [
+      9.51638246386917,
+      0.01,
+      1e-05
+    ],
+    "material_E_Pa_nu": [
+      37000000000.0,
+      0.21
+    ]
+  },
+  "archive": {
+    "filename": "zenodo_24785838.zip",
+    "sha256": "842e7d8ef03f4ef414460741177a190ee22dfc5f58fd683f4bb2d763b516f859"
+  },
+  "binary": {
+    "filename": "plane",
+    "sha256": "505ba9a60bdb5f93c0364e49aeea02daaa0716454e07e3d4bd43d19d5ce54d38"
+  },
+  "baseline": {
+    "file": "python/studies/notched_beam/mesh_refinement/h8_direct.json",
+    "file_sha256": "4d5e7afd39d10f5a2a0f903e723c298b92332c71c4ea70ccd881d968e76aac08",
+    "canonical_sha256": "f49c4ff6f98eff094b2cab80f1abee06c8a593943cdc5babac9a453139e42776"
+  },
+  "frozen_protocol": {
+    "plan_file": "python/studies/notched_beam/h8_refinement/plan.json",
+    "plan_sha256": "15830c8d7b32f9e63c74807e6f6ded87291491a9725621f9ff739c28a8e6d990",
+    "thresholds_modified": false,
+    "mechanical_residual_max": 1e-10,
+    "damage_residual_max": 1e-09,
+    "stability_relative_tolerance": 0.05,
+    "convergence_relative_tolerance": 0.01,
+    "prefix_abs_force_N": 1e-06,
+    "prefix_abs_cmod_m": 1e-12,
+    "prefix_abs_energy_J": 1e-09,
+    "prefix_relative_tolerance": 1e-09,
+    "target_grid_resolution": 0.00625,
+    "localization_window": [
+      0.9,
+      0.95
+    ],
+    "dominant_drop_rule": "largest positive consecutive force drop over whole path; absent/ambiguous/outside-window fails"
+  },
+  "localization_only": {
+    "purpose": "observe where the dominant drop lies with the bisect-2 grid; report bracket and grid resolution",
+    "expected_max_window_grid_resolution": 0.0125,
+    "target_grid_resolution_reached_at_this_level": false,
+    "full_localization_target_requires": "bisect-3",
+    "no_stability_or_convergence_claim": true,
+    "definitive_pair_failure_preserved": "baseline->bisect-1 failed frozen stability and convergence; bisect-2 does not repair it"
+  },
+  "launch": {
+    "launch_count": 1,
+    "single_level_only": true,
+    "no_retry": true,
+    "stop_on_first_refusal": true,
+    "fresh_work_directory_required": true,
+    "environment": "env -i PATH HOME LANG without CATORY_* variables; python3 -I -B",
+    "command_template": "env -i PATH=<PATH> HOME=<HOME> LANG=<LANG> bash -c 'ulimit -c 0; exec python3 -I -B python/studies/notched_beam/h8_refinement/h8_refinement.py run --archive <ARCHIVE.zip> --binary <PLANE_BINARY> --work-dir <NEW_FRESH_PRIVATE_WORK_DIR> --levels bisect-2 --timeout 7200'",
+    "timeout_requested_s": 7200,
+    "lock": {
+      "path": "/tmp/catory-heavy.lock",
+      "mode": "exclusive non-blocking internal only",
+      "held_by_compute_child": true
+    },
+    "memory_preflight": {
+      "minimum_bytes": 4294967296,
+      "ancestors": "host and every cgroup v2 ancestor under lock",
+      "swap_excluded": true
+    },
+    "virtual_memory_limit_bytes": 4294967296,
+    "direct_solver_command": "PLANE_BINARY --direct /dev/stdin",
+    "stdin": "exact frozen model.txt bytes for bisect-2",
+    "raw_outputs_durable": [
+      "model.txt",
+      "stdout.txt",
+      "stderr.txt",
+      "simulation.json",
+      "run.json"
+    ],
+    "attestation_command_template": "env -i PATH=<PATH> HOME=<HOME> LANG=<LANG> bash -c 'python3 -I -B python/studies/notched_beam/h8_refinement/h8_refinement.py attest --work-dir <NEW_FRESH_PRIVATE_WORK_DIR> --level bisect-2 --archive <ARCHIVE.zip> --binary <PLANE_BINARY> --operator <OPERATOR>'"
+  },
+  "launch_attestation_proposal": {
+    "reason": "existing run.json has no pilot commit provenance field; commit 029fb5f is not recorded there",
+    "operator_definition": "accountable human or agent launching the run; supplied explicitly via --operator, required non-empty, never inferred from environment",
+    "external_attestation_rule": "<WORK_DIR>.attestation.json exists outside the fresh work directory; _create_fresh_dir refuses an existing directory so no file can be placed inside before launch",
+    "written_before_launch_exclusively": true,
+    "exclusive_creation": "O_CREAT|O_EXCL on <WORK_DIR>.attestation.json; refuse existing work dir or existing attestation",
+    "command_template": "env -i PATH=<PATH> HOME=<HOME> LANG=<LANG> bash -c 'python3 -I -B python/studies/notched_beam/h8_refinement/h8_refinement.py attest --work-dir <NEW_FRESH_PRIVATE_WORK_DIR> --level bisect-2 --archive <ARCHIVE.zip> --binary <PLANE_BINARY> --operator <OPERATOR>'",
+    "required_fields": [
+      "schema",
+      "operator",
+      "attested_at_utc",
+      "pilot_commit",
+      "git_worktree_clean",
+      "level",
+      "pilot_source_sha256",
+      "frozen_plan_sha256",
+      "launch_plan_sha256",
+      "archive_sha256",
+      "binary_sha256",
+      "input_sha256",
+      "model_sha256",
+      "baseline_file_sha256",
+      "baseline_canonical_sha256",
+      "work_dir",
+      "work_dir_absent_at_attestation",
+      "attestation_path",
+      "attestation_external_to_fresh_work_dir",
+      "fresh_work_directory_required",
+      "command",
+      "timeout_requested_s"
+    ],
+    "refuses": [
+      "dirty git worktree",
+      "non-matching git root",
+      "existing work directory",
+      "existing attestation file",
+      "empty operator",
+      "wrong plan schema/level/status",
+      "thresholds_modified not false",
+      "frozen plan SHA mismatch",
+      "input/archive/binary/baseline SHA mismatch",
+      "missing archive or non-executable binary"
+    ],
+    "not_part_of_run_json": true
+  },
+  "offline_postprocessing": {
+    "summarize_command": "python3 -I -B python/studies/notched_beam/h8_refinement/h8_refinement.py summarize --case baseline=python/studies/notched_beam/mesh_refinement/h8_direct.json --case bisect-2=<NEW_FRESH_PRIVATE_WORK_DIR>/simulation.json --output <SUMMARY.json>",
+    "report_scope": "dominant drop bracket and resolution; prefix comparison; frozen global verdict remains failed because bisect-3 absent and pair reference->bisect-1 failed; no stability/convergence/validation inference"
+  }
+}

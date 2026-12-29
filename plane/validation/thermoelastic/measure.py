@@ -9,7 +9,7 @@ of the finite-element assembly.
 
     make -C plane plane && make -C thermal thermal
     python3 -I plane/validation/thermoelastic/measure.py \
-        --json plane/validation/thermoelastic/results.json
+        --json plane/validation/thermoelastic/results.new.json
 """
 
 import argparse

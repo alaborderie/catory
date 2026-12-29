@@ -379,6 +379,16 @@ class HarnessChecks(unittest.TestCase):
             )
 
     def test_exact_plane_binary_sha_matches_all_campaigns_and_refuses_mutations(self):
+        self.assertEqual(
+            sorted(bench_pcg.SOLVER_VERSIONS),
+            ["70f71081", "93e6d91d", "a49697d", "ba421d34", "d1ddcd1", "e3d01d94",
+             "e4a4f23"],
+        )
+        for field in ("commit", "sources_sha256", "binary_sha256"):
+            self.assertEqual(
+                len({entry[field] for entry in bench_pcg.SOLVER_VERSIONS.values()}),
+                7,
+            )
         for name, entry in bench_pcg.SOLVER_VERSIONS.items():
             with self.subTest(campaign=name):
                 sha = entry["binary_sha256"]

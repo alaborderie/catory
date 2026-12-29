@@ -100,7 +100,8 @@ either symmetry support.
 re-recorded whenever the hashed solver sources change. Every measured physical
 quantity is unchanged. The largest gap between a printed free component and its
 reconstructed value, divided by the norm of the pressure resultant, is 1.69e-15.
-The previous replay on sources `ab2ec602...` is archived as
+The intermediate replay on sources `c4380be4...` immediately preceding the current report
+is kept privately and is not linked here. The older replay on sources `ab2ec602...` is archived as
 [`history/le1-replay-ab2ec602.json`](../history/le1-replay-ab2ec602.json).
 The earlier replay on sources `6a928591...` is archived as
 [`history/le1-replay-6a928591.json`](../history/le1-replay-6a928591.json). The replay

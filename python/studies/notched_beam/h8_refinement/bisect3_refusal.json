@@ -1,0 +1,380 @@
+{
+  "schema": "h8_bisect3_refusal_v1",
+  "scope": "offline refusal record for the unique bisect-3 launch on f7ee418ee4b1df643881b89224a44e43bd04569e; distinct from any success proof; no retry, no accepted bisect-3 case and no localization claim",
+  "outcome": "refused",
+  "proof_kind": "refusal_only",
+  "success_proof_schema": "h8_bisect3_offline_review_v1",
+  "distinct_from_success_proof": true,
+  "success_proof_written": false,
+  "launch_count": 1,
+  "no_retry": true,
+  "provenance": {
+    "expected_pilot_commit": "f7ee418ee4b1df643881b89224a44e43bd04569e",
+    "attestation_declared_pilot_commit": "f7ee418ee4b1df643881b89224a44e43bd04569e",
+    "expected_pilot_commit_matches_attestation": true,
+    "attestation_schema": "h8_launch_attestation_v1",
+    "attestation_operator": "T3-P6-worker-opencode-go-deepseek-v4.1-flash",
+    "attestation_git_worktree_clean": true,
+    "attestation_work_dir_absent_at_attestation": true,
+    "attestation_external_to_fresh_work_dir": true,
+    "attestation_fresh_work_directory_required": true,
+    "attestation_link": "indirect via SHA-256 and selected attestation fields only; no work directory, attestation path, command path, archive path or binary path is copied into this refusal proof",
+    "attestation_sha256": "e8c0446377b22f8e5336455b60725724d3fa7a980b1af1213465ee0a98b90b51",
+    "run_json_sha256": "569ad47cb16a8abd69dded9c60ede4b520862f994845a703fbaf1c4a2f93a4ec",
+    "run_json_has_pilot_commit": false,
+    "launch_plan_sha256": "eadf6a1d9251f5d5ec2c1b6da531f69a90028abdf79d852314824749ea357c12",
+    "frozen_plan_sha256": "15830c8d7b32f9e63c74807e6f6ded87291491a9725621f9ff739c28a8e6d990",
+    "pilot_source_sha256": "8fd70606ca4fd209b61e20957b02cc55c1dcc64f1d4516269e5b76be014a5e52",
+    "input_sha256": "e578f8d07063e9bb176aaece1dce79a21f5ff9a2fd24a7ff3e69df64c7b871af",
+    "model_txt_sha256": "e578f8d07063e9bb176aaece1dce79a21f5ff9a2fd24a7ff3e69df64c7b871af",
+    "model_txt_matches_frozen_input_sha": true,
+    "model_mesh_identity": {
+      "nodes": 4755,
+      "triangles": 9144,
+      "points_sha256": "891164e549f09f68c5818ccd657bb422c94dfc741da7e603b9d45fa11a70f41e",
+      "cells_sha256": "9c8fefe0463447dfbda8405cf091852f15b36545ff56073f476e5f934084a482"
+    },
+    "archive_sha256": "842e7d8ef03f4ef414460741177a190ee22dfc5f58fd683f4bb2d763b516f859",
+    "binary_sha256": "505ba9a60bdb5f93c0364e49aeea02daaa0716454e07e3d4bd43d19d5ce54d38",
+    "baseline_file_sha256": "4d5e7afd39d10f5a2a0f903e723c298b92332c71c4ea70ccd881d968e76aac08",
+    "baseline_canonical_sha256": "f49c4ff6f98eff094b2cab80f1abee06c8a593943cdc5babac9a453139e42776",
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stdout_empty": true,
+    "stdout_size_bytes": 0,
+    "stderr_sha256": "63f5109d4424549d7e13080ec96918668fc994ba0d6f698b73a89b0813b72ac5",
+    "simulation_sha256": null,
+    "validation": null,
+    "timeout_requested_s": 7200.0,
+    "hard_timeout_s": 7320.0,
+    "virtual_memory_limit_bytes": 4294967296.0,
+    "virtual_memory_limit_effective_bytes": 4294967296.0,
+    "preflight_memory": {
+      "required_bytes": 4294967296.0,
+      "minimum_required_bytes": 4294967296.0,
+      "effective_available_bytes": 15438589952.0,
+      "swap_excluded": true,
+      "margin_ok": true
+    },
+    "lock_acquired": true,
+    "lock_fd_passed_to_compute_child": true
+  },
+  "attestation_sha_checks": {
+    "attestation_schema_level_and_plan_schema": true,
+    "operator_explicit_nonempty": true,
+    "declared_head_format_valid": true,
+    "expected_head_checked_and_matches_declared": true,
+    "launch_plan_sha_matches_attestation": true,
+    "frozen_plan_sha_matches_attestation_and_plan": true,
+    "pilot_source_sha_matches_measured_pilot": true,
+    "archive_binary_input_model_baseline_match": true,
+    "work_dir_placement_matches_run_directory": true,
+    "attestation_external_beside_fresh_work_dir": true,
+    "single_launch_no_retry_plan": true,
+    "timeout_matches_plan_attestation_and_run": true,
+    "memory_limits_match_plan_and_4gib_minimum": true,
+    "run_lock_acquired_and_passed_to_child": true
+  },
+  "run_refusal": {
+    "level": "bisect-3",
+    "status": "solver_failed",
+    "error": "compute process ended with code 1",
+    "solver_returncode": 1,
+    "solver_returncode_nonzero": true,
+    "pilot_cli_refusal_exit_code": 2,
+    "pilot_cli_refusal_exit_code_source": "h8_refinement.main returns 2 on RunRefused; launch status metadata file is not read",
+    "timed_out": false,
+    "interrupted_signal": null,
+    "group_reaped": true,
+    "lock_acquired": true,
+    "lock_fd_passed_to_compute_child": true,
+    "duration_s": 3831.597904353868,
+    "peak_rss_kib": 41948.0,
+    "stdout_empty": true,
+    "stdout_size_bytes": 0,
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stderr_sha256": "63f5109d4424549d7e13080ec96918668fc994ba0d6f698b73a89b0813b72ac5",
+    "simulation_sha256": null,
+    "validation": null,
+    "accepted": false,
+    "accepted_steps": 0,
+    "accepted_fields": [],
+    "no_accepted_case": true,
+    "no_complete_summary": true,
+    "no_localization_observation": true
+  },
+  "failure_diagnostic": {
+    "source": "stderr.txt",
+    "stderr_text": "plane: at2 spectral fraction 1.0: iteration 50: Newton 50: fixed-damage Newton did not converge (residual 1.1690266600430535e-10, before displacement allowance 3.4741692433809243e-10)\n",
+    "spectral_fraction": 1.0,
+    "iteration": 50,
+    "newton_count": 50,
+    "fixed_damage_newton_converged": false,
+    "failure_stage": "fixed-damage Newton did not converge",
+    "residual_after_displacement_allowance": 1.1690266600430535e-10,
+    "residual_before_displacement_allowance": 3.4741692433809243e-10,
+    "residual_units": "dimensionless",
+    "mechanical_tolerance": 1e-10,
+    "tolerance_exceeded_after_displacement_allowance": true,
+    "tolerance_excess_percent_after_displacement_allowance": 16.90266600430535,
+    "newton_target_residual": 1e-11,
+    "residual_over_newton_target_factor": 11.690266600430537,
+    "pre_displacement_allowance_note": "the residual before displacement allowance retains the deformation tolerance; the two maxima may lie on different DOFs",
+    "alternation_counter": {
+      "used": 50,
+      "limit": 500
+    },
+    "newton_correction_cap": {
+      "used": 50,
+      "limit": 50
+    },
+    "alternation_and_newton_cap_distinct": true,
+    "preceding_planned_fraction_count": 26
+  },
+  "failure_diagnostic_scope": {
+    "planned_fraction_count": 27,
+    "fraction_at_failure": 1.0,
+    "preceding_planned_fraction_count": 26,
+    "preceding_fractions_inferred_from_code_path_only": true,
+    "verifiable_step_outputs_available": false,
+    "step_outputs_available_for_preceding_fractions": false,
+    "no_inference_from_refusal": true,
+    "not_inferred": [
+      "rounding cause",
+      "physical instability",
+      "absence of equilibrium",
+      "localization"
+    ],
+    "note": "the 26 fractions before fraction 1.0 are inferred from the code path only; stdout is empty and no verifiable output exists for those earlier steps"
+  },
+  "accepted_levels": {
+    "present": [
+      "baseline",
+      "bisect-1",
+      "bisect-2"
+    ],
+    "missing": [
+      "bisect-3"
+    ],
+    "all_four_levels_present": false,
+    "baseline": {
+      "accepted": true,
+      "step_count": 20,
+      "input_sha256": "3dadf50680c8972ae4ad76986d9dc1ba19e7b2b11d17b03e240509e456c90f72",
+      "stdout_sha256": "e5b0647238108667231c183a9551b7f848be3a17de06b16231779bdaa02b3d0d",
+      "file_sha256": "4d5e7afd39d10f5a2a0f903e723c298b92332c71c4ea70ccd881d968e76aac08",
+      "canonical_sha256": "f49c4ff6f98eff094b2cab80f1abee06c8a593943cdc5babac9a453139e42776"
+    },
+    "bisect1": {
+      "accepted": true,
+      "run_status": "accepted",
+      "run_returncode": 0,
+      "step_count": 21,
+      "input_sha256": "23e4ee2c520306390771ff975505de0b4df5f279e7e2585becfad447c8ffcadf",
+      "stdout_sha256": "96f3d9944ee23e9833f38b1f0358624899dfe478e9c2cb274705b5a279caeb32",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "simulation_sha256": "79aac941a553c7108afa8f9edfc2d424b971acdc15dc3752eeaa212b8cdad154",
+      "proof_sha256": "2dd3757ac60901e07f02ee092357c627d11b725848ead4acd064c3f77f7dfb5f"
+    },
+    "bisect2": {
+      "accepted": true,
+      "run_status": "accepted",
+      "run_returncode": 0,
+      "step_count": 23,
+      "input_sha256": "09010e74bdabcd0125a098aae42b30b4a81e6afb39fa23c2637adce441fe232e",
+      "stdout_sha256": "04afac83b4fe3fe6caec5f11c6b41ca014c9ced717216a084cb8c25ee4b3be00",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "simulation_sha256": "c02f7675fe9f69424689090692b82aff8a059b2ad91964c6c9e76a7d4125c87c",
+      "proof_sha256": "158bacac4d56407f43b55ea87bc9b96ee293353ea7d424e900343b07d7ac7643"
+    }
+  },
+  "prefixes_up_to_0_90": {
+    "scope": [
+      "baseline",
+      "bisect-1",
+      "bisect-2"
+    ],
+    "bisect1_vs_reference": {
+      "fraction_count": 18,
+      "all_max_abs_differences_zero": true,
+      "comparison_pass": true
+    },
+    "bisect2_vs_reference": {
+      "fraction_count": 18,
+      "all_max_abs_differences_zero": true,
+      "comparison_pass": true
+    },
+    "bisect2_vs_bisect1": {
+      "fraction_count": 18,
+      "local_direct_exact_equal": true,
+      "max_local_direct_difference": 0.0
+    },
+    "bisect3_prefix_evaluated": false,
+    "bisect3_prefix_pass": null,
+    "note": "prefix agreement is reported only for accepted levels baseline, bisect-1 and bisect-2; the refused bisect-3 launch contributed no accepted step to compare"
+  },
+  "last_accepted_localization": {
+    "level": "bisect-2",
+    "dominant_drop": {
+      "status": "present",
+      "present": true,
+      "ambiguous": false,
+      "before_fraction": 0.9125,
+      "after_fraction": 0.925,
+      "before_force_N": 2390.572547361132,
+      "after_force_N": 1256.1104725405053,
+      "drop_N": 1134.4620748206266,
+      "relative_drop": 0.4745566396104226,
+      "grid_resolution": 0.0125,
+      "inside_window": true,
+      "grid_resolution_within_target": false,
+      "candidate_count": 5,
+      "quasi_tie_count": 0
+    },
+    "inside_window": true,
+    "grid_resolution": 0.0125,
+    "target_grid_resolution": 0.00625,
+    "target_reached": false,
+    "dominant_drop_ambiguous": false,
+    "localization_pass_global": false,
+    "bisect3_attempted_and_refused": true,
+    "bisect3_interval": null,
+    "bisect3_grid_resolution": null,
+    "target_00625_reached": false,
+    "note": "the last accepted local interval remains bisect-2 0.9125->0.925 at grid 0.0125; the refused bisect-3 attempt supplies no finer interval and no localization at 0.00625"
+  },
+  "global_frozen_failure": {
+    "definitive_global_criteria_failure": true,
+    "first_pair": {
+      "pair": "baseline->bisect-1",
+      "bracket_nested": true,
+      "stability_pass": false,
+      "convergence_pass": false,
+      "amplitude_relative_difference": 0.020064639703871567,
+      "stability_failing_fields": {
+        "work_gap_J": {
+          "samples": 20,
+          "max_abs_difference": 0.00043157930023555655,
+          "max_relative_difference": 0.25235959055605023,
+          "max_normalised_change": 0.25235959055605023,
+          "violations": 2,
+          "pass": false
+        }
+      },
+      "convergence_failing_fields": {
+        "work_trapezoid_J": {
+          "samples": 20,
+          "max_abs_difference": 0.00043152902389249903,
+          "max_relative_difference": 0.010925804759567155,
+          "max_normalised_change": 0.010925804759567155,
+          "violations": 2,
+          "pass": false
+        },
+        "work_gap_J": {
+          "samples": 20,
+          "max_abs_difference": 0.00043157930023555655,
+          "max_relative_difference": 0.25235959055605023,
+          "max_normalised_change": 0.25235959055605023,
+          "violations": 2,
+          "pass": false
+        }
+      }
+    },
+    "bisect1_to_bisect2": {
+      "pair": "bisect-1->bisect-2",
+      "bracket_nested": true,
+      "stability_pass": false,
+      "convergence_pass": false,
+      "amplitude": {
+        "relative_difference": 0.007027441542123306,
+        "stability_pass": true,
+        "convergence_pass": true
+      },
+      "stability_failing_fields": {
+        "work_gap_J": {
+          "samples": 21,
+          "max_abs_difference": 0.00021098389679918492,
+          "max_relative_difference": 0.14169590015574027,
+          "max_normalised_change": 0.14169590015574027,
+          "violations": 3,
+          "pass": false
+        }
+      },
+      "convergence_failing_fields": {
+        "work_gap_J": {
+          "samples": 21,
+          "max_abs_difference": 0.00021098389679918492,
+          "max_relative_difference": 0.14169590015574027,
+          "max_normalised_change": 0.14169590015574027,
+          "violations": 3,
+          "pass": false
+        }
+      }
+    },
+    "missing_next_pair": {
+      "previous_level": "bisect-2",
+      "next_level": "bisect-3",
+      "status": "missing_level",
+      "stability_pass": false,
+      "convergence_pass": false
+    },
+    "levels_present": [
+      "baseline",
+      "bisect-1",
+      "bisect-2"
+    ],
+    "missing_levels": [
+      "bisect-3"
+    ],
+    "global_verdict": {
+      "all_four_levels_present": false,
+      "prefix_agreement_up_to_0_90_pass": false,
+      "localization_pass": false,
+      "stability_pass": false,
+      "convergence_pass": false,
+      "global_pass": false
+    },
+    "note": "the frozen global verdict failed definitively at the first pair baseline->bisect-1; bisect-2 does not repair it and the refused bisect-3 attempt leaves all four levels incomplete"
+  },
+  "historical_proofs": {
+    "bisect1": {
+      "schema": "h8_bisect1_offline_review_v1",
+      "sha256": "2dd3757ac60901e07f02ee092357c627d11b725848ead4acd064c3f77f7dfb5f",
+      "expected_sha256": "2dd3757ac60901e07f02ee092357c627d11b725848ead4acd064c3f77f7dfb5f",
+      "pinned_match": true
+    },
+    "bisect2": {
+      "schema": "h8_bisect2_offline_review_v1",
+      "sha256": "158bacac4d56407f43b55ea87bc9b96ee293353ea7d424e900343b07d7ac7643",
+      "expected_sha256": "158bacac4d56407f43b55ea87bc9b96ee293353ea7d424e900343b07d7ac7643",
+      "pinned_match": true
+    },
+    "accepted_prefix_and_global_failure_verified": true
+  },
+  "conclusion": {
+    "outcome": "refused",
+    "single_launch_no_retry": true,
+    "bisect3_accepted": false,
+    "accepted_step_count_bisect3": 0,
+    "accepted_fields_bisect3": [],
+    "complete_summary_produced": false,
+    "localization_updated": false,
+    "localization_target_00625_reached": false,
+    "last_accepted_interval_preserved_from_bisect2": true,
+    "global_frozen_criteria_failure_preserved": true,
+    "prefix_claims_limited_to_accepted_levels": true,
+    "stability_convergence_validation_claimed": false,
+    "causal_claims": false,
+    "thresholds_or_protocol_modified": false,
+    "success_proof_fabricated": false
+  },
+  "limitations": [
+    "This is a refusal record only, not a success proof and not a simulation.",
+    "The refused bisect-3 launch produced no accepted step, field, complete summary or localization.",
+    "The 26 fractions preceding 1.0 are inferred from the code path only; no verifiable output exists for those steps.",
+    "No rounding cause, physical instability, absence of equilibrium or localization is inferred from the Newton refusal.",
+    "Prefix claims cover accepted levels baseline, bisect-1 and bisect-2 only; bisect-3 contributes no prefix evaluation.",
+    "The last accepted localization interval remains bisect-2 0.9125->0.925 at grid 0.0125; the 0.00625 target is not reached.",
+    "The definitive first-pair global frozen criteria failure stands; no stability, convergence, spatial or validation claim is made.",
+    "No retry is authorized or implied by this record."
+  ]
+}

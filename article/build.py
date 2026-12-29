@@ -27,15 +27,17 @@ CASES = "article/public_cases.json"
 # clé -> (fichier, commande de régénération)
 SOURCES = {
     "bend": ("plane/validation/results.json",
-             "make -C plane plane && (cd plane && python3 validation/bending.py --json validation/results.json)"),
+             "make -C plane plane && CATORY_THREADS=1 BLOOD_THREADS=1 "
+             "python3 -I -B plane/validation/bending.py --ny 8 16 32 64 128 256 "
+             "--repeat 3 --json plane/validation/results.new.json"),
     "thermo": ("plane/validation/thermoelastic/results.json",
                "make -C plane plane && make -C thermal thermal && "
-               "python3 -I plane/validation/thermoelastic/measure.py "
-               "--json plane/validation/thermoelastic/results.json"),
+               "python3 -I -B plane/validation/thermoelastic/measure.py "
+               "--json plane/validation/thermoelastic/results.new.json"),
     "bilayer": ("plane/validation/bilayer/results.json",
                 "make -C plane plane && make -C thermal thermal && "
-                "python3 -I plane/validation/bilayer/measure.py "
-                "--json plane/validation/bilayer/results.json"),
+                "python3 -I -B plane/validation/bilayer/measure.py "
+                "--json plane/validation/bilayer/results.new.json"),
     "bilayer_note": ("plane/validation/bilayer/README.md",
                      "make -C plane plane && make -C thermal thermal && "
                      "python3 -m unittest discover -s plane/validation/bilayer -v"),
@@ -98,7 +100,8 @@ SOURCES = {
              "CATORY_THREADS=8 python3 -I plane/validation/bending.py --ny 256 512 --repeat 1 --json new-bending.json"),
     "m2di": ("perf/pcg/results/bending-integrated-ny512-t4.json",
              "make -C plane plane && CATORY_THREADS=4 BLOOD_THREADS=4 nice -n 10 "
-             "python3 -I plane/validation/bending.py --ny 256 512 --repeat 1 --json linux-4.json"),
+             "python3 -I -B plane/validation/bending.py --ny 256 512 --repeat 1 "
+             "--json perf/pcg/results/bending-integrated-ny512-t4.new.json"),
     "m2di_pre_ranking": ("perf/pcg/results/history/bending-integrated-ny512-t4-ab2ec602.json",
                  "archive du rapport antérieur au classement mécanique des corrections, non rejoué"),
     "bend_pre_ranking": ("plane/validation/history/results-ab2ec602.json",
@@ -151,6 +154,50 @@ SOURCES = {
     "spatial_h8": ("python/studies/notched_beam/mesh_refinement/h8_direct.json",
                    "essai direct séparé depuis zéro hors dépôt, non rejoué ; voir "
                    "python/studies/notched_beam/mesh_refinement/README.md"),
+    "uncertainty": ("python/studies/notched_beam/uncertainty/results.json",
+                    "study=python/studies/notched_beam; python3 -I \"$study/uncertainty/confrontation.py\" "
+                    "--archive \"$ARCHIVE\" --reference \"$EP134_REFERENCE\" --fit \"$FIT_REPORT\" "
+                    "--calibration-case \"$EP134_CASE\" --case Ep235-h10-direct=\"$EP235_CASE\" "
+                    "--case Ep121-h10-direct=\"$EP121_DIRECT\" --case Ep121-h10-pcg=\"$EP121_PCG\" "
+                    "--case Ep121-h20-direct=\"$EP121_H20\" --case Ep121-h15-direct=\"$EP121_H15\" "
+                    "--case Ep121-h12p5-direct=\"$EP121_H125\" "
+                    "--case Ep121-h8-direct=\"$study/mesh_refinement/h8_direct.json\" "
+                    "--case Ep121-h10-refined28-direct=\"$EP121_REFINED28\" "
+                    "--provenance \"$study/uncertainty/provenance.json\" "
+                    "--output \"$study/uncertainty/results.json\""),
+    "uncertainty_note": ("python/studies/notched_beam/uncertainty/README.md",
+                         "python3 -I -m unittest discover -s python/studies/notched_beam/uncertainty "
+                         "-p \"test_*.py\" -v"),
+    "uncertainty_provenance": ("python/studies/notched_beam/uncertainty/provenance.json",
+                               "manifeste portable : rôles logiques et empreintes SHA-256 ; "
+                               "voir python/studies/notched_beam/uncertainty/README.md"),
+    "uncertainty_replay_note": ("python/studies/notched_beam/uncertainty/replay/README.md",
+                                "python3 -I -B -m unittest discover -s "
+                                "python/studies/notched_beam/uncertainty/replay -p \"test_*.py\" -v"),
+    "uncertainty_replay": ("python/studies/notched_beam/uncertainty/replay/replay.py",
+                           "python3 -I python/studies/notched_beam/uncertainty/replay/replay.py "
+                           "--archive /path/to/zenodo.24785838.zip"),
+    "uncertainty_replay_minimal": (
+        "python/studies/notched_beam/uncertainty/replay/minimal_histories.json",
+        "extrait minimal versionné ; voir python/studies/notched_beam/uncertainty/replay/README.md"),
+    "h8_bisect1": ("python/studies/notched_beam/h8_refinement/bisect1_proof.json",
+                   "preuve compacte agrégée hors ligne ; sorties brutes absentes de l’archive publique, non rejouée"),
+    "h8_bisect2": ("python/studies/notched_beam/h8_refinement/bisect2_proof.json",
+                   "preuve compacte agrégée hors ligne ; sorties brutes absentes de l’archive publique, non rejouée"),
+    "h8_bisect3": ("python/studies/notched_beam/h8_refinement/bisect3_refusal.json",
+                   "refus compact hors ligne ; aucune sortie exploitable, non rejoué"),
+    "h8_refinement_readme": ("python/studies/notched_beam/h8_refinement/README.md",
+                             "notice du lot ; preuves compactes non rejouées"),
+    "h8_bisect2_note": ("python/studies/notched_beam/h8_refinement/BISECT2_NOTICE.md",
+                        "notice publique du lot ; preuve compacte non rejouée"),
+    "h8_bisect3_note": ("python/studies/notched_beam/h8_refinement/BISECT3_REFUSAL_NOTICE.md",
+                        "avis public de refus unique ; aucune relance autorisée"),
+    "tie2d_proof": ("reinforced/validation/tie2d_nonaffine/PROOF.json",
+                    "preuve compacte agrégée hors ligne ; entrées brutes absentes de l’archive publique, non rejouée"),
+    "tie2d_results": ("reinforced/validation/tie2d_nonaffine/RESULTATS.md",
+                      "notice de résultats hors ligne ; rapport complet non publié"),
+    "tie2d_readme": ("reinforced/validation/tie2d_nonaffine/README.md",
+                     "notice du pilote hors ligne ; sans exécution du solveur"),
     "ny384": ("perf/phase5/scale/results/ny384-trial-traced.json",
               "compilations préalables : voir perf/phase5/scale/README.md ; "
               "python3 -I perf/phase5/scale/bench_scale.py --ny 384 --repeat 1 "
@@ -320,7 +367,7 @@ class Doc:
         return f'<a class="ref" href="#src-{key}">[{self.used.index(key) + 1}]</a>'
 
     def n(self, key, path, kind="int", op="", other=None):
-        """Un nombre d'un fichier JSON. `op` : ratio (path/other), mib, pct, ns, mega, mm, micro."""
+        """Un nombre d'un fichier JSON. `op` : ratio (path/other), mib, pct, ns, mega, milli, mm, micro."""
         value = self.get(key, path)
         if op == "ratio":
             value = value / self.get(key, other)
@@ -335,6 +382,8 @@ class Doc:
             value = value / 1e6
         elif op == "kilo":
             value = value / 1e3
+        elif op == "milli":
+            value = value * 1e3
         elif op == "mm":
             value = value * 1e3
         elif op == "giga":
@@ -358,6 +407,14 @@ class Doc:
         display = literal.replace('.', ',') if shown is None else shown
         return (f'<data value="{esc(literal)}" data-s="{key}" data-p="" data-op="lit">'
                 f"{esc(display)}</data>")
+
+
+def digest_prefix(d, key, path):
+    """Empreinte d'un JSON, affichée sur ses seize premiers caractères."""
+    value = d.get(key, path)
+    d.ref(key)
+    return (f'<code><data value="{esc(value)}" data-s="{key}" data-p="{esc(path)}" '
+            f'data-op="str">{esc(value[:16])}</data></code>')
 
 
 def table(caption, head, rows, refs=""):
@@ -1531,7 +1588,7 @@ réécrire les appuis ni les charges, ce qui porte l'interface exacte à
 l'interface et écrit un VTU si un chemin est fourni. Les empreintes des sources et des binaires
 figurent dans la section des constructions et la commande reproductible est :</p>
 <pre>make -C plane plane && make -C thermal thermal
-python3 -I plane/validation/bilayer/measure.py --json plane/validation/bilayer/results.json
+python3 -I -B plane/validation/bilayer/measure.py --json plane/validation/bilayer/results.new.json
 python3 -m unittest discover -s plane/validation/bilayer -v
 PYTHONPATH=python python3 python/examples/bilayer.py bilayer.vtu</pre>
 <p><strong>Hypothèses et limites.</strong> Contraintes planes T3, petites déformations, élasticité
@@ -4214,6 +4271,1319 @@ de la synthèse historique ; le cinquième niveau est publié séparément dans
 pas publiés. Le protocole de maillage décrit comment les générer avant de recalculer la synthèse.</p>"""
 
 
+def _is_sha256(value):
+    return (isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
+            and value != "0" * 64)
+
+
+def check_uncertainty(d):
+    raw = d.data("uncertainty")
+    claim(isinstance(raw, dict)
+          and raw.get("schema") == "catory-notched-beam-uncertainty-confrontation-2"
+          and raw.get("study") == "python/studies/notched_beam/uncertainty"
+          and raw.get("measurement_status")
+          == "offline_aggregate_recomputed_from_preserved_outputs"
+          and raw.get("non_blind") is True
+          and raw.get("specimen_roles") == {
+              "Ep134": "calibration only; excluded from control conclusions",
+              "Ep235": "same-size control with frozen parameters",
+              "Ep121": "size-transfer control with frozen parameters"},
+          "la confrontation hors ligne, ses rôles et son caractère non aveugle sont reconnus")
+    claim("inspected before" in raw.get("non_blind_reason", "")
+          and "non-blind" in raw.get("non_blind_reason", ""),
+          "les rôles non aveugles restent déclarés")
+    crit = raw["criteria"]
+    cdm = crit["common_domain_metrics"]
+    claim(cdm.get("grid_points") == 101 and cdm.get("extrapolation") is False
+          and cdm.get("residual_definition") == "simulated minus experimental force_N"
+          and cdm.get("aggregation") == ["bias_N", "rms_N", "maximum_absolute_residual_N"]
+          and "intersection" in cdm.get("domain", ""),
+          "les erreurs portent sur 101 points communs interpolés sans extrapolation")
+    peak_rule = crit["peak_metrics"]
+    claim(peak_rule.get("relative_error") == "predicted/observed - 1"
+          and "first occurrence on tie" in peak_rule.get("definition", "")
+          and "boundary" in peak_rule.get("boundary_rule", ""),
+          "le pic est le maximum échantillonné avec règle de borne")
+    claim(crit.get("predictive_accuracy_pass_fail_threshold") is None
+          and "No predictive accuracy" in crit.get("threshold_policy", ""),
+          "aucun seuil de précision prédictive n'est appliqué")
+    diag_crit = crit["documented_diagnostic_flags_inherited"]
+    claim(diag_crit.get("prepeak_absolute_relative_energy_gap_max") == 0.001
+          and diag_crit.get("global_absolute_relative_energy_gap_max") == 0.05
+          and diag_crit.get("mechanical_residual_max") == 1e-10
+          and diag_crit.get("damage_residual_max") == 1e-9
+          and diag_crit.get("force_balance_abs_N") == 1e-5
+          and diag_crit.get("unilateral_tension_abs_N") == 1e-5
+          and "diagnostic flags only" in diag_crit.get("status", ""),
+          "les seuils énergétiques et mécaniques hérités restent des drapeaux")
+    claim("identical specimen" in crit.get("repeatability_definition", "")
+          and "replicate acquisitions" in crit.get("experimental_uncertainty", ""),
+          "répétabilité et incertitude expérimentale sont définies séparément")
+
+    prov_path = d.root / SOURCES["uncertainty_provenance"][0]
+    claim(prov_path.is_file(), "le manifeste de provenance de la confrontation existe")
+    prov_sha = hashlib.sha256(prov_path.read_bytes()).hexdigest()
+    claim(raw["inputs"].get("provenance_manifest_sha256") == prov_sha,
+          "l'empreinte du manifeste de provenance correspond aux résultats")
+    prov = d.data("uncertainty_provenance")
+    claim(isinstance(prov, dict)
+          and prov.get("schema") == "catory-notched-beam-uncertainty-provenance-1"
+          and "no local paths" in prov.get("note", "")
+          and prov.get("archive_sha256") == raw["inputs"]["archive"]["sha256"]
+          and _is_sha256(prov.get("archive_sha256")),
+          "le manifeste portable lie l'archive sans chemin local")
+    archive_sha = raw["inputs"]["archive"]["sha256"]
+    claim(_is_sha256(archive_sha) and raw["inputs"]["archive"].get("samples_redistributed") is False
+          and raw["inputs"]["archive"].get("record_digests", {}).keys()
+          == {"Ep121", "Ep134", "Ep235"}
+          and all(_is_sha256(v) for v in raw["inputs"]["archive"]["record_digests"].values()),
+          "l'archive publique est épinglée et aucun échantillon n'est redistribué")
+    prov_inputs = prov.get("inputs")
+    solver_fp = raw.get("solver_fingerprints")
+    claim(isinstance(prov_inputs, dict) and isinstance(solver_fp, dict)
+          and set(prov_inputs) == set(solver_fp) and len(solver_fp) == 11,
+          "les onze rôles logiques relient entrées et empreintes solveur")
+    for name, item in prov_inputs.items():
+        claim("/" not in name and ".." not in name,
+              f"rôle logique sans chemin : {name}")
+        expected_kind = ("committed_in_repository" if name == "Ep121-h8-direct"
+                         else "preserved_external")
+        claim(item.get("kind") == expected_kind and _is_sha256(item.get("sha256"))
+              and _is_sha256(item.get("solver_sha256"))
+              and solver_fp.get(name) == item.get("solver_sha256"),
+              f"provenance et empreinte solveur concordent pour {name}")
+        if name == "Ep121-h8-direct":
+            claim(_is_sha256(item.get("input_sha256")),
+                  "l'agrégat h8 porte son empreinte d'entrée")
+        else:
+            claim("input_sha256" not in item,
+                  f"liaison solveur déclarative sans entrée embarquée pour {name}")
+
+    replay_note = d.text("uncertainty_replay_note")
+    replay_code = d.text("uncertainty_replay")
+    minimal_path = d.root / SOURCES["uncertainty_replay_minimal"][0]
+    claim(minimal_path.is_file(), "l'extrait minimal du rejeu existe")
+    minimal_sha = hashlib.sha256(minimal_path.read_bytes()).hexdigest()
+    pinned = re.search(r'MINIMAL_SHA256\s*=\s*\(\s*"([0-9a-f]{64})"\s*\)', replay_code)
+    claim(pinned is not None and pinned.group(1) == minimal_sha
+          and minimal_sha in replay_note
+          and archive_sha in replay_note
+          and "python3 -I python/studies/notched_beam/uncertainty/replay/replay.py" in replay_note
+          and "report_identical_to_results_json: true" in replay_note
+          and "929cc15dd8ae44b602171d56eaab3ccbd5af37ffda51d5d98fcd14fbab5446e7" in replay_note
+          and "a1ce2868e040ca1265cd5e661c5d9cc5bb1bdaf0326c7c85c17e1e425155314a" in replay_note
+          and "not a new finite-element solve" in replay_note
+          and "no experimental curve" in replay_note
+          and "declarative" in replay_note,
+          "le rejeu minimal, son empreinte et son identité avec les résultats sont documentés")
+    note = d.text("uncertainty_note")
+    claim("between-specimen" in note and "instrumental uncertainty" in note
+          and "Ep134" in note and "Ep235" in note and "Ep121" in note
+          and "h=8 mm" in note and "No extrapolation" in note,
+          "la note de confrontation décrit dispersion, absence d'extrapolation et h8 isolé")
+
+    cal = raw["calibration_ep134"]
+    params = cal["parameters_recomputed_from_ep134_peak_only"]
+    claim(cal.get("role") == "calibration" and cal.get("specimen") == "Ep134"
+          and cal.get("separate_from_controls") is True
+          and cal.get("comparable_experimental_group") == "half_notched_n3"
+          and cal.get("parameters_recomputed_from_ep134_peak_only") is not None
+          and cal.get("matches_preserved_fit_report") is True
+          and cal.get("reference_solver_sha256") == solver_fp["Ep134-reference"]
+          and cal.get("fit_report_solver_sha256") == solver_fp["fit-report"]
+          and cal.get("fit_report_sha256") == raw["inputs"]["fit_report_sha256"]
+          and cal.get("reference_case_sha256") == raw["inputs"]["reference_sha256"],
+          "le calage Ep134 est séparé, reproduit le rapport et partage ses empreintes")
+    claim(cal["reference_solver_sha256"].startswith("fcf858a4")
+          and all(value.startswith("fcf858a4") for name, value in solver_fp.items()
+                  if name != "Ep121-h8-direct")
+          and solver_fp["Ep121-h8-direct"].startswith("505ba9a6"),
+          "le binaire principal est l'historique pré-J2, seul l'agrégat h8 isolé diffère")
+    for field in ("scale", "gc_J_m2", "travel_m", "reference_gc_J_m2",
+                  "measured_peak_N", "reference_peak_N"):
+        claim(isinstance(params.get(field), (int, float))
+              and math.isfinite(params[field]) and params[field] > 0,
+              f"paramètre de calage fini et positif : {field}")
+    scale = params["scale"]
+    claim(math.isclose(scale, params["measured_peak_N"] / params["reference_peak_N"],
+                       rel_tol=1e-12, abs_tol=0.0)
+          and math.isclose(params["gc_J_m2"],
+                           params["reference_gc_J_m2"] * scale * scale,
+                           rel_tol=1e-12, abs_tol=0.0)
+          and math.isclose(params["travel_m"], scale * 1e-4,
+                           rel_tol=1e-12, abs_tol=0.0)
+          and params["reference_gc_J_m2"] == 100.0,
+          "l'échelle, Gc et la course finale sont recalculés depuis le pic Ep134")
+    cal_case = cal["case"]
+    claim(cal_case.get("specimen") == "Ep134" and cal_case.get("role") == "calibration"
+          and cal_case.get("source_sha256") == prov_inputs["Ep134-calibration"]["sha256"]
+          and cal_case.get("solver_sha256") == solver_fp["Ep134-calibration"]
+          and cal_case.get("calibration_peak_is_imposed_by_fit") is True
+          and cal_case.get("method") == "direct" and cal_case.get("h_m") == 0.01
+          and cal_case.get("n_steps") == 20
+          and math.isclose(cal_case["predicted_peak_N"], params["measured_peak_N"],
+                           rel_tol=1e-11, abs_tol=0.0)
+          and math.isclose(cal_case["observed_peak_N"], params["measured_peak_N"],
+                           rel_tol=1e-12, abs_tol=0.0)
+          and abs(cal_case.get("relative_peak_error", 1.0)) < 1e-12,
+          "le pic Ep134 est imposé par le calage et ne vaut pas validation")
+    cal_cov = cal_case["coverage"]
+    claim(cal_cov.get("observed_peak_in_common_domain") == "outside_above"
+          and cal_cov.get("common_domain_m") == cal_cov.get("simulated_increasing_coverage_m")
+          and cal_cov.get("observed_peak_outside_common_m") > 0
+          and cal_case["common_domain_metrics"]["evaluated_points"] == 101
+          and cal_case["common_domain_metrics"]["rms_N"] > 0
+          and cal_case["diagnostics"].get("meets_documented_diagnostics") is True,
+          "les métriques Ep134 restent dans le calage et hors du pic mesuré")
+
+    controls = raw.get("controls")
+    expected_controls = {
+        "Ep235-h10-direct", "Ep121-h10-direct", "Ep121-h10-pcg",
+        "Ep121-h20-direct", "Ep121-h15-direct", "Ep121-h12p5-direct",
+        "Ep121-h8-direct", "Ep121-h10-refined28-direct"}
+    input_controls = raw["inputs"]["control_cases"]
+    claim(isinstance(controls, dict) and set(controls) == expected_controls
+          and set(input_controls) == expected_controls,
+          "les huit contrôles publiés sont présents")
+    for label, control in controls.items():
+        inp = input_controls[label]
+        expected_role = ("same_size_check" if control.get("specimen") == "Ep235"
+                         else "size_transfer_check")
+        claim(control.get("role") == expected_role
+              and control.get("specimen") in ("Ep235", "Ep121")
+              and control.get("source_sha256") == inp.get("sha256")
+              and control.get("source_sha256") == prov_inputs[label]["sha256"]
+              and control.get("solver_sha256") == inp.get("solver_sha256")
+              and control.get("solver_sha256") == solver_fp[label]
+              and control.get("method") == inp.get("method")
+              and control.get("h_m") == inp.get("h_m")
+              and control.get("n_steps") == inp.get("n_steps")
+              == (28 if label == "Ep121-h10-refined28-direct" else 20)
+              and control.get("input_sha256") == inp.get("input_sha256"),
+              f"contrôle {label} : entrée, solveur et protocole concordent")
+        pred, obs = control.get("predicted_peak_N"), control.get("observed_peak_N")
+        claim(isinstance(pred, (int, float)) and isinstance(obs, (int, float))
+              and math.isfinite(pred) and math.isfinite(obs) and pred > 0 and obs > 0,
+              f"contrôle {label} : pics finis et positifs")
+        claim(math.isclose(control["peak_force_difference_N"], pred - obs,
+                           rel_tol=1e-12, abs_tol=1e-9)
+              and math.isclose(control["relative_peak_error"], pred / obs - 1,
+                               rel_tol=1e-12, abs_tol=1e-15),
+              f"contrôle {label} : écart de pic recalculé")
+        boundary = control.get("predicted_peak_is_boundary")
+        if boundary:
+            claim(control.get("predicted_peak_position") == "boundary"
+                  and control.get("predicted_peak_boundary_end") == "end"
+                  and control.get("relative_peak_error_interior") is None,
+                  f"contrôle {label} : pic à la borne finale sans erreur intérieure")
+        else:
+            claim(control.get("predicted_peak_position") == "interior"
+                  and control.get("predicted_peak_boundary_end") is None
+                  and control.get("relative_peak_error_interior") is not None
+                  and math.isclose(control["relative_peak_error_interior"],
+                                   control["relative_peak_error"],
+                                   rel_tol=1e-12, abs_tol=1e-15),
+                  f"contrôle {label} : erreur de pic intérieur cohérente")
+        cov = control["coverage"]
+        domain = cov["common_domain_m"]
+        metrics = control["common_domain_metrics"]
+        claim(cov.get("simulated_cmod_reversals") == 0
+              and isinstance(cov.get("experimental_cmod_reversals"), int)
+              and cov["experimental_cmod_reversals"] >= 0
+              and 0 < domain[0] < domain[1]
+              and domain == cov["simulated_increasing_coverage_m"]
+              and metrics.get("evaluated_points") == 101
+              and metrics.get("units") == "N"
+              and metrics.get("residual_definition") == "simulated minus experimental"
+              and all(math.isfinite(metrics[k]) for k in
+                      ("bias_N", "rms_N", "maximum_absolute_residual_N"))
+              and metrics["rms_N"] >= 0
+              and metrics["maximum_absolute_residual_N"] >= abs(metrics["bias_N"]) - 1e-9,
+              f"contrôle {label} : domaine commun et erreurs sur 101 points cohérents")
+        peak_cmod = control["predicted_peak_cmod_m"]
+        observed_cmod = control["observed_peak_cmod_m"]
+        claim(domain[0] <= peak_cmod <= domain[1]
+              and cov.get("predicted_peak_in_common") is True
+              and cov.get("predicted_peak_in_common_domain") in ("interior", "upper_boundary")
+              and cov.get("predicted_peak_in_common_domain") == (
+                  "upper_boundary" if boundary else "interior"),
+              f"contrôle {label} : pic prédit dans le domaine commun")
+        position = cov.get("observed_peak_in_common_domain")
+        if position == "outside_above":
+            claim(observed_cmod > domain[1]
+                  and math.isclose(cov["observed_peak_outside_common_m"],
+                                   observed_cmod - domain[1],
+                                   rel_tol=1e-12, abs_tol=1e-15)
+                  and math.isclose(cov["common_upper_over_observed_peak_cmod"],
+                                   domain[1] / observed_cmod,
+                                   rel_tol=1e-12)
+                  and cov["common_upper_over_observed_peak_cmod"] < 1,
+                  f"contrôle {label} : pic observé hors domaine au-dessus, sans extrapolation")
+        elif position == "interior":
+            claim(domain[0] <= observed_cmod <= domain[1]
+                  and cov["observed_peak_outside_common_m"] == 0.0
+                  and cov["common_upper_over_observed_peak_cmod"] >= 1,
+                  f"contrôle {label} : pic observé dans le domaine commun")
+        else:
+            claim(False, f"contrôle {label} : position du pic observé reconnue")
+        diag = control["diagnostics"]
+        claim(math.isclose(diag["energy_max_gap_rel_stored_prepeak"],
+                           abs(diag["energy_max_gap_rel_stored_prepeak_signed"]),
+                           rel_tol=1e-12, abs_tol=0.0)
+              and math.isclose(diag["energy_max_gap_rel_stored_over_path"],
+                               abs(diag["energy_max_gap_rel_stored_over_path_signed"]),
+                               rel_tol=1e-12, abs_tol=0.0)
+              and diag["energy_prepeak_gap_within_0_1pct"]
+              is (diag["energy_max_gap_rel_stored_prepeak"] <= 0.001)
+              and diag["energy_global_gap_within_5pct"]
+              is (diag["energy_max_gap_rel_stored_over_path"] <= 0.05)
+              and diag["mechanical_within_1e-10"]
+              is (0 <= diag["max_mechanical_residual"] <= 1e-10)
+              and diag["damage_within_1e-9"]
+              is (0 <= diag["max_damage_residual"] <= 1e-9)
+              and diag["force_balance_within_tolerance"]
+              is (diag["max_abs_force_imbalance_N"] <= 1e-5)
+              and diag["unilateral_no_tension_within_tolerance"]
+              is (diag["max_tensile_pad_N"] <= 1e-5)
+              and diag["min_pad_gap_within_tolerance"] is (diag["min_pad_gap_m"] >= 0.0)
+              and diag.get("irreversibility_checked") is True
+              and diag["meets_documented_diagnostics"] is all(
+                  diag[k] for k in (
+                      "energy_prepeak_gap_within_0_1pct",
+                      "energy_global_gap_within_5pct",
+                      "mechanical_within_1e-10", "damage_within_1e-9",
+                      "force_balance_within_tolerance",
+                      "unilateral_no_tension_within_tolerance",
+                      "min_pad_gap_within_tolerance", "irreversibility_checked")),
+              f"contrôle {label} : drapeaux énergétiques et mécaniques cohérents")
+
+    ep235 = controls["Ep235-h10-direct"]
+    ratio = ep235.get("thickness_ratio_ep235_over_ep134")
+    scaled_ep134 = ep235.get("ep134_thickness_scaled_peak_N")
+    claim(isinstance(ratio, (int, float)) and math.isfinite(ratio) and 0 < ratio < 2
+          and isinstance(scaled_ep134, (int, float)) and math.isfinite(scaled_ep134)
+          and math.isclose(scaled_ep134, params["measured_peak_N"] * ratio,
+                           rel_tol=1e-12)
+          and math.isclose(ep235["predicted_peak_N"], scaled_ep134,
+                           rel_tol=1e-12)
+          and math.isclose(ep235["predicted_peak_relative_to_thickness_scaled_ep134"],
+                           ep235["predicted_peak_N"] / scaled_ep134 - 1,
+                           rel_tol=1e-9, abs_tol=1e-12)
+          and abs(ep235["predicted_peak_relative_to_thickness_scaled_ep134"]) < 1e-12,
+          "le pic Ep235 suit le pic Ep134 mis à l'échelle par l'épaisseur mesurée")
+    ep121 = controls["Ep121-h10-direct"]
+    claim(ep121["coverage"]["observed_peak_in_common_domain"] == "outside_above"
+          and ep121["coverage"]["observed_peak_outside_common_m"] > 0
+          and ep121["coverage"]["common_upper_over_observed_peak_cmod"] < 1,
+          "le pic mesuré Ep121 reste hors du domaine commun")
+    direct_pcg = controls["Ep121-h10-pcg"]
+    claim(math.isclose(direct_pcg["predicted_peak_N"], ep121["predicted_peak_N"],
+                       rel_tol=1e-12)
+          and math.isclose(direct_pcg["common_domain_metrics"]["rms_N"],
+                           ep121["common_domain_metrics"]["rms_N"],
+                           rel_tol=1e-9)
+          and math.isclose(direct_pcg["predicted_peak_cmod_m"],
+                           ep121["predicted_peak_cmod_m"],
+                           rel_tol=1e-12, abs_tol=1e-18),
+          "les contrôles Ep121 direct et PCG concordent sur les agrégats")
+
+    sens = raw["numerical_sensitivity"]
+    method = sens["solver_method"]
+    claim(isinstance(method, list) and len(method) == 1
+          and method[0].get("direct_label") == "Ep121-h10-direct"
+          and method[0].get("pcg_label") == "Ep121-h10-pcg"
+          and method[0].get("solver_sha256") == ep121["solver_sha256"]
+          == direct_pcg["solver_sha256"],
+          "la sensibilité direct-PCG partage le même spécimen, maillage et solveur")
+    m = method[0]
+    claim(math.isclose(m["peak_force_difference_pcg_minus_direct_N"],
+                       direct_pcg["predicted_peak_N"] - ep121["predicted_peak_N"],
+                       rel_tol=1e-9, abs_tol=1e-18)
+          and math.isclose(m["peak_force_relative_difference"],
+                           (direct_pcg["predicted_peak_N"] - ep121["predicted_peak_N"])
+                           / ep121["predicted_peak_N"],
+                           rel_tol=1e-9, abs_tol=1e-18)
+          and math.isclose(m["peak_cmod_difference_pcg_minus_direct_m"],
+                           direct_pcg["predicted_peak_cmod_m"] - ep121["predicted_peak_cmod_m"],
+                           rel_tol=1e-9, abs_tol=1e-21)
+          and math.isclose(m["common_domain_rms_difference_pcg_minus_direct_N"],
+                           direct_pcg["common_domain_metrics"]["rms_N"]
+                           - ep121["common_domain_metrics"]["rms_N"],
+                           rel_tol=1e-9, abs_tol=1e-15)
+          and math.isclose(m["common_domain_bias_difference_pcg_minus_direct_N"],
+                           direct_pcg["common_domain_metrics"]["bias_N"]
+                           - ep121["common_domain_metrics"]["bias_N"],
+                           rel_tol=1e-9, abs_tol=1e-15)
+          and math.isfinite(m["final_force_difference_pcg_minus_direct_N"])
+          and math.isfinite(m["final_cmod_difference_pcg_minus_direct_m"])
+          and "not repeatability" in m.get("interpretation", ""),
+          "la sensibilité direct-PCG est recalculée et n'est pas une répétition")
+
+    mesh = sens["mesh"][0]
+    levels = mesh["levels"]
+    expected_levels = [
+        ("Ep121-h20-direct", 0.02), ("Ep121-h15-direct", 0.015),
+        ("Ep121-h12p5-direct", 0.0125), ("Ep121-h10-direct", 0.01)]
+    claim(isinstance(levels, list) and len(levels) == 4
+          and [(lvl.get("label"), lvl.get("h_m")) for lvl in levels] == expected_levels
+          and mesh.get("solver_sha256") == ep121["solver_sha256"]
+          and mesh.get("no_convergence_claim") is True,
+          "les quatre niveaux spatiaux à solveur constant sont présents")
+    for lvl in levels:
+        ctrl = controls[lvl["label"]]
+        claim(math.isclose(lvl["predicted_peak_N"], ctrl["predicted_peak_N"],
+                           rel_tol=1e-12)
+              and lvl["h_m"] == ctrl["h_m"]
+              and lvl["predicted_peak_is_boundary"] is ctrl["predicted_peak_is_boundary"]
+              and math.isclose(lvl["common_domain_rms_N"],
+                               ctrl["common_domain_metrics"]["rms_N"], rel_tol=1e-12)
+              and lvl["energy_prepeak_gap_within_0_1pct"]
+              is ctrl["diagnostics"]["energy_prepeak_gap_within_0_1pct"]
+              and lvl["energy_global_gap_within_5pct"]
+              is ctrl["diagnostics"]["energy_global_gap_within_5pct"]
+              and lvl["meets_documented_diagnostics"]
+              is ctrl["diagnostics"]["meets_documented_diagnostics"],
+              f"niveau spatial {lvl['label']} : agrégats et diagnostics concordent")
+    peaks = [lvl["predicted_peak_N"] for lvl in levels]
+    interior_peaks = [lvl["predicted_peak_N"] for lvl in levels
+                      if not lvl["predicted_peak_is_boundary"]]
+    h10_peak = ep121["predicted_peak_N"]
+    claim(mesh.get("interior_levels_h_m") == [0.015, 0.0125, 0.01]
+          and mesh.get("levels_meeting_documented_diagnostics_h_m") == [0.01]
+          and math.isclose(mesh["predicted_peak_range_all_levels_N"],
+                           max(peaks) - min(peaks), rel_tol=1e-12)
+          and math.isclose(mesh["predicted_peak_range_all_levels_relative_to_h10"],
+                           (max(peaks) - min(peaks)) / h10_peak, rel_tol=1e-12)
+          and math.isclose(mesh["predicted_peak_range_interior_levels_N"],
+                           max(interior_peaks) - min(interior_peaks), rel_tol=1e-12)
+          and math.isclose(mesh["predicted_peak_range_interior_levels_relative_to_h10"],
+                           (max(interior_peaks) - min(interior_peaks)) / h10_peak,
+                           rel_tol=1e-12)
+          and mesh.get("predicted_peak_range_diagnostic_pass_interior_N") is None
+          and "not repeatability" in mesh.get("interpretation", ""),
+          "les plages spatiales sont recalculées, bornes et conformité séparées")
+
+    isolated = sens["changed_solver_isolated"]
+    claim(isinstance(isolated, list) and len(isolated) == 1,
+          "un seul niveau h8 isolé est présent")
+    iso = isolated[0]
+    h8_ctrl = controls["Ep121-h8-direct"]
+    claim(iso.get("baseline_label") == "Ep121-h10-direct"
+          and iso.get("changed_label") == "Ep121-h8-direct"
+          and iso.get("baseline_solver_sha256") == ep121["solver_sha256"]
+          and iso.get("changed_solver_sha256") == h8_ctrl["solver_sha256"]
+          == solver_fp["Ep121-h8-direct"]
+          and iso["changed_solver_sha256"] != iso["baseline_solver_sha256"]
+          and iso.get("changed_h_m") == 0.008 == h8_ctrl["h_m"]
+          and h8_ctrl["label"] not in [lvl["label"] for lvl in levels]
+          and math.isclose(iso["peak_force_difference_changed_minus_baseline_N"],
+                           h8_ctrl["predicted_peak_N"] - ep121["predicted_peak_N"],
+                           rel_tol=1e-12, abs_tol=1e-12)
+          and math.isclose(iso["peak_force_relative_difference"],
+                           (h8_ctrl["predicted_peak_N"] - ep121["predicted_peak_N"])
+                           / ep121["predicted_peak_N"], rel_tol=1e-12)
+          and math.isclose(iso["common_domain_rms_difference_changed_minus_baseline_N"],
+                           h8_ctrl["common_domain_metrics"]["rms_N"]
+                           - ep121["common_domain_metrics"]["rms_N"], rel_tol=1e-12)
+          and "isolated" in iso.get("interpretation", ""),
+          "le niveau h8 à solveur changé est isolé des plages spatiales")
+    h8_input = raw["inputs"]["control_cases"]["Ep121-h8-direct"]
+    claim(h8_ctrl["input_sha256"] == h8_input["input_sha256"]
+          == prov_inputs["Ep121-h8-direct"]["input_sha256"]
+          and h8_input["format"] == "h8_direct_aggregate",
+          "l'agrégat h8 relie son entrée et son solveur au manifeste")
+
+    load_step = sens["load_step"]
+    claim(isinstance(load_step, list) and len(load_step) == 1,
+          "un seul essai de sensibilité au pas est présent")
+    ls = load_step[0]
+    grids = ls.get("grids", [])
+    claim(ls.get("solver_sha256") == ep121["solver_sha256"]
+          and ls.get("h_m") == 0.01
+          and ls.get("baseline_label") == "Ep121-h10-direct"
+          and ls.get("refined_label") == "Ep121-h10-refined28-direct"
+          and isinstance(grids, list) and len(grids) == 2
+          and [g.get("label") for g in grids]
+          == ["Ep121-h10-direct", "Ep121-h10-refined28-direct"]
+          and [g.get("n_steps") for g in grids] == [20, 28],
+          "la grille raffinée à pas de charge compare vingt et vingt-huit pas")
+    base_grid, ref_grid = grids
+    claim(math.isclose(base_grid["predicted_peak_N"], ep121["predicted_peak_N"],
+                       rel_tol=1e-12)
+          and math.isclose(base_grid["common_domain_rms_N"],
+                           ep121["common_domain_metrics"]["rms_N"], rel_tol=1e-12)
+          and math.isclose(ref_grid["predicted_peak_N"],
+                           controls["Ep121-h10-refined28-direct"]["predicted_peak_N"],
+                           rel_tol=1e-12)
+          and math.isclose(ref_grid["common_domain_rms_N"],
+                           controls["Ep121-h10-refined28-direct"]["common_domain_metrics"]["rms_N"],
+                           rel_tol=1e-12)
+          and math.isclose(ls["peak_force_difference_refined_minus_baseline_N"],
+                           ref_grid["predicted_peak_N"] - base_grid["predicted_peak_N"],
+                           rel_tol=1e-12, abs_tol=1e-12)
+          and math.isclose(ls["peak_force_relative_difference"],
+                           (ref_grid["predicted_peak_N"] - base_grid["predicted_peak_N"])
+                           / base_grid["predicted_peak_N"], rel_tol=1e-12)
+          and math.isclose(ls["peak_cmod_difference_refined_minus_baseline_m"],
+                           ref_grid["predicted_peak_cmod_m"] - base_grid["predicted_peak_cmod_m"],
+                           rel_tol=1e-12, abs_tol=1e-18)
+          and math.isclose(ls["final_force_difference_refined_minus_baseline_N"],
+                           ref_grid["final_force_N"] - base_grid["final_force_N"],
+                           rel_tol=1e-12, abs_tol=1e-12)
+          and math.isclose(ls["final_cmod_difference_refined_minus_baseline_m"],
+                           ref_grid["final_cmod_m"] - base_grid["final_cmod_m"],
+                           rel_tol=1e-12, abs_tol=1e-18)
+          and ref_grid["common_domain_rms_N"] > base_grid["common_domain_rms_N"]
+          and "not repeatability" in ls.get("interpretation", ""),
+          "la sensibilité au pas de charge est recalculée sans répétabilité")
+
+    dispersion = raw["experimental_group_dispersion"]
+    groups = dispersion.get("groups")
+    expected_groups = [
+        "half_notched_n1", "fifth_notched_n1", "un_notched_n1",
+        "half_notched_n2", "fifth_notched_n2", "un_notched_n2",
+        "half_notched_n3", "fifth_notched_n3", "un_notched_n3",
+        "half_notched_n4", "fifth_notched_n4", "un_notched_n4"]
+    claim(isinstance(groups, list) and len(groups) == 12
+          and [g.get("key") for g in groups] == expected_groups
+          and dispersion.get("archive_sha256") == archive_sha
+          and dispersion.get("units") == {
+              "peak_force": "N", "peak_cmod": "m", "coefficient_of_variation": "1"}
+          and dispersion.get("specimen_groups") == {
+              "Ep121": "half_notched_n2", "Ep134": "half_notched_n3",
+              "Ep235": "half_notched_n3"},
+          "les douze groupes de dispersion et leurs spécimens sont reconnus")
+    disp_crit = dispersion["criteria"]
+    claim(disp_crit.get("individual_curves_published") is False
+          and disp_crit.get("explicit_specimen_to_value_mapping_table_stored") is False
+          and disp_crit.get("n2_individual_values_published_as_min_max") is True
+          and disp_crit.get("target_n2_values_identifiable_from_calibration_controls") is True
+          and "between-specimen scatter" in disp_crit.get("comparability_limits", "")
+          and "not same-specimen repeatability" in disp_crit.get("comparability_limits", "")
+          and "instrumental uncertainty" in disp_crit.get("comparability_limits", "")
+          and "individual curves" in disp_crit.get("envelope_interpretation", ""),
+          "la dispersion reste interéprouvettes, sans courbe ni table spécimen-valeur")
+    for group in groups:
+        count = group.get("n_specimens")
+        claim(isinstance(count, int) and 2 <= count <= 5,
+              f"groupe {group.get('key')} : effectif réduit")
+        for field in ("peak_force_N", "peak_cmod_m"):
+            stats = group.get(field)
+            claim(stats.get("count") == count
+                  and stats.get("sample_standard_deviation_denominator") == "n-1"
+                  and all(math.isfinite(stats[k]) for k in
+                          ("minimum", "maximum", "range", "mean",
+                           "sample_standard_deviation", "coefficient_of_variation"))
+                  and stats["minimum"] <= stats["mean"] <= stats["maximum"]
+                  and stats["range"] >= 0
+                  and math.isclose(stats["range"], stats["maximum"] - stats["minimum"],
+                                   rel_tol=1e-12, abs_tol=1e-12)
+                  and stats["sample_standard_deviation"] >= 0
+                  and math.isclose(stats["coefficient_of_variation"],
+                                   stats["sample_standard_deviation"] / stats["mean"],
+                                   rel_tol=1e-12),
+                  f"groupe {group.get('key')} : statistiques {field} cohérentes")
+            if count == 2:
+                claim(math.isclose(stats["sample_standard_deviation"],
+                                   stats["range"] / math.sqrt(2), rel_tol=1e-12),
+                      f"groupe {group.get('key')} : écart-type n=2 vérifié")
+    group_by_key = {g["key"]: g for g in groups}
+    n3_force = group_by_key["half_notched_n3"]["peak_force_N"]
+    n2_force = group_by_key["half_notched_n2"]["peak_force_N"]
+    claim(math.isclose(n3_force["minimum"], controls["Ep235-h10-direct"]["observed_peak_N"],
+                       rel_tol=1e-12)
+          and math.isclose(n3_force["maximum"], params["measured_peak_N"], rel_tol=1e-12)
+          and group_by_key["half_notched_n3"]["n_specimens"] == 2
+          and group_by_key["half_notched_n2"]["n_specimens"] == 5
+          and n2_force["minimum"] <= controls["Ep121-h10-direct"]["observed_peak_N"]
+          <= n2_force["maximum"],
+          "les pics Ep134, Ep235 et Ep121 appartiennent à leurs groupes de dispersion")
+
+    repeat = raw["repeatability"]
+    exp_unc = raw["experimental_uncertainty"]
+    inst_unc = raw["instrumental_uncertainty"]
+    claim(repeat.get("comparable_repetitions_available") is False
+          and repeat.get("groups_with_repeats") == []
+          and "No distinct repeated runs" in repeat.get("reason", ""),
+          "aucune répétition simulée comparable n'est disponible")
+    claim(exp_unc.get("available") is False and exp_unc.get("estimated") is False
+          and inst_unc.get("available") is False and inst_unc.get("estimated") is False
+          and "instrumental uncertainty" in inst_unc.get("reason", ""),
+          "incertitudes expérimentale et instrumentale ne sont ni disponibles ni estimées")
+    claim(exp_unc["reason"] != inst_unc["reason"]
+          and "same specimen" in exp_unc["reason"]
+          and "instrument calibration" in inst_unc["reason"],
+          "dispersion interéprouvettes et incertitude instrumentale restent distinctes")
+
+    limitations = raw.get("limitations")
+    claim(isinstance(limitations, list) and len(limitations) == 8
+          and all(isinstance(item, str) for item in limitations)
+          and any("Offline re-analysis" in item for item in limitations)
+          and any("Raw experimental samples" in item and "not stored here" in item
+                  for item in limitations)
+          and any("non-blind" in item for item in limitations)
+          and any("no extrapolation" in item.lower() for item in limitations)
+          and any("between-specimen" in item for item in limitations)
+          and any("no comparable simulated repetitions" in item for item in limitations)
+          and any("h = 8 mm" in item and "isolated" in item for item in limitations)
+          and any("thickness ratio" in item for item in limitations),
+          "les limites hors ligne, non aveugles, sans extrapolation et h8 isolé sont conservées")
+
+
+def uncertainty_study(d):
+    check_uncertainty(d)
+    key = "uncertainty"
+    controls = d.get(key, "controls")
+    cal = d.get(key, "calibration_ep134")
+
+    control_rows = []
+    for label in ("Ep235-h10-direct", "Ep121-h10-direct", "Ep121-h10-pcg"):
+        p = f"controls/{label}/"
+        position = controls[label]["coverage"]["observed_peak_in_common_domain"]
+        position_text = "dans le domaine" if position == "interior" else "hors domaine au-dessus"
+        control_rows.append([
+            f'{d.s(key, p + "specimen")} — h = {d.n(key, p + "h_m", "g", "mm")} mm — '
+            f'{d.s(key, p + "method")}',
+            d.n(key, p + "predicted_peak_N", "f2"),
+            d.n(key, p + "observed_peak_N", "f2"),
+            d.n(key, p + "relative_peak_error_interior", "f3", "pct"),
+            d.n(key, p + "predicted_peak_cmod_m", "f2", "micro") + " / "
+            + d.n(key, p + "observed_peak_cmod_m", "f2", "micro"),
+            d.n(key, p + "coverage/common_domain_m/0", "f2", "micro") + " à "
+            + d.n(key, p + "coverage/common_domain_m/1", "f2", "micro"),
+            position_text,
+            d.n(key, p + "common_domain_metrics/bias_N", "f1") + " / "
+            + d.n(key, p + "common_domain_metrics/rms_N", "f1") + " / "
+            + d.n(key, p + "common_domain_metrics/maximum_absolute_residual_N", "f1"),
+        ])
+
+    dispersion_rows = []
+    for index in range(12):
+        p = f"experimental_group_dispersion/groups/{index}/"
+        dispersion_rows.append([
+            f'<code>{d.s(key, p + "key")}</code>',
+            d.n(key, p + "n_specimens"),
+            d.n(key, p + "peak_force_N/minimum", "f2") + " à "
+            + d.n(key, p + "peak_force_N/maximum", "f2"),
+            d.n(key, p + "peak_force_N/mean", "f2"),
+            d.n(key, p + "peak_force_N/sample_standard_deviation", "f2"),
+            d.n(key, p + "peak_force_N/coefficient_of_variation", "f2", "pct"),
+            d.n(key, p + "peak_cmod_m/minimum", "f2", "micro") + " à "
+            + d.n(key, p + "peak_cmod_m/maximum", "f2", "micro"),
+        ])
+
+    mesh_labels = ("Ep121-h20-direct", "Ep121-h15-direct",
+                   "Ep121-h12p5-direct", "Ep121-h10-direct")
+    mesh_rows = []
+    for index, label in enumerate(mesh_labels):
+        p = f"numerical_sensitivity/mesh/0/levels/{index}/"
+        cp = f"controls/{label}/"
+        level = controls[label]
+        if level.get("relative_peak_error_interior") is None:
+            error_text = "borne inférieure"
+        else:
+            error_text = d.n(key, cp + "relative_peak_error_interior", "f3", "pct")
+        mesh_rows.append([
+            d.n(key, p + "h_m", "g", "mm"),
+            d.n(key, p + "predicted_peak_N", "f2"),
+            error_text,
+            d.n(key, p + "common_domain_rms_N", "f2"),
+            d.n(key, cp + "diagnostics/energy_max_gap_rel_stored_over_path", "f3", "pct"),
+            d.n(key, cp + "diagnostics/energy_max_gap_rel_stored_prepeak", "f3", "pct"),
+            "conformes" if level["diagnostics"]["meets_documented_diagnostics"]
+            else "écart global signalé",
+        ])
+
+    return f"""
+<section id="confrontation"><h2>Confrontation quantitative et rejeu hors ligne</h2>
+<p>Une réanalyse hors ligne distincte, <code>python/studies/notched_beam/uncertainty/</code>,
+reconfronte les sorties Catory conservées à l'archive expérimentale publique sans lancer de
+solveur, sans compilation, sans réseau et sans modifier l'étude parente. Les rôles ne sont
+pas attribués à l'aveugle : les trois pics mesurés avaient été inspectés avant le choix des
+rôles. <code>Ep134</code> sert uniquement au calage, <code>Ep235</code> est un contrôle de
+même taille et <code>Ep121</code> un contrôle de transfert en taille. Aucun paramètre n'est
+ajusté à <code>Ep235</code> ou <code>Ep121</code> et aucun contrôle n'entre dans le calage.
+Les sources sont le fichier <code>python/studies/notched_beam/uncertainty/results.json</code>
+{d.ref(key)}, la note <code>python/studies/notched_beam/uncertainty/README.md</code>
+{d.ref("uncertainty_note")} et le manifeste portable
+<code>python/studies/notched_beam/uncertainty/provenance.json</code>
+{d.ref("uncertainty_provenance")}.</p>
+<p>La source expérimentale est l'archive publique
+<span class="ref">DOI 10.5281/zenodo.24785838, licence CC BY 4.0 selon les métadonnées
+Zenodo</span>, associée aux travaux de Grégoire, Rojas-Solano et Pijaudier-Cabot
+<span class="ref">DOI 10.1002/nag.2180</span>. Aucune courbe expérimentale, aucun échantillon
+brut, aucun champ nodal de dommage ni aucun chemin privé n'est publié ici : seuls des
+agrégats scalaires nettoyés figurent dans le rapport et dans l'article.</p>
+
+<h3>Calage <code>Ep134</code>, tenu à l'écart des contrôles</h3>
+<p>Le pic seul de <code>Ep134</code> donne une échelle de
+{d.n(key, "calibration_ep134/parameters_recomputed_from_ep134_peak_only/scale", "g")},
+soit <code>Gc</code> = {d.n(key, "calibration_ep134/parameters_recomputed_from_ep134_peak_only/gc_J_m2", "f3")}
+J/m² et une course finale de
+{d.n(key, "calibration_ep134/parameters_recomputed_from_ep134_peak_only/travel_m", "f3", "micro")}
+µm, à partir de la référence <code>Gc</code> =
+{d.n(key, "calibration_ep134/parameters_recomputed_from_ep134_peak_only/reference_gc_J_m2", "g")}
+J/m². Ces paramètres reproduisent exactement le rapport de calage conservé. Sur le cas calé,
+le pic prédit vaut {d.n(key, "calibration_ep134/case/predicted_peak_N", "f2")} N, égal au pic
+mesuré de {d.n(key, "calibration_ep134/case/observed_peak_N", "f2")} N par construction : ce
+n'est donc pas une validation indépendante. L'ouverture prédite au pic,
+{d.n(key, "calibration_ep134/case/predicted_peak_cmod_m", "f2", "micro")} µm, reste sous
+l'ouverture mesurée de {d.n(key, "calibration_ep134/case/observed_peak_cmod_m", "f2", "micro")} µm ;
+le domaine commun s'arrête à
+{d.n(key, "calibration_ep134/case/coverage/common_domain_m/1", "f2", "micro")} µm, avec un
+RMS de {d.n(key, "calibration_ep134/case/common_domain_metrics/rms_N", "f1")} N. Les métriques
+du calage restent séparées dans <code>calibration_ep134</code>. Le binaire de référence et du
+rapport de calage est {digest_prefix(d, key, "calibration_ep134/reference_solver_sha256")},
+l'historique pré-J2 commun aux contrôles de base, au contrôle au pas raffiné et aux niveaux
+spatiaux à solveur constant ; seul l'agrégat <code>h8</code> isolé emploie un autre binaire.</p>
+
+<h3>Contrôles à paramètres figés et erreurs sur le domaine commun</h3>
+<p>Les erreurs de force sont calculées sur l'intersection des premiers intervalles
+strictement croissants d'ouverture des deux séries, par interpolation linéaire sur une grille
+uniforme inclusive de {d.n(key, "criteria/common_domain_metrics/grid_points")} points. Aucun
+tri, lissage, changement de signe, redressement ni extrapolation n'est appliqué ; les
+lectures initiales et les retours d'ouverture sont conservés. Le biais est la moyenne des
+résidus « simulé moins expérimental », le RMS leur racine carrée moyenne et le maximum
+absolu est rapporté à part. Le pic est le maximum échantillonné, première occurrence en cas
+d'égalité ; un maximum au premier ou dernier échantillon est une borne, sans erreur
+relative intérieure. Aucun seuil de précision prédictive n'est appliqué : seuls les
+diagnostics hérités du protocole sont signalés.</p>
+{table("Contrôles de base : pics et erreurs sur le domaine commun, sans extrapolation",
+       ["contrôle", "pic prédit (N)", "pic mesuré (N)", "écart de pic (%)",
+        "ouverture au pic prédite / mesurée (µm)", "domaine commun (µm)",
+        "pic mesuré", "biais / RMS / max abs. (N)"],
+       control_rows, d.ref(key))}
+<p>Pour <code>Ep235</code>, de même géométrie plane, le modèle homogène surestime le pic
+mesuré de {d.n(key, "controls/Ep235-h10-direct/relative_peak_error_interior", "f3", "pct")} %.
+Le pic prédit de {d.n(key, "controls/Ep235-h10-direct/predicted_peak_N", "f2")} N vaut
+presque exactement le pic mesuré de <code>Ep134</code> multiplié par le rapport d'épaisseur
+mesuré de {d.n(key, "controls/Ep235-h10-direct/thickness_ratio_ep235_over_ep134", "g")} :
+{d.n(key, "controls/Ep235-h10-direct/ep134_thickness_scaled_peak_N", "f2")} N, à un écart
+relatif de
+{d.n(key, "controls/Ep235-h10-direct/predicted_peak_relative_to_thickness_scaled_ep134", "s2")}.
+Le modèle homogène fait donc suivre les réactions à l'épaisseur ; l'écart de
+{d.n(key, "controls/Ep235-h10-direct/relative_peak_error_interior", "f3", "pct")} % reflète
+surtout la différence entre les pics mesurés de <code>Ep134</code> et <code>Ep235</code> à
+épaisseurs presque identiques, plutôt qu'une prédiction constitutive indépendante.</p>
+<p>Pour <code>Ep121</code>, le pic mesuré de
+{d.n(key, "controls/Ep121-h10-direct/observed_peak_N", "f2")} N à
+{d.n(key, "controls/Ep121-h10-direct/observed_peak_cmod_m", "f2", "micro")} µm se situe
+{d.n(key, "controls/Ep121-h10-direct/coverage/observed_peak_outside_common_m", "f2", "micro")} µm
+au-dessus du domaine commun. Sa borne supérieure,
+{d.n(key, "controls/Ep121-h10-direct/coverage/common_domain_m/1", "f2", "micro")} µm, n'atteint
+que {d.n(key, "controls/Ep121-h10-direct/coverage/common_upper_over_observed_peak_cmod", "f3", "pct")} %
+de cette ouverture de pic ; le pic mesuré est donc hors du domaine, et aucune extrapolation
+n'est faite. Le pic prédit de
+{d.n(key, "controls/Ep121-h10-direct/predicted_peak_N", "f2")} N reste dans le domaine, mais
+le biais de {d.n(key, "controls/Ep121-h10-direct/common_domain_metrics/bias_N", "f1")} N, le
+RMS de {d.n(key, "controls/Ep121-h10-direct/common_domain_metrics/rms_N", "f1")} N et l'écart
+maximal de
+{d.n(key, "controls/Ep121-h10-direct/common_domain_metrics/maximum_absolute_residual_N", "f1")} N
+ne couvrent que les {d.n(key, "criteria/common_domain_metrics/grid_points")} points du domaine
+commun, pas le maximum mesuré. Les
+{d.n(key, "controls/Ep121-h10-direct/coverage/experimental_cmod_reversals")} retours
+d'ouverture expérimentaux sont conservés ; les trajets simulés n'en ont aucun. Les contrôles
+direct et PCG de <code>Ep121</code> donnent les mêmes agrégats scalaires à l'arrondi près.</p>
+
+<h3>Dispersion interéprouvettes, sans confusion avec l'incertitude instrumentale</h3>
+<p>Les douze groupes configuration-par-taille de l'archive donnent les dispersions brutes de
+pics ci-dessous, sans regroupement entre groupes. Le pic est le maximum brut dans l'ordre
+d'acquisition, sans correction de poids propre, de signe, de tare ni de lissage ; l'écart-type
+est l'écart-type d'échantillon de dénominateur <code>n-1</code> et le coefficient de variation
+son rapport à la moyenne. Les valeurs de force sont en newtons et les ouvertures de pic en
+micromètres.</p>
+{table("Dispersion interéprouvettes brute des groupes de l'archive",
+       ["groupe", "n", "pic force min à max (N)", "moyenne (N)", "écart-type (N)",
+        "CV (%)", "ouverture au pic min à max (µm)"],
+       dispersion_rows, d.ref("uncertainty_note"))}
+<p>Ces enveloppes et écarts-types décrivent une variabilité <strong>interéprouvettes</strong>
+pour les groupes nominaux de l'archive : ils incluent des différences de lot, de dimensions
+mesurées, d'âge et de vitesse de chargement, avec de petits effectifs par groupe. Ce ne sont
+ni une répétabilité sur une même éprouvette, ni une incertitude instrumentale, et aucun
+intervalle de confiance n'est revendiqué. Pour les groupes à deux spécimens, le minimum et le
+maximum sont nécessairement les deux valeurs individuelles ; pour les autres, ce sont les
+deux extrêmes. Aucune courbe individuelle ni table explicite spécimen-valeur n'est stockée.
+<code>Ep121</code> appartient au groupe
+<code>{d.s(key, "experimental_group_dispersion/specimen_groups/Ep121")}</code> de
+{d.n(key, "experimental_group_dispersion/groups/3/n_specimens")} spécimens ;
+<code>Ep134</code> et <code>Ep235</code> forment le groupe
+<code>{d.s(key, "experimental_group_dispersion/specimen_groups/Ep134")}</code> de
+{d.n(key, "experimental_group_dispersion/groups/6/n_specimens")} spécimens, ce qui rend leur
+paire identifiable dans le rapport ; avec deux membres dont le spécimen de calage, cette
+dispersion reste descriptive et <code>Ep134</code> n'est pas un contrôle indépendant.</p>
+<p>La répétabilité exige des essais distincts à spécimen, rôle, maillage, grille de pas de
+charge, paramètres <code>AT2</code>, géométrie, largeur de plateau, course finale, méthode
+linéaire et binaire solveur identiques : aucun essai répété comparable n'est documenté dans
+les entrées fournies, donc aucune dispersion de simulation n'est fabriquée. L'archive ne
+documente ni acquisitions répétées sur un même spécimen, ni calibration d'instrument,
+résolution ou incertitude de mesure : l'incertitude expérimentale et l'incertitude
+instrumentale sont toutes deux indisponibles et non estimées, pour des raisons distinctes.
+Les écarts entre maillages, méthodes, grilles de pas ou spécimens ne sont ni des répétitions
+ni des incertitudes instrumentales.</p>
+
+<h3>Sensibilités numériques, limites énergétiques et absence de convergence</h3>
+<p>À spécimen, maillage, paramètres, grille de charge et binaire solveur identiques, la
+méthode PCG moins la méthode directe sur <code>Ep121</code> donne un écart de pic de
+{d.n(key, "numerical_sensitivity/solver_method/0/peak_force_difference_pcg_minus_direct_N", "s2")} N
+(relatif {d.n(key, "numerical_sensitivity/solver_method/0/peak_force_relative_difference", "s2")}),
+un écart de force finale de
+{d.n(key, "numerical_sensitivity/solver_method/0/final_force_difference_pcg_minus_direct_N", "s2")} N
+et un écart de RMS commun de
+{d.n(key, "numerical_sensitivity/solver_method/0/common_domain_rms_difference_pcg_minus_direct_N", "s2")} N.
+C'est une sensibilité numérique à la méthode de résolution, pas une répétition ni une
+incertitude expérimentale.</p>
+{table("Sensibilité spatiale à solveur constant sur <code>Ep121</code> : quatre maillages, aucun ordre de convergence",
+       ["h (mm)", "pic prédit (N)", "erreur au pic (%)", "RMS commun (N)",
+        "écart global max / stockée (%)", "écart max avant pic (%)", "diagnostics hérités"],
+       mesh_rows, d.ref(key))}
+<p>Les plages de pics sont calculées séparément. Sur les quatre niveaux, l'amplitude vaut
+{d.n(key, "numerical_sensitivity/mesh/0/predicted_peak_range_all_levels_N", "f2")} N, soit
+{d.n(key, "numerical_sensitivity/mesh/0/predicted_peak_range_all_levels_relative_to_h10", "f3", "pct")} %
+du pic du niveau de référence ; sur les trois niveaux à pic intérieur, elle vaut
+{d.n(key, "numerical_sensitivity/mesh/0/predicted_peak_range_interior_levels_N", "f2")} N
+({d.n(key, "numerical_sensitivity/mesh/0/predicted_peak_range_interior_levels_relative_to_h10", "f3", "pct")} %
+du pic de référence). Le niveau grossier à maximum à la borne finale n'est qu'une borne
+inférieure de pic ; sa conformité énergétique aux diagnostics hérités (écart global de
+{d.n(key, "controls/Ep121-h20-direct/diagnostics/energy_max_gap_rel_stored_over_path", "f3", "pct")} %)
+ne fournit pas de pic intérieur. Parmi les trois niveaux à pic intérieur, seul h = {d.n(key, "numerical_sensitivity/mesh/0/levels/3/h_m", "g", "mm")} mm
+satisfait tous les diagnostics hérités : aucune plage multi-niveaux conforme n'est rapportée.
+Les seuils hérités restent des drapeaux de diagnostic : écart avant pic au plus
+{d.n(key, "criteria/documented_diagnostic_flags_inherited/prepeak_absolute_relative_energy_gap_max", "f1", "pct")} %
+de l'énergie stockée, écart global au plus
+{d.n(key, "criteria/documented_diagnostic_flags_inherited/global_absolute_relative_energy_gap_max", "g", "pct")} %,
+résidus mécanique et de dommage sous
+{d.n(key, "criteria/documented_diagnostic_flags_inherited/mechanical_residual_max", "s2")} et
+{d.n(key, "criteria/documented_diagnostic_flags_inherited/damage_residual_max", "s2")} ; les
+niveaux à h = {d.n(key, "numerical_sensitivity/mesh/0/levels/1/h_m", "g", "mm")} mm et
+h = {d.n(key, "numerical_sensitivity/mesh/0/levels/2/h_m", "g", "mm")} mm dépassent le
+critère global (respectivement
+{d.n(key, "controls/Ep121-h15-direct/diagnostics/energy_max_gap_rel_stored_over_path", "f3", "pct")} %
+et {d.n(key, "controls/Ep121-h12p5-direct/diagnostics/energy_max_gap_rel_stored_over_path", "f3", "pct")} %),
+tout en restant sous le critère avant pic. Un diagnostic non satisfait n'efface pas les
+nombres du cas. Aucun ordre de convergence, aucune convergence spatiale, aucune majoration
+d'erreur et aucune validation physique de rupture ne suivent de ces quatre niveaux.</p>
+<p>Le niveau à h = {d.n(key, "numerical_sensitivity/changed_solver_isolated/0/changed_h_m", "g", "mm")} mm
+est <strong>isolé</strong> : il provient d'un essai direct séparé avec le binaire solveur
+{digest_prefix(d, key, "numerical_sensitivity/changed_solver_isolated/0/changed_solver_sha256")},
+différent de celui des niveaux à solveur constant
+{digest_prefix(d, key, "numerical_sensitivity/changed_solver_isolated/0/baseline_solver_sha256")}.
+Son pic échantillonné de
+{d.n(key, "controls/Ep121-h8-direct/predicted_peak_N", "f2")} N
+({d.n(key, "controls/Ep121-h8-direct/relative_peak_error_interior", "f3", "pct")} % par rapport
+au pic mesuré, ouverture
+{d.n(key, "controls/Ep121-h8-direct/predicted_peak_cmod_m", "f2", "micro")} µm, RMS commun
+{d.n(key, "controls/Ep121-h8-direct/common_domain_metrics/rms_N", "f2")} N) passe les
+diagnostics hérités, mais il mêle changement de maillage et de binaire solveur. Par rapport
+au niveau de référence, il diffère de
+{d.n(key, "numerical_sensitivity/changed_solver_isolated/0/peak_force_difference_changed_minus_baseline_N", "f2")} N
+({d.n(key, "numerical_sensitivity/changed_solver_isolated/0/peak_force_relative_difference", "f3", "pct")} %)
+et le RMS commun de
+{d.n(key, "numerical_sensitivity/changed_solver_isolated/0/common_domain_rms_difference_changed_minus_baseline_N", "f2")} N.
+Il est exclu du tableau spatial à solveur constant et de ses plages, reste un essai unique
+sans répétabilité, et ne démontre ni convergence ni validation expérimentale.</p>
+<p>La grille de charge raffinée à
+{d.n(key, "numerical_sensitivity/load_step/0/grids/1/n_steps")} pas, sur la même maille et le
+même binaire que la grille à
+{d.n(key, "numerical_sensitivity/load_step/0/grids/0/n_steps")} pas, déplace le pic de
+{d.n(key, "numerical_sensitivity/load_step/0/peak_force_difference_refined_minus_baseline_N", "f3")} N
+({d.n(key, "numerical_sensitivity/load_step/0/peak_force_relative_difference", "f3", "pct")} %),
+l'ouverture au pic de
+{d.n(key, "numerical_sensitivity/load_step/0/peak_cmod_difference_refined_minus_baseline_m", "f3", "micro")} µm,
+la force finale de
+{d.n(key, "numerical_sensitivity/load_step/0/final_force_difference_refined_minus_baseline_N", "f3")} N,
+et le RMS commun passe de
+{d.n(key, "numerical_sensitivity/load_step/0/grids/0/common_domain_rms_N", "f2")} N à
+{d.n(key, "numerical_sensitivity/load_step/0/grids/1/common_domain_rms_N", "f2")} N.
+C'est une sensibilité numérique à la grille de pas de charge, ni une répétabilité ni une
+convergence en pas ou en maillage.</p>
+
+<h3>Procédure de rejeu minimal</h3>
+<p>Le lot distinct <code>python/studies/notched_beam/uncertainty/replay/</code>
+{d.ref("uncertainty_replay_note")} rejoue uniquement le calcul hors ligne des indicateurs
+depuis l'archive publique, le dépôt et l'extrait minimal versionné
+<code>python/studies/notched_beam/uncertainty/replay/minimal_histories.json</code>
+{d.ref("uncertainty_replay_minimal")} ; ce n'est pas une nouvelle résolution mécanique et
+aucun historique n'est régénéré par le solveur. La commande vérifie l'empreinte de l'archive
+<code>{d.s(key, "inputs/archive/sha256")}</code> et celle de l'extrait minimal, contrôle les
+liens avec le manifeste de provenance {digest_prefix(d, key, "inputs/provenance_manifest_sha256")},
+rejoue les validations et formules du parent sans les copier, puis exige l'identité exacte du
+rapport recalculé avec <code>results.json</code> ; l'identité consignée dans le README de rejeu
+vaut <code>report_identical_to_results_json: true</code>. L'extrait minimal ne contient ni
+courbe expérimentale, ni échantillon, ni champ nodal, ni tableau de points ou de cellules, ni
+chemin privé ; le pic observé de <code>Ep134</code> n'y est pas stocké et est reconstruit
+depuis l'archive vérifiée, tandis que les paramètres de calage en dérivent, de sorte que
+l'extrait n'est pas indépendant des expériences. Le mode brut
+<code>python/studies/notched_beam/uncertainty/confrontation.py</code> demeure disponible avec
+les dix sorties Catory complètes externes, non publiées ici ; le manifeste portable relie
+chaque rôle logique à son empreinte <code>SHA-256</code> et à une empreinte de binaire
+solveur déclarative pour ces dix fichiers, corroborée par les métadonnées conservées. Seul
+l'agrégat <code>Ep121-h8-direct</code> versionné embarque ses propres empreintes de binaire et
+d'entrée, contrôlées par le rejeu.</p>
+<pre>python3 -I python/studies/notched_beam/uncertainty/replay/replay.py \\
+  --archive /path/to/zenodo.24785838.zip</pre>
+<p>Le rejeu n'utilise que l'archive publique, le dépôt et l'extrait minimal ; il ne lit aucun
+des dix fichiers externes de Catory et ne dépend d'aucun chemin privé. La confrontation reste
+hors ligne, non aveugle, sans extrapolation, sans seuil de précision prédictive et sans
+validation expérimentale acquise ; les limites du rapport, dont la dispersion
+interéprouvettes descriptive et l'isolement du niveau <code>h8</code>, restent explicites.</p>
+<p class="ref">Références du lot : <code>python/studies/notched_beam/uncertainty/results.json</code>,
+<code>python/studies/notched_beam/uncertainty/README.md</code>,
+<code>python/studies/notched_beam/uncertainty/provenance.json</code>,
+<code>python/studies/notched_beam/uncertainty/replay/README.md</code> et
+<code>python/studies/notched_beam/uncertainty/replay/replay.py</code> {d.ref("uncertainty_replay")}.</p>
+</section>"""
+
+
+def h8_refinement(d):
+    key1, key2, key3 = "h8_bisect1", "h8_bisect2", "h8_bisect3"
+    b1, b2, b3 = d.data(key1), d.data(key2), d.data(key3)
+    claim(isinstance(b1, dict) and b1.get("schema") == "h8_bisect1_offline_review_v1"
+          and isinstance(b2, dict) and b2.get("schema") == "h8_bisect2_offline_review_v1"
+          and isinstance(b3, dict) and b3.get("schema") == "h8_bisect3_refusal_v1",
+          "les preuves compactes h8 sont reconnues")
+    p1, p2 = b1["frozen_protocol_unchanged"], b2["frozen_protocol_unchanged"]
+    claim(p1 == p2 and p1["thresholds_modified"] is False
+          and p1["target_grid_resolution"] == 0.00625
+          and p1["stability_relative_tolerance"] == 0.05
+          and p1["convergence_relative_tolerance"] == 0.01,
+          "le protocole h8 gelé reste inchangé")
+    claim(b1["prefix_up_to_0_90"]["comparison_pass"] is True
+          and b1["prefix_up_to_0_90"]["fraction_count"] == 18
+          and b1["prefix_up_to_0_90"]["all_max_abs_differences_zero"] is True
+          and b2["prefix_up_to_0_90"]["vs_reference_pass"] is True
+          and b2["prefix_up_to_0_90"]["vs_reference_fraction_count"] == 18
+          and b2["prefix_up_to_0_90"]["vs_reference_all_max_abs_differences_zero"] is True
+          and b2["prefix_up_to_0_90"]["vs_bisect1_local_direct_exact_equal"] is True
+          and b2["prefix_up_to_0_90"]["vs_bisect1_fraction_count"] == 18
+          and b3["prefixes_up_to_0_90"]["bisect1_vs_reference"]["fraction_count"] == 18
+          and b3["prefixes_up_to_0_90"]["bisect2_vs_reference"]["comparison_pass"] is True
+          and b3["prefixes_up_to_0_90"]["bisect3_prefix_evaluated"] is False,
+          "les préfixes h8 jusqu'à 0,90 sont exacts sur les seuls niveaux acceptés")
+
+    drop1 = b1["energy_and_drop_checks"]["bisect_dominant_drop"]
+    base_drop = b1["energy_and_drop_checks"]["baseline_dominant_drop"]
+    base_final = b1["energy_and_drop_checks"]["baseline_final"]
+    base_stored = base_final["elastic_J"] + base_final["fracture_J"]
+    claim(math.isclose(base_final["work_gap_J"],
+                       base_final["work_trapezoid_J"] - base_stored, rel_tol=1e-12)
+          and math.isclose(base_final["gap_rel_stored"],
+                           base_final["work_gap_J"] / base_stored, rel_tol=1e-12),
+          "l'écart final de la grille de référence h8 reste cohérent")
+    first1 = b1["successive_pair_reference_to_bisect1"]
+    amp1 = first1["amplitude"]
+    claim(drop1["before_fraction"] == 0.9 and drop1["after_fraction"] == 0.925
+          and math.isclose(drop1["drop_N"], amp1["next_drop_N"], rel_tol=1e-12)
+          and math.isclose(drop1["relative_drop"],
+                           drop1["drop_N"] / drop1["before_force_N"], rel_tol=1e-12)
+          and math.isclose(drop1["grid_resolution"], 0.025, abs_tol=1e-12)
+          and drop1["inside_window"] is True
+          and drop1["ambiguous"] is False
+          and drop1["grid_resolution_within_target"] is False
+          and math.isclose(base_drop["relative_drop"],
+                           base_drop["drop_N"] / base_drop["before_force_N"], rel_tol=1e-12)
+          and math.isclose(amp1["previous_drop_N"], base_drop["drop_N"], rel_tol=1e-12)
+          and math.isclose(amp1["relative_difference"],
+                           abs(amp1["previous_drop_N"] - amp1["next_drop_N"])
+                           / amp1["previous_drop_N"], rel_tol=1e-12)
+          and amp1["stability_pass"] is True and amp1["convergence_pass"] is False,
+          "la chute principale de bisect-1 est locale, non ambiguë et trop large pour la cible")
+    gap_fail1 = first1["stability_failing_fields"]["work_gap_J"]
+    conv1 = first1["convergence_failing_fields"]
+    verdict1 = b1["frozen_verdict"]
+    claim(first1["bracket_nested"] is True and first1["stability_pass"] is False
+          and first1["convergence_pass"] is False
+          and gap_fail1["max_relative_difference"] > p1["stability_relative_tolerance"]
+          and gap_fail1["max_relative_difference"] > p1["convergence_relative_tolerance"]
+          and amp1["relative_difference"] > p1["convergence_relative_tolerance"]
+          and amp1["relative_difference"] <= p1["stability_relative_tolerance"]
+          and conv1["work_trapezoid_J"]["max_relative_difference"]
+          > p1["convergence_relative_tolerance"]
+          and conv1["work_trapezoid_J"]["max_relative_difference"]
+          <= p1["stability_relative_tolerance"]
+          and conv1["work_gap_J"]["max_relative_difference"]
+          > p1["convergence_relative_tolerance"]
+          and verdict1["global_pass"] is False and verdict1["localization_pass"] is False
+          and verdict1["stability_pass"] is False and verdict1["convergence_pass"] is False
+          and verdict1["definitive_global_criteria_failure"] is True
+          and verdict1["thresholds_or_protocol_changed"] is False,
+          "la paire initiale échoue définitivement les critères globaux h8")
+
+    loc2 = b2["localization_only"]
+    drop2 = loc2["dominant_drop"]
+    claim(drop2["before_fraction"] == 0.9125 and drop2["after_fraction"] == 0.925
+          and math.isclose(drop2["relative_drop"], drop2["drop_N"] / drop2["before_force_N"],
+                           rel_tol=1e-12)
+          and math.isclose(drop2["grid_resolution"], 0.0125, abs_tol=1e-12)
+          and drop2["inside_window"] is True and drop2["ambiguous"] is False
+          and drop2["grid_resolution_within_target"] is False
+          and loc2["target_grid_resolution"] == p1["target_grid_resolution"]
+          and loc2["target_reached"] is False and loc2["requires_bisect3_for_target"] is True
+          and loc2["localization_pass_global"] is False
+          and loc2["scope"] == "observe dominant drop only; no bisect-3 run",
+          "la chute principale de bisect-2 reste trop large et la cible n'est pas atteinte")
+    gaps2 = b2["work_balance_and_gaps"]
+    evol = gaps2["gap_evolution"]
+    fin1 = b1["energy_and_drop_checks"]["bisect_final"]
+    fin2 = gaps2["bisect2_final"]
+    claim(math.isclose(fin1["gap_rel_stored"], fin1["work_gap_J"] / fin1["stored_J"], rel_tol=1e-12)
+          and math.isclose(fin2["gap_rel_stored"], fin2["work_gap_J"] / fin2["stored_J"],
+                           rel_tol=1e-12)
+          and math.isclose(evol["pair01_work_gap_J_max_relative_difference"],
+                           gap_fail1["max_relative_difference"], rel_tol=1e-12)
+          and math.isclose(evol["pair12_work_gap_J_max_relative_difference"],
+                           b2["pair_bisect1_to_bisect2"]["work_gap_J_max_relative_difference"],
+                           rel_tol=1e-12)
+          and math.isclose(evol["final_gap_J_bisect1"], fin1["work_gap_J"], rel_tol=1e-12)
+          and math.isclose(evol["final_gap_J_bisect2"], fin2["work_gap_J"], rel_tol=1e-12)
+          and math.isclose(evol["final_gap_rel_stored_bisect1"], fin1["gap_rel_stored"],
+                           rel_tol=1e-12)
+          and math.isclose(evol["final_gap_rel_stored_bisect2"], fin2["gap_rel_stored"],
+                           rel_tol=1e-12)
+          and evol["final_gap_increases_J"] is True and evol["relative_pair_error_decreases"] is True
+          and evol["monotonic_toward_zero"] is False
+          and evol["extrapolation_to_zero_forbidden"] is True,
+          "le bilan énergétique h8 n'est pas monotone vers zéro")
+    pair12 = b2["pair_bisect1_to_bisect2"]
+    pair12_amp = pair12["amplitude"]
+    claim(pair12["work_gap_J_max_relative_difference"] > p2["stability_relative_tolerance"]
+          and pair12["work_gap_J_max_relative_difference"]
+          > p2["convergence_relative_tolerance"]
+          and pair12["stability_pass"] is False and pair12["convergence_pass"] is False
+          and math.isclose(pair12_amp["relative_difference"],
+                           abs(amp1["next_drop_N"] - drop2["drop_N"])
+                           / amp1["next_drop_N"], rel_tol=1e-12)
+          and pair12_amp["relative_difference"] <= p2["convergence_relative_tolerance"]
+          and pair12_amp["stability_pass"] is True
+          and pair12_amp["convergence_pass"] is True,
+          "la paire bisect-1 à bisect-2 échoue la stabilité de l'écart de travail")
+    claim(b2["conclusion"]["global_frozen_criteria_failure"] is True
+          and b2["conclusion"]["first_pair_failure_definitive"] is True
+          and b2["conclusion"]["prefix_up_to_0_90_succeeded"] is True
+          and b2["conclusion"]["target_reached"] is False
+          and b2["conclusion"]["missing_bisect3"] is True
+          and b2["conclusion"]["stability_or_convergence_or_validation_claimed"] is False
+          and b2["conclusion"]["thresholds_or_protocol_modified"] is False,
+          "le verdict global h8 reste en échec et sans revendication")
+
+    m1 = b1["local_field_comparison"]["field_maxima"]["damage"]
+    mx1 = b1["local_field_comparison"]["maxima"]
+    m2r = b2["local_field_comparisons"]["bisect2_vs_reference"]["field_maxima"]["damage"]
+    mx2r = b2["local_field_comparisons"]["bisect2_vs_reference"]["maxima"]
+    m2b = b2["local_field_comparisons"]["bisect2_vs_bisect1"]["field_maxima"]["damage"]
+    mx2b = b2["local_field_comparisons"]["bisect2_vs_bisect1"]["maxima"]
+    claim(m1["direct"]["value"] == mx1["damage_direct_max_abs"]["value"]
+          and m1["mirrored"]["value"] == mx1["damage_mirrored_max_abs"]["value"]
+          and m2r["direct"]["value"] == mx2r["damage_direct_max_abs"]["value"]
+          and m2r["mirrored"]["value"] == mx2r["damage_mirrored_max_abs"]["value"]
+          and m2b["direct"]["value"] == mx2b["damage_direct_max_abs"]["value"]
+          and m2b["mirrored"]["value"] == mx2b["damage_mirrored_max_abs"]["value"]
+          and m1["direct"]["value"] > m1["mirrored"]["value"]
+          and m2r["direct"]["value"] > m2r["mirrored"]["value"]
+          and m2b["mirrored"]["value"] > m2b["direct"]["value"],
+          "les comparaisons directes et miroir h8 conservent les valeurs brutes")
+
+    run3 = b3["run_refusal"]
+    diag3 = b3["failure_diagnostic"]
+    scope3 = b3["failure_diagnostic_scope"]
+    last3 = b3["last_accepted_localization"]
+    claim(b3["outcome"] == "refused" and b3["proof_kind"] == "refusal_only"
+          and b3["success_proof_written"] is False and b3["launch_count"] == 1
+          and b3["no_retry"] is True
+          and run3["solver_returncode"] == 1
+          and run3["pilot_cli_refusal_exit_code"] == 2
+          and run3["timed_out"] is False and run3["group_reaped"] is True
+          and run3["stdout_empty"] is True and run3["stdout_size_bytes"] == 0
+          and run3["simulation_sha256"] is None and run3["validation"] is None
+          and run3["accepted"] is False and run3["accepted_steps"] == 0
+          and run3["accepted_fields"] == [] and run3["no_accepted_case"] is True
+          and run3["no_complete_summary"] is True,
+          "le refus unique de bisect-3 ne fournit aucune sortie exploitable")
+    claim(diag3["spectral_fraction"] == 1.0 and diag3["iteration"] == 50
+          and diag3["newton_count"] == 50
+          and math.isclose(diag3["residual_after_displacement_allowance"],
+                           1.1690266600430535e-10, rel_tol=1e-12)
+          and math.isclose(diag3["residual_before_displacement_allowance"],
+                           3.4741692433809243e-10, rel_tol=1e-12)
+          and diag3["mechanical_tolerance"] == 1e-10
+          and diag3["tolerance_exceeded_after_displacement_allowance"] is True
+          and diag3["residual_after_displacement_allowance"] > diag3["mechanical_tolerance"]
+          and math.isclose(diag3["tolerance_excess_percent_after_displacement_allowance"],
+                           (diag3["residual_after_displacement_allowance"]
+                            / diag3["mechanical_tolerance"] - 1) * 100, rel_tol=1e-12)
+          and diag3["newton_target_residual"] == 1e-11
+          and math.isclose(diag3["residual_over_newton_target_factor"],
+                           diag3["residual_after_displacement_allowance"]
+                           / diag3["newton_target_residual"], rel_tol=1e-12)
+          and diag3["residual_units"] == "dimensionless"
+          and diag3["alternation_counter"]["used"] == 50
+          and diag3["alternation_counter"]["limit"] == 500
+          and diag3["newton_correction_cap"]["used"] == diag3["newton_count"] == 50
+          and diag3["newton_correction_cap"]["limit"] == 50
+          and diag3["alternation_and_newton_cap_distinct"] is True,
+          "le refus Newton de bisect-3 reste cohérent")
+    claim(scope3["planned_fraction_count"] == 27
+          and scope3["preceding_planned_fraction_count"] == 26
+          and scope3["preceding_fractions_inferred_from_code_path_only"] is True
+          and scope3["verifiable_step_outputs_available"] is False
+          and scope3["no_inference_from_refusal"] is True
+          and {"rounding cause", "physical instability", "absence of equilibrium",
+               "localization"} <= set(scope3["not_inferred"]),
+          "seules les fractions antérieures déduites du code sont documentées")
+    claim(last3["level"] == "bisect-2"
+          and last3["dominant_drop"]["grid_resolution"] == drop2["grid_resolution"]
+          and last3["target_grid_resolution"] == p1["target_grid_resolution"]
+          and last3["target_reached"] is False and last3["target_00625_reached"] is False
+          and last3["bisect3_interval"] is None and last3["bisect3_grid_resolution"] is None
+          and b3["conclusion"]["bisect3_accepted"] is False
+          and b3["conclusion"]["accepted_step_count_bisect3"] == 0
+          and b3["conclusion"]["localization_updated"] is False
+          and b3["conclusion"]["stability_convergence_validation_claimed"] is False
+          and b3["conclusion"]["thresholds_or_protocol_modified"] is False
+          and b3["conclusion"]["success_proof_fabricated"] is False,
+          "aucune localisation à la cible n'est déduite du refus bisect-3")
+
+    return f"""
+<h3>Raffinement emboîté du pas de charge à huit millimètres</h3>
+<p>À maillage <code>h = 8 mm</code> et binaire direct fixés, deux grilles emboîtées à
+{d.n(key1, "local_field_comparison/candidate_step_count")} et
+{d.n(key2, "local_field_comparisons/bisect2_vs_reference/candidate_step_count")} pas complètent la
+grille de référence à
+{d.n(key1, "local_field_comparison/reference_step_count")} pas
+{d.ref(key1)} {d.ref(key2)}. Le préfixe jusqu'à
+{d.n(key1, "energy_and_drop_checks/bisect_dominant_drop/before_fraction", "f2")} reste exact sur
+{d.n(key1, "prefix_up_to_0_90/fraction_count")} fractions communes aux niveaux acceptés, avec des
+différences nulles. La chute principale de <code>bisect-1</code> se situe entre les fractions
+{d.n(key1, "energy_and_drop_checks/bisect_dominant_drop/before_fraction", "f2")} et
+{d.n(key1, "energy_and_drop_checks/bisect_dominant_drop/after_fraction", "f3")} :
+{d.n(key1, "energy_and_drop_checks/bisect_dominant_drop/drop_N", "f2")} N, soit
+{d.n(key1, "energy_and_drop_checks/bisect_dominant_drop/relative_drop", "f2", "pct")}&nbsp;% de la
+force précédente, contre
+{d.n(key1, "energy_and_drop_checks/baseline_dominant_drop/drop_N", "f2")} N et
+{d.n(key1, "energy_and_drop_checks/baseline_dominant_drop/relative_drop", "f2", "pct")}&nbsp;% pour
+la grille de référence, avec un écart relatif d'amplitude entre paires de
+{d.n(key1, "successive_pair_reference_to_bisect1/amplitude/relative_difference", "f3", "pct")}&nbsp;%,
+sous le seuil de stabilité de
+{d.n(key1, "frozen_protocol_unchanged/stability_relative_tolerance", "f0", "pct")}&nbsp;% mais
+au-dessus du seuil de convergence de
+{d.n(key1, "frozen_protocol_unchanged/convergence_relative_tolerance", "f0", "pct")}&nbsp;%.
+La résolution de grille de cette chute vaut
+{d.n(key1, "energy_and_drop_checks/bisect_dominant_drop/grid_resolution", "g")}, puis
+{d.n(key2, "localization_only/dominant_drop/grid_resolution", "g")} pour <code>bisect-2</code>
+({d.n(key2, "localization_only/dominant_drop/before_fraction", "g")} →
+{d.n(key2, "localization_only/dominant_drop/after_fraction", "g")},
+{d.n(key2, "localization_only/dominant_drop/drop_N", "f2")} N,
+{d.n(key2, "localization_only/dominant_drop/relative_drop", "f2", "pct")}&nbsp;%), toujours
+au-dessus de la cible {d.n(key1, "frozen_protocol_unchanged/target_grid_resolution", "g")}, non
+atteinte et sans ambiguïté {d.ref("h8_bisect2_note")}.</p>
+<p>Le bilan énergétique n'est pas monotone : l'écart final signé entre travail et énergies
+stockées vaut
+{d.n(key1, "energy_and_drop_checks/baseline_final/work_gap_J", "f3", "milli")} mJ
+({d.n(key1, "energy_and_drop_checks/baseline_final/gap_rel_stored", "f3", "pct")}&nbsp;% de
+l'énergie stockée) pour la grille de référence, puis
+{d.n(key1, "energy_and_drop_checks/bisect_final/work_gap_J", "f3", "milli")} mJ
+({d.n(key1, "energy_and_drop_checks/bisect_final/gap_rel_stored", "f3", "pct")}&nbsp;%) pour
+<code>bisect-1</code> et remonte à
+{d.n(key2, "work_balance_and_gaps/bisect2_final/work_gap_J", "f3", "milli")} mJ
+({d.n(key2, "work_balance_and_gaps/bisect2_final/gap_rel_stored", "f3", "pct")}&nbsp;%) pour
+<code>bisect-2</code>, tandis que l'erreur relative entre paires sur le gap de travail baisse de
+{d.n(key2, "work_balance_and_gaps/gap_evolution/pair01_work_gap_J_max_relative_difference", "f3", "pct")}&nbsp;%
+à {d.n(key2, "work_balance_and_gaps/gap_evolution/pair12_work_gap_J_max_relative_difference", "f3", "pct")}&nbsp;%.
+Aucune extrapolation vers zéro n'est permise. Les seuils gelés distinguent la stabilité
+({d.n(key1, "frozen_protocol_unchanged/stability_relative_tolerance", "f0", "pct")}&nbsp;%) de la
+convergence ({d.n(key1, "frozen_protocol_unchanged/convergence_relative_tolerance", "f0", "pct")}&nbsp;%).
+Dès la première paire <code>baseline</code> → <code>bisect-1</code>, l'amplitude
+({d.n(key1, "successive_pair_reference_to_bisect1/amplitude/relative_difference", "f3", "pct")}&nbsp;%)
+et le travail trapézoïdal
+({d.n(key1, "successive_pair_reference_to_bisect1/convergence_failing_fields/work_trapezoid_J/max_relative_difference", "f3", "pct")}&nbsp;%)
+passent la stabilité mais échouent la convergence, tandis que l'écart de travail
+({d.n(key1, "successive_pair_reference_to_bisect1/stability_failing_fields/work_gap_J/max_relative_difference", "f3", "pct")}&nbsp;%)
+échoue aux deux seuils. La paire <code>bisect-1</code> → <code>bisect-2</code> échoue encore sur
+l'écart de travail
+({d.n(key2, "pair_bisect1_to_bisect2/work_gap_J_max_relative_difference", "f3", "pct")}&nbsp;%,
+au-dessus des deux seuils), tandis que son amplitude
+({d.n(key2, "pair_bisect1_to_bisect2/amplitude/relative_difference", "f3", "pct")}&nbsp;%) passe les
+deux seuils. Seule une observation de localisation est rapportée : aucune stabilité, convergence
+spatiale, validation expérimentale ou structurelle n'est revendiquée et les seuils comme le
+protocole restent inchangés.</p>
+<p>Les comparaisons directes et par miroir <code>x → -x</code> contrôlent les bijections de nœuds
+et d'éléments. Les forces et énergies communes restent proches : l'écart maximal de force sur les
+fractions communes vaut
+{d.n(key1, "local_field_comparison/maxima/force_direct_abs_difference_N/value", "f3")} N pour
+<code>bisect-1</code> contre la référence,
+{d.n(key2, "local_field_comparisons/bisect2_vs_reference/maxima/force_direct_abs_difference_N/value", "f3")} N
+pour <code>bisect-2</code> contre la référence et
+{d.n(key2, "local_field_comparisons/bisect2_vs_bisect1/maxima/force_direct_abs_difference_N/value", "f3")} N
+pour <code>bisect-2</code> contre <code>bisect-1</code>. L'écart absolu maximal de dommage entre
+calculs vaut
+{d.n(key1, "local_field_comparison/field_maxima/damage/direct/value", "f4")} en comparaison directe
+et {d.n(key1, "local_field_comparison/field_maxima/damage/mirrored/value", "f6")} après réflexion
+miroir pour <code>bisect-1</code> contre la référence ; pour <code>bisect-2</code> contre la
+référence, il vaut
+{d.n(key2, "local_field_comparisons/bisect2_vs_reference/field_maxima/damage/direct/value", "f4")} en
+direct et
+{d.n(key2, "local_field_comparisons/bisect2_vs_reference/field_maxima/damage/mirrored/value", "f6")}
+après miroir ; contre <code>bisect-1</code>, l'orientation s'inverse avec
+{d.n(key2, "local_field_comparisons/bisect2_vs_bisect1/field_maxima/damage/direct/value", "f6")} en
+direct et
+{d.n(key2, "local_field_comparisons/bisect2_vs_bisect1/field_maxima/damage/mirrored/value", "f4")}
+après miroir.</p>
+<p>L'unique tentative <code>bisect-3</code>, sur
+{d.n(key3, "failure_diagnostic_scope/planned_fraction_count")} fractions planifiées, est refusée par
+le solveur avec le code {d.n(key3, "run_refusal/solver_returncode")}, distinct du code
+{d.n(key3, "run_refusal/pilot_cli_refusal_exit_code")} du pilote : sortie standard vide
+({d.n(key3, "run_refusal/stdout_size_bytes")} octet), sans simulation, pas accepté, champ accepté
+ni localisation {d.ref(key3)} {d.ref("h8_bisect3_note")}. Ce refus unique ne laisse aucune sortie
+exploitable. L'échec intervient à la fraction
+{d.n(key3, "failure_diagnostic/spectral_fraction", "f1")}, itération
+{d.n(key3, "failure_diagnostic/iteration")}, avec
+{d.n(key3, "failure_diagnostic/newton_count")} corrections Newton, plafond Newton
+{d.n(key3, "failure_diagnostic/newton_correction_cap/used")} sur
+{d.n(key3, "failure_diagnostic/newton_correction_cap/limit")}, distinct du compteur d'alternance
+{d.n(key3, "failure_diagnostic/alternation_counter/used")} sur
+{d.n(key3, "failure_diagnostic/alternation_counter/limit")} : les
+résidus sans dimension valent
+{d.n(key3, "failure_diagnostic/residual_after_displacement_allowance", "s9")} après tolérance de
+déplacement, au-dessus de la tolérance
+{d.n(key3, "failure_diagnostic/mechanical_tolerance", "s1")} de
+{d.n(key3, "failure_diagnostic/tolerance_excess_percent_after_displacement_allowance", "f1")}&nbsp;%,
+pour une cible Newton de
+{d.n(key3, "failure_diagnostic/newton_target_residual", "s1")} (facteur
+{d.n(key3, "failure_diagnostic/residual_over_newton_target_factor", "f2")}) ; avant cette
+tolérance il vaut
+{d.n(key3, "failure_diagnostic/residual_before_displacement_allowance", "s9")}. Les
+{d.n(key3, "failure_diagnostic_scope/preceding_planned_fraction_count")} fractions antérieures ne
+sont déduites que du chemin de code, sans sortie vérifiable ; aucune cause d'arrondi, d'instabilité
+physique, d'absence d'équilibre ni de localisation n'est inférée, aucune relance n'est autorisée, et
+le dernier intervalle accepté reste celui de <code>bisect-2</code>
+({d.n(key3, "last_accepted_localization/dominant_drop/before_fraction", "g")} →
+{d.n(key3, "last_accepted_localization/dominant_drop/after_fraction", "g")} à
+{d.n(key3, "last_accepted_localization/dominant_drop/grid_resolution", "g")}), la cible
+{d.n(key3, "last_accepted_localization/target_grid_resolution", "g")} restant non atteinte
+{d.ref("h8_refinement_readme")}.</p>"""
+
+
+def tie2d_nonaffine(d):
+    key = "tie2d_proof"
+    raw = d.data(key)
+    claim(isinstance(raw, dict) and raw.get("kind") == "tie2d_nonaffine_compact_spatial_proof"
+          and raw.get("schema_version") == 1
+          and raw.get("study", {}).get("passed") is True
+          and raw.get("study", {}).get("failures") == 0,
+          "la preuve compacte du tirant est reconnue")
+    interp, crit = raw["interpretation"], raw["criteria"]
+    claim(interp["convergence_order_proven"] is False
+          and interp["elastic_only"] is True
+          and interp["experimental_validation"] is False
+          and "heterogeneity" in interp["nonaffinity_meaning"]
+          and crit["nonaffinity_min"] == 1e-4
+          and crit["affine_nonaffinity_max"] == 1e-7
+          and crit["loads_m"] == [0.0, 4e-5]
+          and crit["energy_decrease_min_J"] == 1e-8,
+          "le tirant reste élastique, sans ordre de convergence ni validation")
+    cases = raw["cases"]
+    expected = ["trapezoid|L0", "trapezoid|L1", "trapezoid|L2",
+                "rectangle|L0", "rectangle|L1", "rectangle|L2"]
+    claim(isinstance(cases, list) and [c["key"] for c in cases] == expected
+          and len(raw["study"]["pairs"]) == 6,
+          "les six cas du tirant sont présents")
+    traps = [c for c in cases if c["domain"] == "trapezoid"]
+    rects = [c for c in cases if c["domain"] == "rectangle"]
+    claim(len(traps) == 3 and len(rects) == 3, "trois maillages par domaine")
+    for case in cases:
+        ex = case["elasticity"]
+        claim(case["passed"] is True and case["failures"] == 0
+              and ex["all_steel_regime_elastic"] is True
+              and ex["max_damage"] == 0.0 and ex["max_kappa"] == 0.0
+              and ex["max_abs_steel_plastic_strain"] == 0.0
+              and ex["max_abs_steel_alpha"] == 0.0
+              and ex["max_abs_global_dissipation_J"] == 0.0
+              and ex["max_abs_segment_dissipation_step_J"] == 0.0
+              and ex["max_abs_steel_dissipation_density_J_m3"] == 0.0
+              and ex["max_abs_steel_strain"] < ex["yield_strain"]
+              and math.isclose(ex["yield_strain_fraction"],
+                               ex["max_abs_steel_strain"] / ex["yield_strain"],
+                               rel_tol=1e-12),
+              f"{case['key']} : élasticité sans plasticité exercée")
+        if case["domain"] == "trapezoid":
+            claim(case["nonaffinity"] >= crit["nonaffinity_min"],
+                  f"{case['key']} : non-affinité du trapèze au-dessus du seuil")
+        else:
+            claim(case["nonaffinity"] <= crit["affine_nonaffinity_max"],
+                  f"{case['key']} : non-affinité du rectangle au-dessous du seuil")
+    energy = raw["study"]["energies_J"]
+    trap_e = [energy["trapezoid"][f"L{i}"] for i in range(3)]
+    rect_e = [energy["rectangle"][f"L{i}"] for i in range(3)]
+    claim(trap_e[0] > trap_e[1] > trap_e[2]
+          and math.isclose(energy["trapezoid"]["total_decrease_L0_L2"],
+                           trap_e[0] - trap_e[2], rel_tol=1e-12)
+          and energy["trapezoid"]["total_decrease_L0_L2"] >= crit["energy_decrease_min_J"]
+          and all(math.isclose(rect_e[0], value, rel_tol=1e-8, abs_tol=1e-9)
+                  for value in rect_e),
+          "les énergies du trapèze décroissent et celles du rectangle restent égales")
+    pairs = raw["study"]["pairs"]
+    claim(all(p["abs_difference_over_tolerance"] <= 1.0 for p in pairs)
+          and math.isclose(raw["study"]["max_ratio"],
+                           max(p["abs_difference_over_tolerance"] for p in pairs),
+                           rel_tol=1e-12)
+          and raw["study"]["max_ratio"] <= 1.0
+          and all(case["max_ratio"] <= 1.0 for case in cases)
+          and cases[1]["max_ratio"] == max(case["max_ratio"] for case in cases),
+          "l'identité de Galerkin et les critères du tirant restent sous tolérance")
+    rows = []
+    for index, case in enumerate(cases):
+        p = f"cases/{index}/"
+        rows.append([
+            f'<code>{d.s(key, p + "key")}</code>',
+            f'{d.n(key, p + "geometry/nodes")} / {d.n(key, p + "geometry/triangles")} / '
+            f'{d.n(key, p + "geometry/free_dofs")}',
+            d.n(key, p + "stored_energy_J", "f9"),
+            d.n(key, p + "nonaffinity", "s3"),
+            d.n(key, p + "elasticity/max_abs_steel_strain", "s3"),
+            d.n(key, p + "elasticity/yield_strain_fraction", "f2", "pct"),
+        ])
+    return f"""
+<section id="tirant-non-affine"><h2>Tirant T3 armé : contrôle élastique non affine</h2>
+<p>Un lot distinct, <code>reinforced/validation/tie2d_nonaffine/</code>, vérifie hors ligne un
+tirant plan en béton élastique avec une barre d'acier droite et adhérente : trois maillages
+emboîtés <code>L0</code>, <code>L1</code> et <code>L2</code> × deux domaines, un trapèze
+spatialement non affine et un rectangle de contrôle affine, avec les deux chargements
+{d.n(key, "criteria/loads_m/0", "f0", "micro")} et
+{d.n(key, "criteria/loads_m/1", "f0", "micro")}&nbsp;µm, soit six cas réels. Le béton suit une
+loi élastique linéaire en contraintes planes : le dommage nul est imposé par la loi élastique
+(<code>damage = kappa = 0</code> par construction) et l'acier reste dans son domaine élastique ;
+la plasticité n'est pas exercée et aucune dissipation n'est mesurée
+{d.ref(key)} {d.ref("tie2d_results")}.</p>
+<p>La non-affinité mesure ici l'hétérogénéité <strong>spatiale</strong> du champ de déformation
+entre triangles, et non une erreur de calcul. Elle reste non nulle sur le trapèze à cause des
+bords inclinés et nulle à l'arrondi près sur le rectangle affine ; cette acception spatiale ne
+doit pas être confondue avec les recharges non affines où Newton échoue, mentionnées dans les
+limites du module. Les maillages sont non tensoriels après subdivision,
+l'adhérence est parfaite et les concentrations de contraintes aux extrémités de la barre et aux
+bords inclinés ne sont pas résolues {d.ref("tie2d_readme")}.</p>
+{table("Tirant T3 : six cas élastiques sur trois maillages et deux domaines",
+       ["cas", "nœuds / T3 / DDL libres", "énergie stockée (J)", "non-affinité",
+        "déformation acier max.", "fraction du seuil plastique (%)"],
+       rows, d.ref(key))}
+<p>Sur le trapèze, la non-affinité vaut de
+{d.n(key, "cases/0/nonaffinity", "f4")} à {d.n(key, "cases/2/nonaffinity", "f4")}, au-dessus du
+seuil {d.n(key, "criteria/nonaffinity_min", "s1")} ; sur le rectangle elle reste sous
+{d.n(key, "criteria/affine_nonaffinity_max", "s1")}. L'énergie stockée du trapèze décroît de
+{d.n(key, "study/energies_J/trapezoid/L0", "f9")} à
+{d.n(key, "study/energies_J/trapezoid/L2", "f9")}&nbsp;J, pour une baisse totale de
+{d.n(key, "study/energies_J/trapezoid/total_decrease_L0_L2", "s4")}&nbsp;J, tandis que celle du
+rectangle reste égale à {d.n(key, "study/energies_J/rectangle/L0", "g")}&nbsp;J. L'identité de
+Galerkin sur les maillages emboîtés reste sous tolérance, avec un écart maximal rapporté à la
+tolérance de {d.n(key, "study/max_ratio", "s4")}. Le ratio maximal de critère vaut
+{d.n(key, "cases/1/max_ratio", "f5")} et correspond à la déformation acier maximale de
+{d.n(key, "cases/1/elasticity/max_abs_steel_strain", "s4")} pour un seuil de
+{d.n(key, "cases/1/elasticity/yield_strain", "s3")}, soit
+{d.n(key, "cases/1/elasticity/yield_strain_fraction", "f2", "pct")}&nbsp;% du seuil. Ces
+constats vérifient l'équilibre, le travail, les énergies et la cohérence spatiale sur ces
+maillages ; ils ne démontrent aucun ordre de convergence spatiale et ne constituent
+ni une validation expérimentale ni une validation structurelle.</p>
+</section>"""
+
+
 def outlook(d):
     check_notched_beam(d)
     last = len(d.get("s3d", "stages")) - 1
@@ -4464,8 +5834,9 @@ plasticité. L’échec historique et le calcul partiel plus court restent des
 enregistrements distincts. Aucune validation expérimentale ni externe
 n’est acquise : le kit n’a pas été envoyé et ses tests synthétiques ne
 valident que le kit.</p>
-{spatial_study(d)}</section>
-
+{spatial_study(d)}
+{h8_refinement(d)}</section>
+{uncertainty_study(d)}
 <section id="tetra-hyperelastique"><h2>Grande déformation sur tétraèdres</h2>
 <p>Un tétraèdre soumis à des étirements suivant ses arêtes peut ensuite tourner
 sans emmagasiner davantage d’énergie. Les contraintes et les forces tournent avec
@@ -4507,7 +5878,7 @@ Le solveur vérifie les écarts imposés sur les arêtes et estime leur effet su
 à l’aide de la tangente. Il contrôle aussi la distorsion à partir des déplacements nodaux.
 Il peut refuser un état proche d’un mouvement rigide si la précision est insuffisante.
 Ces contrôles locaux ne bornent pas l’erreur globale de la solution.</p></section>
-
+{tie2d_nonaffine(d)}
 <section id="limites"><h2>Limites générales</h2>
 <ul>
 <li>La plasticité de von Mises avec écrouissage isotrope est disponible en petites
@@ -4614,6 +5985,8 @@ def reproduce(d):
         ("m2di_old", "environment/solver_binary_sha256"),
         ("spatial", "protocol/historical_binary_sha256"),
         ("spatial_h8", "solver_sha256"),
+        ("uncertainty", "calibration_ep134/reference_solver_sha256"),
+        ("uncertainty", "solver_fingerprints/Ep121-h8-direct"),
         ("ny384", "provenance/scale_binary_sha256"),
         ("ny512", "provenance/scale_binary_sha256"),
         ("ny768", "provenance/scale_binary_sha256"),
@@ -4648,6 +6021,10 @@ def reproduce(d):
                      ("cohesive", "binary_sha256"): "binaire cohésif",
                      ("spatial", "protocol/historical_binary_sha256"): "binaire historique pré-J2",
                      ("spatial_h8", "solver_sha256"): "binaire du cinquième niveau spatial",
+                     ("uncertainty", "calibration_ep134/reference_solver_sha256"):
+                         "binaire principal de la confrontation",
+                     ("uncertainty", "solver_fingerprints/Ep121-h8-direct"):
+                         "binaire isolé huit millimètres",
                      ("ny384", "provenance/scale_binary_sha256"): "binaire PCG isolé",
                      ("ny512", "provenance/scale_binary_sha256"): "binaire PCG isolé",
                      ("ny768", "provenance/scale_binary_sha256"): "binaire PCG isolé",

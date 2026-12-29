@@ -1,0 +1,448 @@
+{
+  "study": "Ep121 h8 nested load-step refinement pilot",
+  "status": "frozen_plan_no_measurement",
+  "refinement_axis": "load_step_nested_h8",
+  "model_identity": {
+    "specimen": "Ep121",
+    "level": "h-0.008",
+    "h_m": 0.008,
+    "model_sha256": "3dadf50680c8972ae4ad76986d9dc1ba19e7b2b11d17b03e240509e456c90f72",
+    "level_input_sha256": {
+      "baseline": "3dadf50680c8972ae4ad76986d9dc1ba19e7b2b11d17b03e240509e456c90f72",
+      "bisect-1": "23e4ee2c520306390771ff975505de0b4df5f279e7e2585becfad447c8ffcadf",
+      "bisect-2": "09010e74bdabcd0125a098aae42b30b4a81e6afb39fa23c2637adce441fe232e",
+      "bisect-3": "e578f8d07063e9bb176aaece1dce79a21f5ff9a2fd24a7ff3e69df64c7b871af"
+    },
+    "solver_sha256": "505ba9a60bdb5f93c0364e49aeea02daaa0716454e07e3d4bd43d19d5ce54d38",
+    "baseline_stdout_sha256": "e5b0647238108667231c183a9551b7f848be3a17de06b16231779bdaa02b3d0d",
+    "baseline_file_sha256": "4d5e7afd39d10f5a2a0f903e723c298b92332c71c4ea70ccd881d968e76aac08",
+    "baseline_canonical_sha256": "f49c4ff6f98eff094b2cab80f1abee06c8a593943cdc5babac9a453139e42776",
+    "nodes": 4755,
+    "triangles": 9144,
+    "points_sha256": "891164e549f09f68c5818ccd657bb422c94dfc741da7e603b9d45fa11a70f41e",
+    "cells_sha256": "9c8fefe0463447dfbda8405cf091852f15b36545ff56073f476e5f934084a482",
+    "max_edge_m": 0.007934043227841444,
+    "driven_nodes": 7,
+    "driven_span_m": 0.02,
+    "platen_nodes": [
+      4687,
+      4688,
+      4689,
+      4690,
+      4691,
+      4692,
+      4693
+    ],
+    "geometry_m": {
+      "length": 0.7,
+      "height": 0.2011,
+      "span": 0.5,
+      "thickness": 0.0531,
+      "notch_width": 0.002,
+      "notch_depth": 0.0996
+    },
+    "thickness_m": 0.0531,
+    "material_E_Pa_nu": [
+      37000000000.0,
+      0.21
+    ],
+    "at2": [
+      9.51638246386917,
+      0.01,
+      1e-05
+    ]
+  },
+  "protocol": {
+    "specimen": "Ep121",
+    "geometry_m": {
+      "length": 0.7,
+      "height": 0.2011,
+      "span": 0.5,
+      "thickness": 0.0531,
+      "notch_width": 0.002,
+      "notch_depth": 0.0996
+    },
+    "gc_J_m2": 9.51638246386917,
+    "ell_m": 0.01,
+    "eta": 1e-05,
+    "final_travel_m": 3.084863443309796e-05,
+    "requested_width_m": 0.02,
+    "baseline_steps": 20,
+    "baseline_fractions": [
+      0.05,
+      0.1,
+      0.15,
+      0.2,
+      0.25,
+      0.3,
+      0.35,
+      0.4,
+      0.45,
+      0.5,
+      0.55,
+      0.6,
+      0.65,
+      0.7,
+      0.75,
+      0.8,
+      0.85,
+      0.9,
+      0.95,
+      1.0
+    ],
+    "unilateral": true,
+    "align_pad": true,
+    "solver": "direct",
+    "mechanical_tolerance": 1e-10,
+    "damage_tolerance": 1e-09,
+    "jump_window": [
+      0.9,
+      0.95
+    ],
+    "timeout_s": 86400.0,
+    "reference_commit": "ba421d3436cfcd2541d3f28d42e6e649d7deff66",
+    "historical_binary_sha256": "fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b"
+  },
+  "nested_levels": [
+    {
+      "level": "baseline",
+      "depth": 0,
+      "steps": 20,
+      "extra_fractions": [],
+      "fractions": [
+        0.05,
+        0.1,
+        0.15,
+        0.2,
+        0.25,
+        0.3,
+        0.35,
+        0.4,
+        0.45,
+        0.5,
+        0.55,
+        0.6,
+        0.65,
+        0.7,
+        0.75,
+        0.8,
+        0.85,
+        0.9,
+        0.95,
+        1.0
+      ],
+      "window_intervals": [
+        [
+          0.9,
+          0.95
+        ]
+      ],
+      "max_window_grid_resolution": 0.05
+    },
+    {
+      "level": "bisect-1",
+      "depth": 1,
+      "steps": 21,
+      "extra_fractions": [
+        0.925
+      ],
+      "fractions": [
+        0.05,
+        0.1,
+        0.15,
+        0.2,
+        0.25,
+        0.3,
+        0.35,
+        0.4,
+        0.45,
+        0.5,
+        0.55,
+        0.6,
+        0.65,
+        0.7,
+        0.75,
+        0.8,
+        0.85,
+        0.9,
+        0.925,
+        0.95,
+        1.0
+      ],
+      "window_intervals": [
+        [
+          0.9,
+          0.925
+        ],
+        [
+          0.925,
+          0.95
+        ]
+      ],
+      "max_window_grid_resolution": 0.025
+    },
+    {
+      "level": "bisect-2",
+      "depth": 2,
+      "steps": 23,
+      "extra_fractions": [
+        0.9125,
+        0.925,
+        0.9375
+      ],
+      "fractions": [
+        0.05,
+        0.1,
+        0.15,
+        0.2,
+        0.25,
+        0.3,
+        0.35,
+        0.4,
+        0.45,
+        0.5,
+        0.55,
+        0.6,
+        0.65,
+        0.7,
+        0.75,
+        0.8,
+        0.85,
+        0.9,
+        0.9125,
+        0.925,
+        0.9375,
+        0.95,
+        1.0
+      ],
+      "window_intervals": [
+        [
+          0.9,
+          0.9125
+        ],
+        [
+          0.9125,
+          0.925
+        ],
+        [
+          0.925,
+          0.9375
+        ],
+        [
+          0.9375,
+          0.95
+        ]
+      ],
+      "max_window_grid_resolution": 0.0125
+    },
+    {
+      "level": "bisect-3",
+      "depth": 3,
+      "steps": 27,
+      "extra_fractions": [
+        0.90625,
+        0.9125,
+        0.91875,
+        0.925,
+        0.93125,
+        0.9375,
+        0.94375
+      ],
+      "fractions": [
+        0.05,
+        0.1,
+        0.15,
+        0.2,
+        0.25,
+        0.3,
+        0.35,
+        0.4,
+        0.45,
+        0.5,
+        0.55,
+        0.6,
+        0.65,
+        0.7,
+        0.75,
+        0.8,
+        0.85,
+        0.9,
+        0.90625,
+        0.9125,
+        0.91875,
+        0.925,
+        0.93125,
+        0.9375,
+        0.94375,
+        0.95,
+        1.0
+      ],
+      "window_intervals": [
+        [
+          0.9,
+          0.90625
+        ],
+        [
+          0.90625,
+          0.9125
+        ],
+        [
+          0.9125,
+          0.91875
+        ],
+        [
+          0.91875,
+          0.925
+        ],
+        [
+          0.925,
+          0.93125
+        ],
+        [
+          0.93125,
+          0.9375
+        ],
+        [
+          0.9375,
+          0.94375
+        ],
+        [
+          0.94375,
+          0.95
+        ]
+      ],
+      "max_window_grid_resolution": 0.00625
+    }
+  ],
+  "criteria": {
+    "fixed_before_measurement": true,
+    "physical_protocol_unchanged": {
+      "mechanical_residual_max": 1e-10,
+      "damage_residual_max": 1e-09,
+      "force_balance_abs_N": 1e-05,
+      "force_balance_rel": 1e-09,
+      "energy_abs_J": 1e-09,
+      "energy_rel": 1e-09,
+      "elastic_abs_J": 1e-12,
+      "elastic_rel": 1e-08,
+      "prepeak_gap_max": 0.001,
+      "global_gap_max": 0.05
+    },
+    "identity": {
+      "specimen": "Ep121",
+      "h_m": 0.008,
+      "model_sha256": "3dadf50680c8972ae4ad76986d9dc1ba19e7b2b11d17b03e240509e456c90f72",
+      "level_input_sha256": {
+        "baseline": "3dadf50680c8972ae4ad76986d9dc1ba19e7b2b11d17b03e240509e456c90f72",
+        "bisect-1": "23e4ee2c520306390771ff975505de0b4df5f279e7e2585becfad447c8ffcadf",
+        "bisect-2": "09010e74bdabcd0125a098aae42b30b4a81e6afb39fa23c2637adce441fe232e",
+        "bisect-3": "e578f8d07063e9bb176aaece1dce79a21f5ff9a2fd24a7ff3e69df64c7b871af"
+      },
+      "solver_sha256": "505ba9a60bdb5f93c0364e49aeea02daaa0716454e07e3d4bd43d19d5ce54d38",
+      "baseline_stdout_sha256": "e5b0647238108667231c183a9551b7f848be3a17de06b16231779bdaa02b3d0d",
+      "baseline_file_sha256": "4d5e7afd39d10f5a2a0f903e723c298b92332c71c4ea70ccd881d968e76aac08",
+      "baseline_canonical_sha256": "f49c4ff6f98eff094b2cab80f1abee06c8a593943cdc5babac9a453139e42776",
+      "mesh_points_sha256": "891164e549f09f68c5818ccd657bb422c94dfc741da7e603b9d45fa11a70f41e",
+      "mesh_cells_sha256": "9c8fefe0463447dfbda8405cf091852f15b36545ff56073f476e5f934084a482",
+      "nodes": 4755,
+      "triangles": 9144,
+      "platen_nodes": [
+        4687,
+        4688,
+        4689,
+        4690,
+        4691,
+        4692,
+        4693
+      ]
+    },
+    "diagnostic_comparison": {
+      "units": {
+        "force_N": "N",
+        "cmod_m": "m",
+        "energies_J": "J",
+        "fractions_grid_resolution": "dimensionless fraction"
+      },
+      "absolute_sensitivities": {
+        "force_N": 0.001,
+        "cmod_m": 1e-09,
+        "energy_J": 1e-06
+      },
+      "relative_tolerances": {
+        "stability": 0.05,
+        "convergence": 0.01
+      },
+      "prefix_agreement_up_to_0_90": {
+        "fractions": "all common fractions <= 0.90",
+        "force_N_abs": 1e-06,
+        "cmod_m_abs": 1e-12,
+        "energy_J_abs": 1e-09,
+        "relative": 1e-09,
+        "reason": "same load-step sequence up to 0.90; differences can only be solver roundoff or non-determinism"
+      },
+      "dominant_drop": {
+        "definition": "largest positive consecutive force drop over the whole path, not only inside the window; ties keep earliest",
+        "detection_abs_N": 0.001,
+        "detection_rel": 1e-09,
+        "quasi_tie_abs_N": 0.001,
+        "quasi_tie_rel": 1e-06,
+        "absent_drop_rule": "absent drop fails localization, stability and convergence",
+        "inside_window": [
+          0.9,
+          0.95
+        ],
+        "target_grid_resolution": 0.00625
+      },
+      "localization": {
+        "rule": "all four levels have a present, unambiguous dominant drop inside [0.90, 0.95] and the finest grid resolution is at most target_grid_resolution"
+      },
+      "stability": {
+        "rule": "each of 0->1, 1->2, 2->3 has nested drop brackets, drop amplitude and all common-fraction force/CMOD/energies within stability tolerance; prefix agreement <=0.90"
+      },
+      "convergence": {
+        "rule": "all three successive pairs satisfy stricter convergence tolerance, bracket nesting, amplitude, prefix agreement, and every normalised change per metric does not increase across 0->1->2->3",
+        "monotonic_tie_rel": 1e-06,
+        "not_general_proof": "a passing diagnostic does not prove load-step or spatial convergence"
+      },
+      "rationale": "thresholds are fixed before results; SI absolute floors are reporting sensitivities (1 mN, 1 nm, 1 uJ), relative tolerances are dimensionless (5% stability aligned with the existing energy diagnostic, 1% convergence); comparisons use max(|a|,|b|) with zero-safe floors"
+    },
+    "not_claimed": [
+      "no general load-step convergence order or proof",
+      "no spatial convergence claim",
+      "no closed energy balance",
+      "no experimental validation",
+      "no repeatability estimate"
+    ]
+  },
+  "historical_refusals_preserved": [
+    {
+      "label": "h8_direct_initial_attempt",
+      "fraction": 0.95,
+      "iteration": 38,
+      "newton": 50,
+      "fixed_damage_newton_residual": 1.61e-10,
+      "accepted_history": false,
+      "source": "mesh_refinement/README.md"
+    },
+    {
+      "label": "h8_full_load_refusal_d1ddcd1",
+      "fraction": 1.0,
+      "iteration": 60,
+      "newton": 50,
+      "residual": 2.2905756678755175e-10,
+      "input_sha256": "3dadf50680c8972ae4ad76986d9dc1ba19e7b2b11d17b03e240509e456c90f72",
+      "solver_sha256": "3adcf1221ebda0c89158cede1a4fadbd8f7d624cc4492b18645e98e151bbb6ab",
+      "accepted_history": false,
+      "source": "mesh_refinement/README.md"
+    }
+  ],
+  "limitations": [
+    "All cases share one h = 8 mm mesh; this is not a spatial study.",
+    "Only the load grid changes inside 0.90--0.95; parameters stay frozen.",
+    "The accepted baseline is one direct run; earlier refusals stay refused.",
+    "Dominant drop is searched over the whole path; outside window fails.",
+    "Diagnostic thresholds are fixed before measurement and never relaxed.",
+    "No general convergence proof, closed balance, repeatability or experimental validation is claimed.",
+    "Raw fields stay outside the repository; no private paths are stored."
+  ]
+}

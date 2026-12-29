@@ -3,8 +3,8 @@
 
 This is a profiling harness, not an optimization.  It profiles one of the
 explicitly registered solver versions (70f71081, ba421d34, e3d01d94, 93e6d91d
-or the unmeasured build identities d1ddcd1 and a49697d) on one small pure-bending
-case, with
+or the unmeasured build identities d1ddcd1, a49697d and e4a4f23) on one small
+pure-bending case, with
 a strict host/cgroup memory preflight, an exclusive
 flock around every heavy solver process, three complete solves per requested
 thread count, and an independent recomputation of the residual and of the
@@ -55,13 +55,17 @@ HISTORICAL_BINARY_SHA256 = (
 # Each campaign identity is fixed by its exact commit, solver source digest and
 # observed clean-build binary digest.  The historical JSON keeps the 70f71081
 # identity; ba421d34 is the Newton campaign, e3d01d94 is the J2 campaign, and
-# 93e6d91d is the AT2 campaign.  d1ddcd1 and a49697d are unmeasured build
-# identities only: their exact pinned sources and clean-build binary are
+# 93e6d91d is the AT2 campaign.  d1ddcd1, a49697d and e4a4f23 are unmeasured
+# build identities only: their exact pinned sources and clean-build binary are
 # admitted, without a campaign report or a measurement.  The a49697d identity
 # pins reference commit a49697deb637258165f5a8c2554601e8947e67a3, whose 38
 # solver sources are identical to archive 6f2f987534bc6888f2ee455d15fd4aa42b9c42b7;
 # its shared binary was built and verified from archive 6f2f987, not rebuilt
-# from a49697d.
+# from a49697d.  The e4a4f23 identity pins the J2 candidate commit; its 38
+# solver sources are identical to dbc909f718a11e655a678d98a697124d9ef4499f,
+# where the clean-build plane binary was rebuilt and measured; no perf/phase5
+# campaign report is registered or attributed to e4a4f23, and the historical
+# e3d01d94 J2 campaign is kept unchanged.
 SOLVER_VERSIONS = {
     "70f71081": {
         "commit": PINNED_BASE_COMMIT,
@@ -111,6 +115,15 @@ SOLVER_VERSIONS = {
         ),
         "binary_sha256": (
             "505ba9a60bdb5f93c0364e49aeea02daaa0716454e07e3d4bd43d19d5ce54d38"
+        ),
+    },
+    "e4a4f23": {
+        "commit": "e4a4f238d60eb2b389f7d87d48e3ba923880d3e6",
+        "sources_sha256": (
+            "55fed97d6ec05722ccea1dca3efb6b1a609ff8ce3568ab1cdf427db5b2fca1c1"
+        ),
+        "binary_sha256": (
+            "f0968d1c8798feaa856fb689312872bebf1bebb52574814e7d31b1ca32ce3549"
         ),
     },
 }
