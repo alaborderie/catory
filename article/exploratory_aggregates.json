@@ -1,0 +1,141 @@
+{
+  "schema": "exploratory_derived_aggregates_v1",
+  "kind": "original_derived_aggregates_only",
+  "public_replay_available": false,
+  "raw_report_published": false,
+  "private_paths_or_fingerprints": false,
+  "wu": {
+    "conditions": 4,
+    "specimens_per_condition": 1,
+    "reference_formulations": 2,
+    "h1_0_10": {
+      "r_k_min": 0.0994,
+      "r_k_max": 0.2304,
+      "r_eps_min": -0.1872,
+      "r_eps_max": -0.0904
+    },
+    "h3_0_10": {
+      "r_k_min": 0.1558,
+      "r_k_max": 0.2233,
+      "r_eps_min": -0.1826,
+      "r_eps_max": -0.1348
+    },
+    "h1_10_pcr_high_shrinkage": {
+      "conditions": 2,
+      "r_k_min": -0.2964,
+      "r_k_max": -0.2527,
+      "r_eps_min": 0.3382,
+      "r_eps_max": 0.4212,
+      "load_10kn_fraction_of_pcr_min": 0.77,
+      "load_10kn_fraction_of_pcr_max": 0.86
+    },
+    "h1_10_pcr_low_shrinkage": {
+      "conditions": 2,
+      "r_k_min": -0.0177,
+      "r_k_max": 0.0226
+    },
+    "h3_intervals": ["0→10", "0→Pcr"],
+    "h3_10_pcr_invariant": true,
+    "h2_identical_to_h1": true,
+    "averaging": false,
+    "calibration": false,
+    "experimental_threshold": false,
+    "retrospective": true,
+    "blind": false,
+    "independent": false,
+    "validation": false,
+    "causality": false,
+    "limits": {
+      "repetitions": 0,
+      "uncertainties_documented": false,
+      "values_rounded": true,
+      "zero_resolution_documented": false,
+      "origin_equation_a1_computed_not_lvdt": true,
+      "origin_tabulated_mismatch_conditions": 2,
+      "poisson_measured": false,
+      "prism_length_m": 1.1,
+      "gauge_length_m": 0.9,
+      "outside_gauge_each_end_m": 0.1,
+      "gauge_centering_deduced_from_geometry": true,
+      "gauge_centering_instrumentally_confirmed": false,
+      "transfer_length_min_m": 0.12,
+      "transfer_length_max_m": 0.14,
+      "elastic_concrete_no_shrinkage_creep_damage": true,
+      "perfect_bond_no_slip": true,
+      "single_straight_bar": true
+    }
+  },
+  "h8": {
+    "window_min": 0.9,
+    "window_max": 1.0,
+    "substeps_total": 8,
+    "substeps_bisect1": 3,
+    "substeps_bisect2": 5,
+    "energy_recomposition_states": 10,
+    "reaction_controls": 10,
+    "energy_recomposition_all_pass": true,
+    "reaction_controls_all_pass": true,
+    "closed_platens": 7,
+    "open_platens": 0,
+    "all_coherent": true,
+    "incompatible_count": 0,
+    "indeterminate_count": 0,
+    "min_M_J": 8.64195779e-7,
+    "min_B_J": 1.39394358e-17,
+    "min_margin_M_minus_B_J": 8.64195779e-7,
+    "negative_delta_e_steps": 1,
+    "negative_gap_trap_steps": 2,
+    "intermediate_points_checked": 2,
+    "intermediate_exceedances": 0,
+    "work_J": {
+      "bisect1": 0.00415306302,
+      "bisect2_restricted": 0.00415342746,
+      "bisect2_complete": 0.00437030411,
+      "total_difference": 0.000217241095,
+      "quadrature_difference": 0.000216876648,
+      "states_difference": 3.64446523e-7
+    },
+    "intervals": [
+      {
+        "bounds": "0,90→0,925",
+        "base": 0.00140912414,
+        "restreint": 0.001409205,
+        "complet": 0.00162642623,
+        "quadrature": 0.000217221235,
+        "etats": 8.08606251e-8,
+        "total": 0.000217302095
+      },
+      {
+        "bounds": "0,925→0,95",
+        "base": 0.000959554027,
+        "restreint": 0.000959678283,
+        "complet": 0.000959333696,
+        "quadrature": -3.44586367e-7,
+        "etats": 1.24255421e-7,
+        "total": -2.20330946e-7
+      },
+      {
+        "bounds": "0,95→1,0",
+        "base": 0.00178438486,
+        "restreint": 0.00178454419,
+        "complet": 0.00178454419,
+        "quadrature": 0.0,
+        "etats": 1.59330477e-7,
+        "total": 1.59330477e-7
+      }
+    ],
+    "conditional_on": ["H_R", "H_D", "equilibrium_supposed"],
+    "hr_observable_from_stdout": false,
+    "hd_observable_from_stdout": false,
+    "sensitivity_is_error_bound": false,
+    "physical_dissipation_measured": false,
+    "stability_proven": false,
+    "convergence_proven": false,
+    "causality_inferred": false,
+    "validation": false,
+    "gap_control_applied": false,
+    "historical_bisect3_refused": true,
+    "historical_refusal_retained": true,
+    "public_raw_data_available": false
+  }
+}

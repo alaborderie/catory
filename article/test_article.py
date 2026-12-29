@@ -465,6 +465,48 @@ class Article(unittest.TestCase):
                          "aucun dommage ni aucune dissipation ne sont mesurés"):
             self.assertNotIn(obsolete, self.text)
 
+    def test_exploratory_studies_are_rendered_with_separate_sources_and_limits(self):
+        for text in (
+                "article/wu_elastic_source.json",
+                "article/exploratory_aggregates.json",
+                "article/exploratory_notice.md",
+                "10.26190/unsworks/23066",
+                'data-s="wu_public_source"', 'data-s="exploratory_aggregates"',
+                'data-s="exploratory_notice"',
+                "Études exploratoires : tirant élastique Wu et bilan énergie-travail du niveau à huit millimètres",
+                "Confrontation élastique exploratoire rétrospective du tirant Wu",
+                "Bilan incrémental énergie-travail conditionnel du niveau <code>h = 8 mm</code>",
+                "9,94", "23,04", "-18,72", "-9,04",
+                "15,58", "22,33", "-18,26", "-13,48",
+                "-29,64", "-25,27", "-1,77", "2,26", "faible retrait",
+                "volume net du béton sur le",
+                "agrégée <code>R_K</code>", "même maillage",
+                "supposée centrée par déduction géométrique", "sous cette hypothèse",
+                "durée de la série à retrait élevé",
+                "dissipation supplémentaire hors fissuration positive ou nulle",
+                "Indépendamment de <code>H_R</code> et <code>H_D</code>",
+                "8,64195779·10⁻⁷", "1,39394358·10⁻¹⁷",
+                "2,17241095·10⁻⁴", "2,16876648·10⁻⁴", "3,64446523·10⁻⁷",
+                "non aveugle et non indépendante",
+                "aucune validation expérimentale ou structurelle",
+                "sous les seules hypothèses <code>H_R</code>",
+                "ne mesure aucune dissipation physique",
+                "ne prouve ni stabilité",
+                "identité arithmétique sur les états",
+                "porte sur les sous-pas vrais et leur statut <code>coherent</code>",
+                "Les repères historiques restent conservés",
+                "refusée par le solveur", "aucune relance",
+                "déduit aucun statut ni refus"):
+            self.assertIn(text, self.text)
+        start = self.text.index('<section id="etudes-exploratoires">')
+        end = self.text.index('<section id="limites">', start)
+        section = self.text[start:end]
+        for pattern in (r"\b[A-Z]{3}\d{1,2}(?:_\w+)*\b", r"\bphase\d+(?:_\w+)*\b",
+                        r"\b[0-9a-f]{32,}\b", r"/(?:home|Users|root)/", r"\.t3\b"):
+            self.assertIsNone(re.search(pattern, section), pattern)
+        self.assertNotIn("validation expérimentale acquise", section)
+        self.assertNotIn("preuve de stabilité", section)
+
     def test_j2_definition_and_high_p_limits_are_not_hydrostatic_pressure(self):
         self.assertIn("déformation plastique équivalente cumulée", self.text)
         self.assertIn("sans dimension", self.text)
@@ -1999,6 +2041,220 @@ class Tie2dOnly(unittest.TestCase):
         for index, change in enumerate(changes):
             with self.subTest(mutation=index):
                 self.refused(change)
+
+
+class ExploratoryOnly(unittest.TestCase):
+    """Contrôle pur de l'extension exploratoire Wu et bilan énergie-travail du niveau h = 8 mm."""
+
+    def render(self, overrides=None):
+        doc = MemoryDoc()
+        doc.overrides.update(overrides or {})
+        return build.exploratory_studies(doc)
+
+    def json_override(self, key, change):
+        data = json.loads((ROOT / build.SOURCES[key][0]).read_text(encoding="utf-8"))
+        change(data)
+        return {key: json.dumps(data)}
+
+    def refused(self, overrides):
+        with self.assertRaisesRegex(SystemExit, "ne soutiennent plus"):
+            self.render(overrides)
+
+    def test_exploratory_section_renders_separate_sources_and_limits(self):
+        text = self.render()
+        page = Page(text)
+        self.assertEqual(page.errors, [])
+        for chunk in page.prose:
+            left = re.sub(NAMES, "", chunk)
+            self.assertIsNone(re.search(r"\d", left), chunk.strip())
+        for pattern in (r"/(?:home|Users|root)/", r"\.t3\b", r"\.claude", r"\.agents",
+                        r"[\w.+-]+@[\w-]+\.\w+", r"\bphase\d+(?:_\w+)*\b",
+                        r"\b[0-9a-f]{32,}\b", r"\b[A-Z]{3}\d{1,2}(?:_\w+)*\b"):
+            self.assertIsNone(re.search(pattern, text), pattern)
+        for benign in ("phase sans chiffre", "H1_0_10", "bisect-1", "h = 8 mm",
+                       "r_k_min", "article/exploratory_notice.md"):
+            self.assertIsNone(build.PRIVATE_PATH_PATTERN.search(benign), benign)
+            self.assertIsNone(build.INDIVIDUAL_ID_PATTERN.search(benign), benign)
+        self.assertIsNotNone(build.PRIVATE_PATH_PATTERN.search("phase" + "9_rapport"))
+        self.assertIsNotNone(build.INDIVIDUAL_ID_PATTERN.search("ST" + "N99_suite"))
+        for expected in (
+                "10.26190/unsworks/23066",
+                "article/wu_elastic_source.json",
+                "article/exploratory_aggregates.json",
+                "article/exploratory_notice.md",
+                'data-p="wu/h1_0_10/r_k_min"',
+                'data-p="wu/h3_0_10/r_k_max"',
+                'data-p="wu/h1_10_pcr_high_shrinkage/r_k_min"',
+                'data-p="wu/h1_10_pcr_high_shrinkage/r_k_max"',
+                'data-p="wu/h1_10_pcr_high_shrinkage/load_10kn_fraction_of_pcr_min"',
+                'data-p="wu/h1_10_pcr_low_shrinkage/r_k_min"',
+                'data-p="wu/h1_10_pcr_low_shrinkage/r_k_max"',
+                "-1,77", "2,26", "faible retrait",
+                'data-p="h8/min_margin_M_minus_B_J"',
+                'data-p="h8/work_J/quadrature_difference"',
+                'data-p="h8/work_J/states_difference"',
+                "volume net du béton sur le",
+                "agrégée <code>R_K</code>", "du signe observé", "de <code>Pcr</code>",
+                "supposée centrée par déduction géométrique",
+                "sous cette hypothèse", "durée de la série à retrait élevé",
+                "non aveugle et non indépendante",
+                "aucune validation expérimentale ou structurelle",
+                "aucune reproductibilité publique de données absentes",
+                "sous les seules hypothèses <code>H_R</code>",
+                "<code>H_D</code> (dissipation supplémentaire hors fissuration positive ou nulle)",
+                "Indépendamment de <code>H_R</code> et <code>H_D</code>",
+                "décomposition descriptive",
+                "identité arithmétique sur les états",
+                "porte sur les sous-pas vrais et leur statut <code>coherent</code>",
+                "ne mesure aucune dissipation physique",
+                "ne prouve ni stabilité, ni convergence",
+                "du niveau <code>h = 8 mm</code>",
+                "Les repères historiques restent conservés",
+                "refusée par le solveur",
+                "dernier intervalle accepté reste celui de <code>bisect-2</code>",
+                "Décomposition descriptive du travail trapézoïdal (J)"):
+            self.assertIn(expected, text)
+
+    def test_exploratory_source_and_aggregate_mutations_stop_the_section(self):
+        agg = "exploratory_aggregates"
+        src = "wu_public_source"
+        changes = [
+            (agg, lambda d: d.update(schema="autre")),
+            (agg, lambda d: d.update(kind="autre")),
+            (agg, lambda d: d.update(public_replay_available=True)),
+            (agg, lambda d: d.update(raw_report_published=True)),
+            (agg, lambda d: d.update(private_paths_or_fingerprints=True)),
+            (agg, lambda d: d.update(raw_report={"path": "absent"})),
+            (agg, lambda d: d["wu"].update(conditions=3)),
+            (agg, lambda d: d["wu"]["h1_0_10"].update(r_k_min=-0.01)),
+            (agg, lambda d: d["wu"]["h1_0_10"].update(r_k_max=0.01)),
+            (agg, lambda d: d["wu"]["h1_0_10"].update(r_eps_max=0.01)),
+            (agg, lambda d: d["wu"]["h3_0_10"].update(r_k_min=-0.01)),
+            (agg, lambda d: d["wu"]["h3_0_10"].update(r_k_max=0.01)),
+            (agg, lambda d: d["wu"]["h3_0_10"].update(r_eps_min=0.01)),
+            (agg, lambda d: d["wu"]["h1_0_10"].update(r_k_min=0.12)),
+            (agg, lambda d: d["wu"]["h1_0_10"].update(r_k_max=0.24)),
+            (agg, lambda d: d["wu"]["h1_0_10"].update(r_eps_min=-0.19)),
+            (agg, lambda d: d["wu"]["h1_0_10"].update(r_eps_max=-0.08)),
+            (agg, lambda d: d["wu"]["h3_0_10"].update(r_k_min=0.16)),
+            (agg, lambda d: d["wu"]["h3_0_10"].update(r_k_max=0.21)),
+            (agg, lambda d: d["wu"]["h3_0_10"].update(r_eps_min=-0.17)),
+            (agg, lambda d: d["wu"]["h3_0_10"].update(r_eps_max=-0.14)),
+            (agg, lambda d: d["wu"]["h1_10_pcr_high_shrinkage"].update(r_k_min=-0.29)),
+            (agg, lambda d: d["wu"]["h1_10_pcr_high_shrinkage"].update(r_k_max=-0.26)),
+            (agg, lambda d: d["wu"]["h1_10_pcr_high_shrinkage"].update(r_eps_min=0.35)),
+            (agg, lambda d: d["wu"]["h1_10_pcr_high_shrinkage"].update(r_eps_max=0.40)),
+            (agg, lambda d: d["wu"]["h1_10_pcr_high_shrinkage"].update(
+                load_10kn_fraction_of_pcr_min=0.80)),
+            (agg, lambda d: d["wu"]["h1_10_pcr_high_shrinkage"].update(
+                load_10kn_fraction_of_pcr_max=0.80)),
+            (agg, lambda d: d["wu"]["h1_10_pcr_low_shrinkage"].update(r_k_min=-0.02)),
+            (agg, lambda d: d["wu"]["h1_10_pcr_low_shrinkage"].update(r_k_max=0.03)),
+            (agg, lambda d: d["wu"].update(h3_10_pcr_invariant=False)),
+            (agg, lambda d: d["wu"].update(h2_identical_to_h1=False)),
+            (agg, lambda d: d["wu"].update(averaging=True)),
+            (agg, lambda d: d["wu"].update(calibration=True)),
+            (agg, lambda d: d["wu"].update(validation=True)),
+            (agg, lambda d: d["wu"].update(causality=True)),
+            (agg, lambda d: d["wu"].update(blind=True)),
+            (agg, lambda d: d["wu"].update(retrospective=False)),
+            (agg, lambda d: d["wu"]["limits"].update(repetitions=1)),
+            (agg, lambda d: d["wu"]["limits"].update(uncertainties_documented=True)),
+            (agg, lambda d: d["wu"]["limits"].update(origin_equation_a1_computed_not_lvdt=False)),
+            (agg, lambda d: d["wu"]["limits"].update(origin_tabulated_mismatch_conditions=1)),
+            (agg, lambda d: d["wu"]["limits"].update(prism_length_m=1.2)),
+            (agg, lambda d: d["wu"]["limits"].update(transfer_length_max_m=0.1)),
+            (agg, lambda d: d["wu"]["limits"].update(
+                gauge_centering_deduced_from_geometry=False)),
+            (agg, lambda d: d["wu"]["limits"].update(
+                gauge_centering_instrumentally_confirmed=True)),
+            (agg, lambda d: d["wu"]["limits"].update(extra=1)),
+            (agg, lambda d: d["h8"].update(window_min=0.8)),
+            (agg, lambda d: d["h8"].update(substeps_total=7)),
+            (agg, lambda d: d["h8"].update(substeps_bisect1=4)),
+            (agg, lambda d: d["h8"].update(energy_recomposition_states=9)),
+            (agg, lambda d: d["h8"].update(reaction_controls=9)),
+            (agg, lambda d: d["h8"].update(energy_recomposition_all_pass=False)),
+            (agg, lambda d: d["h8"].update(reaction_controls_all_pass=False)),
+            (agg, lambda d: d["h8"].update(closed_platens=6)),
+            (agg, lambda d: d["h8"].update(open_platens=1)),
+            (agg, lambda d: d["h8"].update(all_coherent=False)),
+            (agg, lambda d: d["h8"].update(incompatible_count=1)),
+            (agg, lambda d: d["h8"].update(indeterminate_count=1)),
+            (agg, lambda d: d["h8"].update(min_M_J=-1e-7)),
+            (agg, lambda d: d["h8"].update(min_B_J=-1e-17)),
+            (agg, lambda d: d["h8"].update(min_margin_M_minus_B_J=1e-7)),
+            (agg, lambda d: d["h8"].update(negative_delta_e_steps=0)),
+            (agg, lambda d: d["h8"].update(negative_gap_trap_steps=1)),
+            (agg, lambda d: d["h8"].update(intermediate_points_checked=1)),
+            (agg, lambda d: d["h8"].update(intermediate_exceedances=1)),
+            (agg, lambda d: d["h8"]["work_J"].update(total_difference=0.0)),
+            (agg, lambda d: d["h8"]["work_J"].update(quadrature_difference=0.001)),
+            (agg, lambda d: d["h8"]["work_J"].update(states_difference=0.0)),
+            (agg, lambda d: d["h8"]["work_J"].update(extra=1)),
+            (agg, lambda d: d["h8"]["intervals"][0].update(quadrature=0.0)),
+            (agg, lambda d: d["h8"]["intervals"][0].update(extra=1)),
+            (agg, lambda d: d["h8"]["intervals"][1].update(quadrature=1e-7)),
+            (agg, lambda d: d["h8"]["intervals"][2].update(restreint=0.0017)),
+            (agg, lambda d: d["h8"]["conditional_on"].remove("H_D")),
+            (agg, lambda d: d["h8"].update(hr_observable_from_stdout=True)),
+            (agg, lambda d: d["h8"].update(hd_observable_from_stdout=True)),
+            (agg, lambda d: d["h8"].update(sensitivity_is_error_bound=True)),
+            (agg, lambda d: d["h8"].update(physical_dissipation_measured=True)),
+            (agg, lambda d: d["h8"].update(stability_proven=True)),
+            (agg, lambda d: d["h8"].update(convergence_proven=True)),
+            (agg, lambda d: d["h8"].update(causality_inferred=True)),
+            (agg, lambda d: d["h8"].update(validation=True)),
+            (agg, lambda d: d["h8"].update(gap_control_applied=True)),
+            (agg, lambda d: d["h8"].update(historical_bisect3_refused=False)),
+            (agg, lambda d: d["h8"].update(historical_refusal_retained=False)),
+            (agg, lambda d: d["h8"].update(public_raw_data_available=True)),
+            (src, lambda d: d["wu"].update(doi="10.0000/autre")),
+            (src, lambda d: d["wu"].update(year=2011)),
+            (src, lambda d: d["wu"].update(third_party_tables_reproduced=True)),
+            (src, lambda d: d["wu"].update(resultats={"r_k": 0.1})),
+            (src, lambda d: d["wu"].update(scope=("ST" + "N99 avant fissuration"))),
+            (src, lambda d: d["wu"].update(scope=("ST" + "N99_suite"))),
+            (src, lambda d: d["wu"].update(scope=("phase" + "9/rapport"))),
+            (src, lambda d: d["wu"].update(scope=("phase" + "9_rapport"))),
+            (src, lambda d: d["wu"].update(scope="a" * 64)),
+        ]
+        for index, (key, change) in enumerate(changes):
+            with self.subTest(mutation=index, key=key):
+                self.refused(self.json_override(key, change))
+
+    def test_exploratory_notice_and_historical_mutations_stop_the_section(self):
+        notice = (ROOT / build.SOURCES["exploratory_notice"][0]).read_text(encoding="utf-8")
+        for old, new in (
+                ("aucune validation expérimentale ou structurelle", "validation acquise"),
+                ("conditionnel à H_R, H_D et à l'équilibre supposé", "inconditionnel"),
+                ("Les refus historiques et le refus unique de bisect-3 restent conservés",
+                 "Les refus sont retirés"),
+                ("Aucun chemin privé ni aucune empreinte privée", "Chemin public"),
+                ("aucune reproductibilité publique de données absentes",
+                 "reproductibilité publique acquise"),
+                ("supposée centrée par déduction géométrique", "centrée"),
+                ("Le bilan énergie-travail du niveau h = 8 mm", "Le bilan énergétique"),
+                ("dissipation supplémentaire hors fissuration positive ou nulle",
+                 "dissipation négative"),
+                ("durée de la série à retrait élevé", "durée")):
+            with self.subTest(notice=old):
+                self.refused({"exploratory_notice": notice.replace(old, new)})
+        for token in (("ST" + "N99"), ("ST" + "N99_suite"),
+                      ("phase" + "9"), ("phase" + "9_rapport"), "a" * 64):
+            with self.subTest(token=token):
+                self.refused({"exploratory_notice": notice + "\n" + token + "\n"})
+        hist1 = self.json_override(
+            "h8_bisect1",
+            lambda d: d["frozen_verdict"].update(definitive_global_criteria_failure=False))
+        self.refused(hist1)
+        hist2 = self.json_override(
+            "h8_bisect2",
+            lambda d: d["localization_only"].update(target_reached=True))
+        self.refused(hist2)
+        hist3 = self.json_override(
+            "h8_bisect3", lambda d: d.update(no_retry=False))
+        self.refused(hist3)
 
 
 if __name__ == "__main__":

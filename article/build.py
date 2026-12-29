@@ -198,6 +198,14 @@ SOURCES = {
                       "notice de résultats hors ligne ; rapport complet non publié"),
     "tie2d_readme": ("reinforced/validation/tie2d_nonaffine/README.md",
                      "notice du pilote hors ligne ; sans exécution du solveur"),
+    "wu_public_source": ("article/wu_elastic_source.json",
+                         "saisie bibliographique publique depuis Wu (2010), "
+                         "DOI 10.26190/unsworks/23066 ; aucune donnée tierce reproduite"),
+    "exploratory_aggregates": ("article/exploratory_aggregates.json",
+                               "agrégats dérivés originaux rédigés hors ligne ; "
+                               "aucun rejeu public de données absentes"),
+    "exploratory_notice": ("article/exploratory_notice.md",
+                           "notice rédigée hors ligne ; aucun solveur, aucun rejeu public"),
     "ny384": ("perf/phase5/scale/results/ny384-trial-traced.json",
               "compilations préalables : voir perf/phase5/scale/README.md ; "
               "python3 -I perf/phase5/scale/bench_scale.py --ny 384 --repeat 1 "
@@ -5584,6 +5592,449 @@ ni une validation expérimentale ni une validation structurelle.</p>
 </section>"""
 
 
+PRIVATE_PATH_PATTERN = re.compile(r"\bphase\d+(?:_\w+)*\b", re.I)
+INDIVIDUAL_ID_PATTERN = re.compile(r"\b[A-Z]{3}\d{1,2}(?:_\w+)*\b", re.I)
+H1_BOUNDS = {"r_k_min": 0.0994, "r_k_max": 0.2304,
+             "r_eps_min": -0.1872, "r_eps_max": -0.0904}
+H3_BOUNDS = {"r_k_min": 0.1558, "r_k_max": 0.2233,
+             "r_eps_min": -0.1826, "r_eps_max": -0.1348}
+HIGH_SHRINKAGE_BOUNDS = {
+    "conditions": 2, "r_k_min": -0.2964, "r_k_max": -0.2527,
+    "r_eps_min": 0.3382, "r_eps_max": 0.4212,
+    "load_10kn_fraction_of_pcr_min": 0.77,
+    "load_10kn_fraction_of_pcr_max": 0.86,
+}
+LOW_SHRINKAGE_BOUNDS = {
+    "conditions": 2, "r_k_min": -0.0177, "r_k_max": 0.0226,
+}
+
+
+def exploratory_studies(d):
+    source_text = d.text("wu_public_source")
+    aggregate_text = d.text("exploratory_aggregates")
+    notice = d.text("exploratory_notice")
+    notice_flat = re.sub(r"\s+", " ", notice)
+    for label, text in (("source publique", source_text), ("agrégats dérivés", aggregate_text),
+                        ("notice", notice)):
+        claim(PRIVATE_PATH_PATTERN.search(text) is None
+              and INDIVIDUAL_ID_PATTERN.search(text) is None,
+              f"aucun chemin privé ni identifiant individuel dans la {label}")
+        claim(re.search(r"\b[0-9a-f]{32,}\b", text) is None,
+              f"aucune empreinte privée dans la {label}")
+    source = d.data("wu_public_source")
+    claim(isinstance(source, dict)
+          and source.get("schema") == "public_bibliographic_source_v1"
+          and source.get("kind") == "bibliographic_metadata_only"
+          and set(source) == {"schema", "kind", "wu"},
+          "la source publique Wu reste une notice bibliographique minuscule")
+    wu_source = source["wu"]
+    claim(set(wu_source) == {"author", "year", "title", "institution", "document", "doi",
+                             "doi_url", "license", "scope", "third_party_tables_reproduced"}
+          and wu_source["doi"] == "10.26190/unsworks/23066"
+          and wu_source["year"] == 2010
+          and wu_source["third_party_tables_reproduced"] is False,
+          "la notice publique Wu cite le DOI sans reproduire de tableau tiers")
+    aggregates = d.data("exploratory_aggregates")
+    claim(isinstance(aggregates, dict)
+          and aggregates.get("schema") == "exploratory_derived_aggregates_v1"
+          and aggregates.get("kind") == "original_derived_aggregates_only"
+          and set(aggregates) == {"schema", "kind", "public_replay_available",
+                                  "raw_report_published", "private_paths_or_fingerprints",
+                                  "wu", "h8"}
+          and aggregates["public_replay_available"] is False
+          and aggregates["raw_report_published"] is False
+          and aggregates["private_paths_or_fingerprints"] is False,
+          "les agrégats dérivés restent séparés de la source publique")
+    for phrase in ("aucune reproduction de tableau ou de données tierces",
+                   "aucune reproductibilité publique de données absentes",
+                   "Aucun chemin privé ni aucune empreinte privée",
+                   "rétrospective, non aveugle et non indépendante",
+                   "aucune validation expérimentale ou structurelle",
+                   "aucune causalité",
+                   "Le bilan énergie-travail du niveau h = 8 mm",
+                   "conditionnel à H_R, H_D et à l'équilibre supposé",
+                   "dissipation supplémentaire hors fissuration positive ou nulle",
+                   "ne mesure pas de dissipation physique",
+                   "décomposition travail quadrature/états est descriptive",
+                   "Les refus historiques et le refus unique de bisect-3 restent conservés",
+                   "supposée centrée par déduction géométrique",
+                   "sous cette hypothèse",
+                   "durée de la série à retrait élevé"):
+        claim(phrase in notice_flat, "la notice conserve la limite : " + phrase)
+
+    wu = aggregates["wu"]
+    h1, h3, limits = wu["h1_0_10"], wu["h3_0_10"], wu["limits"]
+    hs = wu["h1_10_pcr_high_shrinkage"]
+    ls = wu["h1_10_pcr_low_shrinkage"]
+    bound_keys = set(H1_BOUNDS)
+    claim(set(wu) == {"conditions", "specimens_per_condition", "reference_formulations",
+                      "h1_0_10", "h3_0_10", "h1_10_pcr_high_shrinkage",
+                      "h1_10_pcr_low_shrinkage", "h3_intervals",
+                      "h3_10_pcr_invariant", "h2_identical_to_h1", "averaging",
+                      "calibration", "experimental_threshold", "retrospective",
+                      "blind", "independent", "validation", "causality", "limits"}
+          and set(h1) == bound_keys and set(h3) == bound_keys
+          and set(hs) == set(HIGH_SHRINKAGE_BOUNDS)
+          and set(ls) == set(LOW_SHRINKAGE_BOUNDS)
+          and set(limits) == {"repetitions", "uncertainties_documented", "values_rounded",
+                              "zero_resolution_documented",
+                              "origin_equation_a1_computed_not_lvdt",
+                              "origin_tabulated_mismatch_conditions", "poisson_measured",
+                              "prism_length_m", "gauge_length_m",
+                              "outside_gauge_each_end_m",
+                              "gauge_centering_deduced_from_geometry",
+                              "gauge_centering_instrumentally_confirmed",
+                              "transfer_length_min_m", "transfer_length_max_m",
+                              "elastic_concrete_no_shrinkage_creep_damage",
+                              "perfect_bond_no_slip", "single_straight_bar"},
+          "les agrégats Wu gardent une liste fermée de clés")
+    claim(all(h1[key] == value for key, value in H1_BOUNDS.items())
+          and all(h3[key] == value for key, value in H3_BOUNDS.items())
+          and all(hs[key] == value for key, value in HIGH_SHRINKAGE_BOUNDS.items())
+          and all(ls[key] == value for key, value in LOW_SHRINKAGE_BOUNDS.items()),
+          "les huit bornes H1/H3 et les bornes des séries à retrait élevé et faible restent figées")
+    claim(wu["conditions"] == 4 and wu["specimens_per_condition"] == 1
+          and wu["reference_formulations"] == 2
+          and h1["r_k_min"] > 0 and h1["r_k_max"] > h1["r_k_min"]
+          and h1["r_eps_min"] < h1["r_eps_max"] < 0
+          and h3["r_k_min"] > 0 and h3["r_k_max"] > h3["r_k_min"]
+          and h3["r_eps_min"] < h3["r_eps_max"] < 0
+          and h3["r_k_min"] > h1["r_k_min"] and h3["r_k_max"] < h1["r_k_max"]
+          and (h3["r_eps_max"] - h3["r_eps_min"]) < (h1["r_eps_max"] - h1["r_eps_min"])
+          and hs["conditions"] == 2
+          and h1["r_k_min"] > 0 and hs["r_k_max"] < 0
+          and hs["r_k_min"] < hs["r_k_max"] < 0
+          and 0 < hs["r_eps_min"] < hs["r_eps_max"]
+          and 0 < hs["load_10kn_fraction_of_pcr_min"]
+          < hs["load_10kn_fraction_of_pcr_max"] < 1
+          and ls["conditions"] == 2 and ls["r_k_min"] < 0 < ls["r_k_max"]
+          and wu["h3_intervals"] == ["0→10", "0→Pcr"]
+          and wu["h3_10_pcr_invariant"] is True
+          and wu["h2_identical_to_h1"] is True
+          and wu["averaging"] is False and wu["calibration"] is False
+          and wu["experimental_threshold"] is False
+          and wu["retrospective"] is True and wu["blind"] is False
+          and wu["independent"] is False
+          and wu["validation"] is False and wu["causality"] is False,
+          "la confrontation Wu reste signée, rétrospective et non validante")
+    claim(limits["repetitions"] == 0 and limits["uncertainties_documented"] is False
+          and limits["values_rounded"] is True
+          and limits["zero_resolution_documented"] is False
+          and limits["origin_equation_a1_computed_not_lvdt"] is True
+          and limits["origin_tabulated_mismatch_conditions"] == 2
+          and limits["poisson_measured"] is False
+          and math.isclose(limits["prism_length_m"] - limits["gauge_length_m"],
+                           2 * limits["outside_gauge_each_end_m"], rel_tol=1e-12)
+          and math.isclose(limits["gauge_length_m"], 0.9)
+          and limits["gauge_centering_deduced_from_geometry"] is True
+          and limits["gauge_centering_instrumentally_confirmed"] is False
+          and limits["transfer_length_min_m"] < limits["transfer_length_max_m"]
+          and limits["elastic_concrete_no_shrinkage_creep_damage"] is True
+          and limits["perfect_bond_no_slip"] is True
+          and limits["single_straight_bar"] is True,
+          "les limites et incertitudes Wu restent déclarées")
+
+    h8 = aggregates["h8"]
+    work = h8["work_J"]
+    intervals = h8["intervals"]
+    claim(set(h8) == {"window_min", "window_max", "substeps_total", "substeps_bisect1",
+                      "substeps_bisect2", "energy_recomposition_states", "reaction_controls",
+                      "energy_recomposition_all_pass", "reaction_controls_all_pass",
+                      "closed_platens", "open_platens", "all_coherent",
+                      "incompatible_count", "indeterminate_count", "min_M_J", "min_B_J",
+                      "min_margin_M_minus_B_J", "negative_delta_e_steps",
+                      "negative_gap_trap_steps", "intermediate_points_checked",
+                      "intermediate_exceedances", "work_J", "intervals", "conditional_on",
+                      "hr_observable_from_stdout", "hd_observable_from_stdout",
+                      "sensitivity_is_error_bound", "physical_dissipation_measured",
+                      "stability_proven", "convergence_proven", "causality_inferred",
+                      "validation", "gap_control_applied", "historical_bisect3_refused",
+                      "historical_refusal_retained", "public_raw_data_available"}
+          and set(work) == {"bisect1", "bisect2_restricted", "bisect2_complete",
+                            "total_difference", "quadrature_difference",
+                            "states_difference"}
+          and len(intervals) == 3
+          and all(set(item) == {"bounds", "base", "restreint", "complet", "quadrature",
+                                "etats", "total"} for item in intervals),
+          "les agrégats énergie-travail gardent une liste fermée de clés")
+    claim(h8["window_min"] == 0.9 and h8["window_max"] == 1.0
+          and h8["substeps_total"] == 8
+          and h8["substeps_bisect1"] + h8["substeps_bisect2"] == h8["substeps_total"]
+          and h8["energy_recomposition_states"] == 10 and h8["reaction_controls"] == 10
+          and h8["energy_recomposition_all_pass"] is True
+          and h8["reaction_controls_all_pass"] is True
+          and h8["closed_platens"] == 7 and h8["open_platens"] == 0
+          and h8["all_coherent"] is True and h8["incompatible_count"] == 0
+          and h8["indeterminate_count"] == 0
+          and h8["min_M_J"] > 0 and h8["min_B_J"] > 0
+          and h8["min_margin_M_minus_B_J"] > 0
+          and math.isclose(h8["min_margin_M_minus_B_J"], h8["min_M_J"], rel_tol=1e-12)
+          and h8["negative_delta_e_steps"] == 1
+          and h8["negative_gap_trap_steps"] == 2
+          and h8["intermediate_points_checked"] == 2
+          and h8["intermediate_exceedances"] == 0,
+          "le bilan énergie-travail du niveau h = 8 mm reste cohérent dans sa fenêtre conditionnelle")
+    claim(math.isclose(work["total_difference"],
+                       work["bisect2_complete"] - work["bisect1"],
+                       rel_tol=1e-4, abs_tol=1e-10)
+          and math.isclose(work["total_difference"],
+                           work["quadrature_difference"] + work["states_difference"],
+                           rel_tol=1e-4, abs_tol=1e-10)
+          and math.isclose(work["quadrature_difference"],
+                           work["bisect2_complete"] - work["bisect2_restricted"],
+                           rel_tol=1e-4, abs_tol=1e-10)
+          and math.isclose(work["states_difference"],
+                           work["bisect2_restricted"] - work["bisect1"],
+                           rel_tol=1e-4, abs_tol=1e-10)
+          and work["quadrature_difference"] > 0 and work["states_difference"] > 0
+          and len(intervals) == 3,
+          "la décomposition travail quadrature/états reste une identité arithmétique descriptive")
+    for index, item in enumerate(intervals):
+        claim(math.isclose(item["quadrature"], item["complet"] - item["restreint"],
+                           rel_tol=1e-4, abs_tol=1e-10)
+              and math.isclose(item["etats"], item["restreint"] - item["base"],
+                               rel_tol=1e-4, abs_tol=1e-10)
+              and math.isclose(item["total"], item["complet"] - item["base"],
+                               rel_tol=1e-4, abs_tol=1e-10)
+              and math.isclose(item["total"], item["quadrature"] + item["etats"],
+                               rel_tol=1e-4, abs_tol=1e-10),
+              f"décomposition travail cohérente sur l'intervalle {index}")
+    claim(math.isclose(sum(item["base"] for item in intervals), work["bisect1"],
+                       rel_tol=1e-4, abs_tol=1e-10)
+          and math.isclose(sum(item["restreint"] for item in intervals),
+                           work["bisect2_restricted"], rel_tol=1e-4, abs_tol=1e-10)
+          and math.isclose(sum(item["complet"] for item in intervals),
+                           work["bisect2_complete"], rel_tol=1e-4, abs_tol=1e-10)
+          and math.isclose(sum(item["quadrature"] for item in intervals),
+                           work["quadrature_difference"], rel_tol=1e-4, abs_tol=1e-10)
+          and math.isclose(sum(item["etats"] for item in intervals),
+                           work["states_difference"], rel_tol=1e-4, abs_tol=1e-10)
+          and math.isclose(sum(item["total"] for item in intervals),
+                           work["total_difference"], rel_tol=1e-4, abs_tol=1e-10),
+          "les sommes par intervalle redonnent les totaux de décomposition")
+    claim(intervals[0]["quadrature"] > 0 and intervals[1]["quadrature"] < 0
+          and intervals[2]["quadrature"] == 0
+          and intervals[2]["restreint"] == intervals[2]["complet"]
+          and intervals[0]["bounds"] == "0,90→0,925"
+          and intervals[1]["bounds"] == "0,925→0,95"
+          and intervals[2]["bounds"] == "0,95→1,0"
+          and intervals[0]["quadrature"] > intervals[0]["etats"],
+          "la quadrature domine sur l'intervalle qui contient la baisse de force, puis devient négative et s'annule")
+    claim(set(h8["conditional_on"]) == {"H_R", "H_D", "equilibrium_supposed"}
+          and h8["hr_observable_from_stdout"] is False
+          and h8["hd_observable_from_stdout"] is False
+          and h8["sensitivity_is_error_bound"] is False
+          and h8["physical_dissipation_measured"] is False
+          and h8["stability_proven"] is False and h8["convergence_proven"] is False
+          and h8["causality_inferred"] is False and h8["validation"] is False
+          and h8["gap_control_applied"] is False
+          and h8["historical_bisect3_refused"] is True
+          and h8["historical_refusal_retained"] is True
+          and h8["public_raw_data_available"] is False,
+          "les statuts du niveau h = 8 mm restent conditionnels, sans validation ni causalité")
+
+    b1, b2, b3 = d.data("h8_bisect1"), d.data("h8_bisect2"), d.data("h8_bisect3")
+    drop1 = b1["energy_and_drop_checks"]["bisect_dominant_drop"]
+    drop2 = b2["localization_only"]["dominant_drop"]
+    first = b1["successive_pair_reference_to_bisect1"]
+    verdict1 = b1["frozen_verdict"]
+    pair12 = b2["pair_bisect1_to_bisect2"]
+    refused = b3["run_refusal"]
+    last3 = b3["last_accepted_localization"]
+    claim(drop1["before_fraction"] == 0.9 and drop1["after_fraction"] == 0.925
+          and drop2["before_fraction"] == 0.9125 and drop2["after_fraction"] == 0.925
+          and drop2["grid_resolution"] == 0.0125
+          and drop2["grid_resolution_within_target"] is False
+          and b2["localization_only"]["target_grid_resolution"] == 0.00625
+          and b2["localization_only"]["target_reached"] is False
+          and first["amplitude"]["relative_difference"] > 0.01
+          and first["amplitude"]["relative_difference"] <= 0.05
+          and first["stability_failing_fields"]["work_gap_J"]["max_relative_difference"] > 0.05
+          and first["convergence_failing_fields"]["work_trapezoid_J"]["max_relative_difference"] > 0.01
+          and verdict1["global_pass"] is False and verdict1["stability_pass"] is False
+          and verdict1["convergence_pass"] is False
+          and verdict1["definitive_global_criteria_failure"] is True
+          and pair12["work_gap_J_max_relative_difference"] > 0.05
+          and pair12["amplitude"]["relative_difference"] <= 0.01
+          and pair12["amplitude"]["stability_pass"] is True
+          and pair12["amplitude"]["convergence_pass"] is True
+          and drop2["before_fraction"] >= 0.9 and drop2["after_fraction"] <= 0.925,
+          "les bornes du décrochage et les critères échoués du niveau h = 8 mm restent conservés")
+    claim(b3["outcome"] == "refused" and b3["no_retry"] is True
+          and refused["solver_returncode"] == 1
+          and refused["pilot_cli_refusal_exit_code"] == 2
+          and refused["stdout_size_bytes"] == 0
+          and refused["accepted"] is False and refused["accepted_steps"] == 0
+          and last3["level"] == "bisect-2"
+          and last3["target_reached"] is False
+          and last3["bisect3_interval"] is None,
+          "le refus unique de bisect-3 et l'absence de relance restent conservés")
+
+    rows = []
+    for index in range(3):
+        p = f"h8/intervals/{index}/"
+        rows.append([
+            f'<code>{d.s("exploratory_aggregates", p + "bounds")}</code>',
+            d.n("exploratory_aggregates", p + "base", "s9"),
+            d.n("exploratory_aggregates", p + "restreint", "s9"),
+            d.n("exploratory_aggregates", p + "complet", "s9"),
+            d.n("exploratory_aggregates", p + "quadrature", "s9"),
+            d.n("exploratory_aggregates", p + "etats", "s9"),
+            d.n("exploratory_aggregates", p + "total", "s9"),
+        ])
+    rows.append([
+        "<strong>Total</strong>",
+        d.n("exploratory_aggregates", "h8/work_J/bisect1", "s9"),
+        d.n("exploratory_aggregates", "h8/work_J/bisect2_restricted", "s9"),
+        d.n("exploratory_aggregates", "h8/work_J/bisect2_complete", "s9"),
+        d.n("exploratory_aggregates", "h8/work_J/quadrature_difference", "s9"),
+        d.n("exploratory_aggregates", "h8/work_J/states_difference", "s9"),
+        d.n("exploratory_aggregates", "h8/work_J/total_difference", "s9"),
+    ])
+
+    return f"""
+<section id="etudes-exploratoires"><h2>Études exploratoires : tirant élastique Wu et bilan énergie-travail du niveau à huit millimètres</h2>
+<p>Cette extension sépare une minuscule source publique bibliographique
+<code>article/wu_elastic_source.json</code> {d.ref("wu_public_source")} des agrégats dérivés originaux
+<code>article/exploratory_aggregates.json</code> {d.ref("exploratory_aggregates")}, avec la notice
+<code>article/exploratory_notice.md</code> {d.ref("exploratory_notice")}. Le rapport brut et les
+sorties de calcul ne sont pas publiés : {d.lit("exploratory_notice", "aucune reproductibilité publique de données absentes")}
+n'est revendiquée et {d.lit("exploratory_notice", "aucune reproduction de tableau ou de données tierces")}
+n'est publiée.</p>
+
+<h3>Confrontation élastique exploratoire rétrospective du tirant Wu</h3>
+<p>La source primaire est {d.s("wu_public_source", "wu/author")} ({d.s("wu_public_source", "wu/year")}),
+« {d.s("wu_public_source", "wu/title")} », {d.s("wu_public_source", "wu/document")},
+{d.s("wu_public_source", "wu/institution")}, <span class="ref">DOI {d.s("wu_public_source", "wu/doi")}</span>,
+licence {d.s("wu_public_source", "wu/license")} {d.ref("wu_public_source")}. Aucun identifiant individuel
+de spécimen ni aucune table tierce ne sont reproduits. La confrontation est
+{d.lit("exploratory_notice", "rétrospective, non aveugle et non indépendante")} ; elle ne constitue
+{d.lit("exploratory_notice", "aucune validation expérimentale ou structurelle")} et n'établit aucune causalité.</p>
+<p>Conventions : <code>R_K = (K_exp − K_ref) / K_ref</code> est positif quand l'essai est plus raide que la
+référence, et <code>R_ε = (Δε_exp − Δε_ref) / Δε_ref</code> est positif quand la déformation expérimentale
+dépasse la référence, avec <code>Δε_ref = ΔP / K_ref</code>. La référence est la raideur composite vérifiée
+sur les {d.n("exploratory_aggregates", "wu/reference_formulations")} formulations de volume net du béton sur le
+même maillage, comparées séparément sans moyenne. Sous hypothèse de zéro <code>H1</code> (valeurs tabulées), l'intervalle
+<code>0→10 kN</code> donne sur les {d.n("exploratory_aggregates", "wu/conditions")} conditions une plage
+signée <code>R_K</code> de +{d.n("exploratory_aggregates", "wu/h1_0_10/r_k_min", "f2", "pct")} % à
++{d.n("exploratory_aggregates", "wu/h1_0_10/r_k_max", "f2", "pct")} % et <code>R_ε</code> de
+{d.n("exploratory_aggregates", "wu/h1_0_10/r_eps_min", "f2", "pct")} % à
+{d.n("exploratory_aggregates", "wu/h1_0_10/r_eps_max", "f2", "pct")} % {d.ref("exploratory_aggregates")}.
+Sous <code>H2</code>, numériquement identique à <code>H1</code>, aucun chiffre distinct n'est produit.
+Sous sensibilité d'origine <code>H3</code> (origine <code>Eq A.1</code> non arrondie, matériaux tabulés
+seuls), la plage <code>0→10 kN</code> devient <code>R_K</code> de
++{d.n("exploratory_aggregates", "wu/h3_0_10/r_k_min", "f2", "pct")} % à
++{d.n("exploratory_aggregates", "wu/h3_0_10/r_k_max", "f2", "pct")} % et <code>R_ε</code> de
+{d.n("exploratory_aggregates", "wu/h3_0_10/r_eps_min", "f2", "pct")} % à
+{d.n("exploratory_aggregates", "wu/h3_0_10/r_eps_max", "f2", "pct")} % ; les signes restent inchangés,
+la plage est plus resserrée, <code>H3</code> ne porte que sur <code>0→10</code> et <code>0→Pcr</code>,
+et <code>10→Pcr</code> est invariant au zéro. Sur <code>10 kN→Pcr</code>, la série à retrait élevé
+({d.n("exploratory_aggregates", "wu/h1_10_pcr_high_shrinkage/conditions")} conditions) présente une plage
+agrégée <code>R_K</code> entièrement négative, de
+{d.n("exploratory_aggregates", "wu/h1_10_pcr_high_shrinkage/r_k_min", "f2", "pct")} % à
+{d.n("exploratory_aggregates", "wu/h1_10_pcr_high_shrinkage/r_k_max", "f2", "pct")} %, soit une inversion
+du signe observé sur <code>0→10 kN</code>, avec <code>R_ε</code> de
++{d.n("exploratory_aggregates", "wu/h1_10_pcr_high_shrinkage/r_eps_min", "f2", "pct")} % à
++{d.n("exploratory_aggregates", "wu/h1_10_pcr_high_shrinkage/r_eps_max", "f2", "pct")} % ; dans cette
+série, <code>10 kN</code> représente environ
+{d.n("exploratory_aggregates", "wu/h1_10_pcr_high_shrinkage/load_10kn_fraction_of_pcr_min", "f0", "pct")} %
+à {d.n("exploratory_aggregates", "wu/h1_10_pcr_high_shrinkage/load_10kn_fraction_of_pcr_max", "f0", "pct")} %
+de <code>Pcr</code>. À titre de contexte, la série à faible retrait reste autour de zéro, avec une plage
+agrégée <code>R_K</code> de
+{d.n("exploratory_aggregates", "wu/h1_10_pcr_low_shrinkage/r_k_min", "f2", "pct")} % à
++{d.n("exploratory_aggregates", "wu/h1_10_pcr_low_shrinkage/r_k_max", "f2", "pct")} % sur
+<code>10 kN→Pcr</code> {d.ref("exploratory_aggregates")}. Aucune combinaison entre blocs, aucun calage,
+aucun seuil expérimental et aucune moyenne entre conditions ne sont appliqués.</p>
+<p>Limites et incertitudes : un seul spécimen par condition, aucune répétition, incertitudes non
+documentées et à ne pas supposer nulles sur charge, jauge, modules, géométrie et lectures ; valeurs
+arrondies, zéro et résolution de jauge non documentés ; origine à <code>P = 0</code> tabulée comme calculée
+par <code>Eq A.1</code> et non lecture confirmée, avec un écart inexpliqué pour
+{d.n("exploratory_aggregates", "wu/limits/origin_tabulated_mismatch_conditions")} conditions ; coefficient
+de Poisson non mesuré, fixé à zéro. La jauge de
+{d.n("exploratory_aggregates", "wu/limits/gauge_length_m", "f0", "mm")} mm est
+{d.lit("exploratory_notice", "supposée centrée par déduction géométrique")} dans un prisme de
+{d.n("exploratory_aggregates", "wu/limits/prism_length_m", "f0", "mm")} mm ;
+{d.lit("exploratory_notice", "sous cette hypothèse")},
+{d.n("exploratory_aggregates", "wu/limits/outside_gauge_each_end_m", "f0", "mm")} mm restent hors jauge à
+chaque extrémité. La longueur de transfert de
+{d.n("exploratory_aggregates", "wu/limits/transfer_length_min_m", "f0", "mm")} à
+{d.n("exploratory_aggregates", "wu/limits/transfer_length_max_m", "f0", "mm")} mm n'est pas entièrement
+hors jauge et l'hypothèse de déformation uniforme sur la jauge reste une approximation.</p>
+<p>Par ailleurs, la durée de la série à retrait élevé présente un écart non tranché entre
+{d.lit("exploratory_notice", "3½ semaines")} et {d.lit("exploratory_notice", "4 semaines")} selon la
+lecture.</p>
+<p>Le modèle est élastique linéaire sans retrait, fluage, endommagement ni fissuration, avec acier élastique,
+adhérence parfaite, barre droite unique et champ uniforme ; il ne vérifie que la raideur composite
+unidimensionnelle, sans conclusion causale ni validation {d.ref("exploratory_notice")}.</p>
+
+<h3>Bilan incrémental énergie-travail conditionnel du niveau <code>h = 8 mm</code></h3>
+<p>Les repères historiques restent conservés : la chute principale de <code>bisect-1</code> se situe
+entre les fractions {d.n("h8_bisect1", "energy_and_drop_checks/bisect_dominant_drop/before_fraction", "f2")}
+et {d.n("h8_bisect1", "energy_and_drop_checks/bisect_dominant_drop/after_fraction", "f3")}, celle de
+<code>bisect-2</code> entre
+{d.n("h8_bisect2", "localization_only/dominant_drop/before_fraction", "g")} et
+{d.n("h8_bisect2", "localization_only/dominant_drop/after_fraction", "g")}, avec une résolution de
+{d.n("h8_bisect2", "localization_only/dominant_drop/grid_resolution", "g")} toujours supérieure à la cible
+{d.n("h8_bisect2", "localization_only/target_grid_resolution", "g")} non atteinte {d.ref("h8_bisect1")}
+{d.ref("h8_bisect2")}. La première paire échoue définitivement les critères globaux : écart de travail
+{d.n("h8_bisect1", "successive_pair_reference_to_bisect1/stability_failing_fields/work_gap_J/max_relative_difference", "f2", "pct")} %
+au-dessus du seuil de stabilité de
+{d.n("h8_bisect1", "frozen_protocol_unchanged/stability_relative_tolerance", "f0", "pct")} %, amplitude de
+{d.n("h8_bisect1", "successive_pair_reference_to_bisect1/amplitude/relative_difference", "f2", "pct")} %
+au-dessus du seuil de convergence de
+{d.n("h8_bisect1", "frozen_protocol_unchanged/convergence_relative_tolerance", "f0", "pct")} % et travail
+trapézoïdal à
+{d.n("h8_bisect1", "successive_pair_reference_to_bisect1/convergence_failing_fields/work_trapezoid_J/max_relative_difference", "f2", "pct")} % ;
+la paire <code>bisect-1</code> → <code>bisect-2</code> échoue encore sur l'écart de travail à
+{d.n("h8_bisect2", "pair_bisect1_to_bisect2/work_gap_J_max_relative_difference", "f2", "pct")} %.
+L'unique tentative <code>bisect-3</code> est refusée par le solveur avec le code
+{d.n("h8_bisect3", "run_refusal/solver_returncode")}, sortie standard vide
+({d.n("h8_bisect3", "run_refusal/stdout_size_bytes")} octet), aucun pas accepté et aucune relance
+{d.ref("h8_bisect3")} ; le dernier intervalle accepté reste celui de <code>bisect-2</code>.</p>
+<p>Dans la fenêtre acceptée <code>{d.n("exploratory_aggregates", "h8/window_min", "f2")}</code> à
+<code>{d.n("exploratory_aggregates", "h8/window_max", "f2")}</code>, les
+{d.n("exploratory_aggregates", "h8/substeps_total")} sous-pas vrais
+({d.n("exploratory_aggregates", "h8/substeps_bisect1")} pour <code>bisect-1</code> et
+{d.n("exploratory_aggregates", "h8/substeps_bisect2")} pour <code>bisect-2</code>) sont tous
+<code>coherent</code> sous les seules hypothèses <code>H_R</code> (résultante entre les bornes imprimées
+sur le sous-pas non imprimé), <code>H_D</code> (dissipation supplémentaire hors fissuration positive ou nulle) et d'équilibre supposé. Indépendamment de <code>H_R</code> et <code>H_D</code>, les
+{d.n("exploratory_aggregates", "h8/energy_recomposition_states")} états de recomposition d'énergie et
+les {d.n("exploratory_aggregates", "h8/reaction_controls")} contrôles de réaction réussissent tous, avec
+{d.n("exploratory_aggregates", "h8/closed_platens")} platen fermés et
+{d.n("exploratory_aggregates", "h8/open_platens")} ouvert {d.ref("exploratory_aggregates")}. Ni
+<code>H_R</code> ni <code>H_D</code> ne sont observables depuis la sortie standard. La marge minimale
+<code>M − B</code> vaut {d.n("exploratory_aggregates", "h8/min_margin_M_minus_B_J", "s9")} J, avec
+<code>M</code> minimal {d.n("exploratory_aggregates", "h8/min_M_J", "s9")} J et <code>B</code> minimal
+{d.n("exploratory_aggregates", "h8/min_B_J", "s9")} J. Un sous-pas présente <code>ΔE &lt; 0</code> et
+{d.n("exploratory_aggregates", "h8/negative_gap_trap_steps")} sous-pas un diagnostic de quadrature
+<code>Δgap</code> négatif, sans effet sur le statut ; la sensibilité <code>δ</code> est conventionnelle et
+n'est pas une borne d'erreur.</p>
+<p>La décomposition descriptive du travail trapézoïdal entre <code>bisect-2</code> complet, <code>bisect-2</code>
+restreint aux bornes communes et <code>bisect-1</code> est une identité arithmétique sur les états
+imprimés ; elle ne déduit aucun statut ni refus. La cohérence conditionnelle sous <code>H_R</code>,
+<code>H_D</code> et l'équilibre supposé porte sur les sous-pas vrais et leur statut <code>coherent</code>,
+pas sur cette identité arithmétique {d.ref("exploratory_aggregates")}. L'écart total de
+{d.n("exploratory_aggregates", "h8/work_J/total_difference", "s9")} J se décompose en
+{d.n("exploratory_aggregates", "h8/work_J/quadrature_difference", "s9")} J de quadrature et
+{d.n("exploratory_aggregates", "h8/work_J/states_difference", "s9")} J d'états. L'écart de quadrature
+domine sur l'intervalle <code>{d.s("exploratory_aggregates", "h8/intervals/0/bounds")}</code>, qui contient
+la baisse de force <code>{d.n("h8_bisect2", "localization_only/dominant_drop/before_fraction", "g")}→{d.n("h8_bisect2", "localization_only/dominant_drop/after_fraction", "g")}</code> ; il devient négatif sur l'intervalle
+<code>{d.s("exploratory_aggregates", "h8/intervals/1/bounds")}</code> et s'annule sur
+<code>{d.s("exploratory_aggregates", "h8/intervals/2/bounds")}</code>, où aucun point intermédiaire n'est
+ajouté. Les deux points intermédiaires propres à <code>bisect-2</code> restent dans les extrêmes grossiers,
+sans dépassement, mais ne prouvent pas <code>H_R</code>.</p>
+{table("Décomposition descriptive du travail trapézoïdal (J)",
+       ["intervalle", "base", "fin restreint", "fin complet", "Δ quadrature", "Δ états", "Δ total"],
+       rows, d.ref("exploratory_aggregates"))}
+<p>Limites : seuls les états finaux acceptés sont disponibles, sans chemin de force, itérés Newton ni
+historique de résidus ; seule la résultante verticale des platen fermés travaille ; aucun contrôle de
+<code>gap</code> n'est appliqué et la décomposition ne sépare pas les erreurs internes non imprimées. Ce
+bilan énergie-travail ne mesure aucune dissipation physique et ne prouve ni stabilité, ni convergence
+spatiale ou temporelle, ni snap-back, ni validation expérimentale, ni causalité
+{d.ref("exploratory_notice")}.</p>
+</section>"""
+
+
 def outlook(d):
     check_notched_beam(d)
     last = len(d.get("s3d", "stages")) - 1
@@ -5879,6 +6330,7 @@ Le solveur vérifie les écarts imposés sur les arêtes et estime leur effet su
 Il peut refuser un état proche d’un mouvement rigide si la précision est insuffisante.
 Ces contrôles locaux ne bornent pas l’erreur globale de la solution.</p></section>
 {tie2d_nonaffine(d)}
+{exploratory_studies(d)}
 <section id="limites"><h2>Limites générales</h2>
 <ul>
 <li>La plasticité de von Mises avec écrouissage isotrope est disponible en petites

@@ -53,6 +53,19 @@ convergence ni validation. Le contrôle élastique du tirant T3 non affine vient
 sur trois maillages et deux domaines, sans ordre de convergence ni validation
 expérimentale ou structurelle. Ces lots ne relancent aucun solveur.
 
+L'extension française des études exploratoires sépare la minuscule source publique
+`article/wu_elastic_source.json` (notice bibliographique Wu, DOI
+`10.26190/unsworks/23066`, sans table tierce ni identifiant individuel) des agrégats
+dérivés originaux `article/exploratory_aggregates.json`, avec la notice
+`article/exploratory_notice.md`. Elle couvre la plage signée H1 sur 0→10 kN, la sensibilité
+d'origine H3, l'inversion de signe sur 10 kN→Pcr pour la série à retrait élevé contextualisée
+par la série à faible retrait et le bilan incrémental énergie-travail conditionnel du niveau
+h = 8 mm, sans chemins privés, empreintes
+privées, rapport brut ni prétention de reproductibilité publique de données absentes. Les
+tests de mutation correspondants figurent dans
+`article/test_article.py`. Aucune donnée brute ni aucun rapport privé n'est copié dans
+`article/` ; le HTML est régénéré uniquement par `python3 -I -B article/build.py`.
+
 ## Cas publics de référence
 
 `public_cases.json` décrit chaque cas : source publique, données, valeurs de référence. Avec
