@@ -83,6 +83,101 @@ def shown(text):
     return float(mantissa) * scale, 0.5 * 10.0 ** -decimals * scale
 
 
+def set_force_imbalance(data):
+    data["max_abs_force_imbalance_N"] = 1e-4
+    data["residuals"]["max_abs_force_imbalance_N"] = 1e-4
+
+
+H8_CHANGES = [
+    lambda d: d.update(level="h-0.0125"),
+    lambda d: d.update(solver="cg"),
+    lambda d: d.update(input_sha256="0" * 64),
+    lambda d: d.update(input_sha256="a" * 64),
+    lambda d: d.update(solver_sha256="0" * 64),
+    lambda d: d.update(solver_sha256="x"),
+    lambda d: d.update(
+        solver_sha256="fcf858a4fd4cbca6009320152615a66fe08ce73663339a526253cdaf3ab81a4b"),
+    lambda d: d.update(
+        solver_sha256="3adcf1221ebda0c89158cede1a4fadbd8f7d624cc4492b18645e98e151bbb6ab"),
+    lambda d: d.update(timeout_s=1500),
+    lambda d: d.update(timeout_s=2000),
+    lambda d: d.update(wall_s=1500.0),
+    lambda d: d.update(wall_s=90000.0),
+    lambda d: d.update(virtual_memory_limit_KiB=1),
+    lambda d: d.update(fractions_exact_frozen_grid=False),
+    lambda d: d["fractions"].pop(),
+    lambda d: d.update(final_travel_m=1e-5),
+    lambda d: d.update(model_roundtrip_exact=False),
+    lambda d: d.update(strict_at2_parser_and_final_balance="FAIL"),
+    lambda d: d.update(mesh_refinement_validate_case="FAIL"),
+    lambda d: d.update(irreversible_node_by_node=False),
+    lambda d: d.update(max_negative_damage_change=1.0),
+    lambda d: d.update(max_tensile_pad_N=1.0),
+    lambda d: d.update(min_pad_gap_m=-1.0),
+    lambda d: d.update(max_damage=0.9),
+    lambda d: d.update(final_damage_max=0.9),
+    lambda d: d["per_step"].pop(),
+    lambda d: d["per_step"][0].update(step=2),
+    lambda d: d["per_step"][0].update(fraction=0.6),
+    lambda d: d["per_step"][0].update(work_gap_J=0.0),
+    lambda d: d["per_step"][0].update(gap_rel_stored=0.0),
+    lambda d: d["per_step"][0].update(mechanical_residual=2e-10),
+    lambda d: d["per_step"][0].update(damage_residual=2e-9),
+    lambda d: d["per_step"][1].update(max_damage=0.0),
+    lambda d: d.update(max_mechanical_residual=2e-10),
+    lambda d: d.update(max_damage_residual=2e-9),
+    lambda d: d["peak"].update(force_N=2400.0),
+    lambda d: d["peak"].update(fraction=0.95),
+    lambda d: d["peak"].update(sample=17),
+    lambda d: d["peak"].update(travel_m=1e-5),
+    lambda d: d["peak"].update(at_boundary=True),
+    lambda d: d["peak"].update(cmod_m=1e-5),
+    lambda d: d["peak"].update(max_damage=0.5),
+    lambda d: d["final"].update(fraction=0.95),
+    lambda d: d["final"].update(force_N=1000.0),
+    lambda d: d["final"].update(cmod_m=1e-5),
+    lambda d: d["final"].update(elastic_J=0.01),
+    lambda d: d["final"].update(fracture_J=0.01),
+    lambda d: d["final"].update(work_trapezoid_J=0.01),
+    lambda d: d["final"].update(work_gap_J=0.0),
+    lambda d: d["final"].update(gap_rel_stored=0.04),
+    lambda d: d["final"].update(gap_rel_work=0.04),
+    lambda d: d["final"].update(max_damage=0.9),
+    lambda d: d["acceptance"].update(max_gap_rel_stored_over_path=0.04),
+    lambda d: d["acceptance"].update(max_gap_rel_stored_signed_at_max=0.0),
+    lambda d: d["acceptance"].update(max_gap_rel_stored_fraction=0.9),
+    lambda d: d["acceptance"].update(global_gap_within_5pct=False),
+    lambda d: d["acceptance"].update(peak_at_boundary=True),
+    lambda d: d["acceptance"].update(max_gap_rel_stored_before_or_at_peak=0.002),
+    lambda d: d["acceptance"].update(
+        max_gap_rel_stored_before_or_at_peak_signed=0.0005),
+    lambda d: d["acceptance"].update(max_gap_rel_stored_before_or_at_peak_fraction=0.95),
+    lambda d: d["acceptance"].update(prepeak_gap_within_0_1pct=False),
+    lambda d: d["energy"].update(recomputed_work_trapezoid_J=0.01),
+    lambda d: d["energy"].update(max_work_trapezoid_discrepancy_J=1.0),
+    lambda d: d["energy"].update(max_fracture_recomputation_discrepancy_J=1.0),
+    lambda d: d["energy"].update(max_elastic_half_force_travel_discrepancy_J=1e-11),
+    lambda d: d["energy"].update(max_signed_gap_recomputation_discrepancy_J=1.0),
+    lambda d: d["energy"].update(max_gap_rel_stored=0.04),
+    lambda d: d["energy"].update(max_gap_rel_stored_signed=0.0),
+    lambda d: d["energy"].update(max_gap_rel_stored_fraction=0.9),
+    lambda d: d["energy"].update(max_gap_rel_work=0.04),
+    lambda d: d["energy"].update(max_gap_rel_work_signed=0.0),
+    lambda d: d["energy"].update(max_gap_rel_work_fraction=0.9),
+    lambda d: d["residuals"].update(max_mechanical_residual=0.0),
+    lambda d: d["residuals"].update(max_damage_residual=0.0),
+    lambda d: d["residuals"].update(max_abs_force_imbalance_N=0.0),
+    lambda d: d["residuals"].update(max_tensile_pad_N=1.0),
+    lambda d: d["residuals"].update(min_pad_gap_m=-1.0),
+    set_force_imbalance,
+    lambda d: d.update(baseline_published_peak_force_N=2400.0),
+    lambda d: d.update(baseline_published_peak_fraction=0.95),
+    lambda d: d.update(baseline_published_final_force_N=1000.0),
+    lambda d: d.update(delta_peak_force_N_vs_baseline=0.0),
+    lambda d: d.update(delta_final_force_N_vs_baseline=0.0),
+]
+
+
 class Article(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -268,10 +363,15 @@ class Article(unittest.TestCase):
     def test_spatial_study_and_isolated_pcg_are_distinguished(self):
         for text in (
                 "python/studies/notched_beam/mesh_refinement/results.json",
+                "python/studies/notched_beam/mesh_refinement/h8_direct.json",
                 "python/studies/notched_beam/mesh_refinement/README.md",
                 "Raffinement spatial du maillage sur le spécimen entaillé",
+                "Cinquième niveau à huit millimètres, essai direct séparé depuis zéro",
                 "borne inférieure du pic", "aucune validation prédictive",
                 "mesure historique pré-J2", "h = 8 mm",
+                "1,93%", "1,754 mJ", "chute vive",
+                "ni convergence spatiale ni validation expérimentale",
+                "binaire du cinquième niveau spatial", "505ba9a60bdb5f93",
                 "perf/phase5/scale/results/ny384-trial-traced.json",
                 "perf/phase5/scale/results/ny512-trial-traced.json",
                 "perf/phase5/scale/results/ny768-trial-traced.json",
@@ -464,6 +564,8 @@ class Update(unittest.TestCase):
             lambda d: d["protocol"].update(solver="cg"),
             lambda d: d["protocol"].update(unilateral=False),
             lambda d: d["protocol"].update(align_pad=False),
+            lambda d: d["protocol"].update(historical_binary_sha256="0" * 64),
+            lambda d: d["protocol"].update(historical_binary_sha256="x"),
             lambda d: d["protocol"].update(steps=19),
             lambda d: d["protocol"]["fractions"].pop(),
             lambda d: d["cases"].pop("baseline"),
@@ -497,15 +599,32 @@ class Update(unittest.TestCase):
         for index, change in enumerate(changes):
             with self.subTest(mutation=index):
                 self.refused("spatial", change)
+        for index, change in enumerate(H8_CHANGES):
+            with self.subTest(h8_mutation=index):
+                self.refused("spatial_h8", change)
         path = self.root / build.SOURCES["spatial_note"][0]
         original = path.read_bytes()
         try:
-            path.write_bytes(original.replace(b"failed at fraction 0.95", b"passed"))
-            with self.assertRaisesRegex(SystemExit, "ne soutiennent plus"):
-                build.render(self.root)
+            for old, new in (
+                    (b"failed at fraction 1.0", b"passed"),
+                    (b"failed at fraction 0.95", b"passed"),
+                    (b"both refusals above remain unchanged", b"first refusal removed"),
+                    (b"solver changed between runs", b"solver unchanged"),
+                    (b"sharp drop between 0.90 and 0.95 unresolved", b"drop resolved"),
+                    (b"no repeatability estimate", b"repeatability proved"),
+                    (b"spatial convergence nor experimental validation", b"convergence"),
+                    (b"Fifth level from a separate direct run", b"Another level"),
+                    (b"1,500 s", b"2,000 s"),
+                    (b"2,433 s", b"1,000 s")):
+                path.write_bytes(original.replace(old, new))
+                with self.assertRaisesRegex(SystemExit, "ne soutiennent plus"):
+                    build.render(self.root)
         finally:
             path.write_bytes(original)
         (self.root / build.SOURCES["spatial"][0]).unlink()
+        with self.assertRaisesRegex(SystemExit, "résultat absent"):
+            build.render(self.root)
+        (self.root / build.SOURCES["spatial_h8"][0]).unlink()
         with self.assertRaisesRegex(SystemExit, "résultat absent"):
             build.render(self.root)
 
@@ -1370,6 +1489,65 @@ class Update(unittest.TestCase):
         (self.root / "case.json").write_text(json.dumps({"passed": False, "levels": []}), encoding="utf-8")
         with self.assertRaisesRegex(SystemExit, "ne soutiennent plus"):
             build.render(self.root)
+
+
+class SpatialOnly(unittest.TestCase):
+    """Contrôle léger de la section spatiale sans construire toute la page."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        for key in ("spatial", "spatial_note", "spatial_h8"):
+            path = build.SOURCES[key][0]
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / path, self.root / path)
+
+    def render(self):
+        return build.spatial_study(build.Doc(self.root))
+
+    def edit_h8(self, change):
+        path = self.root / build.SOURCES["spatial_h8"][0]
+        data = json.loads(path.read_text(encoding="utf-8"))
+        change(data)
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_spatial_section_renders_the_fifth_level_separately(self):
+        text = self.render()
+        page = Page(text)
+        self.assertEqual(page.errors, [])
+        self.assertIn("quatre maillages", text)
+        self.assertIn("Cinquième niveau à huit millimètres", text)
+        self.assertIn("python/studies/notched_beam/mesh_refinement/h8_direct.json", text)
+        self.assertIn(">2\u202f398,39</data>", text)
+        self.assertIn(">2\u202f433</data>", text)
+        self.assertIn(">1500 s</data>", text)
+        self.assertIn(">1,754 mJ</data>", text)
+        self.assertIn("fraction 0,95", text)
+        self.assertIn("fraction 1,0", text)
+        self.assertIn("ni convergence spatiale ni validation expérimentale", text)
+
+    def test_spatial_h8_mutations_stop_the_section(self):
+        for index, change in enumerate(H8_CHANGES):
+            with self.subTest(mutation=index):
+                path = self.root / build.SOURCES["spatial_h8"][0]
+                original = path.read_bytes()
+                try:
+                    self.edit_h8(change)
+                    with self.assertRaisesRegex(SystemExit, "ne soutiennent plus"):
+                        self.render()
+                finally:
+                    path.write_bytes(original)
+        path = self.root / build.SOURCES["spatial"][0]
+        original = path.read_bytes()
+        try:
+            data = json.loads(original)
+            data["protocol"]["historical_binary_sha256"] = "0" * 64
+            path.write_text(json.dumps(data), encoding="utf-8")
+            with self.assertRaisesRegex(SystemExit, "ne soutiennent plus"):
+                self.render()
+        finally:
+            path.write_bytes(original)
 
 
 if __name__ == "__main__":

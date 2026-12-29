@@ -718,11 +718,11 @@ class CampaignIdentityAndFingerprints(unittest.TestCase):
         entries = bench.SOLVER_VERSIONS
         self.assertEqual(
             sorted(entries),
-            ["70f71081", "93e6d91d", "ba421d34", "d1ddcd1", "e3d01d94"],
+            ["70f71081", "93e6d91d", "a49697d", "ba421d34", "d1ddcd1", "e3d01d94"],
         )
-        self.assertEqual(len({entry["commit"] for entry in entries.values()}), 5)
-        self.assertEqual(len({entry["sources_sha256"] for entry in entries.values()}), 5)
-        self.assertEqual(len({entry["binary_sha256"] for entry in entries.values()}), 5)
+        self.assertEqual(len({entry["commit"] for entry in entries.values()}), 6)
+        self.assertEqual(len({entry["sources_sha256"] for entry in entries.values()}), 6)
+        self.assertEqual(len({entry["binary_sha256"] for entry in entries.values()}), 6)
         j2 = entries["e3d01d94"]
         self.assertEqual(
             j2["commit"], "e3d01d94ca76d236807e5902ee0047744b5d65b2"
@@ -760,6 +760,19 @@ class CampaignIdentityAndFingerprints(unittest.TestCase):
             d1ddcd1["binary_sha256"],
             "3adcf1221ebda0c89158cede1a4fadbd8f7d624cc4492b18645e98e151bbb6ab",
         )
+        a49697d = entries["a49697d"]
+        self.assertEqual(
+            a49697d["commit"],
+            "a49697deb637258165f5a8c2554601e8947e67a3",
+        )
+        self.assertEqual(
+            a49697d["sources_sha256"],
+            "c4380be4a5dc42bba34312e5e03b50e3b4e65d96869681d05cb44966a7962777",
+        )
+        self.assertEqual(
+            a49697d["binary_sha256"],
+            "505ba9a60bdb5f93c0364e49aeea02daaa0716454e07e3d4bd43d19d5ce54d38",
+        )
 
     def test_all_campaigns_accepted_by_exact_hash_without_git(self):
         for name, entry in sorted(bench.SOLVER_VERSIONS.items()):
@@ -791,20 +804,20 @@ class CampaignIdentityAndFingerprints(unittest.TestCase):
     def test_campaign_mismatch_unknown_hash_and_unknown_campaign_refuse(self):
         names = sorted(bench.SOLVER_VERSIONS)
         for name in names:
-            other = next(candidate for candidate in names if candidate != name)
-            entry = bench.SOLVER_VERSIONS[other]
-            with self.subTest(campaign=name, other=other), \
-                    tempfile.TemporaryDirectory() as folder:
-                prov = bench.inspect_solver_provenance(
-                    entry["sources_sha256"], repository=folder, campaign=name,
-                )
-                self.assertEqual(prov["campaign"], name)
-                self.assertFalse(prov["solver_sources_hash_matches_campaign"])
-                self.assertFalse(prov["solver_sources_verified"])
-                self.assertEqual(prov["solver_sources_verification"],
-                                 "divergence_sources_hash")
-                with self.assertRaisesRegex(bench.HarnessError, "diverge"):
-                    bench.validate_solver_provenance(prov)
+            for other in (candidate for candidate in names if candidate != name):
+                entry = bench.SOLVER_VERSIONS[other]
+                with self.subTest(campaign=name, other=other), \
+                        tempfile.TemporaryDirectory() as folder:
+                    prov = bench.inspect_solver_provenance(
+                        entry["sources_sha256"], repository=folder, campaign=name,
+                    )
+                    self.assertEqual(prov["campaign"], name)
+                    self.assertFalse(prov["solver_sources_hash_matches_campaign"])
+                    self.assertFalse(prov["solver_sources_verified"])
+                    self.assertEqual(prov["solver_sources_verification"],
+                                     "divergence_sources_hash")
+                    with self.assertRaisesRegex(bench.HarnessError, "diverge"):
+                        bench.validate_solver_provenance(prov)
         with tempfile.TemporaryDirectory() as folder:
             prov = bench.inspect_solver_provenance(
                 "0" * 64, repository=folder,

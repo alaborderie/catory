@@ -526,11 +526,29 @@ class OperatorProvenanceWithoutPrivateHistory(unittest.TestCase):
 class OperatorCampaignIdentity(unittest.TestCase):
     def test_all_campaigns_accepted_by_exact_hash_without_git(self):
         bench = bench_operator.bench
+        entries = bench.SOLVER_VERSIONS
         self.assertEqual(
-            sorted(bench.SOLVER_VERSIONS),
-            ["70f71081", "93e6d91d", "ba421d34", "d1ddcd1", "e3d01d94"],
+            sorted(entries),
+            ["70f71081", "93e6d91d", "a49697d", "ba421d34", "d1ddcd1", "e3d01d94"],
         )
-        for name, entry in sorted(bench.SOLVER_VERSIONS.items()):
+        for field in ("commit", "sources_sha256", "binary_sha256"):
+            self.assertEqual(
+                len({entry[field] for entry in entries.values()}), 6
+            )
+        a49697d = entries["a49697d"]
+        self.assertEqual(
+            a49697d["commit"],
+            "a49697deb637258165f5a8c2554601e8947e67a3",
+        )
+        self.assertEqual(
+            a49697d["sources_sha256"],
+            "c4380be4a5dc42bba34312e5e03b50e3b4e65d96869681d05cb44966a7962777",
+        )
+        self.assertEqual(
+            a49697d["binary_sha256"],
+            "505ba9a60bdb5f93c0364e49aeea02daaa0716454e07e3d4bd43d19d5ce54d38",
+        )
+        for name, entry in sorted(entries.items()):
             for requested in (name, None):
                 with self.subTest(campaign=name, requested=requested), \
                         tempfile.TemporaryDirectory() as folder:
@@ -545,6 +563,20 @@ class OperatorCampaignIdentity(unittest.TestCase):
                     self.assertTrue(prov["solver_sources_verified"])
                     self.assertTrue(prov["solver_sources_hash_matches_campaign"])
                     bench.validate_solver_provenance(prov)
+        for name in sorted(entries):
+            for other in (candidate for candidate in sorted(entries)
+                          if candidate != name):
+                with self.subTest(campaign=name, other=other), \
+                        tempfile.TemporaryDirectory() as folder:
+                    mismatch = bench.inspect_solver_provenance(
+                        entries[other]["sources_sha256"], repository=folder,
+                        campaign=name,
+                    )
+                    self.assertFalse(mismatch["solver_sources_verified"])
+                    self.assertEqual(mismatch["solver_sources_verification"],
+                                     "divergence_sources_hash")
+                    with self.assertRaisesRegex(bench.HarnessError, "diverge"):
+                        bench.validate_solver_provenance(mismatch)
 
 
 class HistoricalReportIntegrity(unittest.TestCase):

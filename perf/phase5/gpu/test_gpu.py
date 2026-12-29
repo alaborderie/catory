@@ -271,16 +271,20 @@ class ProvenanceBiVersion(Base):
         names = sorted(bench.SOLVER_VERSIONS)
         self.assertEqual(
             names,
-            ["70f71081", "93e6d91d", "ba421d34", "d1ddcd1", "e3d01d94"],
+            ["70f71081", "93e6d91d", "a49697d", "ba421d34", "d1ddcd1", "e3d01d94"],
         )
+        commits = {
+            bench.SOLVER_VERSIONS[name]["commit"] for name in names
+        }
         sources = {
             bench.SOLVER_VERSIONS[name]["sources_sha256"] for name in names
         }
         binaries = {
             bench.SOLVER_VERSIONS[name]["binary_sha256"] for name in names
         }
-        self.assertEqual(len(sources), 5)
-        self.assertEqual(len(binaries), 5)
+        self.assertEqual(len(commits), 6)
+        self.assertEqual(len(sources), 6)
+        self.assertEqual(len(binaries), 6)
         campaign, entry = current_solver_campaign()
         env, prov = bench_gpu.build_provenance(REFERENCE, SHADER, SCRIPT)
         self.assertEqual(prov["campaign"], campaign)
@@ -314,17 +318,19 @@ class ProvenanceBiVersion(Base):
                     self.assertTrue(
                         inspected["solver_sources_hash_matches_campaign"])
                     bench.validate_solver_provenance(inspected)
-        for other in (name for name in names if name != campaign):
-            with self.subTest(other=other), tempfile.TemporaryDirectory() as folder:
-                mismatch = bench.inspect_solver_provenance(
-                    bench.SOLVER_VERSIONS[other]["sources_sha256"],
-                    repository=folder, campaign=campaign,
-                )
-                self.assertFalse(mismatch["solver_sources_verified"])
-                self.assertEqual(mismatch["solver_sources_verification"],
-                                 "divergence_sources_hash")
-                with self.assertRaisesRegex(bench.HarnessError, "diverge"):
-                    bench.validate_solver_provenance(mismatch)
+        for name in names:
+            for other in (candidate for candidate in names if candidate != name):
+                with self.subTest(campaign=name, other=other), \
+                        tempfile.TemporaryDirectory() as folder:
+                    mismatch = bench.inspect_solver_provenance(
+                        bench.SOLVER_VERSIONS[other]["sources_sha256"],
+                        repository=folder, campaign=name,
+                    )
+                    self.assertFalse(mismatch["solver_sources_verified"])
+                    self.assertEqual(mismatch["solver_sources_verification"],
+                                     "divergence_sources_hash")
+                    with self.assertRaisesRegex(bench.HarnessError, "diverge"):
+                        bench.validate_solver_provenance(mismatch)
 
     def test_gpu_provenance_without_git_and_mutated_sources_refused(self):
         campaign, entry = current_solver_campaign()

@@ -75,6 +75,14 @@ study establishes convergence or experimental validation. See the
 [offline audit kit](python/studies/notched_beam/external/README.md) and
 [refinement results](python/studies/notched_beam/refinement/README.md).
 
+The [Ep121 spatial study](python/studies/notched_beam/mesh_refinement/README.md)
+preserves four historical meshes and the two earlier refusals at 8 mm.
+A separate [8 mm direct run](python/studies/notched_beam/mesh_refinement/h8_direct.json)
+completed all 20 steps after the solver changed how it ranks roundoff
+corrections. Its sampled peak was 2,398.39 N, 1.93% below the 10 mm result.
+The sharp drop between 90% and 95% of the prescribed travel remains
+unresolved. These non-nested meshes do not establish spatial convergence.
+
 The [interfaces and prototypes](#interfaces-and-prototypes) below are local
 tools around these solvers.
 

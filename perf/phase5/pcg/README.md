@@ -15,12 +15,13 @@ T3 (`witness`) et un opérateur par stencil catégorisé (`stencil`).
 - `src/package.blood`, `workspace.blood`, `Makefile` : construction isolée.
 - `bench_pcg.py` : mesure `ny<=128`, 3 tours, ordre alterné `plane`/prototype,
   une résolution par processus, préflight mémoire strict et verrou partagé,
-  SHA exact des sources et du binaire `plane` pour chacune des cinq versions
-  validées (quatre campagnes mesurées et l'identité de build non mesurée
-  `d1ddcd1`), comparaisons nodales, oracle physique et projection 10M.
+  SHA exact des sources et du binaire `plane` pour chacune des six versions
+  validées (quatre campagnes mesurées et les identités de build non mesurées
+  `d1ddcd1` et `a49697d`), comparaisons nodales, oracle physique et projection
+  10M.
 - `test_pcg.py` : comparaison à `plane` 1 fil et au T3 indépendant, oracle
   `bending.evaluate`, régression de déterminisme, rejets, non-convergence
-  (`ny=16`, 350 itérations), empreintes exactes cinq versions, mutations et
+  (`ny=16`, 350 itérations), empreintes exactes six versions, mutations et
   rapports archivés.
 - `results/` : deux rapports historiques inchangés, les rapports
   `ny128-newton.json` et `ny128-e3d01d94.json` conservés et le nouveau rapport
@@ -125,7 +126,8 @@ Le harnais réutilise le contrôle multi-campagnes validé de `perf/phase5/bench
 (`SOLVER_VERSIONS`, `inspect_solver_provenance`, `validate_solver_provenance`)
 et exige, pour chaque version, l'empreinte **exacte** du binaire `plane` en
 plus du commit exact et du SHA-256 exact des 38 sources solveur. Quatre
-campagnes sont mesurées et `d1ddcd1` est une identité de build non mesurée :
+campagnes sont mesurées et `d1ddcd1` et `a49697d` sont des identités de build
+non mesurées :
 
 | version | commit `plane` | sources solveur SHA-256 | binaire `plane` SHA-256 exact |
 | --- | --- | --- | --- |
@@ -134,10 +136,19 @@ campagnes sont mesurées et `d1ddcd1` est une identité de build non mesurée :
 | `e3d01d94` (J2) | `e3d01d94ca76d236807e5902ee0047744b5d65b2` | `4be46a69a5c1fa5d48a83738dfd3055f5ffa4d20c1dbdbc45fe71037d031438b` | `8335398af79ecc7a434833748e65ac0550a0319722804a185e140aee935ee9f1` |
 | `93e6d91d` (AT2) | `93e6d91d1861d458784fe59c2d0f0094d343326d` | `6a928591e4fa469209f0ded2e06b384cb69c433f66aa6664c26ffc893360219d` | `084ca858945cbfdeb05de4210d0d0d96253a562ad03d18bf8d6b390a5a98491b` |
 | `d1ddcd1` (build non mesuré) | `d1ddcd19d431455f8caa1526ac52d460100a4cf1` | `ab2ec60244302c06353e25184ae516d755e11adc49db9253b09a182367fcdb03` | `3adcf1221ebda0c89158cede1a4fadbd8f7d624cc4492b18645e98e151bbb6ab` |
+| `a49697d` (build non mesuré) | `a49697deb637258165f5a8c2554601e8947e67a3` | `c4380be4a5dc42bba34312e5e03b50e3b4e65d96869681d05cb44966a7962777` | `505ba9a60bdb5f93c0364e49aeea02daaa0716454e07e3d4bd43d19d5ce54d38` |
+
+`a49697d` épingle le commit de référence ; ses 38 sources sont identiques à
+celles de l'archive `6f2f987534bc6888f2ee455d15fd4aa42b9c42b7`. Le binaire
+partagé `505ba9a6…` provient de la validation isolée de l'archive `6f2f987`
+(archive SHA-256 `8a623f9f…`, arbre `71a1bf7c…`, Blood `0.0.22 --opt 2`,
+preuves vérifiées, 88 tests Blood et 176 tests Python, `plane/validation` non
+exécutée), pas d'une reconstruction de `a49697d` ; aucune reconstruction propre
+de `a49697d` n'est affirmée.
 
 Toute inversion de version, tout préfixe tronqué, toute mutation du binaire ou
 d'une source, et tout mélange campagne/sources/binaire sont refusés avant
-lancement. Les tests couvrent les cinq versions, les mutations d'un caractère
+lancement. Les tests couvrent les six versions, les mutations d'un caractère
 hexadécimal, le préfixe seul, l'inversion croisée des binaires, un binaire
 muté et un arbre source muté. Le prototype `pcg` est autonome (source Blood
 `5054d809…`, binaire reconstruit `4ee967a4…`) ; il ne dépend d'aucune source
@@ -162,7 +173,10 @@ Les campagnes historiques `70f71081` (`7192d8b4…` / `4384e3fd…`),
 `8335398a…`) exigent leurs arbres anciens ; elles ne
 sont pas rejouables depuis la copie AT2 (`6a928591…` / `084ca858…`). L'identité
 de build non mesurée `d1ddcd1` (`ab2ec602…` / `3adcf122…`) admet exactement
-l'archive de ce commit, sans rapport de campagne. Sur un
+l'archive de ce commit, sans rapport de campagne. L'identité `a49697d`
+(`c4380be4…` / `505ba9a6…`) admet les sources du commit de référence,
+identiques à l'archive `6f2f987` d'où provient le binaire partagé vérifié, sans
+affirmer de reconstruction propre de `a49697d`. Sur un
 autre arbre extrait sans `.git`, adapter `--plane-source-dir` et
 `--plane-binary` vers cet arbre et son binaire reconstruit proprement ; pour
 `70f71081`, `ba421d34` ou `e3d01d94`, utiliser leur `--plane-commit` exact et un nouveau nom
@@ -378,7 +392,7 @@ vérifiées, régression SHA `ny=4` (`witness`
 `a907d88f…`, `stencil` `b8724e3d…`), rejets d'entrées (13 cas) et
 non-convergence (`max_iterations=1`, code 1, stdout vide) dans les deux modes,
 plus le cas `ny=16`, 350 itérations refusé code 1 avec diagnostic de
-non-convergence et stdout vide. Les contrôles d'empreintes exactes des cinq
+non-convergence et stdout vide. Les contrôles d'empreintes exactes des six
 binaires `plane`, les mutations/inversions, la provenance mutée (binaire et
 sources), l'altération d'un JSON archivé et l'identité des rapports J2 et AT2
 sont ajoutés. Les acquisitions de tests petits sont regroupées sous un verrou avec

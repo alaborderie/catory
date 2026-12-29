@@ -884,16 +884,18 @@ fn at2_spectral_next_down(x: f64) -> f64 {
 
 // After the ordinary fixed-damage Newton path has failed, try a bounded
 // deterministic search over single-ulp moves of the maximum-force equations
-// and their T3 element neighborhoods, excluding prescribed dofs. Each
-// accepted move recenters the search. When no single-ulp move improves the
-// primary score, maximum force or tie count, a bounded pair search over two
-// distinct one-ulp moves in the same critical neighborhood tries to escape the
-// local minimum. If pairs fail too, a bounded triple search over three
-// distinct one-ulp moves in that neighborhood uses a deterministic mechanical
-// order: maximum-force dofs first, then roundoff-allowance dofs, then
-// decreasing absolute residual and dof index, trying the direction suggested
-// by the residual sign first. The first strictly improving triple is verified
-// by a fresh full evaluation, recentered, and single and pair searches resume.
+// and their T3 element neighborhoods, excluding prescribed dofs. Single and
+// pair scans order candidates mechanically: maximum-force dofs first, then
+// roundoff-allowance dofs, then decreasing absolute residual and dof index,
+// trying the direction suggested by the residual sign first. Each accepted
+// move recenters the search. When no single-ulp move improves the primary
+// score, maximum force or tie count, a bounded pair search over two distinct
+// one-ulp moves in the same critical neighborhood tries to escape the local
+// minimum. If pairs fail too, a bounded triple search over three distinct
+// one-ulp moves in that neighborhood keeps the same mechanical order and
+// residual-sign-first directions. The first strictly improving triple is
+// verified by a fresh full evaluation, recentered, and single and pair
+// searches resume.
 // Ordering and ties can still depend on element and dof numbering. The search
 // caps total full evaluations at 512, including the committed fresh final
 // check; pair and triple work share the same remaining budget and reserve one
@@ -1049,6 +1051,10 @@ fn at2_spectral_roundoff_polish(
         let base_worst = cur.worst
         let base_secondary = base_worst + base_force
         let local = at2_spectral_polish_candidates(model, cur, fixed)
+        let ranked = at2_spectral_polish_ranked(
+            local.view_of(), cur.force_dofs.view_of(),
+            cur.needed_dofs.view_of(), cur.residual.view_of(),
+        )
         let best_score = base_score
         let best_force = base_force
         let best_ties = base_ties
@@ -1056,10 +1062,13 @@ fn at2_spectral_roundoff_polish(
         let best_d = dofs
         let best_dir = 0u64
         let scan_stop = false
-        for idx in 0..local.len() {
-            if scan_stop { break }
-            let d = local[idx]
-            for dir in 0..2u64 {
+        let si = 0u64
+        while si < ranked.len() && !scan_stop {
+            let d = ranked[si]
+            let first = at2_spectral_polish_first_dir(cur.residual[d])
+            let q = 0u64
+            while q < 2u64 && !scan_stop {
+                let dir = if q == 0u64 { first } else { 1u64 - first }
                 if evals + 2 > AT2_SPECTRAL_POLISH_EVALS {
                     scan_stop = true
                     break
@@ -1101,7 +1110,9 @@ fn at2_spectral_roundoff_polish(
                     },
                     .None => {},
                 }
+                q = q + 1u64
             }
+            si = si + 1u64
         }
         if best_d != dofs {
             let accept = best_score < base_score || best_force < base_force || best_ties < base_ties
@@ -1142,15 +1153,19 @@ fn at2_spectral_roundoff_polish(
         let pair_secondary = base_worst + base_force
         let pair_feasible = false
         let i = 0u64
-        while i < local.len() && !pair_stop {
-            let d1 = local[i]
+        while i < ranked.len() && !pair_stop {
+            let d1 = ranked[i]
+            let first1 = at2_spectral_polish_first_dir(cur.residual[d1])
             let j = i + 1u64
-            while j < local.len() && !pair_stop {
-                let d2 = local[j]
-                let dir1 = 0u64
-                while dir1 < 2u64 && !pair_stop {
-                    let dir2 = 0u64
-                    while dir2 < 2u64 && !pair_stop {
+            while j < ranked.len() && !pair_stop {
+                let d2 = ranked[j]
+                let first2 = at2_spectral_polish_first_dir(cur.residual[d2])
+                let q1 = 0u64
+                while q1 < 2u64 && !pair_stop {
+                    let dir1 = if q1 == 0u64 { first1 } else { 1u64 - first1 }
+                    let q2 = 0u64
+                    while q2 < 2u64 && !pair_stop {
+                        let dir2 = if q2 == 0u64 { first2 } else { 1u64 - first2 }
                         if evals + 2 > AT2_SPECTRAL_POLISH_EVALS {
                             pair_stop = true
                             break
@@ -1213,9 +1228,9 @@ fn at2_spectral_roundoff_polish(
                             },
                             .None => {},
                         }
-                        dir2 = dir2 + 1
+                        q2 = q2 + 1u64
                     }
-                    dir1 = dir1 + 1
+                    q1 = q1 + 1u64
                 }
                 j = j + 1
             }
@@ -1258,14 +1273,10 @@ fn at2_spectral_roundoff_polish(
             continue
         }
         // Single- and pair-ulp local minimum: bounded distinct triple escape
-        // in deterministic mechanical order over the same neighborhood. Scan
-        // stops at the first strictly improving triple, reserves one fresh
-        // full evaluation for its commit, then recenters into the unchanged
-        // single and pair loop under the same total budget.
-        let ranked = at2_spectral_polish_ranked(
-            local.view_of(), cur.force_dofs.view_of(),
-            cur.needed_dofs.view_of(), cur.residual.view_of(),
-        )
+        // in the same deterministic mechanical order over the neighborhood.
+        // Scan stops at the first strictly improving triple, reserves one
+        // fresh full evaluation for its commit, then recenters into the
+        // unchanged single and pair loop under the same total budget.
         let triple_stop = false
         let triple_found = false
         let triple_d1 = dofs

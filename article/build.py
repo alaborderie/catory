@@ -99,6 +99,16 @@ SOURCES = {
     "m2di": ("perf/pcg/results/bending-integrated-ny512-t4.json",
              "make -C plane plane && CATORY_THREADS=4 BLOOD_THREADS=4 nice -n 10 "
              "python3 -I plane/validation/bending.py --ny 256 512 --repeat 1 --json linux-4.json"),
+    "m2di_pre_ranking": ("perf/pcg/results/history/bending-integrated-ny512-t4-ab2ec602.json",
+                 "archive du rapport antérieur au classement mécanique des corrections, non rejoué"),
+    "bend_pre_ranking": ("plane/validation/history/results-ab2ec602.json",
+                 "archive du rapport antérieur au classement mécanique des corrections, non rejoué"),
+    "le1_pre_ranking": ("plane/validation/history/le1-replay-ab2ec602.json",
+                "archive du rapport antérieur au classement mécanique des corrections, non rejoué"),
+    "bilayer_pre_ranking": ("plane/validation/history/bilayer-a99c8db6.json",
+                    "archive du rapport antérieur au classement mécanique des corrections, non rejoué"),
+    "thermo_pre_ranking": ("plane/validation/history/thermoelastic-a99c8db6.json",
+                   "archive du rapport antérieur au classement mécanique des corrections, non rejoué"),
     "m2di_pre_triples": ("perf/pcg/results/history/bending-integrated-ny512-t4-6a928591.json",
                  "archive du rapport antérieur à la recherche par triplets, non rejoué"),
     "bend_pre_triples": ("plane/validation/history/results-6a928591.json",
@@ -138,6 +148,9 @@ SOURCES = {
     "spatial_note": ("python/studies/notched_beam/mesh_refinement/README.md",
                      "PYTHONPATH=python python3 -m unittest discover -s "
                      "python/studies/notched_beam/mesh_refinement -p \"test_*.py\" -v"),
+    "spatial_h8": ("python/studies/notched_beam/mesh_refinement/h8_direct.json",
+                   "essai direct séparé depuis zéro hors dépôt, non rejoué ; voir "
+                   "python/studies/notched_beam/mesh_refinement/README.md"),
     "ny384": ("perf/phase5/scale/results/ny384-trial-traced.json",
               "compilations préalables : voir perf/phase5/scale/README.md ; "
               "python3 -I perf/phase5/scale/bench_scale.py --ny 384 --repeat 1 "
@@ -3914,8 +3927,194 @@ def spatial_study(d):
           "le rapport spatial refuse convergence et maille emboîtée")
     note = d.text("spatial_note")
     claim("`h = 8 mm`" in note and "failed at fraction 0.95" in note
-          and "no partial history was accepted" in note,
-          "le niveau h = 8 mm reste exclu après échec à la fraction 0,95")
+          and "no partial history was accepted" in note
+          and "failed at fraction 1.0" in note and "empty stdout" in note
+          and "Fifth level from a separate direct run" in note
+          and "both refusals above remain unchanged" in note
+          and "solver changed between runs" in note
+          and "sharp drop between 0.90 and 0.95 unresolved" in note
+          and "no repeatability estimate" in note
+          and "spatial convergence nor experimental validation" in note
+          and "1,500 s" in note and "2,433 s" in note,
+          "le niveau h = 8 mm reste distinct, les refus 0,95 et 1,0 sont conservés")
+    h8_key = "spatial_h8"
+    h8 = d.data(h8_key)
+    historical_binary = protocol.get("historical_binary_sha256")
+    refused_input = "3dadf50680c8972ae4ad76986d9dc1ba19e7b2b11d17b03e240509e456c90f72"
+    refused_solver = "3adcf1221ebda0c89158cede1a4fadbd8f7d624cc4492b18645e98e151bbb6ab"
+    claim(re.fullmatch(r"[0-9a-f]{64}", historical_binary or "") is not None
+          and historical_binary != "0" * 64,
+          "l'empreinte du binaire historique pré-J2 est valide")
+    claim(isinstance(h8, dict) and h8.get("level") == "h-0.008"
+          and h8.get("solver") == "plane --direct",
+          "le cinquième niveau spatial h = 8 mm est un essai direct distinct")
+    claim(refused_input in note and refused_solver in note
+          and h8.get("input_sha256") == refused_input,
+          "l'essai h = 8 mm reprend l'entrée du refus à pleine charge")
+    h8_solver = h8.get("solver_sha256")
+    claim(isinstance(h8_solver, str)
+          and re.fullmatch(r"[0-9a-f]{64}", h8_solver) is not None
+          and h8_solver != "0" * 64
+          and h8_solver != historical_binary and h8_solver != refused_solver,
+          "le binaire du cinquième niveau diffère du binaire historique et de celui du refus")
+    claim(h8.get("timeout_s") == 86400
+          and h8.get("virtual_memory_limit_KiB") == 4194304
+          and h8.get("wall_s") > 1500.0 and h8.get("wall_s") < h8["timeout_s"],
+          "l'essai h = 8 mm dépasse le délai standard sans atteindre son délai élargi")
+    claim(h8.get("fractions_exact_frozen_grid") is True
+          and h8.get("fractions") == protocol["fractions"]
+          and h8.get("final_travel_m") == protocol["final_travel_m"],
+          "le cinquième niveau reprend la grille de vingt fractions et la course finale")
+    claim(h8.get("model_roundtrip_exact") is True
+          and h8.get("strict_at2_parser_and_final_balance") == "PASS"
+          and h8.get("mesh_refinement_validate_case") == "PASS",
+          "le cinquième niveau passe le parseur strict et la validation de cas")
+    claim(h8.get("irreversible_node_by_node") is True
+          and h8.get("max_negative_damage_change") == 0.0
+          and h8.get("max_tensile_pad_N") == 0.0
+          and h8.get("min_pad_gap_m") == 0.0
+          and h8.get("max_damage") == 1.0
+          and h8.get("final_damage_max") == 1.0,
+          "le niveau h = 8 mm respecte l'irréversibilité et le contact unilatéral")
+    steps = h8.get("per_step")
+    claim(isinstance(steps, list) and len(steps) == len(protocol["fractions"]),
+          "l'historique h = 8 mm contient vingt pas")
+    work = previous_force = previous_damage = 0.0
+    gaps, work_gaps = [], []
+    for index, (row, fraction) in enumerate(zip(steps, protocol["fractions"]), 1):
+        claim(row.get("step") == index
+              and math.isclose(row.get("fraction", -1), fraction, abs_tol=1e-12),
+              f"pas {index} du niveau h = 8 mm : fraction attendue")
+        force = row["force_N"]
+        work += (previous_force + force) * h8["final_travel_m"] / (2 * len(steps))
+        stored = row["elastic_J"] + row["fracture_J"]
+        claim(math.isclose(work, row["work_trapezoid_J"], rel_tol=1e-12, abs_tol=1e-13)
+              and math.isclose(work - stored, row["work_gap_J"], rel_tol=1e-12, abs_tol=1e-13)
+              and math.isclose(row["gap_rel_stored"], row["work_gap_J"] / stored,
+                               rel_tol=1e-12, abs_tol=1e-15),
+              f"pas {index} du niveau h = 8 mm : travail et écart énergétique cohérents")
+        claim(row["mechanical_residual"] <= h8["mechanical_tolerance"]
+              and row["damage_residual"] <= h8["damage_tolerance"]
+              and row["max_damage"] >= previous_damage,
+              f"pas {index} du niveau h = 8 mm : résidus et irréversibilité")
+        gaps.append(row["gap_rel_stored"])
+        work_gaps.append(row["work_gap_J"] / row["work_trapezoid_J"])
+        previous_force, previous_damage = force, row["max_damage"]
+    claim(math.isclose(h8["max_mechanical_residual"],
+                       max(row["mechanical_residual"] for row in steps),
+                       rel_tol=1e-12, abs_tol=1e-18)
+          and math.isclose(h8["max_damage_residual"],
+                           max(row["damage_residual"] for row in steps),
+                           rel_tol=1e-12, abs_tol=1e-18)
+          and h8["max_mechanical_residual"] <= h8["mechanical_tolerance"]
+          and h8["max_damage_residual"] <= h8["damage_tolerance"],
+          "les résidus maximaux du niveau h = 8 mm sont cohérents et sous les seuils")
+    peak_index = max(range(len(steps)), key=lambda i: steps[i]["force_N"])
+    peak_row, peak = steps[peak_index], h8["peak"]
+    claim(peak_row["step"] == peak["sample"]
+          and math.isclose(peak["fraction"], peak_row["fraction"], abs_tol=1e-12)
+          and math.isclose(peak["force_N"], peak_row["force_N"], rel_tol=1e-12)
+          and math.isclose(peak["cmod_m"], peak_row["cmod_m"], rel_tol=1e-12)
+          and math.isclose(peak["travel_m"], h8["final_travel_m"] * peak["fraction"],
+                           rel_tol=1e-12)
+          and math.isclose(peak["max_damage"], peak_row["max_damage"], rel_tol=1e-12)
+          and math.isclose(peak["crown_damage"], peak_row["max_damage"], rel_tol=1e-12)
+          and peak["at_boundary"] is False,
+          "le pic échantillonné du niveau h = 8 mm correspond au pas 18, hors borne")
+    final, last = h8["final"], steps[-1]
+    final_stored = final["elastic_J"] + final["fracture_J"]
+    claim(final["fraction"] == last["fraction"] == protocol["fractions"][-1]
+          and math.isclose(final["force_N"], last["force_N"], rel_tol=1e-12)
+          and math.isclose(final["cmod_m"], last["cmod_m"], rel_tol=1e-12)
+          and math.isclose(final["elastic_J"], last["elastic_J"], rel_tol=1e-12)
+          and math.isclose(final["fracture_J"], last["fracture_J"], rel_tol=1e-12)
+          and math.isclose(final["work_trapezoid_J"], last["work_trapezoid_J"], rel_tol=1e-12)
+          and math.isclose(final["work_gap_J"], last["work_gap_J"], rel_tol=1e-12)
+          and math.isclose(final["gap_rel_stored"], last["gap_rel_stored"], rel_tol=1e-12)
+          and math.isclose(final["work_gap_J"],
+                           final["work_trapezoid_J"] - final_stored,
+                           rel_tol=1e-12, abs_tol=1e-15)
+          and final["work_gap_J"] > 0
+          and math.isclose(final["gap_rel_stored"], final["work_gap_J"] / final_stored,
+                           rel_tol=1e-12, abs_tol=1e-15)
+          and math.isclose(final["gap_rel_work"],
+                           final["work_gap_J"] / final["work_trapezoid_J"],
+                           rel_tol=1e-12, abs_tol=1e-15)
+          and final["max_damage"] == last["max_damage"] == h8["final_damage_max"],
+          "le point final du niveau h = 8 mm est cohérent avec le dernier pas")
+    acc = h8["acceptance"]
+    gap_index = max(range(len(gaps)), key=lambda i: abs(gaps[i]))
+    peak_fraction = peak["fraction"]
+    prepeak_index = max((i for i, row in enumerate(steps)
+                         if row["fraction"] <= peak_fraction),
+                        key=lambda i: abs(gaps[i]))
+    claim(acc["peak_at_boundary"] is False
+          and math.isclose(acc["max_gap_rel_stored_over_path"], abs(gaps[gap_index]),
+                           rel_tol=1e-12, abs_tol=0.0)
+          and math.isclose(acc["max_gap_rel_stored_signed_at_max"], gaps[gap_index],
+                           rel_tol=1e-12, abs_tol=0.0)
+          and math.isclose(acc["max_gap_rel_stored_fraction"],
+                           steps[gap_index]["fraction"], rel_tol=1e-12, abs_tol=0.0)
+          and acc["max_gap_rel_stored_fraction"] == 0.95
+          and gaps[gap_index] > 0
+          and final["gap_rel_stored"] < acc["max_gap_rel_stored_over_path"]
+          and acc["global_gap_within_5pct"]
+          is (acc["max_gap_rel_stored_over_path"] <= 0.05)
+          and acc["global_gap_within_5pct"] is True,
+          "le niveau h = 8 mm atteint son écart maximal à 0,95, sous le critère global")
+    claim(math.isclose(acc["max_gap_rel_stored_before_or_at_peak"],
+                       abs(gaps[prepeak_index]), rel_tol=1e-12, abs_tol=0.0)
+          and math.isclose(acc["max_gap_rel_stored_before_or_at_peak_signed"],
+                           gaps[prepeak_index], rel_tol=1e-12, abs_tol=0.0)
+          and math.isclose(acc["max_gap_rel_stored_before_or_at_peak_fraction"],
+                           steps[prepeak_index]["fraction"], rel_tol=1e-12, abs_tol=0.0)
+          and acc["max_gap_rel_stored_before_or_at_peak"] <= 0.001
+          and acc["prepeak_gap_within_0_1pct"]
+          is (acc["max_gap_rel_stored_before_or_at_peak"] <= 0.001)
+          and acc["prepeak_gap_within_0_1pct"] is True,
+          "l'écart avant ou au pic échantillonné du niveau h = 8 mm reste sous 0,1 pour cent")
+    energy = h8["energy"]
+    tol = protocol["coherence_tolerances"]
+    work_index = max(range(len(work_gaps)), key=lambda i: abs(work_gaps[i]))
+    claim(math.isclose(energy["recomputed_work_trapezoid_J"],
+                       final["work_trapezoid_J"], rel_tol=1e-12, abs_tol=1e-15)
+          and energy["max_work_trapezoid_discrepancy_J"] <= tol["energy_abs_J"]
+          and energy["max_fracture_recomputation_discrepancy_J"] <= tol["energy_abs_J"]
+          and energy["max_elastic_half_force_travel_discrepancy_J"] <= tol["elastic_abs_J"]
+          and energy["max_signed_gap_recomputation_discrepancy_J"] <= tol["energy_abs_J"]
+          and math.isclose(energy["max_gap_rel_stored"],
+                           acc["max_gap_rel_stored_over_path"], rel_tol=1e-12, abs_tol=0.0)
+          and math.isclose(energy["max_gap_rel_stored_signed"],
+                           acc["max_gap_rel_stored_signed_at_max"],
+                           rel_tol=1e-12, abs_tol=0.0)
+          and energy["max_gap_rel_stored_fraction"] == acc["max_gap_rel_stored_fraction"]
+          and math.isclose(energy["max_gap_rel_work"], abs(work_gaps[work_index]),
+                           rel_tol=1e-12, abs_tol=0.0)
+          and math.isclose(energy["max_gap_rel_work_signed"], work_gaps[work_index],
+                           rel_tol=1e-12, abs_tol=0.0)
+          and math.isclose(energy["max_gap_rel_work_fraction"],
+                           steps[work_index]["fraction"], rel_tol=1e-12, abs_tol=0.0),
+          "le bilan énergétique du niveau h = 8 mm est cohérent avec les pas")
+    residuals = h8["residuals"]
+    claim(residuals["max_mechanical_residual"] == h8["max_mechanical_residual"]
+          and residuals["max_damage_residual"] == h8["max_damage_residual"]
+          and residuals["max_abs_force_imbalance_N"] == h8["max_abs_force_imbalance_N"]
+          and residuals["max_tensile_pad_N"] == h8["max_tensile_pad_N"]
+          and residuals["min_pad_gap_m"] == h8["min_pad_gap_m"]
+          and residuals["max_abs_force_imbalance_N"] <= tol["force_balance_abs_N"],
+          "les résidus et l'équilibre déclarés du niveau h = 8 mm concordent")
+    claim(math.isclose(h8["baseline_published_peak_force_N"], base["peak"]["force_N"],
+                       rel_tol=1e-12)
+          and h8["baseline_published_peak_fraction"] == base["peak"]["fraction"]
+          and math.isclose(h8["baseline_published_final_force_N"], base["final"]["force_N"],
+                           rel_tol=1e-12)
+          and math.isclose(h8["delta_peak_force_N_vs_baseline"],
+                           peak["force_N"] - base["peak"]["force_N"],
+                           rel_tol=1e-12, abs_tol=1e-12)
+          and math.isclose(h8["delta_final_force_N_vs_baseline"],
+                           final["force_N"] - base["final"]["force_N"],
+                           rel_tol=1e-12, abs_tol=1e-12),
+          "les écarts du cinquième niveau au niveau h = 10 mm sont recalculés")
     rows = []
     for name in ("h-0.020", "h-0.015", "h-0.0125", "baseline"):
         p = f"cases/{name}/"
@@ -3929,6 +4128,18 @@ def spatial_study(d):
             d.n(key, p + "acceptance/max_gap_rel_stored_over_path", "f3", "pct"),
             d.n(key, p + "acceptance/max_gap_rel_stored_before_or_at_peak", "f3", "pct"),
         ])
+    h8_row = [
+        d.lit("spatial_note", "h = 8 mm"),
+        d.n(h8_key, "peak/force_N", "f2"),
+        d.n(h8_key, "peak/fraction", "f2"),
+        d.n(h8_key, "peak/cmod_m", "f2", "micro"),
+        d.n(h8_key, "final/force_N", "f2"),
+        d.n(h8_key, "final/cmod_m", "f2", "micro"),
+        d.n(h8_key, "final/gap_rel_stored", "f3", "pct"),
+        d.n(h8_key, "acceptance/max_gap_rel_stored_over_path", "f3", "pct"),
+        d.n(h8_key, "acceptance/max_gap_rel_stored_before_or_at_peak", "f3", "pct"),
+        d.n(h8_key, "wall_s", "f0"),
+    ]
     return f"""
 <h3>Raffinement spatial du maillage sur le spécimen entaillé</h3>
 <p>Une étude distincte fait varier la seule taille maximale d'arête <em>h</em> du maillage du
@@ -3956,17 +4167,51 @@ maximal reste partiel. À {d.lit("spatial_note", "h = 15 mm")} l'écart maximal 
 fraction {d.n(key, "cases/h-0.0125/acceptance/max_gap_rel_stored_fraction", "f2")} ; tous deux
 dépassent le critère global de {d.lit("spatial_note", "5%")}, alors que l'écart avant pic
 reste sous le critère pré-pic de {d.lit("spatial_note", "0.1%")}. Le niveau
-{d.lit("spatial_note", "h = 8 mm")} a été tenté puis exclu : le calcul direct échoue à la
-{d.lit("spatial_note", "fraction 0.95")} et aucun historique partiel n'est accepté.
-Aucune convergence en maillage, aucune majoration d'erreur, aucun bilan énergétique fermé et aucune validation prédictive ne sont revendiqués.</p>
-<p>Cette étude spatiale <code>Ep121</code> est une mesure historique pré-J2 : elle repose sur le
+{d.lit("spatial_note", "h = 8 mm")} reste exclu de cette synthèse historique. Le calcul direct
+historique a échoué à la {d.lit("spatial_note", "fraction 0.95")} et aucun historique partiel
+n'est accepté. Un essai distinct, reparti de zéro avec la recherche par triplets, a franchi ce point
+mais Newton a échoué à la {d.lit("spatial_note", "fraction 1.0")}, à pleine charge.
+La sortie standard vide ne fournit aucune courbe supplémentaire.</p>
+<p>Le calcul à {d.lit("spatial_note", "h = 8 mm")} a ensuite atteint la pleine charge.
+Le solveur classe désormais les corrections d'arrondi selon des critères mécaniques.
+Ce cinquième niveau reprend les données d'entrée du dernier essai et la même grille de
+chargement. La section des constructions indique l'empreinte du nouveau binaire.
+Le pic échantillonné vaut
+{d.n(h8_key, "peak/force_N", "f2")} N à la fraction {d.n(h8_key, "peak/fraction", "f2")} et pour
+une ouverture de {d.n(h8_key, "peak/cmod_m", "f2", "micro")} µm, soit
+{d.lit("spatial_note", "1.93%")} sous le pic de la maille de référence. La force finale vaut
+{d.n(h8_key, "final/force_N", "f2")} N à {d.n(h8_key, "final/cmod_m", "f2", "micro")} µm.
+L'écart énergétique relatif maximal avant ou au pic échantillonné atteint
+{d.n(h8_key, "acceptance/max_gap_rel_stored_before_or_at_peak", "f4", "pct")}&nbsp;%
+(signé {d.n(h8_key, "acceptance/max_gap_rel_stored_before_or_at_peak_signed", "f4", "pct")}&nbsp;%
+à la fraction {d.n(h8_key, "acceptance/max_gap_rel_stored_before_or_at_peak_fraction", "f2")}),
+et le maximum global vaut {d.n(h8_key, "acceptance/max_gap_rel_stored_over_path", "f4", "pct")}&nbsp;%
+à la fraction {d.n(h8_key, "acceptance/max_gap_rel_stored_fraction", "f2")}. Le travail final
+dépasse les énergies élastique et de fracture stockées de {d.lit("spatial_note", "1.754 mJ")},
+soit {d.n(h8_key, "final/gap_rel_stored", "f3", "pct")}&nbsp;% de l'énergie stockée.
+Les incréments de {d.lit("spatial_note", "5%")} laissent toutefois la chute vive entre
+{d.n(h8_key, "peak/fraction", "f2")} et {d.n(h8_key, "acceptance/max_gap_rel_stored_fraction", "f2")}
+non résolue. L'essai a duré {d.n(h8_key, "wall_s", "f0")} s, au-delà du délai par calcul de
+{d.lit("spatial_note", "1500 s")} qui l'aurait interrompu. Le délai accordé était de
+{d.n(h8_key, "timeout_s", "f0")} s. Une seule exécution ne fournit aucune estimation de
+répétabilité, et le pic plus bas ne démontre ni convergence spatiale ni validation expérimentale.</p>
+{table("Cinquième niveau à huit millimètres, essai direct séparé depuis zéro",
+       ["h", "force au pic (N)", "fraction du pic", "CMOD au pic (µm)", "force finale (N)",
+        "CMOD finale (µm)", "écart final / stockée (%)", "écart max / stockée (%)",
+        "écart max avant pic (%)", "durée (s)"],
+       [h8_row], d.ref(h8_key))}
+<p>Aucune convergence en maillage, aucune majoration d'erreur, aucun bilan énergétique fermé et aucune validation prédictive ne sont revendiqués.</p>
+<p>Cette synthèse spatiale <code>Ep121</code> à quatre niveaux est une mesure historique pré-J2 : elle repose sur le
 binaire direct historique sous le commit <code>ba421d3</code>, conservé sans reconstruction ni
-nouveau calcul après le correctif de plasticité J2. Elle doit être distinguée des mesures
+nouveau calcul après le correctif de plasticité J2. Le cinquième niveau à huit millimètres est
+un essai direct séparé, avec un autre binaire. Les deux études sont distinctes des mesures
 linéaires courantes de flexion, LE1, bicouche et thermoélastique, rejouées après ce correctif sur
 le binaire et les sources courants dont les empreintes figurent dans la section des
-constructions. Aucune de ces reprises ne réactualise <code>Ep121</code>.
-La commande <code>summarize</code> requiert les quatre historiques bruts <code>WORK/*.json</code>.
-Ces fichiers ne sont pas publiés. Le protocole de maillage décrit comment les générer avant de recalculer la synthèse.</p>"""
+constructions. Aucune de ces reprises ne réactualise les historiques <code>Ep121</code>.
+La commande <code>summarize</code> requiert les quatre historiques bruts <code>WORK/*.json</code>
+de la synthèse historique ; le cinquième niveau est publié séparément dans
+<code>python/studies/notched_beam/mesh_refinement/h8_direct.json</code>. Ces fichiers bruts ne sont
+pas publiés. Le protocole de maillage décrit comment les générer avant de recalculer la synthèse.</p>"""
 
 
 def outlook(d):
@@ -4294,7 +4539,7 @@ Il exclut plasticité, endommagement, thermique, dynamique et contact.</li>
 <li>Endommagement cohésif : barre unidimensionnelle en petites déformations avec une seule interface fixe en mode I, loi bilinéaire adoucissante et décharges sécantes ; stabilité sous déplacement seulement avec rejet du snap-back, aucune propagation spatiale, aucun champ d'endommagement réparti, ni plasticité, viscosité, dynamique ou thermique.</li>
 <li>Dynamique : vibration longitudinale du premier mode libre d'une barre homogène sans amortissement ni force extérieure ; rien sur les modes supérieurs ni la réponse forcée.</li>
 <li>Le module <code>reinforced/</code> {d.ref("reinforced_note")} comprend un tirant uniaxial avec endommagement de Mazars en traction. En 2D, le solveur assemble la contribution acier d’une barre élastoplastique et celle du béton sur des triangles T3, avec une loi élastique ou un endommagement de Mazars en traction. Il résout les déplacements libres par la méthode de Newton. Pour un coefficient de Poisson nul et une adhérence parfaite, les réactions, la tangente et les énergies concordent avec la référence analytique en charge et en décharge, que le volume de l’acier soit déduit localement ou uniformément. Pour certaines recharges non affines, Newton échoue même lorsqu’un équilibre existe. Ces comparaisons analytiques ne constituent pas une validation structurelle ou expérimentale.</li>
-<li>La flexion 2D intégrée utilise les sources publiées. Les archives conservent les rapports linéaires précédant chacune des trois modifications du solveur : le correctif J2, la correction mécanique spectrale et la recherche par triplets. Les études historiques <code>Ep121</code> précèdent le correctif J2.</li>
+<li>La flexion 2D intégrée utilise les sources publiées. Les archives conservent les rapports linéaires qui précèdent le correctif J2, la correction mécanique spectrale, la recherche par triplets et le classement mécanique des corrections d’arrondi. La synthèse spatiale historique <code>Ep121</code> à quatre niveaux précède le correctif J2 ; son cinquième niveau provient d’un essai direct séparé avec un autre binaire.</li>
 </ul>
 </section>""")
     return "".join(out)
@@ -4319,6 +4564,18 @@ def reproduce(d):
         ("s3dh", "source/binary_sha256"),
         ("m2d", "environment/solver_sources_sha256"), ("m2dv", "environment/solver_sources_sha256"),
         ("m2di", "environment/solver_sources_sha256"), ("m2di", "environment/solver_binary_sha256"),
+        ("bend_pre_ranking", "environment/solver_sources_sha256"),
+        ("bend_pre_ranking", "environment/solver_binary_sha256"),
+        ("le1_pre_ranking", "environment/solver_sources_sha256"),
+        ("le1_pre_ranking", "environment/solver_binary_sha256"),
+        ("bilayer_pre_ranking", "environment/solver_sources_sha256"),
+        ("bilayer_pre_ranking", "environment/plane_sources_sha256"),
+        ("bilayer_pre_ranking", "environment/plane_binary_sha256"),
+        ("thermo_pre_ranking", "environment/solver_sources_sha256"),
+        ("thermo_pre_ranking", "environment/plane_sources_sha256"),
+        ("thermo_pre_ranking", "environment/plane_binary_sha256"),
+        ("m2di_pre_ranking", "environment/solver_sources_sha256"),
+        ("m2di_pre_ranking", "environment/solver_binary_sha256"),
         ("bend_pre_triples", "environment/solver_sources_sha256"),
         ("bend_pre_triples", "environment/solver_binary_sha256"),
         ("le1_pre_triples", "environment/solver_sources_sha256"),
@@ -4356,6 +4613,7 @@ def reproduce(d):
         ("m2di_old", "environment/solver_sources_sha256"),
         ("m2di_old", "environment/solver_binary_sha256"),
         ("spatial", "protocol/historical_binary_sha256"),
+        ("spatial_h8", "solver_sha256"),
         ("ny384", "provenance/scale_binary_sha256"),
         ("ny512", "provenance/scale_binary_sha256"),
         ("ny768", "provenance/scale_binary_sha256"),
@@ -4389,6 +4647,7 @@ def reproduce(d):
                      ("finite", "binary_sha256"): "binaire barre hyperélastique",
                      ("cohesive", "binary_sha256"): "binaire cohésif",
                      ("spatial", "protocol/historical_binary_sha256"): "binaire historique pré-J2",
+                     ("spatial_h8", "solver_sha256"): "binaire du cinquième niveau spatial",
                      ("ny384", "provenance/scale_binary_sha256"): "binaire PCG isolé",
                      ("ny512", "provenance/scale_binary_sha256"): "binaire PCG isolé",
                      ("ny768", "provenance/scale_binary_sha256"): "binaire PCG isolé",
@@ -4415,8 +4674,9 @@ python3 -m unittest discover -s article -v</pre>"""
             '<p>Après le correctif de plasticité J2, les mesures linéaires de flexion, LE1,'
             ' bicouche et thermoélastique ont été rejouées sur les sources et binaires courants ;'
             ' leurs rapports antérieurs sont archivés et conservés comme documents historiques.'
-            ' L’étude spatiale <code>Ep121</code> reste, elle, une mesure historique pré-J2,'
-            ' rattachée au binaire historique indiqué ci-dessous.</p>'
+            ' L’étude spatiale <code>Ep121</code> à quatre niveaux reste, elle, une mesure historique pré-J2,'
+            ' rattachée au binaire historique indiqué ci-dessous ; son cinquième niveau à huit millimètres'
+            ' provient d’un essai direct séparé avec un autre binaire, également indiqué ci-dessous.</p>'
             + table("Empreinte (début) de la construction mesurée", ["fichier", "nature", "SHA"], rows)
             + table("Environnement de l'échelle 3D", ["élément", "version"], env, d.ref("s3d")) + refresh
             + "</section>")

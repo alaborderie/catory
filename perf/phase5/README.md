@@ -6,9 +6,10 @@ solveur `plane` linéaire Blood existant sur un petit cas de flexion pure déjà
 
 ## Provenance épinglée par campagne
 
-Quatre campagnes mesurées et une identité de build non mesurée sont enregistrées
-avec une identité explicite, chacune fixée par son commit et le SHA-256 exact de
-ses 38 sources solveur (`workspace.blood`, `fem/*.blood`, `plane/src/*.blood`) :
+Quatre campagnes mesurées et deux identités de build non mesurées sont
+enregistrées avec une identité explicite, chacune fixée par son commit et le
+SHA-256 exact de ses 38 sources solveur (`workspace.blood`, `fem/*.blood`,
+`plane/src/*.blood`) :
 
 - `70f71081` : commit `70f71081ead7d1f41baf301ea0a03adeca582290`, sources
   SHA-256 `7192d8b46245eaf1472a5477cfcc1f22353d6d2a8c4e37845175048fea7e2c13`,
@@ -48,10 +49,28 @@ ses 38 sources solveur (`workspace.blood`, `fem/*.blood`, `plane/src/*.blood`) :
   proprement avec Blood `0.0.22` (`plane.main --opt 2`) et vérifié sans
   recompilation SHA-256
   `3adcf1221ebda0c89158cede1a4fadbd8f7d624cc4492b18645e98e151bbb6ab`.
+- `a49697d` (identité de build non mesurée, sans campagne ni rapport JSON) :
+  commit de référence `a49697deb637258165f5a8c2554601e8947e67a3`, sources
+  SHA-256
+  `c4380be4a5dc42bba34312e5e03b50e3b4e65d96869681d05cb44966a7962777`
+  (recalculées depuis l'archive Git de `a49697d`, identiques aux 38 sources de
+  `6f2f987534bc6888f2ee455d15fd4aa42b9c42b7` pour `workspace.blood`, `fem/` et
+  `plane/src/`), binaire `plane` partagé lu en lecture seule et vérifié sans
+  recompilation SHA-256
+  `505ba9a60bdb5f93c0364e49aeea02daaa0716454e07e3d4bd43d19d5ce54d38`.
+  Origine réelle du binaire : validation isolée de l'archive `6f2f987`
+  (archive SHA-256
+  `8a623f9f2874b5b0d30d608bc97f98d049aa06165e340bc53f190cb849505bb8`,
+  arbre `71a1bf7cc80b63b20ba8684b53a00b29cf25b3ce`, Blood `0.0.22 --opt 2`,
+  preuves `EVIDENCE.sha256` vérifiées, 88 tests Blood et 176 tests Python
+  réussis, `plane/validation` non exécutée, binaire identique à celui construit
+  dans l'archive de validation), distincte du commit de référence `a49697d`.
+  Aucune reconstruction propre de `a49697d` n'est affirmée ni revendiquée.
 
 Le harnais accepte une campagne ou identité explicite (`--campaign 70f71081`,
-`--campaign ba421d34`, `--campaign e3d01d94`, `--campaign 93e6d91d` ou
-`--campaign d1ddcd1`, sinon identité déduite de l'empreinte exacte des sources)
+`--campaign ba421d34`, `--campaign e3d01d94`, `--campaign 93e6d91d`,
+`--campaign d1ddcd1` ou `--campaign a49697d`, sinon identité déduite de
+l'empreinte exacte des sources)
 et refuse toute autre empreinte, toute incohérence campagne/sources et toute
 mutation. Aucune dépendance aux sources
 `solid` n'existe dans ce périmètre : le profil ne construit et ne vérifie que
@@ -69,10 +88,10 @@ inchangée : `mutation_git_worktree` ; contenu de source modifié :
 `divergence_sources_hash`). Le rapport distingue le contrôle par l'objet Git
 contre le commit de la campagne (`hash_and_commit_match`), l'historique absent
 (`hash_only_commit_unavailable`), l'absence de dépôt propre
-(`hash_only_no_git`) et les divergences. Les tests couvrent les cinq versions
-hors Git (quatre campagnes mesurées et l'identité de build non mesurée
-`d1ddcd1`), sans objet privé, avec refus des mutations et des incohérences de
-campagne.
+(`hash_only_no_git`) et les divergences. Les tests couvrent les six versions
+hors Git (quatre campagnes mesurées et les identités de build non mesurées
+`d1ddcd1` et `a49697d`), sans objet privé, avec refus des mutations et des
+incohérences de campagne.
 
 Chaque binaire est construit avec Blood `0.0.22 (#22a8a91f, store vintage
 #97d9c993)`. Les reconstructions propres de `ba421d34` et de `e3d01d94` ont été
@@ -436,6 +455,10 @@ Les campagnes historiques `70f71081` (`7192d8b4…` / `4384e3fd…`),
 la copie AT2 (`6a928591…` / `084ca858…`).
 `d1ddcd1` admet exactement l'archive de ce commit (`ab2ec602…` / `3adcf122…`)
 comme identité de build non mesurée, sans rapport de campagne.
+`a49697d` admet le commit de référence et ses 38 sources (`c4380be4…`) avec le
+binaire partagé `505ba9a6…` construit et vérifié depuis l'archive `6f2f987`
+aux mêmes 38 sources ; aucune reconstruction propre de `a49697d` n'est
+affirmée.
 `70f71081` est vérifié octet pour octet par `bench.verify_archived_report`
 (SHA-256 figé, rejet d'une copie altérée). Pour `ba421d34`, `e3d01d94` (comme
 pour `93e6d91d`), `test_bench.CampaignReportIntegrity` ne contrôle que le schéma,

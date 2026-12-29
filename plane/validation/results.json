@@ -60,8 +60,8 @@
       "plane/src/plastic_tests.blood",
       "plane/src/plasticity.blood"
     ],
-    "solver_sources_sha256": "ab2ec60244302c06353e25184ae516d755e11adc49db9253b09a182367fcdb03",
-    "solver_binary_sha256": "3adcf1221ebda0c89158cede1a4fadbd8f7d624cc4492b18645e98e151bbb6ab",
+    "solver_sources_sha256": "c4380be4a5dc42bba34312e5e03b50e3b4e65d96869681d05cb44966a7962777",
+    "solver_binary_sha256": "505ba9a60bdb5f93c0364e49aeea02daaa0716454e07e3d4bd43d19d5ce54d38",
     "requested_thread_environment": {
       "CATORY_THREADS": 1,
       "BLOOD_THREADS": 1
@@ -70,14 +70,14 @@
   "repeat": 3,
   "load_average_before_after": [
     [
-      4.8,
       3.6,
-      2.4
+      3.0,
+      1.9
     ],
     [
-      2.0,
-      2.9,
-      2.3
+      1.7,
+      2.4,
+      1.8
     ]
   ],
   "levels": [
@@ -118,9 +118,9 @@
         "max": 0.0
       },
       "peak_rss_MiB": {
-        "median": 3.0,
-        "min": 3.0,
-        "max": 3.1
+        "median": 3.2,
+        "min": 3.2,
+        "max": 3.2
       },
       "model_bytes": 8923
     },
@@ -161,8 +161,8 @@
         "max": 0.0
       },
       "peak_rss_MiB": {
-        "median": 3.7,
-        "min": 3.7,
+        "median": 3.8,
+        "min": 3.8,
         "max": 3.8
       },
       "model_bytes": 36808,
@@ -207,9 +207,9 @@
         "max": 0.05
       },
       "peak_rss_MiB": {
-        "median": 6.0,
-        "min": 5.9,
-        "max": 6.0
+        "median": 6.1,
+        "min": 6.0,
+        "max": 6.1
       },
       "model_bytes": 160445,
       "order_u": 1.7865809737158402,
@@ -253,8 +253,8 @@
         "max": 0.41
       },
       "peak_rss_MiB": {
-        "median": 14.0,
-        "min": 14.0,
+        "median": 13.8,
+        "min": 13.8,
         "max": 14.0
       },
       "model_bytes": 682153,
@@ -289,19 +289,19 @@
       "solver_reported_residual": 5.774443737842789e-11,
       "identical_output_across_runs": true,
       "wall_s": {
-        "median": 4.01,
+        "median": 3.9,
         "min": 3.89,
-        "max": 4.01
+        "max": 3.92
       },
       "cpu_s": {
-        "median": 4.0,
+        "median": 3.9,
         "min": 3.88,
-        "max": 4.01
+        "max": 3.92
       },
       "peak_rss_MiB": {
-        "median": 44.8,
-        "min": 44.8,
-        "max": 45.0
+        "median": 45.1,
+        "min": 45.0,
+        "max": 45.1
       },
       "model_bytes": 2994280,
       "order_u": 1.8346580296871555,
@@ -335,19 +335,19 @@
       "solver_reported_residual": 1.2770545845049587e-10,
       "identical_output_across_runs": true,
       "wall_s": {
-        "median": 34.93,
-        "min": 34.63,
-        "max": 35.57
+        "median": 34.87,
+        "min": 34.55,
+        "max": 35.04
       },
       "cpu_s": {
-        "median": 34.92,
-        "min": 34.61,
-        "max": 35.53
+        "median": 34.85,
+        "min": 34.53,
+        "max": 35.02
       },
       "peak_rss_MiB": {
-        "median": 154.5,
+        "median": 154.6,
         "min": 154.5,
-        "max": 154.6
+        "max": 154.7
       },
       "model_bytes": 12851314,
       "order_u": 1.8512208851233627,

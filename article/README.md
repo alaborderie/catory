@@ -11,7 +11,10 @@ python3 -m unittest discover -s article -v  # chiffres, HTML, mise à jour
 
 Python 3.9+, bibliothèque standard seule. Entrées : la table `SOURCES` de `build.py`. La 3D vient
 de `ladder-797eff4.json`, comparé à la campagne historique `ladder.json`. L'étude spatiale Ep121
-vient de `python/studies/notched_beam/mesh_refinement/results.json` (binaire historique pré-J2). Les
+conserve les quatre maillages historiques dans `python/studies/notched_beam/mesh_refinement/results.json`
+(binaire pré-J2). Le fichier `h8_direct.json` du même dossier décrit séparément les vingt pas
+du maillage de 8 mm avec le nouveau classement des corrections d'arrondi. Les deux refus
+antérieurs restent documentés dans le README de l'étude. Les
 paliers PCG isolés séquentiels viennent de `perf/phase5/scale/results/ny384-trial-traced.json`,
 `ny512-trial-traced.json`, `ny768-trial-traced.json` et `ny1024-trial-traced.json`, avec la décision
 `ny1024-pause.json` ; les campagnes complètes du prototype parallèle viennent de
@@ -29,8 +32,8 @@ vérifie aussi l'empreinte des sources publiées `workspace.blood`, `fem/*.blood
 `plane/src/*.blood` ; les sections LE1, bicouche et thermoélastique vérifient de même les
 empreintes courantes de leurs sources. Les dossiers `plane/validation/history/` et
 `perf/pcg/results/history/` conservent notamment les mesures effectuées avant chacune
-des trois modifications du solveur que décrit l’article (correctif J2, correction
-mécanique spectrale et recherche par triplets). La section cohésive vérifie les
+des quatre modifications du solveur que décrit l’article (correctif J2, correction
+mécanique spectrale, recherche par triplets et classement mécanique des corrections d’arrondi). La section cohésive vérifie les
 états, les bilans, les points de référence
 et les empreintes du rapport `benchmarks/cohesive/results.json`, ainsi que la concordance des
 sources présentes, depuis `benchmarks/cohesive/README.md` et `damage/README.md`.

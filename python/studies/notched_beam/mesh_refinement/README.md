@@ -197,11 +197,46 @@ The pre-peak absolute energy gap stayed within 0.1% for all four cases.
   comparability of the frozen inputs, not mesh convergence. No convergence
   order, mesh-convergence claim, or closed energy balance is claimed.
 
+## Separate full-load refusal at h = 8 mm
+
+A later standard direct solve from zero with the spectral triple fallback
+passed the earlier stopping point but failed at fraction 1.0 (iteration 60,
+Newton 50). The fixed-damage Newton residual was `2.2905756678755175e-10`.
+The process exited with code 1 and empty stdout. No history, peak, reaction
+or energy balance from this run enters the historical four-mesh summary.
+
+- Input SHA-256 `3dadf50680c8972ae4ad76986d9dc1ba19e7b2b11d17b03e240509e456c90f72`
+- Solver SHA-256 `3adcf1221ebda0c89158cede1a4fadbd8f7d624cc4492b18645e98e151bbb6ab`
+
+## Fifth level from a separate direct run
+
+[The 8 mm history](h8_direct.json) records all 20 steps from zero after
+the solver began ranking roundoff corrections by mechanical criteria.
+The historical four-level aggregate and both refusals above remain unchanged.
+The new run used the same input as the full-load refusal. Its direct process
+had an 86,400 s timeout and a 4 GiB virtual memory limit. It took 2,433 s,
+so the default 1,500 s per-solve timeout would have interrupted it. Allow
+extra time for both the solver and the enclosing process when reproducing it.
+
+The highest sampled force was 2,398.39 N at fraction 0.90 and CMOD 30.17 µm,
+1.93% below the 10 mm peak on the same load grid. The final force was
+1,081.20 N at CMOD 41.57 µm. The maximum absolute relative energy gap
+was 0.0517% up to the sampled peak and 4.5254% at fraction 0.95.
+Final work exceeded stored elastic and fracture energy by 1.754 mJ.
+The 5% load increments leave the sharp drop between 0.90 and 0.95 unresolved.
+
+The maximum reported mechanical residual reached 99% of its limit.
+Newton reached 50 iterations at both final steps. Independent reassembly
+confirmed equilibrium and damage bounds on the retained fields. This single
+run provides no repeatability estimate. The meshes are non-nested and the
+solver changed between runs. The peak difference alone establishes neither
+spatial convergence nor experimental validation.
+
 ## Tests
 
-The ten light tests use real generated meshes, synthetic histories, protocol
+The light tests use real generated meshes, synthetic histories, protocol
 and coherence mutations, a coherent strongly negative gap mutation, and the
-committed aggregate `results.json`; they require no archive, no solver and no
+committed aggregate `results.json` and separate 8 mm history; they require no archive, no solver and no
 private data, and finish in a few seconds:
 
 ```sh
