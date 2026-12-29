@@ -1,0 +1,112 @@
+{
+  "binary": {
+    "bytes": 1367432,
+    "name": "plane",
+    "origin": "CATORY_PLANE",
+    "path": "ui/bridge/out/93e6d91/bin/plane",
+    "sha256": "084ca858945cbfdeb05de4210d0d0d96253a562ad03d18bf8d6b390a5a98491b"
+  },
+  "checks": {
+    "a_matches_b_mesh": true,
+    "all_values_finite": true,
+    "binary_unchanged_across_runs": true,
+    "catory_format_version": 1,
+    "geometry_consistent": true,
+    "no_extrapolation": true,
+    "no_percentages": true
+  },
+  "comparison_rules": {
+    "direction": "A_to_B",
+    "matching_tolerance_um": "8 * 2.220446049250313e-16 * max(1, abs(uA), max(abs(uB)))",
+    "metric": "nearest_prescribed_displacement_um",
+    "out_of_b_range": "unavailable_no_extrapolation",
+    "percentages": false,
+    "signed_delta": "B - A",
+    "tie_break": [
+      "smallest_b_displacement_um",
+      "first_b_frame_index"
+    ]
+  },
+  "example": {
+    "at2": null,
+    "cell_count": 8,
+    "height_m": 0.2,
+    "id": "elastic-strip",
+    "length_m": 1.0,
+    "max_um": 500.0,
+    "min_um": 10.0,
+    "node_count": 10,
+    "nx": 4,
+    "ny": 1,
+    "plane_stress": true,
+    "poisson": 0.3,
+    "steps": [
+      0.25,
+      0.5,
+      0.75,
+      1.0
+    ],
+    "thickness_m": 0.01,
+    "title": "Bande élastique en traction",
+    "young_pa": 210000000000.0
+  },
+  "format": "catory-compare-1",
+  "outputs": {
+    "a.txt": {
+      "bytes": 1926,
+      "format": "CATORY 1",
+      "sha256": "577e3df2a1008b1112833dd4b56f95587a9478c302a3316cec62b05222806e56"
+    },
+    "b.txt": {
+      "bytes": 1929,
+      "format": "CATORY 1",
+      "sha256": "edd3cd9a757c592278359248e29fc370390ed34aa5a9f517ec4a4843c582f0f0"
+    },
+    "comparison.csv": {
+      "bytes": 721,
+      "format": "csv-ascii-lf",
+      "rows": 4,
+      "sha256": "97b2b6d23ee2de6107f9f3e99ed3a23701b36ce7181cf12bc64c58d5c6b96b5f"
+    }
+  },
+  "parameters": {
+    "a_um": 200.0,
+    "b_um": 100.0,
+    "example_id": "elastic-strip",
+    "steps": [
+      0.25,
+      0.5,
+      0.75,
+      1.0
+    ]
+  },
+  "provenance": {
+    "bridge_format": "CATORY 1",
+    "bridge_module": "ui.bridge.run",
+    "solver_binary": "plane",
+    "solver_module": "ui.solver",
+    "tool": "ui/compare/run.py",
+    "tool_sha256": "e64e750998b7f5dc1838a8bcc31a2970c23eedb29494d981e2de59e37c1dcc6a"
+  },
+  "schema_version": 1,
+  "summary": {
+    "a_frames": 4,
+    "b_computed_range_um": [
+      25.0,
+      100.0
+    ],
+    "b_frames": 4,
+    "cell_count": 8,
+    "matched_frames": 2,
+    "node_count": 10,
+    "unavailable_frames": 2
+  },
+  "units": {
+    "coordinates": "mm",
+    "damage": "dimensionless",
+    "displacement": "um",
+    "force": "N",
+    "nodal_displacement": "um",
+    "signed_delta": "B - A"
+  }
+}

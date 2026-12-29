@@ -111,6 +111,10 @@ pub fn parse(text: str) -> Input fails { InputError } {
     let has_coupled_concrete = false
     let coupled_ec = 0.0
     let coupled_nu = 0.0
+    let coupled_mazars = false
+    let coupled_k0 = 0.0
+    let coupled_at = 0.0
+    let coupled_bt = 0.0
     let has_thickness = false
     let thickness = 0.0
     let has_net_volume = false
@@ -167,7 +171,7 @@ pub fn parse(text: str) -> Input fails { InputError } {
             has_concrete = true
         } else if f[0] == "concrete_elastic" {
             expect(line, f, 3, "concrete_elastic Ec_Pa nu")?
-            if has_coupled_concrete { fail InputError.Line { line, reason: "concrete_elastic is given twice" } }
+            if has_coupled_concrete { fail InputError.Line { line, reason: "coupled concrete material is given twice" } }
             coupled_ec = number(line, f[1])?
             coupled_nu = number(line, f[2])?
             if !(coupled_ec > 0.0) {
@@ -176,12 +180,24 @@ pub fn parse(text: str) -> Input fails { InputError } {
             if !(coupled_nu > -1.0 && coupled_nu < 0.5) {
                 fail InputError.Line { line, reason: "invalid concrete_elastic: nu must satisfy -1 < nu < 0.5" }
             }
+            coupled_mazars = false
             has_coupled_concrete = true
         } else if f[0] == "concrete_mazars" {
             expect(line, f, 6, "concrete_mazars Ec_Pa nu K0 AT BT")?
-            // Prepared extension hook: parsed shape is documented, but the
-            // Mazars coupled membrane is explicitly not implemented here.
-            fail InputError.Line { line, reason: "concrete_mazars is reserved for a later increment; only concrete_elastic is implemented" }
+            if has_coupled_concrete { fail InputError.Line { line, reason: "coupled concrete material is given twice" } }
+            coupled_ec = number(line, f[1])?
+            coupled_nu = number(line, f[2])?
+            coupled_k0 = number(line, f[3])?
+            coupled_at = number(line, f[4])?
+            coupled_bt = number(line, f[5])?
+            let _material = try { concrete_material(coupled_ec, coupled_k0, coupled_at, coupled_bt)? } catch {
+                e => fail InputError.Line { line, reason: describe_concrete(e) },
+            }
+            if !(coupled_nu > -1.0 && coupled_nu < 0.5) {
+                fail InputError.Line { line, reason: "invalid concrete_mazars: nu must satisfy -1 < nu < 0.5" }
+            }
+            coupled_mazars = true
+            has_coupled_concrete = true
         } else if f[0] == "steel" {
             expect(line, f, 4, "steel Es_Pa fy_Pa H_Pa")?
             if has_steel { fail InputError.Line { line, reason: "steel is given twice" } }
@@ -302,7 +318,7 @@ pub fn parse(text: str) -> Input fails { InputError } {
         if has_concrete || has_section || !strains.is_empty() || has_triangle || !displacements.is_empty() {
             fail InputError.Model { reason: "cannot mix coupled tie and other model statements" }
         }
-        if !has_coupled_concrete { fail InputError.Model { reason: "missing 'concrete_elastic' line" } }
+        if !has_coupled_concrete { fail InputError.Model { reason: "missing 'concrete_elastic' or 'concrete_mazars' line" } }
         if !has_steel { fail InputError.Model { reason: "missing 'steel' line" } }
         if !has_thickness { fail InputError.Model { reason: "missing 'thickness' line" } }
         if !has_net_volume { fail InputError.Model { reason: "missing 'net_volume' line" } }
@@ -350,7 +366,8 @@ pub fn parse(text: str) -> Input fails { InputError } {
             e => fail InputError.Model { reason: describe_steel(e) },
         }
         let model = try { coupled_model(
-            coupled_ec, coupled_nu, steel, thickness, formulation,
+            coupled_ec, coupled_nu, coupled_mazars, coupled_k0, coupled_at, coupled_bt,
+            steel, thickness, formulation,
             node_count, coords, elements, element_count,
             p, q, ass_bar, drafts, boundary_drafts,
         )? } catch {

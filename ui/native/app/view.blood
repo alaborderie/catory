@@ -5,9 +5,12 @@ pub const WINDOW_W: f32 = 1120.0
 pub const WINDOW_H: f32 = 760.0
 pub const MESH_W: f32 = 800.0
 pub const MESH_H: f32 = 270.0
+pub const CMP_MESH_W: f32 = 370.0
+pub const CMP_MESH_H: f32 = 195.0
 pub const MARGIN: f64 = 28.0
 const CURVE_W: f32 = 520.0
 const CURVE_H: f32 = 170.0
+const CMP_CURVE_H: f32 = 150.0
 const CHUNK: u64 = 80
 
 priv fn mix(a: u32, b: u32, shift: u32, f: f64) -> u8 {
@@ -30,6 +33,9 @@ pub fn colour(t: f64) -> ui.Color {
 priv fn ink() -> ui.Color { ui.Color.srgb(232, 236, 242, 1.0) }
 priv fn muted() -> ui.Color { ui.Color.srgb(150, 160, 175, 1.0) }
 priv fn accent() -> ui.Color { ui.Color.srgb(255, 112, 80, 1.0) }
+priv fn series_a() -> ui.Color { ui.Color.srgb(78, 196, 212, 1.0) }
+priv fn series_b() -> ui.Color { ui.Color.srgb(245, 194, 66, 1.0) }
+priv fn mark_b() -> ui.Color { ui.Color.srgb(255, 240, 170, 1.0) }
 
 priv fn line(mut c: ui.canvas.Ctx, a: ui.canvas.Pt, b: ui.canvas.Pt, ink: ui.Color, width: f32) {
     c.line(a, b, ui.canvas.StrokeStyle { ink, width })
@@ -53,33 +59,70 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 99u32 }, ui.Mods {}, .Compute)
     v.key(.Char { ch: 112u32 }, ui.Mods {}, .PlayPause)
     let ex = example(s.example)
-    v.col("root", ui.Box { h: .Fill, gap: 10.0, style: page }) { mut v =>
+    v.col("root", ui.Box { h: .Fill, gap: 8.0, style: page }) { mut v =>
         v.row("examples", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             text(mut v, "brand", "Catory", ink(), 1.6)
+            choice(mut v, "mode-simple", "Simple", s.mode == .Simple, .SetMode(.Simple))
+            choice(mut v, "mode-compare", "Comparer A / B", s.mode == .Compare, .SetMode(.Compare))
             choice(mut v, "ex0", example(0).title, s.example == 0, .Choose(0))
             choice(mut v, "ex1", example(1).title, s.example == 1, .Choose(1))
         }
-        v.row("load", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            text(mut v, "load-label", "Déplacement imposé", muted(), 1.0)
-            v.button("less", "−", .Load(0.0 - ex.step))
-            text(mut v, "load-value", "${fmt(s.load)} µm", ink(), 1.2)
-            v.button("more", "+", .Load(ex.step))
-            text(mut v, "load-range", "(${fmt(ex.min)} à ${fmt(ex.max)} µm)", muted(), 0.9)
-            choice(mut v, "compute", "Calculer (C)", true, .Compute)
+        if s.mode == .Simple {
+            v.row("load", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                text(mut v, "load-label", "Déplacement imposé", muted(), 1.0)
+                v.button("less", "−", .Load(0.0 - ex.step))
+                text(mut v, "load-value", "${fmt(s.load)} µm", ink(), 1.2)
+                v.button("more", "+", .Load(ex.step))
+                text(mut v, "load-range", "(${fmt(ex.min)} à ${fmt(ex.max)} µm)", muted(), 0.9)
+                choice(mut v, "compute", "Calculer (C)", true, .Compute)
+            }
+        } else {
+            v.row("load-cmp", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                text(mut v, "load-a-label", "Course A", series_a(), 1.0)
+                v.button("less-a", "−", .LoadA(0.0 - ex.step))
+                text(mut v, "load-a-value", "${fmt(s.load_a)} µm", ink(), 1.1)
+                v.button("more-a", "+", .LoadA(ex.step))
+                text(mut v, "load-b-label", "Course B", series_b(), 1.0)
+                v.button("less-b", "−", .LoadB(0.0 - ex.step))
+                text(mut v, "load-b-value", "${fmt(s.load_b)} µm", ink(), 1.1)
+                v.button("more-b", "+", .LoadB(ex.step))
+                text(mut v, "load-range", "(${fmt(ex.min)} à ${fmt(ex.max)} µm)", muted(), 0.85)
+                choice(mut v, "compute", "Comparer (C)", true, .Compute)
+                if s.comparison.is_some() {
+                    v.button("export", "Exporter", .Export)
+                }
+            }
         }
-        text(mut v, "note", ex.note, muted(), 0.9)
+        text(mut v, "note", ex.note, muted(), 0.85)
         if !s.source.is_empty() {
-            text(mut v, "source", "Fichier préproduit, pas un calcul de cette session : ${s.source}", accent(), 0.9)
+            let what = if s.mode == .Compare { "Dossier préproduit" } else { "Fichier préproduit" }
+            text(mut v, "source", "${what}, pas un calcul de cette session : ${s.source}", accent(), 0.85)
+        }
+        if !s.export_path.is_empty() && s.error.is_empty() {
+            text(mut v, "export-info", "Export reproductible : ${s.export_path}", series_a(), 0.85)
         }
         if s.busy {
-            text(mut v, "busy", "Calcul en cours par le solveur Blood…", accent(), 1.2)
+            let msg = if s.mode == .Compare {
+                "Comparaison A/B en cours par le solveur Blood…"
+            } else {
+                "Calcul en cours par le solveur Blood…"
+            }
+            text(mut v, "busy", msg, accent(), 1.2)
         } else if !s.error.is_empty() {
             text(mut v, "error", "ERREUR : ${s.error}", accent(), 1.1)
-        } else if s.solution.is_none() {
+        } else if s.mode == .Simple && s.solution.is_none() {
             text(mut v, "empty", "Aucun résultat. Choisissez un exemple puis « Calculer ».", ink(), 1.1)
+        } else if s.mode == .Compare && s.comparison.is_none() {
+            text(mut v, "empty-cmp", "Aucune comparaison. Réglez les courses A et B puis cliquez sur « Comparer ».", ink(), 1.1)
         }
-        if s.solution is .Some(sol) {
-            results(mut v, s, sol)
+        if s.mode == .Simple {
+            if s.solution is .Some(sol) {
+                results(mut v, s, sol)
+            }
+        } else {
+            if s.comparison is .Some(comp) {
+                compare_results(mut v, s, comp)
+            }
         }
     }
 }
@@ -91,7 +134,7 @@ priv fn results(mut v: ui.View<Msg>, s: State, sol: Solution) {
         mesh(mut v, s, sol)
         v.col("side", ui.Box { gap: 6.0, w: .Fill }) { mut v =>
             text(mut v, "field-title", s.field.title(), ink(), 1.0)
-            legend(mut v, range)
+            legend(mut v, range, "tous les états")
             text(mut v, "inspect-title", "Inspection (clic sur un nœud)", muted(), 0.9)
             if s.node is .Some(i) {
                 let p = sol.nodes[i]
@@ -108,11 +151,17 @@ priv fn results(mut v: ui.View<Msg>, s: State, sol: Solution) {
             }
         }
     }
+    controls_bar(mut v, s, sol.damage)
+    text(mut v, "state", "État ${s.frame + 1}/${sol.frames.len()} : déplacement ${fmt(frame.load_um)} µm, force ${fmt_force(frame.force_n, sol.max_force())} — ${sol.nodes.len()} nœuds, ${sol.cells.len()} triangles", ink(), 1.0)
+    curve(mut v, sol, s.frame)
+}
+
+priv fn controls_bar(mut v: ui.View<Msg>, s: State, has_damage: bool) {
     v.row("controls", ui.Box { gap: 6.0, align: .Center }) { mut v =>
         choice(mut v, "f-mag", "|u|", s.field == .Magnitude, .Show(.Magnitude))
         choice(mut v, "f-ux", "ux", s.field == .Ux, .Show(.Ux))
         choice(mut v, "f-uy", "uy", s.field == .Uy, .Show(.Uy))
-        if sol.damage { choice(mut v, "f-d", "d", s.field == .Damage, .Show(.Damage)) }
+        if has_damage { choice(mut v, "f-d", "d", s.field == .Damage, .Show(.Damage)) }
         v.button("amp-less", "÷2", .Amplify(0.5))
         text(mut v, "amp", "Déformée × ${fmt(s.amp)}", accent(), 1.0)
         v.button("amp-more", "×2", .Amplify(2.0))
@@ -121,11 +170,93 @@ priv fn results(mut v: ui.View<Msg>, s: State, sol: Solution) {
         choice(mut v, "play", if s.playing { "Pause (P)" } else { "Animer (P)" }, s.playing, .PlayPause)
         v.button("next", "▶", .Step(1))
     }
-    text(mut v, "state", "État ${s.frame + 1}/${sol.frames.len()} : déplacement ${fmt(frame.load_um)} µm, force ${fmt_force(frame.force_n, sol.max_force())} — ${sol.nodes.len()} nœuds, ${sol.cells.len()} triangles", ink(), 1.0)
-    curve(mut v, sol, s.frame)
 }
 
-priv fn legend(mut v: ui.View<Msg>, range: Range) {
+priv fn compare_results(mut v: ui.View<Msg>, s: State, comp: Comparison) {
+    let fa = comp.a.frames[s.frame]
+    let matched_b = comp.match_b(s.frame)
+    let b_dom = comp.b.load_range()
+    let range = comp.range(s.field)
+    let view = comp.fit(s.amp, CMP_MESH_W.to_f64(), CMP_MESH_H.to_f64(), MARGIN)
+    let top_f = comp.max_force()
+
+    v.row("middle-cmp", ui.Box { gap: 10.0, h: .Hug }) { mut v =>
+        v.col("mesh-a-col", ui.Box { gap: 4.0 }) { mut v =>
+            text(mut v, "mesh-a-title", "A (${fmt(s.load_a)} µm) — pas ${s.frame + 1}/${comp.a.frames.len()} : ${fmt(fa.load_um)} µm", series_a(), 0.9)
+            mesh_panel(mut v, "mesh-a", comp.a, .Some(s.frame), s.amp, s.field, range, view, s.node, CMP_MESH_W, CMP_MESH_H, true)
+        }
+        v.col("mesh-b-col", ui.Box { gap: 4.0 }) { mut v =>
+            match matched_b {
+                .Some(bi) => {
+                    let fb = comp.b.frames[bi]
+                    text(mut v, "mesh-b-title", "B (${fmt(s.load_b)} µm) — pas ${bi + 1}/${comp.b.frames.len()} : ${fmt(fb.load_um)} µm", series_b(), 0.9)
+                }
+                .None => {
+                    text(mut v, "mesh-b-title", "B indisponible (domaine ${fmt(b_dom.lo)} à ${fmt(b_dom.hi)} µm)", accent(), 0.9)
+                }
+            }
+            mesh_panel(mut v, "mesh-b", comp.b, matched_b, s.amp, s.field, range, view, s.node, CMP_MESH_W, CMP_MESH_H, false)
+        }
+        v.col("side", ui.Box { gap: 4.0, w: .Fill }) { mut v =>
+            text(mut v, "field-title", s.field.title(), ink(), 0.95)
+            legend(mut v, range, "échelle commune A et B")
+            match matched_b {
+                .Some(bi) => {
+                    let ds = field_delta_stats(fa, comp.b.frames[bi], s.field)
+                    text(mut v, "field-delta", delta_range_text(s.field, ds), series_b(), 0.85)
+                }
+                .None => {
+                    text(mut v, "field-delta", "Δ ${s.field.short()} (B−A) : indisponible", accent(), 0.85)
+                }
+            }
+            if s.node is .Some(i) {
+                let p = comp.a.nodes[i]
+                let ua = fa.values[i]
+                let ma = Field.Magnitude.value(ua)
+                text(mut v, "n-id", "Nœud ${i} (${fmt(p.x)}, ${fmt(p.y)} mm)", ink(), 0.9)
+                match matched_b {
+                    .Some(bi) => {
+                        let ub = comp.b.frames[bi].values[i]
+                        let mb = Field.Magnitude.value(ub)
+                        text(mut v, "n-ux", node_compare_text("ux", ua.ux, ub.ux, " µm"), ink(), 0.82)
+                        text(mut v, "n-uy", node_compare_text("uy", ua.uy, ub.uy, " µm"), ink(), 0.82)
+                        text(mut v, "n-u", node_compare_text("|u|", ma, mb, " µm"), ink(), 0.82)
+                        if comp.a.damage {
+                            text(mut v, "n-d", node_compare_text("d", ua.d, ub.d, ""), ink(), 0.82)
+                        }
+                    }
+                    .None => {
+                        text(mut v, "n-ux", "ux: A ${fmt(ua.ux)} µm | B indisponible", ink(), 0.82)
+                        text(mut v, "n-uy", "uy: A ${fmt(ua.uy)} µm | B indisponible", ink(), 0.82)
+                        text(mut v, "n-u", "|u|: A ${fmt(ma)} µm | B indisponible", ink(), 0.82)
+                        if comp.a.damage {
+                            text(mut v, "n-d", "d: A ${fmt(ua.d)} | B indisponible", ink(), 0.82)
+                        }
+                    }
+                }
+            }
+            v.row("nodes", ui.Box { gap: 6.0 }) { mut v =>
+                v.button("prev-node", "Nœud −", .NextNode(-1))
+                v.button("next-node", "Nœud +", .NextNode(1))
+            }
+        }
+    }
+    controls_bar(mut v, s, comp.a.damage)
+    match matched_b {
+        .Some(bi) => {
+            let fb = comp.b.frames[bi]
+            text(mut v, "cmp-disp", "Pas A ${s.frame + 1}/${comp.a.frames.len()} (${fmt(fa.load_um)} µm) ↔ Pas B ${bi + 1}/${comp.b.frames.len()} (${fmt(fb.load_um)} µm) | Écart déplacement B−A : ${fmt_signed(fb.load_um - fa.load_um)} µm", ink(), 0.92)
+            text(mut v, "cmp-force", "Force A : ${fmt_force(fa.force_n, top_f)} | Force B : ${fmt_force(fb.force_n, top_f)} | Écart force B−A : ${fmt_signed_force(fb.force_n - fa.force_n, top_f)} — ${comp.a.nodes.len()} nœuds, ${comp.a.cells.len()} triangles", ink(), 0.92)
+        }
+        .None => {
+            text(mut v, "cmp-disp", "Pas A ${s.frame + 1}/${comp.a.frames.len()} (${fmt(fa.load_um)} µm) — B indisponible (hors domaine B : ${fmt(b_dom.lo)} à ${fmt(b_dom.hi)} µm, aucune extrapolation)", accent(), 0.92)
+            text(mut v, "cmp-force", "Force A : ${fmt_force(fa.force_n, top_f)} | Force B : indisponible | Écart force B−A : indisponible — ${comp.a.nodes.len()} nœuds, ${comp.a.cells.len()} triangles", ink(), 0.92)
+        }
+    }
+    curve_compare(mut v, comp, s.frame, matched_b)
+}
+
+priv fn legend(mut v: ui.View<Msg>, range: Range, note: str) {
     v.canvas("legend", ui.Size { w: 200.0, h: 14.0 }) { mut c, _t =>
         for i in 0..40u64 {
             let x = i.to_f32() * 5.0
@@ -134,11 +265,10 @@ priv fn legend(mut v: ui.View<Msg>, range: Range) {
             c.tri_solid(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x + 5.0, 14.0), ui.canvas.Pt.new(x, 14.0), k, 0u32)
         }
     }
-    text(mut v, "legend-range", "de ${fmt(range.lo)} à ${fmt(range.hi)} (tous les états)", muted(), 0.85)
+    text(mut v, "legend-range", "de ${fmt(range.lo)} à ${fmt(range.hi)} (${note})", muted(), 0.82)
 }
 
-/// Deformed mesh coloured by the field over the undeformed outline. One canvas
-/// holds a chunk of triangles, so the chunks are stacked at the same place.
+/// Deformed mesh coloured by the field over the undeformed outline (simple mode).
 priv fn mesh(mut v: ui.View<Msg>, s: State, sol: Solution) {
     let view = sol.fit(s.amp, MESH_W.to_f64(), MESH_H.to_f64(), MARGIN)
     let frame = sol.frames[s.frame]
@@ -200,10 +330,92 @@ priv fn mesh(mut v: ui.View<Msg>, s: State, sol: Solution) {
     }
 }
 
-priv fn plot(f: Frame, right: f64, top: f64) -> ui.canvas.Pt {
+/// Shared-scale mesh panel for A or B in compare mode. When `frame_opt` is None
+/// (B out of domain), only the undeformed outline and selected node marker are drawn.
+priv fn mesh_panel(
+    mut v: ui.View<Msg>,
+    key: str,
+    sol: Solution,
+    frame_opt: Option<u64>,
+    amp: f64,
+    field: Field,
+    range: Range,
+    view: View2d,
+    node: Option<u64>,
+    w: f32,
+    h: f32,
+    is_a: bool,
+) {
+    let size = ui.Size { w, h }
+    let panel = v.style(ui.Style { bg: .Some(ui.Color.srgb(14, 17, 23, 1.0)) })
+    let chunks = (sol.cells.len() + CHUNK - 1) / CHUNK
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: panel }) { mut v =>
+        for k in 0..chunks {
+            let from = k * CHUNK
+            let to = std.num.min<u64>(from + CHUNK, sol.cells.len())
+            if frame_opt is .Some(fi) {
+                let frame = sol.frames[fi]
+                v.canvas("fill-${k}", size) { mut c, _t =>
+                    for i in from..to {
+                        let t = sol.cells[i]
+                        let a = view.map(sol.moved(frame, t.a, amp))
+                        let b = view.map(sol.moved(frame, t.b, amp))
+                        let d = view.map(sol.moved(frame, t.c, amp))
+                        c.tri(a, b, d,
+                            colour(range.at(field.value(frame.values[t.a]))),
+                            colour(range.at(field.value(frame.values[t.b]))),
+                            colour(range.at(field.value(frame.values[t.c]))), 0u32)
+                    }
+                }
+                v.canvas("edges-${k}", size) { mut c, _t =>
+                    for i in from..to {
+                        let t = sol.cells[i]
+                        let a = view.map(sol.moved(frame, t.a, amp))
+                        let b = view.map(sol.moved(frame, t.b, amp))
+                        let d = view.map(sol.moved(frame, t.c, amp))
+                        line(mut c, a, b, ui.Color.srgb(0, 0, 0, 0.7), 1.0)
+                        line(mut c, b, d, ui.Color.srgb(0, 0, 0, 0.7), 1.0)
+                        line(mut c, d, a, ui.Color.srgb(0, 0, 0, 0.7), 1.0)
+                    }
+                }
+            }
+            v.canvas("rest-${k}", size) { mut c, _t =>
+                for i in from..to {
+                    let t = sol.cells[i]
+                    let a = view.map(sol.nodes[t.a])
+                    let b = view.map(sol.nodes[t.b])
+                    let d = view.map(sol.nodes[t.c])
+                    line(mut c, a, b, ui.Color.srgb(255, 255, 255, 0.35), 1.0)
+                    line(mut c, b, d, ui.Color.srgb(255, 255, 255, 0.35), 1.0)
+                    line(mut c, d, a, ui.Color.srgb(255, 255, 255, 0.35), 1.0)
+                }
+            }
+        }
+        v.canvas("marks", size) { mut c, _t =>
+            if node is .Some(i) {
+                let p = match frame_opt {
+                    .Some(fi) => view.map(sol.moved(sol.frames[fi], i, amp))
+                    .None => view.map(sol.nodes[i])
+                }
+                c.ring(p, 7.0, 0.0, 6.2832, 1.0, ui.canvas.StrokeStyle { ink: accent(), width: 3.0 })
+            }
+        }
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { .. } => {
+                if is_a { .Send(Msg.PickA { x: e.x, y: e.y }) }
+                else { .Send(Msg.PickB { x: e.x, y: e.y }) }
+            }
+            _ => .Pass
+        }
+    }
+}
+
+priv fn plot_h(f: Frame, right: f64, top: f64, h: f32) -> ui.canvas.Pt {
     ui.canvas.Pt.new(
         (12.0 + std.f64.abs(f.load_um) / right * (CURVE_W.to_f64() - 24.0)).to_f32(),
-        (CURVE_H.to_f64() - 12.0 - std.f64.abs(f.force_n) / top * (CURVE_H.to_f64() - 24.0)).to_f32())
+        (h.to_f64() - 12.0 - std.f64.abs(f.force_n) / top * (h.to_f64() - 24.0)).to_f32())
 }
 
 /// Both axis extents of the force curve, from the computed states only.
@@ -211,13 +423,15 @@ pub fn curve_title(top: f64, right: f64) -> str {
     "Force, 0 à ${fmt_force(top, top)} (vertical), selon le déplacement, 0 à ${fmt(right)} µm (horizontal)"
 }
 
+/// Both axis extents of the overlaid A/B force curves in common units.
+pub fn compare_curve_title(top: f64, right: f64) -> str {
+    "Courbes A (cyan) et B (ambre) : force 0 à ${fmt_force(top, top)} (vertical), déplacement 0 à ${fmt(right)} µm (horizontal)"
+}
+
 /// Force against imposed displacement: one point per computed state, none added.
 priv fn curve(mut v: ui.View<Msg>, sol: Solution, current: u64) {
     let top = sol.max_force()
-    let right: f64 = 0.0
-    for f in sol.frames {
-        right = std.num.max<f64>(right, std.f64.abs(f.load_um))
-    }
+    let right = sol.max_load()
     if top <= 0.0 { top = 1.0 }
     if right <= 0.0 { right = 1.0 }
     text(mut v, "curve-title", curve_title(sol.max_force(), right), muted(), 0.9)
@@ -226,11 +440,40 @@ priv fn curve(mut v: ui.View<Msg>, sol: Solution, current: u64) {
         line(mut c, ui.canvas.Pt.new(12.0, base), ui.canvas.Pt.new(CURVE_W - 12.0, base), muted(), 1.0)
         line(mut c, ui.canvas.Pt.new(12.0, base), ui.canvas.Pt.new(12.0, 12.0), muted(), 1.0)
         for i in 0..sol.frames.len() {
-            let p = plot(sol.frames[i], right, top)
-            if i > 0 { line(mut c, plot(sol.frames[i - 1], right, top), p, colour(0.55), 2.0) }
+            let p = plot_h(sol.frames[i], right, top, CURVE_H)
+            if i > 0 { line(mut c, plot_h(sol.frames[i - 1], right, top, CURVE_H), p, colour(0.55), 2.0) }
             let r: f32 = if i == current { 6.0 } else { 3.0 }
             let k = if i == current { accent() } else { ink() }
             c.ring(p, r, 0.0, 6.2832, 1.0, ui.canvas.StrokeStyle { ink: k, width: 3.0 })
+        }
+    }
+}
+
+/// Overlaid A and B force-displacement curves on shared axes and common units.
+priv fn curve_compare(mut v: ui.View<Msg>, comp: Comparison, current_a: u64, matched_b: Option<u64>) {
+    let raw_top = comp.max_force()
+    let raw_right = comp.max_load()
+    let top = if raw_top > 0.0 { raw_top } else { 1.0 }
+    let right = if raw_right > 0.0 { raw_right } else { 1.0 }
+    text(mut v, "curve-title", compare_curve_title(raw_top, raw_right), muted(), 0.85)
+    v.canvas("curve", ui.Size { w: CURVE_W, h: CMP_CURVE_H }) { mut c, _t =>
+        let base = CMP_CURVE_H - 12.0
+        line(mut c, ui.canvas.Pt.new(12.0, base), ui.canvas.Pt.new(CURVE_W - 12.0, base), muted(), 1.0)
+        line(mut c, ui.canvas.Pt.new(12.0, base), ui.canvas.Pt.new(12.0, 12.0), muted(), 1.0)
+        for i in 0..comp.a.frames.len() {
+            let p = plot_h(comp.a.frames[i], right, top, CMP_CURVE_H)
+            if i > 0 { line(mut c, plot_h(comp.a.frames[i - 1], right, top, CMP_CURVE_H), p, series_a(), 2.5) }
+            let r: f32 = if i == current_a { 6.5 } else { 3.0 }
+            let k = if i == current_a { accent() } else { series_a() }
+            c.ring(p, r, 0.0, 6.2832, 1.0, ui.canvas.StrokeStyle { ink: k, width: 2.5 })
+        }
+        for i in 0..comp.b.frames.len() {
+            let p = plot_h(comp.b.frames[i], right, top, CMP_CURVE_H)
+            if i > 0 { line(mut c, plot_h(comp.b.frames[i - 1], right, top, CMP_CURVE_H), p, series_b(), 2.0) }
+            let is_b = match matched_b { .Some(bi) => i == bi, .None => false }
+            let r: f32 = if is_b { 6.0 } else { 3.0 }
+            let k = if is_b { mark_b() } else { series_b() }
+            c.ring(p, r, 0.0, 6.2832, 1.0, ui.canvas.StrokeStyle { ink: k, width: 2.5 })
         }
     }
 }

@@ -1,0 +1,5 @@
+a_frame_index,a_displacement_um,a_force_n,status,b_frame_index,b_displacement_um,b_force_n,delta_displacement_um,delta_force_n,delta_ux_min_um,delta_ux_max_um,delta_ux_max_abs_signed_um,delta_ux_max_abs_node,delta_uy_min_um,delta_uy_max_um,delta_uy_max_abs_signed_um,delta_uy_max_abs_node,delta_u_norm_max_um,delta_damage_min,delta_damage_max,delta_damage_max_abs_signed,delta_damage_max_abs_node
+0,50.0,20999.99999999923,matched,1,50.0,20999.99999999923,0.0,0.0,0.0,0.0,0.0,0,0.0,0.0,0.0,0,0.0,,,,
+1,100.0,41999.99999999846,matched,3,100.0,41999.99999999846,0.0,0.0,0.0,0.0,0.0,0,0.0,0.0,0.0,0,0.0,,,,
+2,150.0,62999.99999999664,out_of_b_range,,,,,,,,,,,,,,,,,,
+3,200.0,83999.99999999691,out_of_b_range,,,,,,,,,,,,,,,,,,

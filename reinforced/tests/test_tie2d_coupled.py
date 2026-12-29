@@ -62,6 +62,48 @@ def main_model(formulation):
     )
 
 
+MAZARS_K0 = 1e-4
+MAZARS_AT = 0.8
+MAZARS_BT = 10000.0
+MAZARS_LOADS = (0.0, 4e-5, 2e-4, 8e-4, 2.4e-3, 3.2e-3, 8e-4, 0.0)
+
+
+def mazars_model(formulation):
+    nodes, triangles = structured_mesh(4, 3, 0.8, 0.15)
+    rebar = pilot.Rebar(AS, 0.0, 0.075, 0.8, 0.075)
+    fixed = ((0, 0), (5, 0), (10, 0), (15, 0), (0, 1))
+    driven = ((4, 0), (9, 0), (14, 0), (19, 0))
+    return pilot.CoupledTieModel(
+        pilot.MazarsConcrete(EC, NU, MAZARS_K0, MAZARS_AT, MAZARS_BT),
+        pilot.Steel(ES, FY, H),
+        THICKNESS,
+        formulation,
+        nodes,
+        triangles,
+        rebar,
+        fixed,
+        driven,
+    )
+
+
+def non_affine_mazars_model():
+    nodes, triangles = structured_mesh(2, 2, 1.0, 1.0)
+    rebar = pilot.Rebar(AS, 0.0, 0.75, 1.0, 0.75)
+    fixed = ((0, 0), (0, 1), (6, 0))
+    driven = ((8, 0),)
+    return pilot.CoupledTieModel(
+        pilot.MazarsConcrete(EC, NU, MAZARS_K0, MAZARS_AT, MAZARS_BT),
+        pilot.Steel(ES, 10e6, H),
+        THICKNESS,
+        "uniform_smeared_net",
+        nodes,
+        triangles,
+        rebar,
+        fixed,
+        driven,
+    )
+
+
 def non_affine_model(nu=0.0):
     nodes, triangles = structured_mesh(2, 2, 1.0, 1.0)
     rebar = pilot.Rebar(AS, 0.0, 0.25, 1.0, 0.25)
@@ -307,6 +349,303 @@ def py_solve(model, loads):
     return out
 
 
+def py_mazars_plane(concrete, previous_kappa, exx, eyy, gxy):
+    """Independent plane-stress Mazars tension trial (equations, not solver)."""
+    E, nu = concrete.Ec, concrete.nu
+    K0, AT, BT = concrete.K0, concrete.AT, concrete.BT
+    a, b, gam = exx, eyy, gxy
+    peak = max(abs(a), abs(b), abs(gam))
+    if peak == 0.0:
+        e1 = e2 = 0.0
+        v1 = (1.0, 0.0)
+        v2 = (0.0, 1.0)
+    else:
+        sa, sb, sg = a / peak, b / peak, gam / peak
+        c_off = 0.5 * sg
+        d_off = 0.5 * (sa - sb)
+        mid = 0.5 * (sa + sb)
+        rad = math.hypot(d_off, c_off)
+        e1 = (mid + rad) * peak
+        e2 = (mid - rad) * peak
+        if rad == 0.0:
+            v1 = (1.0, 0.0)
+            v2 = (0.0, 1.0)
+        else:
+            theta = 0.5 * math.atan2(c_off, d_off)
+            ct, st = math.cos(theta), math.sin(theta)
+            v1 = (ct, st)
+            v2 = (-st, ct)
+    ezz_factor = -nu / (1.0 - nu)
+    e3 = ezz_factor * (exx + eyy)
+    p1, p2, p3 = max(e1, 0.0), max(e2, 0.0), max(e3, 0.0)
+    top = max(p1, p2, p3)
+    eps_eq = 0.0 if top == 0.0 else top * math.sqrt(
+        (p1 / top) ** 2 + (p2 / top) ** 2 + (p3 / top) ** 2
+    )
+    load_tol = 1e-12 * max(previous_kappa, K0)
+    loading = (
+        eps_eq > previous_kappa and (eps_eq - previous_kappa) > load_tol
+    )
+    kappa = eps_eq if loading else previous_kappa
+    if kappa > K0:
+        arg = BT * (kappa - K0)
+        decay = 0.0 if arg > 1500.0 else math.exp(-arg)
+        keep = (1.0 - AT) * (K0 / kappa) + AT * decay
+    else:
+        decay = 1.0
+        keep = 1.0
+    d11 = E / (1.0 - nu * nu)
+    d12 = nu * d11
+    d33 = 0.5 * E / (1.0 + nu)
+    eff = (
+        d11 * exx + d12 * eyy,
+        d12 * exx + d11 * eyy,
+        d33 * gxy,
+    )
+    stress = tuple(keep * z for z in eff)
+    if eps_eq > 0.0:
+        gx = (p1 * v1[0] ** 2 + p2 * v2[0] ** 2 + p3 * ezz_factor) / eps_eq
+        gy = (p1 * v1[1] ** 2 + p2 * v2[1] ** 2 + p3 * ezz_factor) / eps_eq
+        gg = (p1 * v1[0] * v1[1] + p2 * v2[0] * v2[1]) / eps_eq
+    else:
+        gx = gy = gg = 0.0
+    active = loading and kappa > K0
+    if active:
+        keep_lin = (1.0 - AT) * K0 / kappa
+        arg = BT * (kappa - K0)
+        keep_exp = AT * (0.0 if arg > 1500.0 else math.exp(-arg))
+    else:
+        keep_lin = keep_exp = 0.0
+    dmat = (d11, d12, 0.0, d12, d11, 0.0, 0.0, 0.0, d33)
+    gvec = (gx, gy, gg)
+    tangent = []
+    for i in range(3):
+        for j in range(3):
+            dij = dmat[3 * i + j]
+            if active:
+                value = (
+                    (keep_lin / kappa) * (kappa * dij - eff[i] * gvec[j])
+                    + keep_exp * (dij - BT * eff[i] * gvec[j])
+                )
+            else:
+                value = keep * dij
+            tangent.append(value)
+    return {
+        "stress": stress,
+        "tangent": tuple(tangent),
+        "kappa": kappa,
+        "damage": 1.0 - keep,
+    }
+
+
+def py_mazars_assemble(model, u, concrete_states, steel_states,
+                       thicknesses, segments):
+    dof = 2 * len(model.nodes)
+    force = [0.0] * dof
+    tangent = [0.0] * (dof * dof)
+    new_concrete = []
+    for e, conn in enumerate(model.triangles):
+        gx, gy, area = py_triangle(model.nodes, conn)
+        vol = area * thicknesses[e]
+        n0, n1, n2 = conn
+        exx = gx[0] * u[2 * n0] + gx[1] * u[2 * n1] + gx[2] * u[2 * n2]
+        eyy = gy[0] * u[2 * n0 + 1] + gy[1] * u[2 * n1 + 1] + gy[2] * u[2 * n2 + 1]
+        gxy = (gy[0] * u[2 * n0] + gx[0] * u[2 * n0 + 1]
+               + gy[1] * u[2 * n1] + gx[1] * u[2 * n1 + 1]
+               + gy[2] * u[2 * n2] + gx[2] * u[2 * n2 + 1])
+        res = py_mazars_plane(
+            model.concrete, concrete_states[e], exx, eyy, gxy,
+        )
+        new_concrete.append(res["kappa"])
+        sxx, syy, sxy = res["stress"]
+        cmat = res["tangent"]
+        for i in range(3):
+            ni = conn[i]
+            fxi = vol * (gx[i] * sxx + gy[i] * sxy)
+            fyi = vol * (gy[i] * syy + gx[i] * sxy)
+            force[2 * ni] += fxi
+            force[2 * ni + 1] += fyi
+            for j in range(3):
+                nj = conn[j]
+                gxi, gyi = gx[i], gy[i]
+                gxj, gyj = gx[j], gy[j]
+                kxx = vol * (
+                    gxi * gxj * cmat[0] + gxi * gyj * cmat[2]
+                    + gyi * gxj * cmat[6] + gyi * gyj * cmat[8]
+                )
+                kxy = vol * (
+                    gxi * gyj * cmat[1] + gxi * gxj * cmat[2]
+                    + gyi * gyj * cmat[7] + gyi * gxj * cmat[8]
+                )
+                kyx = vol * (
+                    gyi * gxj * cmat[3] + gyi * gyj * cmat[5]
+                    + gxi * gxj * cmat[6] + gxi * gyj * cmat[8]
+                )
+                kyy = vol * (
+                    gyi * gyj * cmat[4] + gyi * gxj * cmat[5]
+                    + gxi * gyj * cmat[7] + gxi * gxj * cmat[8]
+                )
+                tangent[(2 * ni) * dof + 2 * nj] += kxx
+                tangent[(2 * ni) * dof + 2 * nj + 1] += kxy
+                tangent[(2 * ni + 1) * dof + 2 * nj] += kyx
+                tangent[(2 * ni + 1) * dof + 2 * nj + 1] += kyy
+    new_steel = []
+    segment_vals = []
+    for s, seg in enumerate(segments):
+        strain, b, length = py_bar_strain(model.nodes, seg.nodes, seg, u)
+        ref = py_steel_step(model.steel, steel_states[s], strain)
+        new_steel.append(ref["state"])
+        segment_vals.append((strain, ref))
+        axial = model.rebar.As * ref["stress"]
+        stiffness = model.rebar.As * ref["tangent"] * length
+        for i in range(6):
+            ni = seg.nodes[i // 2]
+            row = 2 * ni + i % 2
+            force[row] += axial * length * b[i]
+            for j in range(6):
+                nj = seg.nodes[j // 2]
+                col = 2 * nj + j % 2
+                tangent[row * dof + col] += stiffness * b[i] * b[j]
+    return force, tangent, new_concrete, new_steel, segment_vals
+
+
+def py_mazars_solve(model, loads):
+    node_list, tri_list, segments, _ = pilot._mesh_segments_for(
+        model.steel, model.nodes, model.triangles, model.rebar,
+    )
+    areas, thicknesses = pilot._coupled_element_thicknesses(model, segments)
+    dof = 2 * len(node_list)
+    fixed = {2 * n + a for n, a in model.fixed}
+    driven = {2 * n + a for n, a in model.driven}
+    free = [i for i in range(dof) if i not in fixed and i not in driven]
+    nfree = len(free)
+    concrete_states = [0.0] * len(model.triangles)
+    steel_states = [(0.0, 0.0, 0.0) for _ in segments]
+    previous_u = [0.0] * dof
+    previous_load = 0.0
+    out = []
+    for target in loads:
+        force0, tangent0, _, _, _ = py_mazars_assemble(
+            model, previous_u, concrete_states, steel_states, thicknesses, segments,
+        )
+        delta = target - previous_load
+        rhs_pred = [
+            -math.fsum(tangent0[row * dof + col] * delta
+                       for col in driven)
+            for row in free
+        ]
+        a_pred = [
+            tangent0[row * dof + col] for row in free for col in free
+        ]
+        du_pred = py_dense_solve(a_pred, rhs_pred, nfree)
+        u = list(previous_u)
+        for k, idx in enumerate(free):
+            u[idx] += du_pred[k]
+        for idx in fixed:
+            u[idx] = 0.0
+        for idx in driven:
+            u[idx] = target
+        last_step = 1e300
+        polish = 0
+        iterations = 0
+        converged = False
+        for _ in range(50):
+            force, tangent, _, _, _ = py_mazars_assemble(
+                model, u, concrete_states, steel_states, thicknesses, segments,
+            )
+            rfree = [force[i] for i in free]
+            res = max(abs(v) for v in rfree)
+            scale = max([abs(force[i]) for i in fixed | driven] + [1.0])
+            step_tol = 1e-14 * max(abs(target), 1.0)
+            if res <= 1e-12 * scale:
+                if last_step <= step_tol:
+                    if polish >= 2:
+                        converged = True
+                        break
+                    polish += 1
+            else:
+                polish = 0
+            a_free = [
+                tangent[row * dof + col] for row in free for col in free
+            ]
+            du = py_dense_solve(a_free, [-v for v in rfree], nfree)
+            step_norm = max(abs(v) for v in du)
+            for k, idx in enumerate(free):
+                u[idx] += du[k]
+            last_step = step_norm
+            iterations += 1
+        if not converged:
+            raise AssertionError(f"independent Mazars Newton failed at load {target}")
+        force, tangent, new_concrete, new_steel, segment_vals = py_mazars_assemble(
+            model, u, concrete_states, steel_states, thicknesses, segments,
+        )
+        rhs = [
+            math.fsum(tangent[row * dof + col] for col in driven)
+            for row in free
+        ]
+        lhs = [
+            math.fsum(tangent[r * dof + col] for r in driven)
+            for col in free
+        ]
+        a_free = [tangent[row * dof + col] for row in free for col in free]
+        x = py_dense_solve(a_free, rhs, nfree)
+        direct = math.fsum(tangent[r * dof + c] for r in driven for c in driven)
+        condensed = direct - math.fsum(lhs[k] * x[k] for k in range(nfree))
+        out.append({
+            "u": u, "force": force, "new_concrete": new_concrete,
+            "new_steel": new_steel, "segments": segment_vals,
+            "condensed": condensed, "iterations": iterations,
+        })
+        concrete_states = new_concrete
+        steel_states = new_steel
+        previous_u = u
+        previous_load = target
+    return out
+
+
+_GX5 = (
+    -0.9061798459386640, -0.5384693101056831, 0.0,
+    0.5384693101056831, 0.9061798459386640,
+)
+_GW5 = (
+    0.2369268850561891, 0.47862867049936647, 0.5688888888888889,
+    0.47862867049936647, 0.2369268850561891,
+)
+
+
+def composite_gauss5(func, low, high, panels):
+    total = 0.0
+    width = (high - low) / panels
+    for p in range(panels):
+        a = low + p * width
+        b = a + width
+        mid = 0.5 * (a + b)
+        half = 0.5 * (b - a)
+        total += half * math.fsum(
+            gw * func(mid + half * gx) for gx, gw in zip(_GX5, _GW5)
+        )
+    return total
+
+
+def mazars_diss_density_quad(concrete, low, high):
+    E, K0, AT, BT = concrete.Ec, concrete.K0, concrete.AT, concrete.BT
+    if high <= low or high <= K0:
+        return 0.0
+    low = max(low, K0)
+    if BT == 0.0:
+        return 0.5 * E * (1.0 - AT) * K0 * (high - low)
+
+    def density(k):
+        arg = BT * (k - K0)
+        decay = 0.0 if arg > 1500.0 else math.exp(-arg)
+        return 0.5 * E * (k * k) * (
+            (1.0 - AT) * K0 / (k * k) + AT * BT * decay
+        )
+
+    panels = max(1, min(4000, int(math.ceil(BT * (high - low) * 40.0)) + 1))
+    return composite_gauss5(density, low, high, panels)
+
+
 class CoupledTieTests(unittest.TestCase):
     def assert_history_pass(self, report):
         failures = report.failures
@@ -434,7 +773,7 @@ class CoupledTieTests(unittest.TestCase):
             tie2d_adapter.build_history_payload(
                 result, law="mazars_tension_concrete_ep_steel",
             )
-        self.assertIn("not implemented", str(ctx.exception))
+        self.assertIn("does not match", str(ctx.exception))
 
     def test_blood_rejects_duplicate_and_overlapping_elements(self):
         model = main_model("local_net_volume")
@@ -596,11 +935,27 @@ class CoupledTieTests(unittest.TestCase):
                                 "net_volume other"), "unknown net_volume")
         assert_bad(good.replace("thickness 0.10000000000000001",
                                 "thickness -1"), "greater than zero")
-        mazars = good.replace(
-            "concrete_elastic 30000000000 0",
-            "concrete_mazars 30000000000 0 0.0001 0.8 10000",
+        mazars_template = (
+            "concrete_mazars 30000000000 0 0.0001 0.8 10000"
         )
-        assert_bad(mazars, "concrete_mazars")
+        assert_bad(good.replace(
+            "concrete_elastic 30000000000 0",
+            "concrete_mazars 30000000000 0 0 0.8 10000",
+        ), "K0")
+        assert_bad(good.replace(
+            "concrete_elastic 30000000000 0",
+            "concrete_mazars 30000000000 0 0.0001 1.2 10000",
+        ), "AT")
+        assert_bad(good.replace(
+            "concrete_elastic 30000000000 0",
+            "concrete_mazars 30000000000 0 0.0001 0.8 -1",
+        ), "BT")
+        assert_bad(good.replace(
+            "concrete_elastic 30000000000 0",
+            "concrete_mazars 30000000000 0.5 0.0001 0.8 10000",
+        ), "nu")
+        assert_bad(good + mazars_template + "\n",
+                   "given twice")
         # Non-positive local net thickness: oversized steel area.
         bar_line = next(line for line in lines if line.startswith("bar "))
         assert_bad(good.replace(bar_line, "bar 1000000 0 0.075 0.8 0.075"),
@@ -718,6 +1073,394 @@ class CoupledTieTests(unittest.TestCase):
         self.assertGreaterEqual(a.newton_iterations, 2)
         self.assertGreater(base.steps[3].steel_segments[0].steel_alpha, 0.0)
 
+    def test_mazars_concrete_ep_steel_both_formulations_against_reference(self):
+        reference = cmp_mod.load_reference()
+        payloads = {}
+        for formulation in ("local_net_volume", "uniform_smeared_net"):
+            model = mazars_model(formulation)
+            result = pilot.solve_coupled_tie(
+                model, MAZARS_LOADS, binary=BINARY,
+            )
+            self.assertEqual(len(result.steps), 8)
+            self.assertEqual(result.steps[0].free_dofs, 31)
+            payload = tie2d_adapter.build_history_payload(result)
+            payloads[formulation] = payload
+            report = cmp_mod.compare_history(
+                payload,
+                reference=reference,
+                require_right_nodal_reactions_all_steps=True,
+            )
+            self.assert_history_pass(report)
+            for idx, step in enumerate(payload["steps"]):
+                self.assertLessEqual(
+                    step["max_free_residual_N"],
+                    1e-12 * max(abs(step["reaction_right_N"]), 1.0),
+                )
+                self.assertEqual(len(step["right_nodal_reactions_N"]), 4)
+                self.assertLessEqual(abs(step["energy_balance_error_J"]), 1e-12)
+            step2 = result.steps[2]
+            # Step 2 is the indefinite-tangent saddle: the homogeneous branch
+            # must stay affine at 44 250 N, not drift to the localized 41 128 N.
+            self.assertLess(step2.tangent_condensed, -60e6)
+            self.assertTrue(close(
+                step2.tangent_condensed, -68850600.93818633,
+                abs(-68850600.93818633), 1e-11,
+            ))
+            self.assertTrue(close(
+                step2.reaction_driven_x, 44250.08012509151,
+                abs(44250.08012509151), 1e-12,
+            ))
+            self.assertEqual(
+                payload["law"], "mazars_tension_concrete_ep_steel",
+            )
+            self.assertGreater(
+                max(el.damage for el in result.steps[2].concrete_elements),
+                0.7,
+            )
+        self.assertNotEqual(
+            payloads["local_net_volume"]["steps"][2]
+            ["right_nodal_reactions_N"][0]["Rx_N"],
+            payloads["uniform_smeared_net"]["steps"][2]
+            ["right_nodal_reactions_N"][0]["Rx_N"],
+        )
+
+    def test_adapter_refuses_heterogeneous_mazars_aggregation(self):
+        model = mazars_model("local_net_volume")
+        result = pilot.solve_coupled_tie(
+            model, MAZARS_LOADS[:3], binary=BINARY,
+        )
+        payload = tie2d_adapter.build_history_payload(result)
+        self.assertEqual(payload["steps"][2]["concrete"]["regime"], "damage")
+        for field, delta in (
+            ("damage", 1e-4), ("kappa", 5e-6), ("sxx", 100.0),
+            ("tangent", 1e4), ("secant", 1e5),
+        ):
+            elems = list(result.steps[2].concrete_elements)
+            elems[0] = dataclasses.replace(
+                elems[0], **{field: getattr(elems[0], field) + delta},
+            )
+            bad_step = dataclasses.replace(
+                result.steps[2], concrete_elements=tuple(elems),
+            )
+            bad_result = dataclasses.replace(
+                result, steps=(result.steps[0], result.steps[1], bad_step),
+            )
+            with self.assertRaises(tie2d_adapter.AdapterError) as ctx:
+                tie2d_adapter.build_history_payload(bad_result)
+            self.assertIn("not uniform", str(ctx.exception))
+        with self.assertRaises(tie2d_adapter.AdapterError) as ctx:
+            tie2d_adapter.build_history_payload(
+                result, law="elastic_concrete_ep_steel",
+            )
+        self.assertIn("does not match", str(ctx.exception))
+        short = pilot.solve_coupled_tie(
+            model, MAZARS_LOADS[:2], binary=BINARY,
+        )
+        elems = [
+            dataclasses.replace(el, eyy=1e-6)
+            for el in short.steps[1].concrete_elements
+        ]
+        bad_step = dataclasses.replace(
+            short.steps[1], concrete_elements=tuple(elems),
+        )
+        bad_result = dataclasses.replace(
+            short, steps=(short.steps[0], bad_step),
+        )
+        with self.assertRaises(tie2d_adapter.AdapterError) as ctx:
+            tie2d_adapter.build_history_payload(bad_result)
+        self.assertIn("uniaxial", str(ctx.exception))
+
+    def test_non_affine_mazars_matches_independent_newton_and_tangent_fd(self):
+        model = non_affine_mazars_model()
+        loads = (0.0, 0.0002, 0.0004, 0.0002, 0.0, 0.0003)
+        result = pilot.solve_coupled_tie(model, loads, binary=BINARY)
+        ref = py_mazars_solve(model, loads)
+        self.assertEqual(len(result.steps), len(ref))
+        damage_seen = False
+        plastic_seen = False
+        for idx, (step, expected) in enumerate(zip(result.steps, ref)):
+            with self.subTest(step=idx):
+                u = [0.0] * (2 * len(model.nodes))
+                for node in step.nodes:
+                    u[2 * node.node] = node.ux
+                    u[2 * node.node + 1] = node.uy
+                for got, want in zip(u, expected["u"]):
+                    self.assertTrue(
+                        close(got, want, max(abs(want), 1.0), 1e-10),
+                        (idx, got, want),
+                    )
+                self.assertTrue(close(
+                    step.tangent_condensed, expected["condensed"],
+                    abs(expected["condensed"]), 1e-9,
+                ))
+                self.assertLessEqual(
+                    step.residual_max,
+                    1e-12 * max(abs(step.reaction_driven_x), 1.0) + 1e-12,
+                )
+                self.assertLessEqual(step.newton_iterations, 10)
+                reaction_scale = max(
+                    abs(step.reaction_driven_x), abs(step.reaction_fixed_x),
+                )
+                roundoff_floor = 1e-12 * reaction_scale
+                for node in step.nodes:
+                    for got, want in (
+                        (node.fx_total, expected["force"][2 * node.node]),
+                        (node.fy_total, expected["force"][2 * node.node + 1]),
+                    ):
+                        tol = max(
+                            1e-8 * max(abs(got), abs(want), 1.0),
+                            roundoff_floor,
+                        )
+                        self.assertLessEqual(
+                            abs(got - want), tol, (idx, got, want, tol),
+                        )
+                for e, (el, kappa_ref) in enumerate(zip(
+                    step.concrete_elements, expected["new_concrete"],
+                )):
+                    self.assertTrue(close(
+                        el.kappa, kappa_ref, max(abs(kappa_ref), 1e-12), 1e-8,
+                    ))
+                    if el.kappa > MAZARS_K0 and el.damage > 0.0:
+                        damage_seen = True
+                for seg, (strain, seg_ref), state in zip(
+                    step.steel_segments, expected["segments"],
+                    expected["new_steel"],
+                ):
+                    eps_p, alpha, diss = state
+                    self.assertEqual(seg.steel_regime, seg_ref["regime"])
+                    self.assertTrue(close(
+                        seg.steel_plastic_strain, eps_p,
+                        max(abs(eps_p), 1e-12), 1e-8,
+                    ))
+                    self.assertTrue(close(
+                        seg.steel_alpha, alpha,
+                        max(abs(alpha), 1e-12), 1e-8,
+                    ))
+                    self.assertTrue(close(
+                        seg.steel_dissipation, diss,
+                        max(abs(diss), 1e-12), 1e-8,
+                    ))
+                    if seg.steel_regime == "plastic":
+                        plastic_seen = True
+        self.assertTrue(damage_seen, "non-affine path should damage concrete")
+        self.assertTrue(plastic_seen, "non-affine path should plastify steel")
+        last = result.steps[-1]
+        max_uy = max(abs(node.uy) for node in last.nodes)
+        max_dev_x = max(
+            abs(node.ux - last.u_bar * model.nodes[node.node][0])
+            for node in last.nodes
+        )
+        self.assertGreater(max_uy, 1e-6)
+        self.assertGreater(max_dev_x, 1e-6)
+
+        # Central finite-difference tangent on the loading/damage/plastic step.
+        base = (0.0, 0.0002, 0.0004)
+        loading_step = pilot.solve_coupled_tie(model, base, binary=BINARY).steps[-1]
+        h = 1e-7
+        plus = pilot.solve_coupled_tie(
+            model, base[:-1] + (base[-1] + h,), binary=BINARY,
+        ).steps[-1]
+        minus = pilot.solve_coupled_tie(
+            model, base[:-1] + (base[-1] - h,), binary=BINARY,
+        ).steps[-1]
+        fd = (plus.reaction_driven_x - minus.reaction_driven_x) / (2.0 * h)
+        self.assertTrue(close(
+            loading_step.tangent_condensed, fd, max(abs(fd), 1.0), 1e-5,
+        ))
+        self.assertGreater(
+            max(el.damage for el in loading_step.concrete_elements), 0.5,
+        )
+
+        # Central finite difference on an unloading step with fixed damage
+        # history and steel reverse/unloading response.
+        base_unload = (0.0, 0.0002, 0.0004, 0.0002)
+        unload_seq = pilot.solve_coupled_tie(model, base_unload, binary=BINARY)
+        unload_step = unload_seq.steps[-1]
+        self.assertGreater(unload_step.tangent_condensed, 0.0)
+        self.assertTrue(close(
+            max(el.kappa for el in unload_step.concrete_elements),
+            max(el.kappa for el in unload_seq.steps[-2].concrete_elements),
+            max(el.kappa for el in unload_seq.steps[-2].concrete_elements),
+            1e-12,
+        ))
+        plus_u = pilot.solve_coupled_tie(
+            model, base_unload[:-1] + (base_unload[-1] + h,), binary=BINARY,
+        ).steps[-1]
+        minus_u = pilot.solve_coupled_tie(
+            model, base_unload[:-1] + (base_unload[-1] - h,), binary=BINARY,
+        ).steps[-1]
+        fd_u = ((plus_u.reaction_driven_x - minus_u.reaction_driven_x)
+                / (2.0 * h))
+        self.assertTrue(close(
+            unload_step.tangent_condensed, fd_u, max(abs(fd_u), 1.0), 1e-6,
+        ))
+
+    def test_mazars_hold_reload_boundary_and_review_case(self):
+        model = mazars_model("local_net_volume")
+        a = 0.00018482733768708398
+        loads = (0.0, a / 3.0, a, a, a)
+        result = pilot.solve_coupled_tie(model, loads, binary=BINARY)
+        self.assertEqual(len(result.steps), 5)
+        step2, step3, step4 = result.steps[2], result.steps[3], result.steps[4]
+        for held in (step3, step4):
+            self.assertEqual(held.diss_concrete_step, 0.0)
+            self.assertGreater(held.tangent_condensed, 0.0)
+            self.assertTrue(close(
+                held.reaction_driven_x, step2.reaction_driven_x,
+                abs(step2.reaction_driven_x), 1e-12,
+            ))
+            tans = [el.tangent for el in held.concrete_elements]
+            self.assertLessEqual(max(tans) - min(tans),
+                                 1e-10 * max(abs(v) for v in tans))
+            kappas = [el.kappa for el in held.concrete_elements]
+            self.assertLessEqual(max(kappas) - min(kappas),
+                                 1e-15 * max(max(kappas), 1e-300))
+        payload = tie2d_adapter.build_history_payload(result)
+        self.assertEqual(payload["steps"][3]["concrete"]["regime"], "secant")
+        self.assertEqual(payload["steps"][4]["concrete"]["regime"], "secant")
+        # Canonical hold and reload histories for both volume formulations.
+        for formulation in ("local_net_volume", "uniform_smeared_net"):
+            m = mazars_model(formulation)
+            for history in (
+                (0.0, 4e-5, 2e-4, 2e-4),
+                (0.0, 2e-4, 2e-4, 2e-4),
+                (0.0, 8e-4, 8e-4, 8e-4),
+                (0.0, 8e-4, 0.0, 8e-4),
+                (0.0, 8e-4, 2e-4, 8e-4),
+                (0.0, 2e-4, -2e-4, 2e-4, 4e-4, -4e-4, 4e-4),
+            ):
+                r = pilot.solve_coupled_tie(m, history, binary=BINARY)
+                tie2d_adapter.build_history_payload(r)
+        # A tiny genuine growth above the relative boundary must stay positive
+        # and parse with an absolute tolerance tied to the cumulative value.
+        for bt in (10000.0, 1e-2):
+            m = dataclasses.replace(
+                mazars_model("local_net_volume"),
+                concrete=pilot.MazarsConcrete(
+                    EC, NU, MAZARS_K0, MAZARS_AT, bt,
+                ),
+            )
+            inc = a * (1.0 + 1e-11)
+            r = pilot.solve_coupled_tie(
+                m, (0.0, a / 3.0, a, inc), binary=BINARY,
+            )
+            self.assertGreater(r.steps[-1].diss_concrete_step, 0.0)
+            tie2d_adapter.build_history_payload(r)
+
+    def test_mazars_small_bt_dissipation_and_direct_work(self):
+        model = mazars_model("local_net_volume")
+        volume = pilot.solve_coupled_tie(
+            model, (0.0, 8e-4), binary=BINARY,
+        ).steps[-1].volume_concrete
+        for bt in (1e4, 1e3, 100.0, 1.0, 1e-2, 1e-4, 1e-8):
+            with self.subTest(bt=bt):
+                concrete = pilot.MazarsConcrete(
+                    EC, NU, MAZARS_K0, 1.0, bt,
+                )
+                m = dataclasses.replace(model, concrete=concrete)
+                r = pilot.solve_coupled_tie(m, (0.0, 8e-4), binary=BINARY)
+                step = r.steps[-1]
+                expected = mazars_diss_density_quad(
+                    concrete, MAZARS_K0, 1e-3,
+                ) * volume
+                got = step.diss_concrete_cum
+                self.assertGreaterEqual(got, 0.0)
+                tol = max(1e-8 * abs(expected), 1e-18)
+                self.assertLessEqual(abs(got - expected), tol,
+                                     (bt, got, expected))
+                tie2d_adapter.build_history_payload(r)
+        # The adapter work density must be a direct stress integral, not
+        # Delta U + Phi.
+        concrete = pilot.MazarsConcrete(EC, 0.0, MAZARS_K0, 1.0, 1e-2)
+        work, kappa, dd_step, dd_cum = tie2d_adapter.mazars_uniaxial_step(
+            concrete, 0.0, 1e-3, 0.0,
+        )
+        self.assertAlmostEqual(kappa, 1e-3, places=15)
+        expected_work = composite_gauss5(
+            lambda eps: tie2d_adapter._mazars_keep(concrete, max(eps, 0.0))
+            * concrete.Ec * eps,
+            0.0, 1e-3, 200,
+        )
+        self.assertLessEqual(
+            abs(work - expected_work), 1e-10 * abs(expected_work),
+            (work, expected_work),
+        )
+        expected_diss = mazars_diss_density_quad(concrete, MAZARS_K0, 1e-3)
+        self.assertLessEqual(
+            abs(dd_cum - expected_diss), 1e-10 * abs(expected_diss),
+            (dd_cum, expected_diss),
+        )
+
+    def test_falsified_dissipation_is_detected(self):
+        model = mazars_model("local_net_volume")
+        concrete = pilot.MazarsConcrete(EC, NU, MAZARS_K0, 1.0, 1e-2)
+        m = dataclasses.replace(model, concrete=concrete)
+        result = pilot.solve_coupled_tie(m, (0.0, 8e-4), binary=BINARY)
+        payload = tie2d_adapter.build_history_payload(result)
+        self.assertTrue(payload["steps"][1]["concrete"]["dissipation_cum_J"] > 0.0)
+        step = result.steps[1]
+        inflate = 1.25
+        bad_step = dataclasses.replace(
+            step,
+            diss_concrete_step=step.diss_concrete_step * inflate,
+            diss_concrete_cum=step.diss_concrete_cum * inflate,
+            diss_total_step=step.diss_total_step + (inflate - 1.0) * step.diss_concrete_step,
+            diss_total_cum=step.diss_total_cum + (inflate - 1.0) * step.diss_concrete_cum,
+        )
+        bad_result = dataclasses.replace(
+            result, steps=(result.steps[0], bad_step),
+        )
+        with self.assertRaises(tie2d_adapter.AdapterError):
+            tie2d_adapter.build_history_payload(bad_result)
+        # Direct parser detection on a tampered global dissipation field.
+        raw = subprocess.run(
+            [str(BINARY), "/dev/stdin"],
+            input=pilot.format_coupled_model(m, (0.0, 8e-4)),
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(raw.returncode, 0, raw.stderr)
+        lines = raw.stdout.splitlines()
+        gi = next(i for i, line in enumerate(lines)
+                  if line.startswith("global "))
+        fields = lines[gi].split()
+        fields[13] = repr(float(fields[13]) * inflate + 1e-6)
+        tampered = list(lines)
+        tampered[gi] = " ".join(fields)
+        segments = pilot._mesh_segments_for(
+            m.steel, m.nodes, m.triangles, m.rebar,
+        )[2]
+        with self.assertRaises(pilot.PilotError):
+            pilot._parse_coupled_output(
+                "\n".join(tampered) + "\n", m, (0.0, 8e-4), segments,
+            )
+
+    def test_pilot_mazars_validation_and_proof_script(self):
+        for kwargs in (
+            dict(Ec=0.0), dict(nu=0.5), dict(nu=-1.0), dict(K0=0.0),
+            dict(AT=-0.1), dict(AT=1.1), dict(BT=-1.0),
+        ):
+            base = dict(Ec=EC, nu=NU, K0=MAZARS_K0, AT=MAZARS_AT, BT=MAZARS_BT)
+            base.update(kwargs)
+            with self.assertRaises(ValueError):
+                pilot.MazarsConcrete(**base)
+        script = ROOT / "validation" / "tie2d_coupled" / "check.py"
+        proc = subprocess.run(
+            [sys.executable, "-I", str(script), "--binary", str(BINARY)],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        lines = [line for line in proc.stdout.splitlines()
+                 if line.startswith("PASS ")]
+        self.assertEqual(len(lines), 4)
+        for law in ("elastic_concrete_ep_steel",
+                    "mazars_tension_concrete_ep_steel"):
+            for formulation in ("local_net_volume", "uniform_smeared_net"):
+                self.assertTrue(any(
+                    f"law={law}" in line and f"formulation={formulation}" in line
+                    and "steps=8" in line and "failures=0" in line
+                    for line in lines
+                ), (law, formulation, proc.stdout))
+
     def test_reproducible_proof_command(self):
         script = ROOT / "validation" / "tie2d_coupled" / "check.py"
         proc = subprocess.run(
@@ -726,22 +1469,24 @@ class CoupledTieTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
         lines = [line for line in proc.stdout.splitlines() if line.startswith("PASS ")]
-        self.assertEqual(len(lines), 2)
+        self.assertEqual(len(lines), 4)
         self.assertTrue(any("formulation=local_net_volume" in l and "steps=8" in l
                             and "failures=0" in l for l in lines))
         self.assertTrue(any("formulation=uniform_smeared_net" in l and "steps=8" in l
                             and "failures=0" in l for l in lines))
 
     def test_example_model_runs(self):
-        text = (ROOT / "examples" / "tie2d_elastic_local.txt").read_text()
-        proc = run_raw_text(text)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stderr, "")
-        globals_ = [line for line in proc.stdout.splitlines()
-                    if line.startswith("global ")]
-        self.assertEqual(len(globals_), 8)
-        self.assertEqual(globals_[-1].split()[1], "7")
-        self.assertEqual(float(globals_[0].split()[2]), 0.0)
+        for name in ("tie2d_elastic_local.txt", "tie2d_mazars_local.txt"):
+            with self.subTest(example=name):
+                text = (ROOT / "examples" / name).read_text()
+                proc = run_raw_text(text)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stderr, "")
+                globals_ = [line for line in proc.stdout.splitlines()
+                            if line.startswith("global ")]
+                self.assertEqual(len(globals_), 8)
+                self.assertEqual(globals_[-1].split()[1], "7")
+                self.assertEqual(float(globals_[0].split()[2]), 0.0)
 
 
 if __name__ == "__main__":

@@ -5,7 +5,8 @@ only `src`) for reinforced-concrete increments: a one-dimensional tie with
 perfect bond, common imposed strain, net concrete and steel sections,
 tension-damage concrete and elastoplastic steel with linear hardening; an
 embedded steel rebar element and multi-T3 steel assembly; and a coupled 2D
-T3 concrete membrane + straight embedded steel bar tie (`elastic_concrete_ep_steel`).
+T3 concrete membrane + straight embedded steel bar tie (`elastic_concrete_ep_steel`
+or `mazars_tension_concrete_ep_steel`).
 It adds no external dependency and modifies no shared source, global manifest,
 UI, beam study or performance file.
 
@@ -37,7 +38,8 @@ make -C reinforced example     # examples/cycle.txt
 make -C reinforced example-bar # examples/bar_t3.txt
 make -C reinforced example-mesh # examples/bar_mesh.txt
 make -C reinforced example-tie2d # examples/tie2d_elastic_local.txt
-make -C reinforced verify-tie2d # 8 steps x 2 net-volume formulations
+make -C reinforced example-tie2d-mazars # examples/tie2d_mazars_local.txt
+make -C reinforced verify-tie2d # 8 steps x 2 laws x 2 net-volume formulations
 ./reinforced/build/reinforced MODEL_FILE
 ```
 
@@ -125,6 +127,7 @@ The coupled T3 concrete + embedded rebar tie has its own statement family
 
 ```text
 concrete_elastic Ec_Pa nu
+# or: concrete_mazars Ec_Pa nu K0 AT BT
 steel Es_Pa fy_Pa H_Pa
 thickness t_m
 net_volume local_net_volume            # or uniform_smeared_net
@@ -144,10 +147,11 @@ load u_bar_m
 ...                                    # one or more load steps
 ```
 
-`concrete_elastic` accepts a positive `Ec` and `-1 < nu < 0.5`; the reference
-tie uses `nu = 0`. The keyword `concrete_mazars Ec nu K0 AT BT` is parsed only
-to reject it explicitly: Mazars coupling is reserved for a later increment.
-`thickness` must be positive. Every node index `0..N-1` and element index
+`concrete_elastic` accepts a positive `Ec` and `-1 < nu < 0.5`;
+`concrete_mazars` accepts a positive `Ec`, `-1 < nu < 0.5`, threshold
+`K0 > 0`, `0 <= AT <= 1` and `BT >= 0`. The geometric and steel reference
+tie uses `nu = 0`. Exactly one concrete declaration is required; a duplicate
+or a mix of the two families is refused. `thickness` must be positive. Every node index `0..N-1` and element index
 `0..E-1` appears exactly once. The concrete T3 mesh is validated for
 conformity: repeated node triplets are refused regardless of permutation or
 orientation, as are duplicate node coordinates, edges shared by more than two
@@ -463,41 +467,75 @@ each repeated global node index refers to the same coordinates across segments.
 
 `solve_coupled_tie` drives the new `coupled` model family. The core is Blood
 (`src/coupled.blood`, `src/input.blood`, `src/main.blood`): a small-strain
-plane-stress elastic concrete T3 membrane with per-element net thickness plus
-one straight embedded steel bar partitioned across the conforming T3 mesh.
-The steel/bar constitutive work is not duplicated: each segment is evaluated
-and validated through the existing `rebar_trial`/`rebar_validate` and
-`steel.blood` routines. Concrete uses the plane-stress matrix
-`D = E/(1-nu^2) [[1,nu,0],[nu,1,0],[0,0,(1-nu)/2]]`; on the reference patch
-(`nu = 0`) it reduces to `diag(E, E, E/2)`.
+plane-stress concrete T3 membrane (elastic or Mazars tension damage) with
+per-element net thickness plus one straight embedded steel bar partitioned
+across the conforming T3 mesh. The steel/bar constitutive work is not
+duplicated: each segment is evaluated and validated through the existing
+`rebar_trial`/`rebar_validate` and `steel.blood` routines. The concrete
+elastic matrix is `D = E/(1-nu^2) [[1,nu,0],[nu,1,0],[0,0,(1-nu)/2]]`; on
+the reference patch (`nu = 0`) it reduces to `diag(E, E, E/2)`.
+
+For `concrete_mazars`, `concrete.blood` provides immutable plane trials and
+validated steps. The equivalent strain is the Euclidean norm of the positive
+parts of the three plane-stress principal strains (including
+`ezz = -nu/(1-nu)(exx+eyy)`), the retained stiffness is the same Mazars
+tension branch `(1-AT)K0/kappa + AT exp(-BT(kappa-K0))`, and the history is
+irreversible. The 2D loading boundary convention is identical in Blood,
+pilot, adapter and tests: damage grows only when
+`eps_eq > previous kappa + 1e-12 * max(previous kappa, K0)`; otherwise
+`kappa` is held and a hold or reload at the same maximum stays on the fixed
+damaged secant. Stress is `(1-D) D eps`; a state with no positive principal
+strain keeps the damaged secant stiffness (no crack closure). The active loading
+tangent is the exact derivative of this stress, written in a split
+linear/exponential form that avoids catastrophic cancellation of the
+near-cancelling uniaxial softening tangent; unloading uses `(1-D) D`. The
+scalar `tangent_Pa` column is the `d sigma_xx / d eps_xx` component and
+`secant_Pa` is `(1-D) Ec`. The damage dissipation density increment
+`integral 0.5 Ec kappa^2 D'(kappa) dkappa` is cut at `K0`, integrates the
+linear branch directly, uses 5-point Gauss-Legendre when `BT*(new-low) <= 1`
+(including tiny BT or tiny positive increments) and the closed-form
+exponential antiderivative otherwise, so tiny increments stay positive and
+small-BT values are not lost to cancellation.
 
 For the reference 4x3 mesh (20 nodes, 24 T3, 8 steel segments, 31 free DOFs),
 every load step is solved in Blood by:
 
-1. a tangent predictor from the previous accepted displacement and tangent:
-   solve `K_ff du_f = -K_fp du_p` for the prescribed increment `du_p`;
+1. a general tangent predictor from the previous accepted displacement and
+   state: solve `K_ff du_f = -K_fp du_p` for the prescribed increment `du_p`;
+   after concrete damage the re-trial at the committed `kappa` and same strain
+   is a hold, so the concrete predictor operator is the damaged secant, not
+   the active-damage tangent. Newton then uses the full consistent tangent;
 2. a pivoted dense Gaussian Newton solve (row-normalized partial pivoting) on
    the real free residual `r_free = f_int_free`, with the consistent tangent
-   and no affine field imposed anywhere;
+   and no affine field imposed anywhere; negative pivots are accepted, so the
+   indefinite tangent on the Mazars step-2 saddle is solved directly;
 3. convergence when `max |r_free| <= 1e-12 * max(prescribed force, 1 N)` and
    the last correction is `<= 1e-14 * max(|u_bar|, 1 m)`, followed by two
    polish Newton iterations;
 4. immutable trial states during Newton iterations: no steel or concrete
-   history is mutated by a trial; after convergence every segment is
-   re-trialed and passed through `rebar_validate`, and states are committed only
-   once all segments accept. A failed step exits with status `1` and empty
+   history is mutated by a trial; after convergence every concrete element is
+   re-trialed and passed through `concrete_plane_validate`, every steel segment
+   through `rebar_validate`, and both histories are committed only once all
+   elements and segments accept. A failed step exits with status `1` and empty
    stdout, so no partial/fictitious accumulation is emitted.
 
 The global consistent tangent is assembled over all `2N` DOFs and condensed on
-the imposed `drive` mode by solving the free block:
-`K_cond = t^T (K_pp - K_pf K_ff^{-1} K_fp) t`. The reported real residual is
+the imposed `drive` mode by solving the free block with both the right and
+left couplings:
+`K_cond = t^T K_pp t - (t^T K_pf) K_ff^{-1} (K_fp t)`; the two couplings are
+kept distinct because the Mazars damage tangent is not symmetric in general
+(they coincide on symmetric elastic and uniaxial cases). The reported real residual is
 the maximum absolute total internal force on free DOFs (total and x/y
 components), and the nodal lines report displacements, concrete and steel
 internal forces and their total at every node. Stored energies and steel
 dissipation are sums of accepted element/segment densities times their net
-volumes (steel `As L` once, concrete `area * thickness` once). The output also
-contains all 24 concrete element states (strain, stress, damage/kappa = 0,
-tangent, secant, energy) and all 8 steel segment states/histories.
+volumes (steel `As L` once, concrete `area * thickness` once). For Mazars the
+concrete damage dissipation is the exact threshold-cut integral of the kappa
+history, added to the steel dissipation. The output also contains all 24
+concrete element states (strain, stress, damage/kappa, tangent, secant,
+energy) and all 8 steel segment states/histories. The affine field is never
+prescribed by production code; it is checked only by the tests/comparator as
+verification of the homogeneous branch.
 
 The adapter `reinforced/tie2d_adapter.py` converts a coupled result into the
 comparator payload without reading `reference.json`. Before emitting scalar
@@ -505,43 +543,75 @@ concrete/steel states it refuses any non-uniform mechanical state across the 24
 T3 elements or 8 segments (element thickness is allowed to differ in
 `local_net_volume`; a heterogeneous field is never averaged silently). It
 recomputes reactions, real residual and nodal forces from the nodal output,
-and computes external work independently from endpoint stresses/strains with
-explicit cutting at the steel yield threshold, checking the work balance
-`W = U + Phi` at every step. The canonical proof command is:
+and computes external work independently by directly integrating `sigma d eps`
+along the path, with signed threshold cuts at the concrete damage boundary
+(`K0`/history) and at the steel yield thresholds; it does not synthesize work
+from `Delta U + Phi`. It independently recomputes concrete dissipation,
+checks it against Blood with an absolute tolerance tied to the cumulative
+value, and checks `W = U + Phi` at every step, so a falsified dissipation is
+rejected. For Mazars the adapter accepts only the validated `nu = 0`
+uniaxial affine path (`eyy = gxy = 0`); a non-uniaxial or heterogeneous field
+is refused rather than silently averaged. The canonical proof command is:
 
 ```sh
 python3 -I reinforced/validation/tie2d_coupled/check.py
 # PASS law=elastic_concrete_ep_steel formulation=local_net_volume steps=8 ...
 # PASS law=elastic_concrete_ep_steel formulation=uniform_smeared_net steps=8 ...
+# PASS law=mazars_tension_concrete_ep_steel formulation=local_net_volume steps=8 ...
+# PASS law=mazars_tension_concrete_ep_steel formulation=uniform_smeared_net steps=8 ...
 ```
 
 The comparator is called with `reference=load_reference()` and
 `require_right_nodal_reactions_all_steps=True`, without widening tolerances.
 `tests/test_tie2d_coupled.py` additionally verifies both formulations over all
-eight steps against the canonical reference, the two distinct right-edge
-nodal reaction splits, threshold-cut work integration, parser tamper rejection,
-input refusals, direct Blood and pilot rejection of repeated triplets, duplicate
-coordinates, hanging/overlapping triangles and acceptance of conforming shared
-edges, step-subdivision invariance of accepted plastic states, the example, and
-non-affine elastic/plastic paths (including partial steel yielding and
-unloading) against an independent Python dense Newton solver, plus a central
-finite-difference check of the condensed tangent.
+eight steps against the canonical reference for elastic and Mazars concrete,
+the two distinct right-edge nodal reaction splits, the Mazars step-2 saddle
+keeping the homogeneous branch at 44 250 N with its negative tangent,
+threshold-cut work integration, parser tamper rejection, input refusals,
+direct Blood and pilot rejection of repeated triplets, duplicate coordinates,
+hanging/overlapping triangles and acceptance of conforming shared edges,
+step-subdivision invariance of accepted plastic states, the examples, and
+non-affine elastic/plastic and Mazars/plastic paths against independent Python
+dense Newton solvers, plus central finite-difference checks of the condensed
+tangent on loading/damage and unloading branches. Mazars regressions cover the
+review hold case, canonical hold/reload cycles on both formulations, tiny
+positive history increments, small-BT dissipation against composite Gauss
+quadrature for `BT = 1e4..1e-8`, direct work integration, and detection of a
+falsified dissipation field by both adapter and strict parser.
 
-Limits: `concrete_mazars` is recognized and refused (not implemented in this
-increment); the concrete element keeps scalar state fields ready for a later
-Mazars plug-in using `concrete.blood`. The coupled dense direct solver is
-capped at 256 nodes. Before pairwise conformity checks it rejects more than
+Limits: the coupled Mazars branch implements the plane-stress tension damage
+branch with `K0 AT BT` and no compression damage (`AC/BC`), no crack closure,
+viscosity or nonlocal regularization. The general plane-stress implementation
+accepts `-1 < nu < 0.5` and non-affine tests cover `nu = -0.3..0.4`; the
+canonical analytical proof, the comparator and the Mazars adapter work
+integral remain scoped to `nu = 0`, the affine 4x3 patch and the two prescribed
+histories. Two initial-compression non-affine probes at `nu = 0.4` are refused
+as singular. The adapter's direct `sigma d eps` work integral covers only the
+validated nu=0 uniaxial affine path; other 2D paths are solved in Blood and
+checked by independent non-affine tests but are not claimed as structural
+work-balance validation. `concrete_plane_validate` re-runs
+`concrete_plane_trial` as an acceptance re-evaluation (like the earlier
+`concrete_validate`/`tie_validate`), not an independent oracle; the
+independent laws live in `pilot.py`, `tie2d_adapter.py`, `validation/` and
+tests. The predictor uses the committed `kappa` and is therefore secant for
+already damaged concrete until Newton applies the consistent tangent.
+Non-affine Newton refusals remain explicit: with the review probes
+(`q.py` isolated, 200 random draws per family), canonical local and smeared
+ties pass all 200 holds, triple holds and reloads; non-affine passes 151/151
+holds and triple holds but 49/200 base paths are refused and 80/151 of the
+remaining reload paths fail Newton (mostly 50-iteration non-convergence;
+diagnostic samples also show singular tangents). No tolerance relaxation or
+line-search fallback is applied. In a separate sample, all 52 failed base
+paths converged with 200 steps. All 71 failed reloads still failed with 60
+substeps even though the previous peak state was an equilibrium. This shows
+an algorithmic limitation on reload. These refusals do not establish physical
+failure or mesh-independent localization. The coupled dense direct solver
+is capped at 256 nodes. Before pairwise conformity checks it rejects more than
 twice as many triangles as nodes, a loose upper bound for a planar mesh.
 Geometric tolerances can reject conforming meshes only a few micrometres
-across or translated by about 100 km. Use local coordinates.
-There is one straight bar with perfect
-bond, no bond slip, shear-lag, bending/dowel stiffness, spatial crack field,
-nonlocal regularization, dynamics or experimental validation. General `nu` is
-implemented in the T3 matrix but the validated reference case and comparator
-scope remain `nu = 0`. External work integration uses the monotone endpoint
-material path with threshold cuts; more complex non-proportional paths outside
-the verified affine comparison have not been validated as structural work
-histories.
+across or translated by about 100 km. Use local coordinates. There is one
+straight bar with perfect bond, no bond slip, shear-lag, bending/dowel
+stiffness, spatial crack field, dynamics or experimental validation.
 
 ## Output format
 
@@ -585,7 +655,7 @@ stress rounding, coherent stress/energy/force mutations at low strain,
 near-complete damage and zero strain, non-physical
 parameter/malformed input rejection with empty stdout, missing files and
 Python validation. The Python driver enforces a 30 s timeout; all cases are
-small (47 tests across the tie, embedded bar, mesh assembly and coupled T3 tie)
+small (54 tests across the tie, embedded bar, mesh assembly and coupled T3 tie)
 and need no heavy calculation.
 
 The steel patch test applies the two eight-step displacement histories from
@@ -605,4 +675,4 @@ Newton solver and a finite-difference tangent check; see
 Limits: no bond slip or shear-lag transfer length, no spatial crack field,
 no nonlocal regularization, no compression damage or confinement, no
 cyclic steel kinematic hardening or fatigue, no viscosity, dynamics or thermal
-coupling, and no experimental validation. The tests cover the uniaxial tie, the steel contribution to one T3, the steel-only assembly of one rebar across conforming T3 triangles and the coupled elastic-concrete + elastoplastic-steel T3 tie. The Mazars coupled branch, validation of a reinforced beam or a complete structure remains open.
+coupling, and no experimental validation. The tests cover the uniaxial tie, the steel contribution to one T3, the steel-only assembly of one rebar across conforming T3 triangles and the coupled elastic-or-Mazars-concrete + elastoplastic-steel T3 tie. The coupled Mazars branch is limited to local plane-stress tension damage; validation of a reinforced beam, residual non-affine Newton refusals, localization/mesh convergence or a complete structure remains open.

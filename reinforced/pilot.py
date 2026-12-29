@@ -13,13 +13,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
 
+MAZARS_LOADING_REL = 1e-12
+
 __all__ = [
     "Concrete", "Steel", "Section", "StepRecord", "Result",
     "Triangle", "Rebar", "BarStepRecord", "BarResult",
     "MeshBarSegment", "MeshBarSegmentStep", "MeshBarStepRecord",
     "MeshBarResult", "partition_bar", "format_mesh_bar_model",
     "solve_bar_mesh",
-    "ElasticConcrete", "CoupledTieModel",
+    "ElasticConcrete", "MazarsConcrete", "CoupledTieModel",
     "CoupledConcreteElementStep", "CoupledSteelSegmentStep",
     "CoupledNodeStep", "CoupledStepRecord", "CoupledResult",
     "format_coupled_model", "solve_coupled_tie",
@@ -1629,9 +1631,36 @@ class ElasticConcrete:
 
 
 @dataclass(frozen=True)
+class MazarsConcrete:
+    """Plane-stress 2D Mazars tension-damage concrete (nu, K0, AT, BT)."""
+    Ec: float
+    nu: float
+    K0: float
+    AT: float
+    BT: float
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "Ec", _finite(self.Ec, "Ec"))
+        object.__setattr__(self, "nu", _finite(self.nu, "nu"))
+        object.__setattr__(self, "K0", _finite(self.K0, "K0"))
+        object.__setattr__(self, "AT", _finite(self.AT, "AT"))
+        object.__setattr__(self, "BT", _finite(self.BT, "BT"))
+        if not self.Ec > 0.0:
+            raise ValueError("Ec must be greater than zero")
+        if not -1.0 < self.nu < 0.5:
+            raise ValueError("nu must satisfy -1 < nu < 0.5")
+        if not self.K0 > 0.0:
+            raise ValueError("K0 must be greater than zero")
+        if not 0.0 <= self.AT <= 1.0:
+            raise ValueError("AT must lie in [0, 1]")
+        if not self.BT >= 0.0:
+            raise ValueError("BT must be non-negative")
+
+
+@dataclass(frozen=True)
 class CoupledTieModel:
     """Coupled T3 concrete membrane plus one straight embedded steel bar."""
-    concrete: ElasticConcrete
+    concrete: ElasticConcrete | MazarsConcrete
     steel: Steel
     thickness: float
     formulation: str
@@ -1642,8 +1671,10 @@ class CoupledTieModel:
     driven: tuple[tuple[int, int], ...]
 
     def __post_init__(self) -> None:
-        if not isinstance(self.concrete, ElasticConcrete):
-            raise ValueError("concrete must be an ElasticConcrete instance")
+        if not isinstance(self.concrete, (ElasticConcrete, MazarsConcrete)):
+            raise ValueError(
+                "concrete must be an ElasticConcrete or MazarsConcrete instance"
+            )
         if not isinstance(self.steel, Steel):
             raise ValueError("steel must be a Steel instance")
         if not isinstance(self.rebar, Rebar):
@@ -1829,6 +1860,235 @@ def _coupled_plane_stress_constants(concrete: ElasticConcrete):
     return d11, d12, d33
 
 
+def _mazars_decay(arg: float) -> float:
+    if math.isnan(arg) or arg < 0.0:
+        raise PilotError("Mazars damage exponent is not finite")
+    if not math.isfinite(arg) or arg > 1500.0:
+        return 0.0
+    return math.exp(-arg)
+
+
+def _mazars_keep(kappa: float, k0: float, at: float, bt: float) -> float:
+    if not kappa > k0:
+        return 1.0
+    delta = kappa - k0
+    decay = _mazars_decay(bt * delta)
+    value = (1.0 - at) * (k0 / kappa) + at * decay
+    if not math.isfinite(value):
+        raise PilotError("Mazars retained stiffness is not finite")
+    return min(1.0, max(0.0, value))
+
+
+def _mazars_d_prime(kappa: float, k0: float, at: float, bt: float) -> float:
+    if not kappa > k0:
+        return 0.0
+    decay = _mazars_decay(bt * (kappa - k0))
+    value = (1.0 - at) * (k0 / (kappa * kappa)) + at * bt * decay
+    if not math.isfinite(value) or value < 0.0:
+        raise PilotError("Mazars damage slope is not finite")
+    return value
+
+
+def _mazars_diss_exp_antiderivative(concrete, kappa: float) -> float:
+    e, k0, at, bt = concrete.Ec, concrete.K0, concrete.AT, concrete.BT
+    if not math.isfinite(kappa) or not kappa >= k0:
+        raise PilotError("Mazars dissipation evaluation point is invalid")
+    if at == 0.0 or bt == 0.0:
+        return 0.0
+    arg = bt * (kappa - k0)
+    decay = _mazars_decay(arg)
+    if decay == 0.0:
+        return 0.0
+    inv = 1.0 / bt
+    poly = kappa * kappa + 2.0 * kappa * inv + 2.0 * inv * inv
+    value = -0.5 * e * at * poly * decay
+    if not math.isfinite(value):
+        raise PilotError("Mazars dissipation antiderivative is not finite")
+    return value
+
+
+_GAUSS_X5 = (
+    -0.9061798459386640, -0.5384693101056831, 0.0,
+    0.5384693101056831, 0.9061798459386640,
+)
+_GAUSS_W5 = (
+    0.2369268850561891, 0.47862867049936647, 0.5688888888888889,
+    0.47862867049936647, 0.2369268850561891,
+)
+
+
+def _mazars_diss_increment(concrete, previous_kappa: float, new_kappa: float) -> float:
+    if not new_kappa > previous_kappa or not new_kappa > concrete.K0:
+        return 0.0
+    low = max(previous_kappa, concrete.K0)
+    span = new_kappa - low
+    if not math.isfinite(span) or not span > 0.0:
+        return 0.0
+    e, k0, at, bt = concrete.Ec, concrete.K0, concrete.AT, concrete.BT
+    linear = 0.5 * e * (1.0 - at) * k0 * span
+    if not math.isfinite(linear):
+        raise PilotError("Mazars linear dissipation increment is not finite")
+    exp_part = 0.0
+    if at != 0.0 and bt != 0.0:
+        delta_arg = bt * span
+        if math.isfinite(delta_arg) and delta_arg <= 1.0:
+            mid = 0.5 * (low + new_kappa)
+            half = 0.5 * span
+            total = 0.0
+            for gx, gw in zip(_GAUSS_X5, _GAUSS_W5):
+                node = mid + half * gx
+                decay = _mazars_decay(bt * (node - k0))
+                term = 0.5 * e * at * bt * node * node * decay
+                if not math.isfinite(term):
+                    raise PilotError("Mazars quadrature term is not finite")
+                total += gw * term
+            exp_part = half * total
+        else:
+            exp_part = (
+                _mazars_diss_exp_antiderivative(concrete, new_kappa)
+                - _mazars_diss_exp_antiderivative(concrete, low)
+            )
+        if not math.isfinite(exp_part):
+            raise PilotError("Mazars exponential dissipation increment is not finite")
+    value = linear + exp_part
+    if not math.isfinite(value) or value < 0.0:
+        raise PilotError("Mazars dissipation increment is not finite")
+    return value
+
+
+def _mazars_plane_trial(concrete: MazarsConcrete, previous_kappa: float,
+                        exx: float, eyy: float, gxy: float):
+    if not math.isfinite(previous_kappa) or previous_kappa < 0.0:
+        raise PilotError("concrete kappa history is invalid")
+    if not all(math.isfinite(v) for v in (exx, eyy, gxy)):
+        raise PilotError("concrete plane strain is not finite")
+    E, nu = concrete.Ec, concrete.nu
+    a, b, gam = exx, eyy, gxy
+    peak = max(abs(a), abs(b), abs(gam))
+    if peak == 0.0:
+        e1 = e2 = 0.0
+        v1x, v1y, v2x, v2y = 1.0, 0.0, 0.0, 1.0
+    else:
+        sa, sb, sg = a / peak, b / peak, gam / peak
+        c = 0.5 * sg
+        d = 0.5 * (sa - sb)
+        mid = 0.5 * (sa + sb)
+        r = math.hypot(d, c)
+        e1 = (mid + r) * peak
+        e2 = (mid - r) * peak
+        if r == 0.0:
+            v1x, v1y, v2x, v2y = 1.0, 0.0, 0.0, 1.0
+        else:
+            theta = 0.5 * math.atan2(c, d)
+            ct, st = math.cos(theta), math.sin(theta)
+            v1x, v1y, v2x, v2y = ct, st, -st, ct
+    ezz_factor = -nu / (1.0 - nu)
+    e3 = ezz_factor * (exx + eyy)
+    p1, p2, p3 = max(e1, 0.0), max(e2, 0.0), max(e3, 0.0)
+    top = max(p1, p2, p3)
+    eps_eq = 0.0 if top == 0.0 else top * math.sqrt(
+        (p1 / top) ** 2 + (p2 / top) ** 2 + (p3 / top) ** 2
+    )
+    loading = (
+        eps_eq > previous_kappa
+        and eps_eq - previous_kappa
+        > MAZARS_LOADING_REL * max(previous_kappa, concrete.K0)
+    )
+    kappa = eps_eq if loading else previous_kappa
+    keep = _mazars_keep(kappa, concrete.K0, concrete.AT, concrete.BT)
+    damage = 1.0 - keep
+    d11 = E / (1.0 - nu * nu)
+    d12 = nu * d11
+    d33 = 0.5 * E / (1.0 + nu)
+    eff = (
+        d11 * exx + d12 * eyy,
+        d12 * exx + d11 * eyy,
+        d33 * gxy,
+    )
+    stress = tuple(keep * v for v in eff)
+    if eps_eq > 0.0:
+        gx = (p1 * v1x * v1x + p2 * v2x * v2x + p3 * ezz_factor) / eps_eq
+        gy = (p1 * v1y * v1y + p2 * v2y * v2y + p3 * ezz_factor) / eps_eq
+        gg = (p1 * v1x * v1y + p2 * v2x * v2y) / eps_eq
+    else:
+        gx = gy = gg = 0.0
+    active_damage = loading and kappa > concrete.K0
+    if active_damage:
+        keep_lin = (1.0 - concrete.AT) * concrete.K0 / kappa
+        keep_exp = concrete.AT * _mazars_decay(concrete.BT * (kappa - concrete.K0))
+    else:
+        keep_lin = keep_exp = 0.0
+    dmat = (d11, d12, 0.0, d12, d11, 0.0, 0.0, 0.0, d33)
+    gvec = (gx, gy, gg)
+    tangent_list = []
+    for i in range(3):
+        for j in range(3):
+            dij = dmat[3 * i + j]
+            if active_damage:
+                value = ((keep_lin / kappa)
+                         * (kappa * dij - eff[i] * gvec[j])
+                         + keep_exp * (dij - concrete.BT * eff[i] * gvec[j]))
+            else:
+                value = keep * dij
+            tangent_list.append(value)
+    tangent = tuple(tangent_list)
+    secant = (
+        keep * d11, keep * d12, 0.0,
+        keep * d12, keep * d11, 0.0,
+        0.0, 0.0, keep * d33,
+    )
+    if not all(math.isfinite(v) for v in stress + tangent + secant):
+        raise PilotError("Mazars plane response is not finite")
+    energy = 0.5 * (stress[0] * exx + stress[1] * eyy + stress[2] * gxy)
+    diss_step = _mazars_diss_increment(concrete, previous_kappa, kappa)
+    diss_cum = _mazars_diss_increment(concrete, 0.0, kappa)
+    if kappa <= concrete.K0:
+        regime = "elastic"
+    elif loading:
+        regime = "damage"
+    else:
+        regime = "secant"
+    return {
+        "stress": stress,
+        "keep": keep,
+        "damage": damage,
+        "kappa": kappa,
+        "eps_eq": eps_eq,
+        "tangent": tangent,
+        "tangent_scalar": tangent[0],
+        "secant": secant,
+        "secant_scalar": keep * E,
+        "energy": energy,
+        "loading": loading,
+        "regime": regime,
+        "diss_step": diss_step,
+        "diss_cum": diss_cum,
+    }
+
+
+def _elastic_plane_response(concrete, exx, eyy, gxy):
+    E, nu = concrete.Ec, concrete.nu
+    d11 = E / (1.0 - nu * nu)
+    d12 = nu * d11
+    d33 = 0.5 * E / (1.0 + nu)
+    sxx = d11 * exx + d12 * eyy
+    syy = d12 * exx + d11 * eyy
+    sxy = d33 * gxy
+    tangent = (d11, d12, 0.0, d12, d11, 0.0, 0.0, 0.0, d33)
+    return {
+        "stress": (sxx, syy, sxy),
+        "damage": 0.0,
+        "kappa": 0.0,
+        "tangent": tangent,
+        "tangent_scalar": E,
+        "secant_scalar": E,
+        "energy": 0.5 * (sxx * exx + syy * eyy + sxy * gxy),
+        "regime": "elastic",
+        "diss_step": 0.0,
+        "diss_cum": 0.0,
+    }
+
+
 def _coupled_triangle_geometry(nodes, conn):
     x0, y0 = nodes[conn[0]]
     x1, y1 = nodes[conn[1]]
@@ -1947,10 +2207,20 @@ def format_coupled_model(model: CoupledTieModel, loads) -> str:
     node_list, tri_list, segments, _ = _mesh_segments_for(
         model.steel, model.nodes, model.triangles, model.rebar,
     )
+    if isinstance(model.concrete, MazarsConcrete):
+        concrete_line = "concrete_mazars " + " ".join(
+            _format_number(x) for x in (
+                model.concrete.Ec, model.concrete.nu,
+                model.concrete.K0, model.concrete.AT, model.concrete.BT,
+            )
+        )
+    else:
+        concrete_line = "concrete_elastic " + " ".join(
+            _format_number(x) for x in (model.concrete.Ec, model.concrete.nu)
+        )
     lines = [
         "# reinforced coupled T3 tie model",
-        "concrete_elastic " + " ".join(_format_number(x) for x in
-                                       (model.concrete.Ec, model.concrete.nu)),
+        concrete_line,
         "steel " + " ".join(_format_number(x) for x in
                             (model.steel.Es, model.steel.fy, model.steel.H)),
         "thickness " + _format_number(model.thickness),
@@ -1997,11 +2267,22 @@ def _parse_coupled_headers(headers, model: CoupledTieModel, segments):
     if not headers[0].startswith("# reinforced coupled T3 concrete + embedded rebar tie:"):
         raise PilotError("missing coupled tie identity header")
     tokens = headers[1].split()
-    if (len(tokens) != 7 or tokens[:4] != ["#", "concrete", "elastic", "Ec_Pa"]
-            or tokens[5] != "nu"):
-        raise PilotError("malformed coupled concrete header")
-    _check_header_value(tokens[4], "concrete Ec_Pa", model.concrete.Ec)
-    _check_header_value(tokens[6], "concrete nu", model.concrete.nu)
+    if isinstance(model.concrete, MazarsConcrete):
+        if (len(tokens) != 13 or tokens[:4] != ["#", "concrete", "mazars", "Ec_Pa"]
+                or tokens[5] != "nu" or tokens[7] != "K0"
+                or tokens[9] != "AT" or tokens[11] != "BT"):
+            raise PilotError("malformed coupled Mazars concrete header")
+        _check_header_value(tokens[4], "concrete Ec_Pa", model.concrete.Ec)
+        _check_header_value(tokens[6], "concrete nu", model.concrete.nu)
+        _check_header_value(tokens[8], "concrete K0", model.concrete.K0)
+        _check_header_value(tokens[10], "concrete AT", model.concrete.AT)
+        _check_header_value(tokens[12], "concrete BT", model.concrete.BT)
+    else:
+        if (len(tokens) != 7 or tokens[:4] != ["#", "concrete", "elastic", "Ec_Pa"]
+                or tokens[5] != "nu"):
+            raise PilotError("malformed coupled concrete header")
+        _check_header_value(tokens[4], "concrete Ec_Pa", model.concrete.Ec)
+        _check_header_value(tokens[6], "concrete nu", model.concrete.nu)
     tokens = headers[2].split()
     if (len(tokens) != 8 or tokens[:3] != ["#", "steel", "Es_Pa"]
             or tokens[4] != "fy_Pa" or tokens[6] != "H_Pa"):
@@ -2105,9 +2386,13 @@ def _parse_coupled_output(stdout: str, model: CoupledTieModel,
     steel_states = [(0.0, 0.0, 0.0) for _ in segments]
     concrete_volume = math.fsum(areas[i] * thicknesses[i] for i in range(element_count))
     steel_volume = model.rebar.As * math.fsum(seg.length for seg in segments)
+    is_mazars = isinstance(model.concrete, MazarsConcrete)
+    concrete_states = [0.0] * element_count
     records = []
     for expected_step, target in enumerate(loads):
         concrete_raw = []
+        concrete_diss_step_ref = 0.0
+        concrete_diss_cum_ref = 0.0
         for e in range(element_count):
             if pos >= len(data):
                 raise PilotError(f"step {expected_step}: missing concrete line {e}")
@@ -2131,25 +2416,83 @@ def _parse_coupled_output(stdout: str, model: CoupledTieModel,
                 raise PilotError(f"step {expected_step}: concrete element {e} thickness mismatch")
             if not _close(volume, areas[e] * thicknesses[e], volume, 1e-9):
                 raise PilotError(f"step {expected_step}: concrete element {e} volume mismatch")
-            if not (_close(damage, 0.0, 1.0, 1e-12) and _close(kappa, 0.0, 1.0, 1e-12)):
-                raise PilotError(f"step {expected_step}: elastic concrete has non-zero damage history")
-            if not _close(tangent, model.concrete.Ec, model.concrete.Ec, 1e-12) \
-                    or not _close(secant, model.concrete.Ec, model.concrete.Ec, 1e-12):
-                raise PilotError(f"step {expected_step}: elastic concrete tangent/secant mismatch")
-            sxx_ref = d11 * exx + d12 * eyy
-            syy_ref = d12 * exx + d11 * eyy
-            sxy_ref = d33 * gxy
-            if not _close(sxx, sxx_ref, max(abs(sxx_ref), model.concrete.Ec * abs(exx)), 1e-8) \
-                    or not _close(syy, syy_ref, max(abs(syy_ref), model.concrete.Ec * abs(eyy)), 1e-8) \
-                    or not _close(sxy, sxy_ref, max(abs(sxy_ref), model.concrete.Ec * abs(gxy)), 1e-8):
-                raise PilotError(f"step {expected_step}: concrete element {e} stress mismatch")
-            edens_ref = 0.5 * (sxx_ref * exx + syy_ref * eyy + sxy_ref * gxy)
-            stored_ref = volume * edens_ref
-            if not _close(edens, edens_ref, abs(edens_ref), 1e-8) \
-                    or not _close(stored, stored_ref, abs(stored_ref), 1e-8):
-                raise PilotError(f"step {expected_step}: concrete element {e} energy mismatch")
+            prev_kappa = concrete_states[e] if is_mazars else 0.0
+            if is_mazars:
+                ref = _mazars_plane_trial(
+                    model.concrete, prev_kappa, exx, eyy, gxy,
+                )
+                sxx_ref, syy_ref, sxy_ref = ref["stress"]
+                edens_ref = ref["energy"]
+                stored_ref = volume * edens_ref
+                eps_scale = max(abs(exx), abs(eyy), abs(gxy), 1e-300)
+                stress_scale = max(
+                    abs(sxx_ref), abs(syy_ref), abs(sxy_ref),
+                    model.concrete.Ec * eps_scale,
+                )
+                if (not _close(sxx, sxx_ref, stress_scale, 1e-8)
+                        or not _close(syy, syy_ref, stress_scale, 1e-8)
+                        or not _close(sxy, sxy_ref, stress_scale, 1e-8)):
+                    raise PilotError(
+                        f"step {expected_step}: concrete element {e} Mazars stress mismatch"
+                    )
+                if not _close(damage, ref["damage"], 1.0, 1e-8):
+                    raise PilotError(
+                        f"step {expected_step}: concrete element {e} Mazars damage mismatch"
+                    )
+                if kappa < prev_kappa - 1e-12 * max(prev_kappa, 1e-300):
+                    raise PilotError(
+                        f"step {expected_step}: concrete element {e} kappa decreased"
+                    )
+                if not _close(kappa, ref["kappa"], max(abs(ref["kappa"]), 1e-300), 1e-8):
+                    raise PilotError(
+                        f"step {expected_step}: concrete element {e} Mazars kappa mismatch"
+                    )
+                if not _close(tangent, ref["tangent_scalar"],
+                              max(abs(ref["tangent_scalar"]), model.concrete.Ec), 1e-8):
+                    raise PilotError(
+                        f"step {expected_step}: concrete element {e} Mazars tangent mismatch"
+                    )
+                if not _close(secant, ref["secant_scalar"],
+                              max(abs(ref["secant_scalar"]), model.concrete.Ec), 1e-8):
+                    raise PilotError(
+                        f"step {expected_step}: concrete element {e} Mazars secant mismatch"
+                    )
+                if not _close(edens, edens_ref,
+                              max(abs(edens_ref), model.concrete.Ec * eps_scale * eps_scale),
+                              1e-8) \
+                        or not _close(stored, stored_ref, max(abs(stored_ref), abs(volume * edens_ref)), 1e-8):
+                    raise PilotError(
+                        f"step {expected_step}: concrete element {e} Mazars energy mismatch"
+                    )
+                concrete_states[e] = kappa
+                concrete_diss_step_ref += volume * ref["diss_step"]
+                concrete_diss_cum_ref += volume * ref["diss_cum"]
+                reported_damage, reported_kappa = damage, kappa
+                reported_tangent, reported_secant = tangent, secant
+            else:
+                if not (_close(damage, 0.0, 1.0, 1e-12) and _close(kappa, 0.0, 1.0, 1e-12)):
+                    raise PilotError(f"step {expected_step}: elastic concrete has non-zero damage history")
+                if not _close(tangent, model.concrete.Ec, model.concrete.Ec, 1e-12) \
+                        or not _close(secant, model.concrete.Ec, model.concrete.Ec, 1e-12):
+                    raise PilotError(f"step {expected_step}: elastic concrete tangent/secant mismatch")
+                sxx_ref = d11 * exx + d12 * eyy
+                syy_ref = d12 * exx + d11 * eyy
+                sxy_ref = d33 * gxy
+                if not _close(sxx, sxx_ref, max(abs(sxx_ref), model.concrete.Ec * abs(exx)), 1e-8) \
+                        or not _close(syy, syy_ref, max(abs(syy_ref), model.concrete.Ec * abs(eyy)), 1e-8) \
+                        or not _close(sxy, sxy_ref, max(abs(sxy_ref), model.concrete.Ec * abs(gxy)), 1e-8):
+                    raise PilotError(f"step {expected_step}: concrete element {e} stress mismatch")
+                edens_ref = 0.5 * (sxx_ref * exx + syy_ref * eyy + sxy_ref * gxy)
+                stored_ref = volume * edens_ref
+                if not _close(edens, edens_ref, abs(edens_ref), 1e-8) \
+                        or not _close(stored, stored_ref, abs(stored_ref), 1e-8):
+                    raise PilotError(f"step {expected_step}: concrete element {e} energy mismatch")
+                reported_damage, reported_kappa = 0.0, 0.0
+                reported_tangent, reported_secant = model.concrete.Ec, model.concrete.Ec
             concrete_raw.append((exx, eyy, gxy, sxx_ref, syy_ref, sxy_ref,
-                                 volume, edens_ref, stored_ref))
+                                 volume, edens_ref, stored_ref, prev_kappa,
+                                 reported_damage, reported_kappa,
+                                 reported_tangent, reported_secant))
         steel_raw = []
         for s in range(segment_count):
             if pos >= len(data):
@@ -2293,7 +2636,9 @@ def _parse_coupled_output(stdout: str, model: CoupledTieModel,
             gxy = (gy[0] * u[2 * n0] + gx[0] * u[2 * n0 + 1]
                    + gy[1] * u[2 * n1] + gx[1] * u[2 * n1 + 1]
                    + gy[2] * u[2 * n2] + gx[2] * u[2 * n2 + 1])
-            exx_o, eyy_o, gxy_o, sxx_o, syy_o, sxy_o, vol_o, ed_o, st_o = concrete_raw[e]
+            (exx_o, eyy_o, gxy_o, sxx_o, syy_o, sxy_o, vol_o, ed_o, st_o,
+             prev_kappa, _rep_damage, _rep_kappa, _rep_tangent,
+             _rep_secant) = concrete_raw[e]
             exx_scale = abs(gx[0] * u[2 * n0]) + abs(gx[1] * u[2 * n1]) + abs(gx[2] * u[2 * n2])
             eyy_scale = (abs(gy[0] * u[2 * n0 + 1]) + abs(gy[1] * u[2 * n1 + 1])
                          + abs(gy[2] * u[2 * n2 + 1]))
@@ -2310,10 +2655,18 @@ def _parse_coupled_output(stdout: str, model: CoupledTieModel,
                 if not _close(got, want, scale, 1e-8):
                     raise PilotError(f"step {expected_step}: concrete element {e} strain mismatch")
             vol = areas[e] * thicknesses[e]
-            sxx = d11 * exx + d12 * eyy
-            syy = d12 * exx + d11 * eyy
-            sxy = d33 * gxy
-            edens = 0.5 * (sxx * exx + syy * eyy + sxy * gxy)
+            if is_mazars:
+                response = _mazars_plane_trial(
+                    model.concrete, prev_kappa, exx, eyy, gxy,
+                )
+                sxx, syy, sxy = response["stress"]
+                cmat = response["tangent"]
+                edens = response["energy"]
+            else:
+                response = _elastic_plane_response(model.concrete, exx, eyy, gxy)
+                sxx, syy, sxy = response["stress"]
+                cmat = response["tangent"]
+                edens = response["energy"]
             energy_c_ref += vol * edens
             for i in range(3):
                 ni = conn[i]
@@ -2323,10 +2676,24 @@ def _parse_coupled_output(stdout: str, model: CoupledTieModel,
                 fc_ref[2 * ni + 1] += fyi
                 for j in range(3):
                     nj = conn[j]
-                    kxx = vol * (d11 * gx[i] * gx[j] + d33 * gy[i] * gy[j])
-                    kxy = vol * (d12 * gx[i] * gy[j] + d33 * gy[i] * gx[j])
-                    kyx = vol * (d12 * gy[i] * gx[j] + d33 * gx[i] * gy[j])
-                    kyy = vol * (d11 * gy[i] * gy[j] + d33 * gx[i] * gx[j])
+                    gxi, gyi = gx[i], gy[i]
+                    gxj, gyj = gx[j], gy[j]
+                    kxx = vol * (
+                        gxi * gxj * cmat[0] + gxi * gyj * cmat[2]
+                        + gyi * gxj * cmat[6] + gyi * gyj * cmat[8]
+                    )
+                    kxy = vol * (
+                        gxi * gyj * cmat[1] + gxi * gxj * cmat[2]
+                        + gyi * gyj * cmat[7] + gyi * gxj * cmat[8]
+                    )
+                    kyx = vol * (
+                        gyi * gxj * cmat[3] + gyi * gyj * cmat[5]
+                        + gxi * gxj * cmat[6] + gxi * gyj * cmat[8]
+                    )
+                    kyy = vol * (
+                        gyi * gyj * cmat[4] + gyi * gxj * cmat[5]
+                        + gxi * gyj * cmat[7] + gxi * gxj * cmat[8]
+                    )
                     tangent_global[(2 * ni) * dof + 2 * nj] += kxx
                     tangent_global[(2 * ni) * dof + 2 * nj + 1] += kxy
                     tangent_global[(2 * ni + 1) * dof + 2 * nj] += kyx
@@ -2390,6 +2757,7 @@ def _parse_coupled_output(stdout: str, model: CoupledTieModel,
         nfree = len(free_idx)
         a_free = [0.0] * (nfree * nfree)
         rhs = [0.0] * nfree
+        lhs = [0.0] * nfree
         for i, row in enumerate(free_idx):
             for j, col in enumerate(free_idx):
                 a_free[i * nfree + j] = tangent_global[row * dof + col]
@@ -2397,12 +2765,16 @@ def _parse_coupled_output(stdout: str, model: CoupledTieModel,
                 tangent_global[row * dof + col]
                 for col in range(dof) if col in driven_set
             )
+            lhs[i] = math.fsum(
+                tangent_global[r * dof + row]
+                for r in range(dof) if r in driven_set
+            )
         x = _dense_solve(a_free, rhs, nfree)
         direct = math.fsum(
             tangent_global[i * dof + j]
             for i in driven_set for j in driven_set
         )
-        coupling = math.fsum(rhs[k] * x[k] for k in range(nfree))
+        coupling = math.fsum(lhs[k] * x[k] for k in range(nfree))
         tan_ref = direct - coupling
         if not _close(tan_cond, tan_ref, max(abs(tan_ref), 1e-300), 1e-8):
             raise PilotError(f"step {expected_step}: condensed tangent mismatch")
@@ -2412,24 +2784,42 @@ def _parse_coupled_output(stdout: str, model: CoupledTieModel,
         if not _close(e_tot, energy_c_ref + energy_s_ref,
                       max(abs(energy_c_ref + energy_s_ref), 1e-300), 1e-8):
             raise PilotError(f"step {expected_step}: total energy mismatch")
-        if not (_close(dc_step, 0.0, 1.0, 1e-12) and _close(dc_cum, 0.0, 1.0, 1e-12)):
+        if is_mazars:
+            step_abs = 1e-12 * max(
+                abs(concrete_diss_cum_ref), abs(dc_cum), 1e-300,
+            )
+            if abs(dc_step - concrete_diss_step_ref) > \
+                    1e-8 * max(abs(dc_step), abs(concrete_diss_step_ref), 1e-300) \
+                    + step_abs:
+                raise PilotError(f"step {expected_step}: concrete dissipation mismatch")
+            if not _close(dc_cum, concrete_diss_cum_ref,
+                          max(abs(concrete_diss_cum_ref), 1e-300), 1e-8):
+                raise PilotError(f"step {expected_step}: concrete dissipation mismatch")
+        elif not (_close(dc_step, 0.0, 1.0, 1e-12) and _close(dc_cum, 0.0, 1.0, 1e-12)):
             raise PilotError(f"step {expected_step}: elastic concrete dissipation is non-zero")
         if not _close(ds_step, diss_s_step_ref, max(abs(diss_s_step_ref), 1e-300), 1e-8) \
-                or not _close(ds_cum, diss_s_cum_ref, max(abs(diss_s_cum_ref), 1e-300), 1e-8) \
-                or not _close(dt_step, diss_s_step_ref, max(abs(diss_s_step_ref), 1e-300), 1e-8) \
-                or not _close(dt_cum, diss_s_cum_ref, max(abs(diss_s_cum_ref), 1e-300), 1e-8):
+                or not _close(ds_cum, diss_s_cum_ref, max(abs(diss_s_cum_ref), 1e-300), 1e-8):
             raise PilotError(f"step {expected_step}: steel dissipation mismatch")
+        total_step_abs = 1e-12 * max(abs(dt_cum), abs(dc_cum) + abs(ds_cum), 1e-300)
+        if abs(dt_step - (dc_step + ds_step)) > \
+                1e-8 * max(abs(dt_step), abs(dc_step) + abs(ds_step), 1e-300) \
+                + total_step_abs \
+                or not _close(dt_cum, dc_cum + ds_cum,
+                              max(abs(dc_cum) + abs(ds_cum), 1e-300), 1e-8):
+            raise PilotError(f"step {expected_step}: total dissipation is not concrete plus steel")
         if not _close(vc, concrete_volume, concrete_volume, 1e-9) \
                 or not _close(vs, steel_volume, steel_volume, 1e-9):
             raise PilotError(f"step {expected_step}: volume mismatch")
         concrete_records = []
         for e in range(element_count):
-            exx, eyy, gxy, sxx, syy, sxy, vol, edens, stored = concrete_raw[e]
+            (exx, eyy, gxy, sxx, syy, sxy, vol, edens, stored,
+             _prev_kappa, rep_damage, rep_kappa, rep_tangent,
+             rep_secant) = concrete_raw[e]
             concrete_records.append(CoupledConcreteElementStep(
                 step=expected_step, element=e, area=areas[e],
                 thickness=thicknesses[e], volume=vol, exx=exx, eyy=eyy,
-                gxy=gxy, sxx=sxx, syy=syy, sxy=sxy, damage=0.0, kappa=0.0,
-                tangent=model.concrete.Ec, secant=model.concrete.Ec,
+                gxy=gxy, sxx=sxx, syy=syy, sxy=sxy, damage=rep_damage,
+                kappa=rep_kappa, tangent=rep_tangent, secant=rep_secant,
                 energy_density=edens, stored_energy=stored,
             ))
         steel_records = []
@@ -2459,9 +2849,9 @@ def _parse_coupled_output(stdout: str, model: CoupledTieModel,
             residual_max=res_max_ref, residual_x=res_x_ref, residual_y=res_y_ref,
             tangent_condensed=tan_cond, energy_concrete=energy_c_ref,
             energy_steel=energy_s_ref, energy_total=energy_c_ref + energy_s_ref,
-            diss_concrete_step=0.0, diss_concrete_cum=0.0,
+            diss_concrete_step=dc_step, diss_concrete_cum=dc_cum,
             diss_steel_step=diss_s_step_ref, diss_steel_cum=diss_s_cum_ref,
-            diss_total_step=diss_s_step_ref, diss_total_cum=diss_s_cum_ref,
+            diss_total_step=dt_step, diss_total_cum=dt_cum,
             reaction_fixed_x=rf_x_ref, reaction_driven_x=rd_x_ref,
             reaction_fixed_y=rf_y_ref, reaction_driven_y=rd_y_ref,
             volume_concrete=concrete_volume, volume_steel=steel_volume,

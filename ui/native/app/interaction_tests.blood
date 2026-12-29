@@ -152,3 +152,337 @@ test "a preproduced file is named without its folders, a bad start is an error" 
         dir.close()?
     }
 }
+
+priv const CMP_ELASTIC_A: str = "CATORY 1\nNODES 3\n0.0 0.0\n1000.0 0.0\n0.0 200.0\nCELLS 1\n0 1 2\nFRAMES 2\nFRAME 100.0 42000.0\n0.0 0.0 -1\n100.0 0.0 -1\n0.0 -6.0 -1\nFRAME 200.0 84000.0\n0.0 0.0 -1\n200.0 0.0 -1\n0.0 -12.0 -1\nEND\n"
+priv const CMP_ELASTIC_B: str = "CATORY 1\nNODES 3\n0.0 0.0\n1000.0 0.0\n0.0 200.0\nCELLS 1\n0 1 2\nFRAMES 2\nFRAME 50.0 21000.0\n0.0 0.0 -1\n50.0 0.0 -1\n0.0 -3.0 -1\nFRAME 100.0 42000.0\n0.0 0.0 -1\n100.0 0.0 -1\n0.0 -6.0 -1\nEND\n"
+
+priv fn loaded_compare() -> State {
+    let s = State { root: ".".clone(), mode: .Compare, example: 0, load_a: 200.0, load_b: 100.0 }
+    let a = match parse_solution(CMP_ELASTIC_A) { .Ok(v) => v.clone(), .Err(_) => return s }
+    let b = match parse_solution(CMP_ELASTIC_B) { .Ok(v) => v.clone(), .Err(_) => return s }
+    let comp = Comparison { a: move a, b: move b }
+    s.amp = comp.auto_amplification()
+    s.frame = 0
+    s.node = .Some(0)
+    s.comparison = .Some(move comp)
+    s
+}
+
+test "compare mode defaults, stepping, out-of-domain B, and node picking on both meshes" {
+    provide { std.sys.Host } {
+        let cmds = ui.Cmds.new<Msg>()
+        let s = State { root: ".".clone() }
+        on(mut s, .SetMode(.Compare), mut cmds)
+        assert s.mode == .Compare && s.load_a == 200.0 && s.load_b == 100.0
+        on(mut s, .Choose(1), mut cmds)
+        assert s.example == 1 && s.load_a == 300.0 && s.load_b == 150.0
+        on(mut s, .LoadA(-20.0), mut cmds)
+        assert s.load_a == 280.0
+        on(mut s, .LoadB(20.0), mut cmds)
+        assert s.load_b == 170.0
+
+        let h = Harness { state: loaded_compare() }
+        let w = open(mut h)
+        // Frame 0 (100 um) matches B frame 1 (100 um)
+        let a = match parse_solution(CMP_ELASTIC_A) { .Ok(v) => v.clone(), .Err(_) => { assert false; return } }
+        let b = match parse_solution(CMP_ELASTIC_B) { .Ok(v) => v.clone(), .Err(_) => { assert false; return } }
+        let comp = Comparison { a: move a, b: move b }
+        assert comp.match_b(0) == .Some(1)
+        assert comp.match_b(1).is_none()
+        let view = comp.fit(h.state.amp, CMP_MESH_W.to_f64(), CMP_MESH_H.to_f64(), MARGIN)
+        let ma = rect(w, ui.key("root").child("middle-cmp").child("mesh-a-col").child("mesh-a"))
+        let pa = view.map(comp.a.moved(comp.a.frames[0], 1, h.state.amp))
+        drive(mut w, mut h, .Down { x: ma.x + pa.x, y: ma.y + pa.y })
+        drive(mut w, mut h, .Up { x: ma.x + pa.x, y: ma.y + pa.y })
+        assert h.state.node == .Some(1)
+
+        // Step to frame 1 (200 um -> B unavailable), then click on mesh B reference node 2
+        drive(mut w, mut h, .Key { key: .Right, mods: ui.Mods {} })
+        assert h.state.frame == 1
+        let mb = rect(w, ui.key("root").child("middle-cmp").child("mesh-b-col").child("mesh-b"))
+        let pb = view.map(comp.b.nodes[2])
+        drive(mut w, mut h, .Down { x: mb.x + pb.x, y: mb.y + pb.y })
+        drive(mut w, mut h, .Up { x: mb.x + pb.x, y: mb.y + pb.y })
+        assert h.state.node == .Some(2)
+    }
+}
+
+priv fn fixture_path(name: str) -> str needs { std.sys.Fs } {
+    try { std.path.resolve("tests/fixtures/${name}")? } catch {
+        std.sys.IoError { .. } => "".clone()
+    }
+}
+
+priv fn install_bundle_helper(root: str) -> bool needs { std.sys.Fs } {
+    let real = try { std.path.resolve("scripts/compare_bundle.py")? } catch {
+        std.sys.IoError { .. } => return false
+    }
+    let script = "import subprocess, sys\nraise SystemExit(subprocess.call([sys.executable, \"${real}\", *sys.argv[1:]]))\n"
+    try {
+        std.sys.Fs.make_dir_all("${root}/ui/native/scripts")?
+        std.sys.write_text("${root}/ui/native/scripts/compare_bundle.py", script)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn copy_fixture(name: str, dest: str) -> bool needs { std.sys.Fs } {
+    let src = fixture_path(name)
+    if src.is_empty() { return false }
+    try {
+        std.sys.Fs.make_dir_all(dest)?
+        for file in ["a.txt", "b.txt", "comparison.csv", "manifest.json"] {
+            let _ = std.sys.Fs.copy_file("${src}/${file}", "${dest}/${file}")?
+        }
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn read_fixture_text(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => "".clone()
+        std.Malformed { .. } => "".clone()
+    }
+}
+
+priv fn write_fixture_text(path: str, text: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.write_text(path, text)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn put_compare(dir: str, content: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all("${dir}/ui/compare")?
+        std.sys.write_text("${dir}/ui/compare/run.py", content)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn put_fixture_compare(root: str, fixture: str, reject_a: str) -> bool needs { std.sys.Fs } {
+    let reject = if reject_a.is_empty() {
+        "".clone()
+    } else {
+        "if float(a_um) == ${reject_a}:\n    sys.exit('erreur : refus compare ' + __file__)\n".clone()
+    }
+    let script = "import os, shutil, sys\nid_arg, a_um, b_um, out_dir = sys.argv[1:5]\n${reject}if os.path.exists(out_dir):\n    sys.exit('erreur : OUTPUT_DIR existe deja')\nif not os.path.isabs(out_dir):\n    sys.exit('erreur : OUTPUT_DIR doit etre absolu')\nshutil.copytree(r\"${fixture}\", out_dir)\n"
+    put_compare(root, script)
+}
+
+priv fn put_bundle(bdir: str) -> bool needs { std.sys.Fs } {
+    copy_fixture("at2-200-150", bdir)
+}
+
+priv fn csv_number(token: str) -> f64 {
+    try { std.num.parse_f64(token)? } catch {
+        std.Malformed { .. } => { assert false; 0.0 }
+    }
+}
+
+test "compare bridge runs without collision, exports cleanly, and errors clear stale results" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("catory_cmp")?
+        assert install_bundle_helper(dir.path())
+        let fixture = fixture_path("elastic")
+        assert !fixture.is_empty()
+        assert put_fixture_compare(dir.path(), fixture, "220")
+        let s = State { root: "${dir.path()}", mode: .Compare, example: 0, load_a: 200.0, load_b: 100.0 }
+        compute_compare(mut s)
+        assert s.error == ""
+        assert s.comparison.is_some()
+        assert !s.export_path.is_empty() && !s.export_path.contains(s.root)
+        let first_export = s.export_path.clone()
+
+        // Explicit export creates a brand-new non-colliding directory
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Export, mut cmds)
+        assert s.error == ""
+        assert !s.export_path.is_empty() && s.export_path != first_export
+
+        // Second compute creates another fresh directory without collision
+        compute_compare(mut s)
+        assert s.error == "" && s.comparison.is_some()
+        assert s.export_path != first_export
+
+        // Failing compare bridge clears stale comparison and redacts private root
+        s.load_a = 220.0
+        compute_compare(mut s)
+        assert s.comparison.is_none()
+        assert s.export_path == ""
+        assert s.error.contains("refus compare ./ui/compare/run.py")
+        assert !s.error.contains(s.root)
+        dir.close()?
+    }
+}
+
+test "start_compare opens preproduced bundle, honours frame selector, and rejects bad inputs" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("catory_cmp_pre")?
+        assert install_bundle_helper(dir.path())
+        let bdir = "${dir.path()}/at2_bundle"
+        assert put_bundle(bdir)
+
+        let s = State { root: "${dir.path()}" }
+        start_compare(mut s, .Some(bdir.clone()), .None, .None, .None, .Some("1".clone()))
+        assert s.error == "" && s.comparison.is_some() && s.source == "at2_bundle" && s.frame == 1
+
+        let bad = State { root: "${dir.path()}" }
+        start_compare(mut bad, .Some(bdir.clone()), .None, .None, .None, .Some("9".clone()))
+        assert bad.comparison.is_none() && bad.error.contains("hors limites")
+
+        let missing = State { root: "${dir.path()}" }
+        start_compare(mut missing, .Some("${dir.path()}/absent"), .None, .None, .None, .None)
+        assert missing.comparison.is_none() && !missing.error.is_empty()
+
+        let relative = State { root: "${dir.path()}" }
+        start_compare(mut relative, .Some("tests/fixtures/at2-200-150".clone()), .None, .None, .None, .None)
+        assert relative.error == "" && relative.comparison.is_some() && relative.source == "at2-200-150"
+        dir.close()?
+    }
+}
+
+test "real manifest validation rejects empty manifest and corrupted data before opening" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("catory_cmp_val")?
+        assert install_bundle_helper(dir.path())
+
+        let good = "${dir.path()}/good"
+        assert copy_fixture("at2-200-150", good)
+        let ok = State { root: "${dir.path()}" }
+        start_compare(mut ok, .Some(good.clone()), .None, .None, .None, .Some("0".clone()))
+        assert ok.error == "" && ok.comparison.is_some() && ok.source == "good"
+
+        let empty = "${dir.path()}/empty"
+        assert copy_fixture("at2-200-150", empty)
+        assert write_fixture_text("${empty}/manifest.json", "{}\n")
+        let no_manifest = State { root: "${dir.path()}" }
+        start_compare(mut no_manifest, .Some(empty), .None, .None, .None, .None)
+        assert no_manifest.comparison.is_none() && no_manifest.source == ""
+        assert no_manifest.error.contains("manifest.json")
+
+        let corrupt_hash = "${dir.path()}/corrupt-hash"
+        assert copy_fixture("at2-200-150", corrupt_hash)
+        let a_text = read_fixture_text("${corrupt_hash}/a.txt")
+        assert !a_text.is_empty()
+        assert write_fixture_text("${corrupt_hash}/a.txt", a_text.replace("0.0 0.0", "0.00 0.0"))
+        let bad_hash = State { root: "${dir.path()}" }
+        start_compare(mut bad_hash, .Some(corrupt_hash), .None, .None, .None, .None)
+        assert bad_hash.comparison.is_none() && bad_hash.source == ""
+        assert bad_hash.error.contains("empreinte sha256 de a.txt")
+
+        let corrupt_csv = "${dir.path()}/corrupt-csv"
+        assert copy_fixture("at2-200-150", corrupt_csv)
+        let csv_text = read_fixture_text("${corrupt_csv}/comparison.csv")
+        assert csv_text.contains("-12.5")
+        assert write_fixture_text("${corrupt_csv}/comparison.csv", csv_text.replace("-12.5", "-12.4"))
+        let bad_csv = State { root: "${dir.path()}" }
+        start_compare(mut bad_csv, .Some(corrupt_csv), .None, .None, .None, .None)
+        assert bad_csv.comparison.is_none() && bad_csv.source == ""
+        assert bad_csv.error.contains("incohérent")
+        dir.close()?
+    }
+}
+
+test "screen delta stats and units agree with the validated comparison CSV" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("catory_cmp_csv")?
+        assert install_bundle_helper(dir.path())
+        let bundle = "${dir.path()}/at2"
+        assert copy_fixture("at2-200-150", bundle)
+        let s = State { root: "${dir.path()}" }
+        start_compare(mut s, .Some(bundle.clone()), .None, .None, .None, .Some("0".clone()))
+        assert s.error == "" && s.comparison.is_some()
+        let comp = match s.comparison {
+            .Some(comp) => comp.clone()
+            .None => { assert false; dir.close()?; return }
+        }
+        let b_idx = match comp.match_b(0) {
+            .Some(index) => index
+            .None => { assert false; dir.close()?; return }
+        }
+        let fa = comp.a.frames[0]
+        let fb = comp.b.frames[b_idx]
+        let stats_ux = field_delta_stats(fa, fb, .Ux)
+        let stats_uy = field_delta_stats(fa, fb, .Uy)
+        let stats_d = field_delta_stats(fa, fb, .Damage)
+        let csv_text = read_fixture_text("${bundle}/comparison.csv")
+        let lines = csv_text.lines()
+        assert lines.len() == 5
+        let columns = lines[1].split(",")
+        assert columns.len() == 22
+        assert columns[0] == "0" && columns[3] == "matched" && columns[4] == "0"
+        assert csv_number(columns[7]) == -12.5
+        assert std.f64.abs(csv_number(columns[9]) - stats_ux.min) < 1.0e-12
+        assert std.f64.abs(csv_number(columns[10]) - stats_ux.max) < 1.0e-12
+        assert std.f64.abs(csv_number(columns[13]) - stats_uy.min) < 1.0e-12
+        assert std.f64.abs(csv_number(columns[14]) - stats_uy.max) < 1.0e-12
+        assert std.f64.abs(csv_number(columns[18]) - stats_d.min) < 1.0e-12
+        assert std.f64.abs(csv_number(columns[19]) - stats_d.max) < 1.0e-12
+        assert Field.unit(.Magnitude) == " µm"
+        assert Field.unit(.Ux) == " µm"
+        assert Field.unit(.Uy) == " µm"
+        assert Field.unit(.Damage) == ""
+        dir.close()?
+    }
+}
+
+test "export is complete, validates source before retry, and refuses corrupted source" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("catory_cmp_exp")?
+        assert install_bundle_helper(dir.path())
+        let source = "${dir.path()}/source"
+        assert copy_fixture("elastic", source)
+        let s = State { root: "${dir.path()}" }
+        start_compare(mut s, .Some(source.clone()), .None, .None, .None, .Some("0".clone()))
+        assert s.error == "" && s.comparison.is_some()
+
+        let dest = match export_compare(mut s) {
+            .Ok(path) => path.clone()
+            .Err(_) => { assert false; dir.close()?; return }
+        }
+        assert std.text.starts_with(dest, s.root)
+        for file in ["a.txt", "b.txt", "comparison.csv", "manifest.json"] {
+            assert read_fixture_text("${dest}/${file}") == read_fixture_text("${source}/${file}")
+        }
+
+        let a_text = read_fixture_text("${source}/a.txt")
+        assert write_fixture_text("${source}/a.txt", a_text.replace("0.0 0.0", "0.00 0.0"))
+        let seq_before = s.export_seq
+        match export_compare(mut s) {
+            .Ok(_) => { assert false; dir.close()?; return }
+            .Err(why) => assert why.contains("empreinte sha256 de a.txt")
+        }
+        assert s.export_seq == seq_before
+
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Export, mut cmds)
+        assert s.export_path == "" && s.error.contains("empreinte sha256 de a.txt")
+        dir.close()?
+    }
+}
+
+test "relative CATORY_COMPARE_OUT resolves to an absolute path from any cwd" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        let dir = std.r#test.TempDir.with_prefix("catory_cmp_rel")?
+        let relative = "build/native-relative-${std.sys.Process.pid()}"
+        std.sys.Env.Test.set("CATORY_COMPARE_OUT", relative.clone())
+        assert install_bundle_helper(dir.path())
+        let fixture = fixture_path("elastic")
+        assert !fixture.is_empty()
+        assert put_fixture_compare(dir.path(), fixture, "")
+        let s = State { root: "${dir.path()}", mode: .Compare, example: 0, load_a: 200.0, load_b: 100.0 }
+        compute_compare(mut s)
+        assert s.error == "" && s.comparison.is_some()
+        let absolute = try { std.path.resolve(relative)? } catch {
+            std.sys.IoError { .. } => { assert false; dir.close()?; return }
+        }
+        assert std.text.starts_with(absolute, "/")
+        let bundle_dir = match s.comparison {
+            .Some(comp) => comp.bundle_dir.clone()
+            .None => { assert false; dir.close()?; return }
+        }
+        assert std.text.starts_with(bundle_dir, absolute)
+        try { std.sys.Fs.remove_tree(absolute)? } catch { std.sys.IoError { .. } => {} }
+        dir.close()?
+    }
+}

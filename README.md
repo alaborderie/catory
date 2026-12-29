@@ -409,11 +409,12 @@ trials, the parallel prototype and the integrated engine. The
 
 The [reinforced concrete tie](reinforced/README.md) includes a uniaxial model
 with Mazars tension damage and a [coupled 2D test](reinforced/validation/tie2d_coupled/README.md).
-The 2D solver assembles elastic concrete triangles and a perfectly bonded
-elastoplastic steel bar. It solves 31 free degrees of freedom at each of
-eight load steps. Both local and uniform reductions of the concrete volume
-agree with the analytical reference at zero Poisson ratio. The coupled model
-does not yet include concrete damage. Experimental validation remains open.
+The 2D solver couples elastic or Mazars tension-damage concrete triangles
+to a perfectly bonded elastoplastic steel bar. The reference tie has 31 free
+degrees of freedom and eight load steps. At zero Poisson ratio, both concrete
+laws match their analytical histories with either local or uniform steel
+volume subtraction. Newton can fail on non-affine reloads even when an
+equilibrium exists. Experimental validation remains open.
 
 ## Three-dimensional traction at scale
 

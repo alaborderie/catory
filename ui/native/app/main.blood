@@ -1,27 +1,71 @@
 /// Catory native engineering interface. Every number shown comes from the Blood
-/// solver through `python3 ui/bridge/run.py`; this program computes no physics.
+/// solver through `python3 ui/bridge/run.py` or `python3 ui/compare/run.py`;
+/// this program computes no physics.
 namespace catory_native
 
 /// A real example exposed by the bridge, with the load range it accepts (µm).
-pub struct Example { id: str, title: str, load: f64, min: f64, max: f64, step: f64, damage: bool, note: str }
+pub struct Example {
+    id: str,
+    title: str,
+    load: f64,
+    compare_a: f64,
+    compare_b: f64,
+    min: f64,
+    max: f64,
+    step: f64,
+    damage: bool,
+    note: str,
+}
 
 pub fn example(i: u64) -> Example {
     if i == 0 {
-        Example { id: "elastic-strip", title: "Bande élastique en traction", load: 100.0, min: 10.0, max: 500.0, step: 10.0, damage: false, note: "1000 × 200 mm, épaisseur 10 mm, contraintes planes, petites déformations." }
+        Example {
+            id: "elastic-strip",
+            title: "Bande élastique en traction",
+            load: 100.0,
+            compare_a: 200.0,
+            compare_b: 100.0,
+            min: 10.0,
+            max: 500.0,
+            step: 10.0,
+            damage: false,
+            note: "1000 × 200 mm, épaisseur 10 mm, contraintes planes, petites déformations.",
+        }
     } else {
-        Example { id: "at2-strip", title: "Bande AT2 endommageable", load: 300.0, min: 20.0, max: 300.0, step: 20.0, damage: true, note: "1000 × 200 mm, épaisseur 100 mm, contraintes planes. D uniforme : pas de fissure à observer." }
+        Example {
+            id: "at2-strip",
+            title: "Bande AT2 endommageable",
+            load: 300.0,
+            compare_a: 300.0,
+            compare_b: 150.0,
+            min: 20.0,
+            max: 300.0,
+            step: 20.0,
+            damage: true,
+            note: "1000 × 200 mm, épaisseur 100 mm, contraintes planes. D uniforme : pas de fissure à observer.",
+        }
     }
 }
+
+@derive(Copy, Eq)
+pub enum Mode { Simple, Compare }
 
 pub struct State {
     root: str,
     home: str = "",
+    mode: Mode = Mode.Simple,
     example: u64 = 0,
     load: f64 = 100.0,
+    load_a: f64 = 200.0,
+    load_b: f64 = 100.0,
     solution: Option<Solution> = Option.None,
+    comparison: Option<Comparison> = Option.None,
     error: str = "",
-    /// Name of a result file opened instead of a live calculation, else empty.
+    /// Name of a result file or bundle opened instead of a live calculation, else empty.
     source: str = "",
+    /// Redacted path of the latest reproducible comparison export, else empty.
+    export_path: str = "",
+    export_seq: u64 = 0,
     /// Capture mode: input is ignored, because `pkg/ui` injects keys when rendering offscreen.
     capture: bool = false,
     busy: bool = false,
@@ -36,10 +80,14 @@ pub struct State {
 
 @derive(Copy)
 pub enum Msg {
+    SetMode(Mode)
     Choose(u64)
     Load(f64)
+    LoadA(f64)
+    LoadB(f64)
     Compute
     Run
+    Export
     Show(Field)
     Amplify(f64)
     AmplifyAuto
@@ -47,21 +95,34 @@ pub enum Msg {
     PlayPause
     Tick(u64)
     Pick { x: f32, y: f32 }
+    PickA { x: f32, y: f32 }
+    PickB { x: f32, y: f32 }
     NextNode(i64)
 }
 
 priv fn clear(mut s: State) {
     s.solution = .None
+    s.comparison = .None
     s.error = ""
     s.source = ""
+    s.export_path = ""
     s.frame = 0
     s.playing = false
     s.turn = s.turn + 1
     s.node = .None
 }
 
-/// Runs the bridge and reads its answer. Any failure is returned as text; nothing
-/// of a previous or partial result survives.
+priv fn last_error_line(stderr: str, fallback: str) -> str {
+    let why = stderr.trim()
+    if why.is_empty() { return fallback.clone() }
+    let lines = why.split("\n")
+    let last = "${lines[lines.len() - 1]}".trim()
+    if last.is_empty() { return fallback.clone() }
+    last.replace("erreur : ", "")
+}
+
+/// Runs the single-calculation bridge and reads its answer. Any failure is returned
+/// as text; nothing of a previous or partial result survives.
 fn solve(root: str, id: str, load: f64) -> Result<Solution, str>
 needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     let dir = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp".clone()
@@ -76,17 +137,130 @@ needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
         std.sys.IoError { .. } => return .Err("impossible de lancer le pont Python (absent ou délai de 90 s dépassé)")
     }
     if done.status != (std.sys.Exit.Code { code: 0 }) {
-        let why = done.stderr.trim()
-        if why.is_empty() { return .Err("le pont a échoué sans message") }
-        let lines = why.split("\n")
-        return .Err("${lines[lines.len() - 1]}".replace("erreur : ", ""))
+        return .Err(last_error_line(done.stderr, "le pont a échoué sans message"))
     }
     let answer = read_result(out)
     try { std.sys.Fs.remove(out)? } catch { std.sys.IoError { .. } => {} }
     answer
 }
 
-/// Shows a parsed result, or the reason there is none.
+priv fn fmt_tag(x: f64) -> str {
+    "${x}".replace(".", "_").replace("-", "m")
+}
+
+priv fn run_compare_helper(root: str, argv: Vec<str>, timeout_ns: u64, fallback: str) -> Result<(), str>
+needs { std.sys.Process, std.sys.Fs } {
+    let cmd = std.sys.argv_command(argv)
+    cmd.cwd = root.clone()
+    cmd.timeout_ns = timeout_ns
+    let done = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => return .Err("impossible de lancer le contrôleur Python du dossier de comparaison (absent ou délai dépassé)")
+    }
+    if done.status != (std.sys.Exit.Code { code: 0 }) {
+        return .Err(last_error_line(done.stderr, fallback))
+    }
+    .Ok(())
+}
+
+/// Validates manifest hashes, data/CSV coherence and bounds through the fixed stdlib helper.
+priv fn validate_compare_bundle(root: str, dir: str) -> Result<(), str>
+needs { std.sys.Process, std.sys.Fs } {
+    let argv: Vec<str> = [
+        "python3".clone(),
+        "ui/native/scripts/compare_bundle.py".clone(),
+        "validate".clone(),
+        dir.clone(),
+    ]
+    run_compare_helper(root, argv, 30_000_000_000u64, "le dossier de comparaison est invalide")
+}
+
+/// Exports a validated bundle into a fresh destination atomically without overwriting.
+priv fn export_compare_bundle(root: str, src: str, dest: str) -> Result<(), str>
+needs { std.sys.Process, std.sys.Fs } {
+    let argv: Vec<str> = [
+        "python3".clone(),
+        "ui/native/scripts/compare_bundle.py".clone(),
+        "export".clone(),
+        src.clone(),
+        dest.clone(),
+    ]
+    run_compare_helper(root, argv, 30_000_000_000u64, "l'export reproductible a échoué")
+}
+
+/// Picks a brand-new, non-existing absolute directory under `CATORY_COMPARE_OUT` or `ui/native/build/compare`.
+fn fresh_compare_dir(mut s: State, id: str, a_um: f64, b_um: f64, prefix: str) -> Result<str, str>
+needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let raw_base = std.sys.Env.var("CATORY_COMPARE_OUT") ?? "${s.root}/ui/native/build/compare"
+    try { std.sys.Fs.make_dir_all(raw_base)? } catch {
+        std.sys.IoError { .. } => return .Err("impossible de créer le dossier d'export : ${basename(raw_base)}")
+    }
+    let base = try { std.path.resolve(raw_base)? } catch {
+        std.sys.IoError { .. } => return .Err("impossible de résoudre le dossier d'export : ${basename(raw_base)}")
+    }
+    let pid = std.sys.Process.pid()
+    let ta = fmt_tag(a_um)
+    let tb = fmt_tag(b_um)
+    for _attempt in 0..1000u64 {
+        s.export_seq = s.export_seq + 1
+        let candidate = "${base}/${prefix}-${id}-a${ta}-b${tb}-p${pid}-n${s.export_seq}"
+        let exists = try { std.sys.Fs.exists(candidate)? } catch { std.sys.IoError { .. } => true }
+        if !exists { return .Ok(candidate) }
+    }
+    .Err("impossible de trouver un dossier d'export neuf sans collision")
+}
+
+/// Reads a complete validated `ui/compare` bundle directory (a.txt, b.txt, comparison.csv, manifest.json).
+fn read_compare_dir(dir: str, root: str) -> Result<Comparison, str>
+needs { std.sys.Process, std.sys.Fs } {
+    let absolute = try { std.path.resolve(dir)? } catch {
+        std.sys.IoError { .. } => return .Err("dossier de comparaison introuvable : ${basename(dir)}")
+    }
+    validate_compare_bundle(root, absolute)?
+    let a = read_result("${absolute}/a.txt")?
+    let b = read_result("${absolute}/b.txt")?
+    check_compatible(a, b)?
+    .Ok(Comparison { a: move a, b: move b, bundle_dir: absolute })
+}
+
+/// Runs `python3 ui/compare/run.py ID A_UM B_UM OUTPUT_DIR` into a fresh directory.
+fn solve_compare(mut s: State, id: str, load_a: f64, load_b: f64) -> Result<Comparison, str>
+needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let out_dir = fresh_compare_dir(mut s, id, load_a, load_b, "run")?
+    let argv: Vec<str> = [
+        "python3".clone(),
+        "ui/compare/run.py".clone(),
+        id.clone(),
+        "${load_a}",
+        "${load_b}",
+        out_dir.clone(),
+    ]
+    let cmd = std.sys.argv_command(argv)
+    cmd.cwd = s.root.clone()
+    cmd.timeout_ns = 180_000_000_000u64
+    let done = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => return .Err("impossible de lancer ui/compare/run.py (absent ou délai de 180 s dépassé)")
+    }
+    if done.status != (std.sys.Exit.Code { code: 0 }) {
+        return .Err(last_error_line(done.stderr, "le comparateur a échoué sans message"))
+    }
+    read_compare_dir(out_dir, s.root)
+}
+
+/// Exports the active reproducible bundle into a fresh non-colliding directory atomically.
+fn export_compare(mut s: State) -> Result<str, str>
+needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let src = match s.comparison {
+        .Some(comp) => comp.bundle_dir.clone()
+        .None => return .Err("aucune comparaison à exporter")
+    }
+    if src.is_empty() { return .Err("aucun dossier source reproductible à exporter") }
+    validate_compare_bundle(s.root, src)?
+    let dest = fresh_compare_dir(mut s, example(s.example).id, s.load_a, s.load_b, "export")?
+    export_compare_bundle(s.root, src, dest.clone())?
+    .Ok(dest)
+}
+
+/// Shows a parsed single result, or the reason there is none.
 priv fn accept(mut s: State, move answer: Result<Solution, str>) {
     let ex = example(s.example)
     match move answer {
@@ -105,10 +279,54 @@ priv fn accept(mut s: State, move answer: Result<Solution, str>) {
     }
 }
 
+/// Chooses the highest step A that matches B (or the last step A if none matches).
+priv fn initial_compare_frame(comp: Comparison) -> u64 {
+    let chosen: u64 = comp.a.frames.len() - 1
+    let found = false
+    for i in 0..comp.a.frames.len() {
+        if comp.match_b(i).is_some() {
+            chosen = i
+            found = true
+        }
+    }
+    if found { chosen } else { comp.a.frames.len() - 1 }
+}
+
+/// Shows a parsed A/B comparison, or the reason there is none.
+priv fn accept_compare(mut s: State, move answer: Result<Comparison, str>) {
+    let ex = example(s.example)
+    match move answer {
+        .Ok(comp) => {
+            if comp.a.damage != ex.damage {
+                s.error = "la comparaison ne correspond pas à l'exemple choisi"
+            } else {
+                s.amp = comp.auto_amplification()
+                s.frame = initial_compare_frame(comp)
+                s.load_a = comp.a.frames[comp.a.frames.len() - 1].load_um
+                s.load_b = comp.b.frames[comp.b.frames.len() - 1].load_um
+                s.field = if ex.damage { Field.Damage } else { Field.Magnitude }
+                s.node = .Some(comp.a.nodes.len() - 1)
+                if !comp.bundle_dir.is_empty() {
+                    s.export_path = redact(comp.bundle_dir, s.root, s.home)
+                }
+                s.comparison = .Some(move comp)
+            }
+        }
+        .Err(why) => s.error = redact(why, s.root, s.home)
+    }
+}
+
 fn compute(mut s: State) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     clear(mut s)
     let answer = solve(s.root, example(s.example).id, s.load)
     accept(mut s, move answer)
+    s.busy = false
+}
+
+fn compute_compare(mut s: State) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    clear(mut s)
+    let answer = solve_compare(mut s, example(s.example).id, s.load_a, s.load_b)
+    accept_compare(mut s, move answer)
     s.busy = false
 }
 
@@ -123,10 +341,24 @@ priv fn read_result(path: str) -> Result<Solution, str> needs { std.sys.Fs } {
 /// Opens a result file written earlier by the bridge. The view labels it as such.
 fn open_file(mut s: State, path: str) needs { std.sys.Fs } {
     clear(mut s)
+    s.mode = .Simple
     let answer = read_result(path)
     if answer is .Ok(sol) { s.example = if sol.damage { 1 } else { 0 } }
     accept(mut s, move answer)
     if s.error.is_empty() { s.source = basename(path) }
+}
+
+/// Opens a preproduced `ui/compare` folder (e.g. `ui/compare/out/at2`).
+fn open_compare_dir(mut s: State, dir: str) needs { std.sys.Process, std.sys.Fs } {
+    clear(mut s)
+    s.mode = .Compare
+    let answer = read_compare_dir(dir, s.root)
+    if answer is .Ok(comp) { s.example = if comp.a.damage { 1 } else { 0 } }
+    accept_compare(mut s, move answer)
+    if s.error.is_empty() {
+        s.source = basename(dir)
+        s.export_path = ""
+    }
 }
 
 priv fn later(mut cmds: ui.Cmds<Msg>, ms: u64, move msg: Msg) {
@@ -137,11 +369,24 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
 needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     if s.capture { return }
     match move msg {
+        .SetMode(m) => {
+            if m != s.mode {
+                clear(mut s)
+                s.mode = m
+                let ex = example(s.example)
+                s.load = ex.load
+                s.load_a = ex.compare_a
+                s.load_b = ex.compare_b
+            }
+        }
         .Choose(i) => {
             if i != s.example {
                 clear(mut s)
                 s.example = i
-                s.load = example(i).load
+                let ex = example(i)
+                s.load = ex.load
+                s.load_a = ex.compare_a
+                s.load_b = ex.compare_b
             }
         }
         .Load(delta) => {
@@ -152,6 +397,22 @@ needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
                 s.load = next
             }
         }
+        .LoadA(delta) => {
+            let ex = example(s.example)
+            let next = std.num.clamp<f64>(s.load_a + delta, ex.min, ex.max)
+            if next != s.load_a {
+                clear(mut s)
+                s.load_a = next
+            }
+        }
+        .LoadB(delta) => {
+            let ex = example(s.example)
+            let next = std.num.clamp<f64>(s.load_b + delta, ex.min, ex.max)
+            if next != s.load_b {
+                clear(mut s)
+                s.load_b = next
+            }
+        }
         // Draw the waiting notice before the blocking call.
         .Compute => {
             if !s.busy {
@@ -160,16 +421,35 @@ needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
                 later(mut cmds, 60, .Run)
             }
         }
-        .Run => compute(mut s)
+        .Run => {
+            if s.mode == .Compare { compute_compare(mut s) } else { compute(mut s) }
+        }
+        .Export => {
+            if s.mode == .Compare && !s.busy {
+                match export_compare(mut s) {
+                    .Ok(dest) => {
+                        s.error = ""
+                        s.export_path = redact(dest, s.root, s.home)
+                    }
+                    .Err(why) => {
+                        s.export_path = ""
+                        s.error = redact(why, s.root, s.home)
+                    }
+                }
+            }
+        }
         .Show(f) => s.field = f
         .Amplify(factor) => s.amp = std.num.clamp<f64>(s.amp * factor, 1.0, 1.0e6)
-        .AmplifyAuto => if s.solution is .Some(sol) { s.amp = sol.auto_amplification() }
+        .AmplifyAuto => {
+            if s.solution is .Some(sol) { s.amp = sol.auto_amplification() }
+            else if s.comparison is .Some(comp) { s.amp = comp.auto_amplification() }
+        }
         .Step(d) => {
             s.playing = false
             step(mut s, d)
         }
         .PlayPause => {
-            if s.solution.is_some() {
+            if s.solution.is_some() || s.comparison.is_some() {
                 s.playing = !s.playing
                 s.turn = s.turn + 1
                 if s.playing {
@@ -190,9 +470,32 @@ needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
                 s.node = .Some(sol.nearest(s.frame, s.amp, view, ui.canvas.Pt.new(x, y)))
             }
         }
+        .PickA { x, y } => {
+            if s.comparison is .Some(comp) {
+                let view = comp.fit(s.amp, CMP_MESH_W.to_f64(), CMP_MESH_H.to_f64(), MARGIN)
+                s.node = .Some(comp.a.nearest(s.frame, s.amp, view, ui.canvas.Pt.new(x, y)))
+            }
+        }
+        .PickB { x, y } => {
+            if s.comparison is .Some(comp) {
+                let view = comp.fit(s.amp, CMP_MESH_W.to_f64(), CMP_MESH_H.to_f64(), MARGIN)
+                let pt = ui.canvas.Pt.new(x, y)
+                s.node = match comp.match_b(s.frame) {
+                    .Some(bi) => .Some(comp.b.nearest(bi, s.amp, view, pt))
+                    .None => .Some(comp.b.nearest_ref(view, pt))
+                }
+            }
+        }
         .NextNode(d) => {
-            if s.solution is .Some(sol) {
-                let n = sol.nodes.len().to_i64()
+            let count_opt: Option<u64> = if s.solution is .Some(sol) {
+                .Some(sol.nodes.len())
+            } else if s.comparison is .Some(comp) {
+                .Some(comp.a.nodes.len())
+            } else {
+                .None
+            }
+            if count_opt is .Some(len) {
+                let n = len.to_i64()
                 let at: i64 = match s.node { .Some(i) => i.to_i64() + d, .None => 0 }
                 s.node = .Some(((at + n) % n).to_u64())
             }
@@ -200,10 +503,13 @@ needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     }
 }
 
-/// Moves through the computed states only, wrapping at both ends.
+/// Moves through the computed states only (step A in compare mode), wrapping at both ends.
 priv fn step(mut s: State, d: i64) {
     if s.solution is .Some(sol) {
         let n = sol.frames.len().to_i64()
+        s.frame = ((s.frame.to_i64() + d + n) % n).to_u64()
+    } else if s.comparison is .Some(comp) {
+        let n = comp.a.frames.len().to_i64()
         s.frame = ((s.frame.to_i64() + d + n) % n).to_u64()
     }
 }
@@ -220,7 +526,18 @@ priv fn find_root() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     ".".clone()
 }
 
-/// Scripted start: a preproduced file, else an immediate calculation.
+priv fn parse_opt_load(raw: Option<str>, fallback: f64, label: str) -> Result<f64, str> {
+    match raw {
+        .None => .Ok(fallback)
+        .Some(txt) => {
+            let x = try { std.num.parse_f64(txt)? } catch { std.Malformed { .. } => return .Err("${label} invalide : '${txt}'") }
+            if !std.f64.is_finite(x) { return .Err("${label} non fini") }
+            .Ok(x)
+        }
+    }
+}
+
+/// Scripted start for simple mode: a preproduced file, else an immediate calculation.
 fn start(mut s: State, file: Option<str>, id: Option<str>)
 needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     if file is .Some(path) {
@@ -238,17 +555,78 @@ needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     if s.solution is .Some(sol) { s.node = .Some(sol.nodes.len() - 1) }
 }
 
+/// Scripted start for compare mode: a preproduced bundle dir, else an immediate A/B calculation.
+fn start_compare(mut s: State, dir: Option<str>, id: Option<str>, load_a: Option<str>, load_b: Option<str>, frame_arg: Option<str>)
+needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if dir is .Some(path) {
+        open_compare_dir(mut s, path)
+    } else if id is .Some(name) {
+        if name != example(0).id && name != example(1).id {
+            clear(mut s)
+            s.mode = .Compare
+            s.error = "exemple inconnu : ${name}"
+        } else {
+            s.mode = .Compare
+            s.example = if name == example(1).id { 1 } else { 0 }
+            let ex = example(s.example)
+            let a = match parse_opt_load(load_a, ex.compare_a, "CATORY_LOAD_A") {
+                .Ok(v) => v
+                .Err(why) => { clear(mut s); s.error = why; return }
+            }
+            let b = match parse_opt_load(load_b, ex.compare_b, "CATORY_LOAD_B") {
+                .Ok(v) => v
+                .Err(why) => { clear(mut s); s.error = why; return }
+            }
+            s.load_a = a
+            s.load_b = b
+            compute_compare(mut s)
+        }
+    }
+    if s.comparison is .Some(comp) {
+        if frame_arg is .Some(raw) {
+            let idx = try { std.num.parse_u64(raw)? } catch { _ => {
+                clear(mut s)
+                s.error = "indice de pas A invalide : '${raw}'"
+                return
+            } }
+            if idx >= comp.a.frames.len() {
+                clear(mut s)
+                s.error = "indice de pas A hors limites : ${idx}"
+                return
+            }
+            s.frame = idx
+        }
+    }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost } {
         let s = State { root: find_root(), home: std.sys.Env.var("HOME") ?? "".clone() }
-        // `CATORY_RESULT=FILE` opens a preproduced file,
-        // `CATORY_AUTORUN=elastic-strip|at2-strip` calculates immediately.
-        start(mut s, std.sys.Env.var("CATORY_RESULT"), std.sys.Env.var("CATORY_AUTORUN"))
+        // Compare mode scripted start: `CATORY_COMPARE_DIR=DIR` or `CATORY_COMPARE_AUTORUN=ID`.
+        // Simple mode scripted start: `CATORY_RESULT=FILE` or `CATORY_AUTORUN=ID`.
+        let cmp_dir = std.sys.Env.var("CATORY_COMPARE_DIR")
+        let cmp_auto = std.sys.Env.var("CATORY_COMPARE_AUTORUN")
+        if cmp_dir.is_some() || cmp_auto.is_some() {
+            start_compare(
+                mut s,
+                cmp_dir,
+                cmp_auto,
+                std.sys.Env.var("CATORY_LOAD_A"),
+                std.sys.Env.var("CATORY_LOAD_B"),
+                std.sys.Env.var("CATORY_COMPARE_FRAME"),
+            )
+        } else {
+            start(mut s, std.sys.Env.var("CATORY_RESULT"), std.sys.Env.var("CATORY_AUTORUN"))
+        }
         if !s.error.is_empty() { std.sys.Stdio.eprintln("catory-native: ${s.error}") }
         // `CATORY_CAPTURE=1` renders a result or fails: an error screen is not a capture.
         if std.sys.Env.var("CATORY_CAPTURE") is .Some(_) {
             if s.solution is .Some(sol) {
                 std.sys.Stdio.eprintln("catory-native: résultat affiché, ${sol.frames.len()} états, ${sol.nodes.len()} nœuds")
+                s.capture = true
+            } else if s.comparison is .Some(comp) {
+                let status = if comp.match_b(s.frame).is_some() { "apparié" } else { "B indisponible" }
+                std.sys.Stdio.eprintln("catory-native: résultat affiché, comparaison A/B pas ${s.frame + 1}/${comp.a.frames.len()} (${status}), ${comp.a.nodes.len()} nœuds")
                 s.capture = true
             } else {
                 std.sys.Stdio.eprintln("catory-native: aucun résultat à capturer")

@@ -1,6 +1,6 @@
 # Comparateur EF — tirant 2D béton armé (`tie2d_compare`)
 
-Le [calcul couplé](../tie2d_coupled/README.md) couvre le béton élastique et l’acier élastoplastique. La branche Mazars reste une référence analytique.
+Le [calcul couplé](../tie2d_coupled/README.md) associe l’acier élastoplastique à un béton élastique ou endommageable en traction selon Mazars.
 
 Ce dossier fournit un comparateur Python **bibliothèque standard uniquement** (sans import de solveur ni de l'oracle) destiné à vérifier les résultats éléments finis du tirant 2D couplé face à la référence analytique [`../tie2d_reference/reference.json`](../tie2d_reference/reference.json).
 
@@ -77,7 +77,7 @@ Toutes les tolérances sont lues directement dans `reference.json["tolerances"]`
 
 ## 4. Contrat minimal pour l’adaptateur Blood
 
-L'adaptateur Blood devra convertir la sortie du solveur couplé en un objet JSON d'historique (ou en objets de pas unitaires) **sans jamais recopier les valeurs de `reference.json`** :
+L'adaptateur Blood convertit la sortie du solveur couplé en un objet JSON d'historique (ou en objets de pas unitaires) **sans jamais recopier les valeurs de `reference.json`** :
 
 ```json
 {

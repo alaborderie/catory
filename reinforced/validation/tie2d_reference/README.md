@@ -1,6 +1,6 @@
 # Référence analytique indépendante — tirant 2D béton armé (T3 + armature droite)
 
-Le [calcul couplé](../tie2d_coupled/README.md) couvre le béton élastique et l’acier élastoplastique. La branche Mazars reste une référence analytique.
+Le [calcul couplé](../tie2d_coupled/README.md) associe l’acier élastoplastique à un béton élastique ou endommageable en traction selon Mazars.
 
 Ce dossier fournit l'oracle analytique indépendant en arithmétique `decimal.Decimal` (précision 50 chiffres, bibliothèque standard Python uniquement, sans import du solveur ni du pilote de production) et le jeu de référence [`reference.json`](reference.json) pour le cas de bout en bout de tirant rectangulaire 2D béton armé à adhérence parfaite sous traction homogène.
 

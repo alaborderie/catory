@@ -10,6 +10,9 @@ namespace reinforced;
 
 const CONC_TOL: f64 = 1e-9
 const CONC_MACHINE_EPS: f64 = 2.220446049250313e-16
+/// Relative loading/hold boundary: eps_eq must exceed previous kappa by more
+/// than this fraction of max(previous kappa, K0) to grow damage.
+const CONC_LOADING_REL: f64 = 1e-12
 
 @derive(Show)
 pub enum ConcreteError {
@@ -116,10 +119,10 @@ fn conc_retained(kappa: f64, k0: f64, at: f64, bt: f64) -> f64 fails { ConcreteE
     if !(kappa > k0) { return 1.0 }
     let delta = kappa - k0
     let arg = bt * delta
-    if !conc_finite(delta) || arg < 0.0 || !conc_finite(arg) {
+    if !conc_finite(delta) || arg < 0.0 || arg != arg {
         fail ConcreteError.Range { what: "Mazars damage exponent" }
     }
-    let nonlinear = if arg > 1500.0 {
+    let nonlinear = if !conc_finite(arg) || arg > 1500.0 {
         0.0
     } else {
         let half = std.f64.exp(0.0 - 0.5 * arg)
@@ -144,8 +147,8 @@ fn conc_damage_slope(kappa: f64, k0: f64, at: f64, bt: f64) -> f64 fails { Concr
     let linear = (1.0 - at) * ratio
     let delta = kappa - k0
     let arg = bt * delta
-    if !conc_finite(arg) || arg < 0.0 { fail ConcreteError.Range { what: "Mazars damage slope exponent" } }
-    let decay = if arg > 1500.0 {
+    if arg < 0.0 || arg != arg { fail ConcreteError.Range { what: "Mazars damage slope exponent" } }
+    let decay = if !conc_finite(arg) || arg > 1500.0 {
         0.0
     } else {
         let half = std.f64.exp(0.0 - 0.5 * arg)
@@ -263,5 +266,484 @@ pub fn concrete_validate(material: ConcreteMaterial, candidate: ConcreteTrial) -
         tangent: candidate.tangent,
         energy: candidate.energy,
         loading,
+    }
+}
+
+// ---- Plane-stress 2D Mazars tension branch (nu general, reference nu = 0) ----
+// Equivalent strain is the Euclidean norm of the positive parts of the three
+// plane-stress principal strains (exx, eyy, gxy and ezz = -nu/(1-nu)(exx+eyy)).
+// The scalar history kappa = max(previous kappa, eps_eq) is irreversible; the
+// retained stiffness uses the same Mazars tension branch and parameters as the
+// uniaxial tie. Damage never increases under compression or unloading, and the
+// damaged secant stiffness is kept on compression (no crack closure).
+
+@derive(Copy)
+pub struct ConcEigen {
+    e1: f64,
+    e2: f64,
+    v1x: f64,
+    v1y: f64,
+    v2x: f64,
+    v2y: f64,
+}
+
+pub struct ConcretePlaneTrial {
+    previous: ConcreteState,
+    strain: [f64; 3],
+    state: ConcreteState,
+    stress: [f64; 3],
+    keep: f64,
+    damage: f64,
+    tangent: [f64; 9],
+    secant: [f64; 9],
+    tangent_scalar: f64,
+    secant_scalar: f64,
+    energy: f64,
+    eps_eq: f64,
+    loading: bool,
+    diss_step: f64,
+    diss_cum: f64,
+}
+
+pub struct ConcretePlaneStep {
+    state: ConcreteState,
+    stress: [f64; 3],
+    keep: f64,
+    damage: f64,
+    tangent: [f64; 9],
+    secant: [f64; 9],
+    tangent_scalar: f64,
+    secant_scalar: f64,
+    energy: f64,
+    eps_eq: f64,
+    loading: bool,
+    diss_step: f64,
+    diss_cum: f64,
+}
+
+fn conc_plane_eigen(exx: f64, eyy: f64, gxy: f64) -> ConcEigen fails { ConcreteError } {
+    if !conc_finite(exx) || !conc_finite(eyy) || !conc_finite(gxy) {
+        fail ConcreteError.Strain { reason: "plane strain components must be finite" }
+    }
+    let peak = std.num.max(
+        std.num.max(std.f64.abs(exx), std.f64.abs(eyy)),
+        std.f64.abs(gxy),
+    )
+    if peak == 0.0 {
+        return ConcEigen { e1: 0.0, e2: 0.0, v1x: 1.0, v1y: 0.0, v2x: 0.0, v2y: 1.0 }
+    }
+    let a = exx / peak
+    let b = eyy / peak
+    let c = 0.5 * (gxy / peak)
+    let mid = 0.5 * (a + b)
+    let d = 0.5 * (a - b)
+    let r = std.f64.sqrt(d * d + c * c)
+    if !conc_finite(r) {
+        fail ConcreteError.Range { what: "principal plane strain radius" }
+    }
+    let e1 = (mid + r) * peak
+    let e2 = (mid - r) * peak
+    if !conc_finite(e1) || !conc_finite(e2) {
+        fail ConcreteError.Range { what: "principal plane strain" }
+    }
+    let rawx = if r == 0.0 { 1.0 } else if d >= 0.0 { d + r } else { c }
+    let rawy = if r == 0.0 { 0.0 } else if d >= 0.0 { c } else { r - d }
+    if r == 0.0 {
+        return ConcEigen { e1, e2, v1x: 1.0, v1y: 0.0, v2x: 0.0, v2y: 1.0 }
+    }
+    let top = std.num.max(std.f64.abs(rawx), std.f64.abs(rawy))
+    if !conc_finite(top) || !(top > 0.0) {
+        fail ConcreteError.Range { what: "principal plane strain eigenvector" }
+    }
+    let sx = rawx / top
+    let sy = rawy / top
+    let norm = top * std.f64.sqrt(sx * sx + sy * sy)
+    if !conc_finite(norm) || !(norm > 0.0) {
+        fail ConcreteError.Range { what: "principal plane strain eigenvector norm" }
+    }
+    let v1x = rawx / norm
+    let v1y = rawy / norm
+    ConcEigen { e1, e2, v1x, v1y, v2x: 0.0 - v1y, v2y: v1x }
+}
+
+fn conc_diss_exp_antiderivative(material: ConcreteMaterial, kappa: f64) -> f64 fails { ConcreteError } {
+    if !conc_finite(kappa) || !(kappa >= material.K0) {
+        fail ConcreteError.Range { what: "Mazars dissipation evaluation point" }
+    }
+    if material.AT == 0.0 || material.BT == 0.0 {
+        return 0.0
+    }
+    let arg = material.BT * (kappa - material.K0)
+    if !conc_finite(arg) {
+        if arg > 0.0 { return 0.0 }
+        fail ConcreteError.Range { what: "Mazars dissipation exponent" }
+    }
+    if arg < 0.0 {
+        fail ConcreteError.Range { what: "Mazars dissipation exponent" }
+    }
+    if arg > 1500.0 { return 0.0 }
+    let inv = 1.0 / material.BT
+    let poly = kappa * kappa + 2.0 * kappa * inv + 2.0 * inv * inv
+    let decay = std.f64.exp(0.0 - arg)
+    if !conc_finite(inv) || !conc_finite(poly) || !conc_finite(decay) {
+        fail ConcreteError.Range { what: "Mazars dissipation antiderivative term" }
+    }
+    let value = (0.0 - 0.5 * material.E * material.AT) * poly * decay
+    if !conc_finite(value) {
+        fail ConcreteError.Range { what: "Mazars dissipation antiderivative" }
+    }
+    value
+}
+
+/// Stable positive damage dissipation density increment, cut at K0. The linear
+/// branch 0.5 Ec (1-AT) K0 is integrated directly; the exponential branch uses
+/// 5-point Gauss-Legendre when BT*(new-low) <= 1 (including tiny BT or tiny
+/// increments) and the closed-form antiderivative otherwise.
+pub fn concrete_dissipation_density_increment(
+    material: ConcreteMaterial, previous_kappa: f64, new_kappa: f64,
+) -> f64 fails { ConcreteError } {
+    match conc_material_reason(material.E, material.K0, material.AT, material.BT) {
+        .Some(reason) => fail ConcreteError.Material { reason },
+        .None => {},
+    }
+    if !conc_finite(previous_kappa) || !(previous_kappa >= 0.0)
+        || !conc_finite(new_kappa) || !(new_kappa >= 0.0) {
+        fail ConcreteError.State { reason: "kappa values must be finite and non-negative" }
+    }
+    if !(new_kappa > previous_kappa) || !(new_kappa > material.K0) {
+        return 0.0
+    }
+    let low = std.num.max(previous_kappa, material.K0)
+    let span = new_kappa - low
+    if !conc_finite(span) || !(span > 0.0) {
+        return 0.0
+    }
+    let linear = 0.5 * material.E * (1.0 - material.AT) * material.K0 * span
+    if !conc_finite(linear) {
+        fail ConcreteError.Range { what: "Mazars linear dissipation increment" }
+    }
+    let exp_part = if material.AT == 0.0 || material.BT == 0.0 {
+        0.0
+    } else {
+        let delta_arg = material.BT * span
+        if conc_finite(delta_arg) && delta_arg <= 1.0 {
+            let gx: [f64; 5] = [
+                0.0 - 0.9061798459386640,
+                0.0 - 0.5384693101056831,
+                0.0,
+                0.5384693101056831,
+                0.9061798459386640,
+            ]
+            let gw: [f64; 5] = [
+                0.2369268850561891,
+                0.47862867049936647,
+                0.5688888888888889,
+                0.47862867049936647,
+                0.2369268850561891,
+            ]
+            let mid = 0.5 * (low + new_kappa)
+            let half = 0.5 * span
+            let sum = 0.0
+            for i in 0..5u64 {
+                let node = mid + half * gx[i]
+                let arg = material.BT * (node - material.K0)
+                let decay = if !conc_finite(arg) {
+                    if arg > 0.0 { 0.0 } else {
+                        fail ConcreteError.Range { what: "Mazars quadrature exponent" }
+                    }
+                } else if arg < 0.0 {
+                    fail ConcreteError.Range { what: "Mazars quadrature exponent" }
+                } else if arg > 1500.0 {
+                    0.0
+                } else {
+                    std.f64.exp(0.0 - arg)
+                }
+                let term = 0.5 * material.E * material.AT * material.BT * node * node * decay
+                if !conc_finite(term) {
+                    fail ConcreteError.Range { what: "Mazars quadrature term" }
+                }
+                sum = sum + gw[i] * term
+            }
+            let value = half * sum
+            if !conc_finite(value) {
+                fail ConcreteError.Range { what: "Mazars quadrature dissipation increment" }
+            }
+            value
+        } else {
+            let high = conc_diss_exp_antiderivative(material, new_kappa)?
+            let base = conc_diss_exp_antiderivative(material, low)?
+            let value = high - base
+            if !conc_finite(value) {
+                fail ConcreteError.Range { what: "Mazars exponential dissipation increment" }
+            }
+            value
+        }
+    }
+    let value = linear + exp_part
+    if !conc_finite(value) || value < 0.0 {
+        fail ConcreteError.Range { what: "Mazars dissipation increment" }
+    }
+    value
+}
+
+/// Plane-stress 2D Mazars tension trial from the committed history and the
+/// current small strain (exx, eyy, engineering gxy). Immutable trial.
+pub fn concrete_plane_trial(
+    material: ConcreteMaterial, poisson: f64, previous: ConcreteState,
+    exx: f64, eyy: f64, gxy: f64,
+) -> ConcretePlaneTrial fails { ConcreteError } {
+    match conc_material_reason(material.E, material.K0, material.AT, material.BT) {
+        .Some(reason) => fail ConcreteError.Material { reason },
+        .None => {},
+    }
+    if !conc_finite(poisson) || !(poisson > -1.0 && poisson < 0.5) {
+        fail ConcreteError.Material { reason: "poisson ratio must satisfy -1 < nu < 0.5" }
+    }
+    if !conc_finite(previous.kappa) || !(previous.kappa >= 0.0) {
+        fail ConcreteError.State { reason: "kappa must be finite and non-negative" }
+    }
+    if !conc_finite(exx) || !conc_finite(eyy) || !conc_finite(gxy) {
+        fail ConcreteError.Strain { reason: "plane strain components must be finite" }
+    }
+    let E = material.E
+    let nu = poisson
+    let denom = 1.0 - nu
+    if !conc_finite(denom) || !(denom > 0.0) {
+        fail ConcreteError.Material { reason: "poisson ratio is singular" }
+    }
+    let ezz_factor = (0.0 - nu) / denom
+    let trace = exx + eyy
+    if !conc_finite(trace) {
+        fail ConcreteError.Range { what: "plane strain trace" }
+    }
+    let e3 = ezz_factor * trace
+    if !conc_finite(e3) {
+        fail ConcreteError.Range { what: "plane-stress transverse strain" }
+    }
+    let eig = conc_plane_eigen(exx, eyy, gxy)?
+    let p1 = if eig.e1 > 0.0 { eig.e1 } else { 0.0 }
+    let p2 = if eig.e2 > 0.0 { eig.e2 } else { 0.0 }
+    let p3 = if e3 > 0.0 { e3 } else { 0.0 }
+    let top = std.num.max(p1, std.num.max(p2, p3))
+    if !conc_finite(top) {
+        fail ConcreteError.Range { what: "equivalent strain scale" }
+    }
+    let eps_eq = if top == 0.0 {
+        0.0
+    } else {
+        let r1 = p1 / top
+        let r2 = p2 / top
+        let r3 = p3 / top
+        let value = top * std.f64.sqrt(r1 * r1 + r2 * r2 + r3 * r3)
+        if !conc_finite(value) {
+            fail ConcreteError.Range { what: "Mazars equivalent strain" }
+        }
+        value
+    }
+    let loading = eps_eq > previous.kappa
+        && eps_eq - previous.kappa > CONC_LOADING_REL * std.num.max(previous.kappa, material.K0)
+    let kappa = if loading { eps_eq } else { previous.kappa }
+    if !conc_finite(kappa) {
+        fail ConcreteError.Range { what: "concrete damage history" }
+    }
+    let keep = conc_retained(kappa, material.K0, material.AT, material.BT)?
+    let damage = 1.0 - keep
+    if !conc_finite(damage) || !(damage >= 0.0 && damage <= 1.0) {
+        fail ConcreteError.Range { what: "concrete damage" }
+    }
+    let d11 = E / (1.0 - nu * nu)
+    let d12 = nu * d11
+    let d33 = 0.5 * E / (1.0 + nu)
+    if !conc_finite(d11) || !conc_finite(d12) || !conc_finite(d33) {
+        fail ConcreteError.Range { what: "plane-stress elastic stiffness" }
+    }
+    let eff0 = d11 * exx + d12 * eyy
+    let eff1 = d12 * exx + d11 * eyy
+    let eff2 = d33 * gxy
+    if !conc_finite(eff0) || !conc_finite(eff1) || !conc_finite(eff2) {
+        fail ConcreteError.Range { what: "plane-stress effective stress" }
+    }
+    let s0 = keep * eff0
+    let s1 = keep * eff1
+    let s2 = keep * eff2
+    if !conc_finite(s0) || !conc_finite(s1) || !conc_finite(s2) {
+        fail ConcreteError.Range { what: "damaged plane stress" }
+    }
+    let gx = if eps_eq > 0.0 {
+        let val = (p1 * eig.v1x * eig.v1x + p2 * eig.v2x * eig.v2x
+            + p3 * ezz_factor) / eps_eq
+        if !conc_finite(val) { fail ConcreteError.Range { what: "equivalent strain gradient x" } }
+        val
+    } else { 0.0 }
+    let gy = if eps_eq > 0.0 {
+        let val = (p1 * eig.v1y * eig.v1y + p2 * eig.v2y * eig.v2y
+            + p3 * ezz_factor) / eps_eq
+        if !conc_finite(val) { fail ConcreteError.Range { what: "equivalent strain gradient y" } }
+        val
+    } else { 0.0 }
+    let gg = if eps_eq > 0.0 {
+        let val = (p1 * eig.v1x * eig.v1y + p2 * eig.v2x * eig.v2y) / eps_eq
+        if !conc_finite(val) { fail ConcreteError.Range { what: "equivalent strain gradient xy" } }
+        val
+    } else { 0.0 }
+    let dmat: [f64; 9] = [
+        d11, d12, 0.0,
+        d12, d11, 0.0,
+        0.0, 0.0, d33,
+    ]
+    let evec: [f64; 3] = [eff0, eff1, eff2]
+    let gvec: [f64; 3] = [gx, gy, gg]
+    let tangent: [f64; 9] = [0.0f64; 9]
+    let active_damage = loading && kappa > material.K0
+    let keep_lin = if active_damage { (1.0 - material.AT) * material.K0 / kappa } else { 0.0 }
+    let keep_exp = if active_damage {
+        let arg = material.BT * (kappa - material.K0)
+        if arg < 0.0 || arg != arg {
+            fail ConcreteError.Range { what: "Mazars tangent exponent" }
+        }
+        if !conc_finite(arg) || arg > 1500.0 {
+            0.0
+        } else {
+            material.AT * std.f64.exp(0.0 - arg)
+        }
+    } else {
+        0.0
+    }
+    if !conc_finite(keep_lin) || !conc_finite(keep_exp) {
+        fail ConcreteError.Range { what: "Mazars tangent decomposition" }
+    }
+    for i in 0..3u64 {
+        for j in 0..3u64 {
+            let dij = dmat[3 * i + j]
+            let value = if active_damage {
+                let linear = (keep_lin / kappa) * (kappa * dij - evec[i] * gvec[j])
+                let exponential = keep_exp * (dij - material.BT * evec[i] * gvec[j])
+                linear + exponential
+            } else {
+                keep * dij
+            }
+            if !conc_finite(value) {
+                fail ConcreteError.Range { what: "concrete plane tangent" }
+            }
+            tangent[3 * i + j] = value
+        }
+    }
+    let secant: [f64; 9] = [
+        keep * d11, keep * d12, 0.0,
+        keep * d12, keep * d11, 0.0,
+        0.0, 0.0, keep * d33,
+    ]
+    for value in secant {
+        if !conc_finite(value) { fail ConcreteError.Range { what: "concrete plane secant" } }
+    }
+    let energy = 0.5 * (s0 * exx + s1 * eyy + s2 * gxy)
+    if !conc_finite(energy) { fail ConcreteError.Range { what: "concrete plane energy" } }
+    let secant_scalar = keep * E
+    if !conc_finite(secant_scalar) { fail ConcreteError.Range { what: "concrete secant scalar" } }
+    let diss_step = concrete_dissipation_density_increment(material, previous.kappa, kappa)?
+    let diss_cum = concrete_dissipation_density_increment(material, 0.0, kappa)?
+    ConcretePlaneTrial {
+        previous,
+        strain: [exx, eyy, gxy],
+        state: ConcreteState { kappa },
+        stress: [s0, s1, s2],
+        keep,
+        damage,
+        tangent,
+        secant,
+        tangent_scalar: tangent[0],
+        secant_scalar,
+        energy,
+        eps_eq,
+        loading,
+        diss_step,
+        diss_cum,
+    }
+}
+
+/// Independent acceptance check of a plane Mazars candidate: recomputes the
+/// law from the committed previous history and strain, then checks every
+/// candidate field, irreversibility and the stored energy.
+pub fn concrete_plane_validate(
+    material: ConcreteMaterial, poisson: f64, candidate: ConcretePlaneTrial,
+) -> ConcretePlaneStep fails { ConcreteError } {
+    let exx = candidate.strain[0]
+    let eyy = candidate.strain[1]
+    let gxy = candidate.strain[2]
+    let recomputed = concrete_plane_trial(material, poisson, candidate.previous, exx, eyy, gxy)?
+    let old_kappa = candidate.previous.kappa
+    let new_kappa = candidate.state.kappa
+    if !conc_finite(old_kappa) || !(old_kappa >= 0.0)
+        || !conc_finite(new_kappa) || !(new_kappa >= old_kappa) {
+        fail ConcreteError.Validation { reason: "irreversible history kappa decreased or is invalid" }
+    }
+    if !conc_close(new_kappa, recomputed.state.kappa, std.num.max(new_kappa, recomputed.state.kappa)) {
+        fail ConcreteError.Validation { reason: "kappa violates the declared loading boundary convention" }
+    }
+    if !conc_close(candidate.keep, recomputed.keep, 1.0)
+        || !conc_close(candidate.damage, recomputed.damage, 1.0) {
+        fail ConcreteError.Validation { reason: "damage does not follow the Mazars tension branch" }
+    }
+    for i in 0..3u64 {
+        let scale = std.num.max(
+            std.num.max(std.f64.abs(recomputed.stress[i]), std.f64.abs(candidate.stress[i])),
+            material.E,
+        )
+        if !conc_close(candidate.stress[i], recomputed.stress[i], scale) {
+            fail ConcreteError.Validation { reason: "stress does not equal damaged effective stress" }
+        }
+    }
+    for i in 0..9u64 {
+        let tscale = std.num.max(
+            std.num.max(std.f64.abs(recomputed.tangent[i]), std.f64.abs(candidate.tangent[i])),
+            material.E,
+        )
+        if !conc_close(candidate.tangent[i], recomputed.tangent[i], tscale) {
+            fail ConcreteError.Validation { reason: "consistent tangent does not match the active branch" }
+        }
+        let sscale = std.num.max(
+            std.num.max(std.f64.abs(recomputed.secant[i]), std.f64.abs(candidate.secant[i])),
+            material.E,
+        )
+        if !conc_close(candidate.secant[i], recomputed.secant[i], sscale) {
+            fail ConcreteError.Validation { reason: "secant stiffness does not match the history" }
+        }
+    }
+    if !conc_close(candidate.tangent_scalar, recomputed.tangent_scalar,
+                   std.num.max(std.f64.abs(recomputed.tangent_scalar), material.E)) {
+        fail ConcreteError.Validation { reason: "scalar tangent does not match the plane tangent" }
+    }
+    if !conc_close(candidate.secant_scalar, recomputed.secant_scalar,
+                   std.num.max(std.f64.abs(recomputed.secant_scalar), material.E)) {
+        fail ConcreteError.Validation { reason: "scalar secant does not match the history" }
+    }
+    if !conc_close(candidate.energy, recomputed.energy,
+                   std.num.max(std.f64.abs(recomputed.energy), std.f64.abs(recomputed.stress[0]))) {
+        fail ConcreteError.Validation { reason: "stored energy does not equal half stress times strain" }
+    }
+    if !conc_close(candidate.eps_eq, recomputed.eps_eq,
+                   std.num.max(std.f64.abs(recomputed.eps_eq), 1e-300)) {
+        fail ConcreteError.Validation { reason: "equivalent strain does not match the strain tensor" }
+    }
+    if !conc_close(candidate.diss_step, recomputed.diss_step,
+                   std.num.max(std.f64.abs(recomputed.diss_step), 1e-300))
+        || !conc_close(candidate.diss_cum, recomputed.diss_cum,
+                   std.num.max(std.f64.abs(recomputed.diss_cum), 1e-300)) {
+        fail ConcreteError.Validation { reason: "damage dissipation does not match the kappa history" }
+    }
+    ConcretePlaneStep {
+        state: recomputed.state,
+        stress: recomputed.stress,
+        keep: recomputed.keep,
+        damage: recomputed.damage,
+        tangent: recomputed.tangent,
+        secant: recomputed.secant,
+        tangent_scalar: recomputed.tangent_scalar,
+        secant_scalar: recomputed.secant_scalar,
+        energy: recomputed.energy,
+        eps_eq: recomputed.eps_eq,
+        loading: recomputed.loading,
+        diss_step: recomputed.diss_step,
+        diss_cum: recomputed.diss_cum,
     }
 }

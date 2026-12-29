@@ -39,6 +39,23 @@ pub fn Field.title(f: Field) -> str {
     }
 }
 
+pub fn Field.short(f: Field) -> str {
+    match f {
+        .Magnitude => "|u|"
+        .Ux => "ux"
+        .Uy => "uy"
+        .Damage => "d"
+    }
+}
+
+/// Unit suffix for field values: micrometres for displacement, none for damage.
+pub fn Field.unit(f: Field) -> str {
+    match f {
+        .Magnitude | .Ux | .Uy => " µm".clone()
+        .Damage => "".clone()
+    }
+}
+
 pub fn Field.value(f: Field, v: Nodal) -> f64 {
     match f {
         .Magnitude => std.f64.sqrt(v.ux * v.ux + v.uy * v.uy)
@@ -339,4 +356,222 @@ pub fn Solution.max_force(s: Solution) -> f64 {
     let top: f64 = 0.0
     for f in s.frames { top = std.num.max<f64>(top, std.f64.abs(f.force_n)) }
     top
+}
+
+pub fn Solution.max_load(s: Solution) -> f64 {
+    let top: f64 = 0.0
+    for f in s.frames { top = std.num.max<f64>(top, std.f64.abs(f.load_um)) }
+    top
+}
+
+pub fn Solution.load_range(s: Solution) -> Range {
+    let r = Range { lo: s.frames[0].load_um, hi: s.frames[0].load_um }
+    for f in s.frames {
+        r.lo = std.num.min<f64>(r.lo, f.load_um)
+        r.hi = std.num.max<f64>(r.hi, f.load_um)
+    }
+    r
+}
+
+// ---------------------------------------------------------------- A/B comparison
+
+pub struct Comparison {
+    a: Solution,
+    b: Solution,
+    /// Reproducible bundle directory (a.txt, b.txt, comparison.csv, manifest.json), or empty.
+    bundle_dir: str = "",
+}
+
+/// Checks that A and B share the exact same mesh and physical model.
+pub fn check_compatible(a: Solution, b: Solution) -> Result<(), str> {
+    if a.damage != b.damage {
+        return .Err("les modèles de A et B ne correspondent pas")
+    }
+    if a.nodes.len() != b.nodes.len() || a.cells.len() != b.cells.len() {
+        return .Err("les maillages de A et B sont incompatibles")
+    }
+    for i in 0..a.nodes.len() {
+        let pa = a.nodes[i]
+        let pb = b.nodes[i]
+        if std.f64.abs(pa.x - pb.x) > 1.0e-9 || std.f64.abs(pa.y - pb.y) > 1.0e-9 {
+            return .Err("les coordonnées des nœuds diffèrent entre A et B")
+        }
+    }
+    for i in 0..a.cells.len() {
+        let ca = a.cells[i]
+        let cb = b.cells[i]
+        if ca.a != cb.a || ca.b != cb.b || ca.c != cb.c {
+            return .Err("les triangles diffèrent entre A et B")
+        }
+    }
+    .Ok(())
+}
+
+/// Common absolute tolerance in µm for displacement range and tie checks:
+/// `8 * eps * max(1, |uA|, max(|uB|))` with IEEE-754 binary64 `eps = 2^-52`.
+pub fn match_tolerance_um(a_load_um: f64, b: Solution) -> f64 {
+    let scale = std.num.max<f64>(1.0, std.f64.abs(a_load_um))
+    for f in b.frames {
+        scale = std.num.max<f64>(scale, std.f64.abs(f.load_um))
+    }
+    8.0 * 2.220446049250313e-16 * scale
+}
+
+/// Matches a step of A to the nearest step of B by imposed displacement (µm).
+/// Never extrapolates: outside [min(B) - tol, max(B) + tol] returns None.
+/// Tie-break: any step with `dist <= min_dist + tol` is tied; choose smallest
+/// B displacement, then first B frame index. Raw values are preserved for deltas.
+pub fn match_step(a_load_um: f64, b: Solution) -> Option<u64> {
+    if b.frames.is_empty() { return .None }
+    let r = b.load_range()
+    let tol = match_tolerance_um(a_load_um, b)
+    if a_load_um < r.lo - tol || a_load_um > r.hi + tol { return .None }
+    let min_dist = std.f64.abs(b.frames[0].load_um - a_load_um)
+    for i in 1..b.frames.len() {
+        let d = std.f64.abs(b.frames[i].load_um - a_load_um)
+        if d < min_dist { min_dist = d }
+    }
+    let best_found = false
+    let best: u64 = 0
+    let best_val: f64 = 0.0
+    for i in 0..b.frames.len() {
+        let val = b.frames[i].load_um
+        let d = std.f64.abs(val - a_load_um)
+        if d <= min_dist + tol {
+            if !best_found || val < best_val {
+                best = i
+                best_val = val
+                best_found = true
+            }
+        }
+    }
+    if best_found { .Some(best) } else { .None }
+}
+
+pub fn Comparison.match_b(c: Comparison, a_frame: u64) -> Option<u64> {
+    match_step(c.a.frames[a_frame].load_um, c.b)
+}
+
+/// Shared colour scale across every frame of both A and B.
+pub fn Comparison.range(c: Comparison, field: Field) -> Range {
+    let ra = c.a.range(field)
+    let rb = c.b.range(field)
+    Range { lo: std.num.min<f64>(ra.lo, rb.lo), hi: std.num.max<f64>(ra.hi, rb.hi) }
+}
+
+pub fn Comparison.max_force(c: Comparison) -> f64 {
+    std.num.max<f64>(c.a.max_force(), c.b.max_force())
+}
+
+pub fn Comparison.max_load(c: Comparison) -> f64 {
+    std.num.max<f64>(c.a.max_load(), c.b.max_load())
+}
+
+pub fn Comparison.auto_amplification(c: Comparison) -> f64 {
+    let (x, y) = span(c.a)
+    let size = std.num.max<f64>(x.hi - x.lo, y.hi - y.lo)
+    let disp = std.num.max<f64>(c.a.max_disp_mm(), c.b.max_disp_mm())
+    if disp <= 0.0 { return 1.0 }
+    let want = 0.08 * size / disp
+    if want < 1.0 { return 1.0 }
+    let base: f64 = 1.0
+    while base * 10.0 <= want { base = base * 10.0 }
+    if base * 5.0 <= want { base * 5.0 } else if base * 2.0 <= want { base * 2.0 } else { base }
+}
+
+/// Fits the reference mesh and every amplified state of both A and B into `w` x `h` points.
+pub fn Comparison.fit(c: Comparison, amp: f64, w: f64, h: f64, margin: f64) -> View2d {
+    let (x, y) = span(c.a)
+    for f in c.a.frames {
+        for i in 0..c.a.nodes.len() {
+            let p = c.a.moved(f, i, amp)
+            x.lo = std.num.min<f64>(x.lo, p.x)
+            x.hi = std.num.max<f64>(x.hi, p.x)
+            y.lo = std.num.min<f64>(y.lo, p.y)
+            y.hi = std.num.max<f64>(y.hi, p.y)
+        }
+    }
+    for f in c.b.frames {
+        for i in 0..c.b.nodes.len() {
+            let p = c.b.moved(f, i, amp)
+            x.lo = std.num.min<f64>(x.lo, p.x)
+            x.hi = std.num.max<f64>(x.hi, p.x)
+            y.lo = std.num.min<f64>(y.lo, p.y)
+            y.hi = std.num.max<f64>(y.hi, p.y)
+        }
+    }
+    let dx = std.num.max<f64>(x.hi - x.lo, 1.0e-9)
+    let dy = std.num.max<f64>(y.hi - y.lo, 1.0e-9)
+    let scale = std.num.min<f64>((w - 2.0 * margin) / dx, (h - 2.0 * margin) / dy)
+    View2d {
+        scale,
+        x0: x.lo,
+        y0: y.lo,
+        ox: 0.5 * (w - dx * scale),
+        oy: h - 0.5 * (h - dy * scale),
+    }
+}
+
+/// Nearest node on the undeformed reference mesh.
+pub fn Solution.nearest_ref(s: Solution, view: View2d, at: ui.canvas.Pt) -> u64 {
+    let best: u64 = 0
+    let dist: f32 = ui.canvas.Pt.dist(view.map(s.nodes[0]), at)
+    for i in 1..s.nodes.len() {
+        let d = ui.canvas.Pt.dist(view.map(s.nodes[i]), at)
+        if d < dist {
+            dist = d
+            best = i
+        }
+    }
+    best
+}
+
+/// Signed B - A statistics over all nodes for a given field.
+@derive(Copy)
+pub struct FieldDeltaStats { min: f64, max: f64, peak_signed: f64, peak_node: u64 }
+
+pub fn field_delta_stats(fa: Frame, fb: Frame, field: Field) -> FieldDeltaStats {
+    let d0 = field.value(fb.values[0]) - field.value(fa.values[0])
+    let min_v = d0
+    let max_v = d0
+    let peak_v = d0
+    let peak_abs = std.f64.abs(d0)
+    let peak_n: u64 = 0
+    for i in 1..fa.values.len() {
+        let d = field.value(fb.values[i]) - field.value(fa.values[i])
+        min_v = std.num.min<f64>(min_v, d)
+        max_v = std.num.max<f64>(max_v, d)
+        let a = std.f64.abs(d)
+        if a > peak_abs {
+            peak_abs = a
+            peak_v = d
+            peak_n = i
+        }
+    }
+    FieldDeltaStats { min: min_v, max: max_v, peak_signed: peak_v, peak_node: peak_n }
+}
+
+/// Signed field delta range (B - A) with displacement units, none for damage.
+pub fn delta_range_text(field: Field, ds: FieldDeltaStats) -> str {
+    let unit = field.unit()
+    "Δ ${field.short()} (B−A) : ${fmt_signed(ds.min)}${unit} à ${fmt_signed(ds.max)}${unit}"
+}
+
+/// One node's A/B value line with the provided unit suffix.
+pub fn node_compare_text(label: str, a: f64, b: f64, unit: str) -> str {
+    "${label}: A ${fmt(a)}${unit} | B ${fmt(b)}${unit} | B−A ${fmt_signed(b - a)}${unit}"
+}
+
+/// Signed short text: positive values carry an explicit `+`.
+pub fn fmt_signed(x: f64) -> str {
+    if !std.f64.is_finite(x) { return "non fini".clone() }
+    if std.f64.abs(x) < 1.0e-12 { return "0".clone() }
+    if x > 0.0 { "+${fmt(x)}" } else { fmt(x) }
+}
+
+/// Signed force difference `delta_n` (B - A) in the common unit suited to `top`.
+pub fn fmt_signed_force(delta_n: f64, top: f64) -> str {
+    let unit = force_unit(top)
+    let name = match unit.name { .KiloNewton => "kN", .Newton => "N", .MilliNewton => "mN" }
+    "${fmt_signed(delta_n / unit.newtons)} ${name}"
 }

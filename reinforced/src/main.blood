@@ -68,7 +68,11 @@ fn write_coupled_output(input: CoupledInput, steps: Vec<CoupledStep>) -> () need
     let formulation = coupled_formulation_name(model.formulation)
     let segment_count = model.mesh.segments.len()
     out.push_str("# reinforced coupled T3 concrete + embedded rebar tie: small strain, perfect bond\n")
-    out.push_str("# concrete elastic Ec_Pa ${concrete.E} nu ${concrete.nu}\n")
+    if concrete.mazars {
+        out.push_str("# concrete mazars Ec_Pa ${concrete.E} nu ${concrete.nu} K0 ${concrete.K0} AT ${concrete.AT} BT ${concrete.BT}\n")
+    } else {
+        out.push_str("# concrete elastic Ec_Pa ${concrete.E} nu ${concrete.nu}\n")
+    }
     out.push_str("# steel Es_Pa ${steel.E} fy_Pa ${steel.fy} H_Pa ${steel.H}\n")
     out.push_str("# model thickness_m ${model.thickness} formulation $formulation nodes ${model.node_count} elements ${model.element_count} segments $segment_count bar_As_m2 ${BarGeometry.steel_area(model.mesh.segments[0].geometry)} bar_length_m ${model.mesh.length}\n")
     for i in 0..model.node_count {

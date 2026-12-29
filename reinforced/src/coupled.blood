@@ -1,16 +1,14 @@
 namespace reinforced;
 
-// Coupled small-strain 2D tied membrane: elastic plane-stress T3 concrete
-// (nu may be zero; the reference tie uses nu = 0) plus one straight embedded
-// steel bar with perfect bond, partitioned into conforming T3 segments.
-// The steel law and every segment are the existing bar.blood / steel.blood
-// routines; only the concrete membrane, volume bookkeeping, global assembly,
-// pivoted direct Newton solve and condensed tangent are added here.
-//
-// Mazars tension damage is deliberately NOT implemented in this increment.
-// The input keyword `concrete_mazars` is recognised and rejected explicitly;
-// the concrete element hook below is kept as a single scalar state point so a
-// later increment can reuse concrete.blood's trial/validate pair.
+// Coupled small-strain 2D tied membrane: elastic or Mazars tension-damage
+// plane-stress T3 concrete (nu may be zero; the reference tie uses nu = 0)
+// plus one straight embedded steel bar with perfect bond, partitioned into
+// conforming T3 segments. The steel law and every segment are the existing
+// bar.blood / steel.blood routines; concrete plane trials/validation come from
+// concrete.blood. Volume bookkeeping, global assembly, a pivoted direct Newton
+// solve accepting indefinite tangents, the general tangent predictor and the
+// non-symmetric condensed tangent are implemented here. The affine field is
+// never imposed; it is checked only by the verification tests/comparator.
 
 const COUPLED_MIN_SHAPE: f64 = 1e-10
 const COUPLED_TOL: f64 = 1e-9
@@ -76,6 +74,19 @@ pub struct CoupledBoundaryDraft {
 pub struct CoupledMaterial {
     E: f64,
     nu: f64,
+    mazars: bool,
+    K0: f64,
+    AT: f64,
+    BT: f64,
+}
+
+fn coupled_concrete_material(model: CoupledModel) -> ConcreteMaterial {
+    ConcreteMaterial {
+        E: model.concrete.E,
+        K0: model.concrete.K0,
+        AT: model.concrete.AT,
+        BT: model.concrete.BT,
+    }
 }
 
 @derive(Copy)
@@ -489,7 +500,8 @@ fn coupled_validate_mesh(
 /// Validates the node coordinates, element connectivity, segment ownership and
 /// the declared net-volume convention, then builds a reusable coupled model.
 pub fn coupled_model(
-    concrete_E: f64, concrete_nu: f64, steel: SteelMaterial,
+    concrete_E: f64, concrete_nu: f64, concrete_mazars: bool,
+    concrete_K0: f64, concrete_AT: f64, concrete_BT: f64, steel: SteelMaterial,
     thickness: f64, formulation: u8,
     node_count: u64, coords: Vec<f64>, elements: Vec<u64>, element_count: u64,
     bar_p: [f64; 2], bar_q: [f64; 2], steel_area: f64,
@@ -501,6 +513,11 @@ pub fn coupled_model(
     }
     if !coupled_finite(concrete_nu) || !(concrete_nu > -1.0 && concrete_nu < 0.5) {
         fail CoupledError.Material { reason: "concrete nu must satisfy -1 < nu < 0.5" }
+    }
+    if concrete_mazars {
+        let _material = try { concrete_material(concrete_E, concrete_K0, concrete_AT, concrete_BT)? } catch {
+            e => fail CoupledError.Material { reason: describe_concrete(e) },
+        }
     }
     if !coupled_finite(thickness) || !(thickness > 0.0) {
         fail CoupledError.Geometry { reason: "thickness must be finite and greater than zero" }
@@ -588,7 +605,10 @@ pub fn coupled_model(
     let total_area = 0.0
     let total_steel_length = mesh.length
     let dry = CoupledModel {
-        concrete: CoupledMaterial { E: concrete_E, nu: concrete_nu },
+        concrete: CoupledMaterial {
+            E: concrete_E, nu: concrete_nu, mazars: concrete_mazars,
+            K0: concrete_K0, AT: concrete_AT, BT: concrete_BT,
+        },
         steel,
         thickness,
         formulation,
@@ -673,7 +693,10 @@ pub fn coupled_model(
     if prescribed == 0u64 { fail CoupledError.Boundary { reason: "at least one fixed or driven dof is required" } }
     if free == 0u64 { fail CoupledError.Boundary { reason: "the model has no free dof" } }
     CoupledModel {
-        concrete: CoupledMaterial { E: concrete_E, nu: concrete_nu },
+        concrete: CoupledMaterial {
+            E: concrete_E, nu: concrete_nu, mazars: concrete_mazars,
+            K0: concrete_K0, AT: concrete_AT, BT: concrete_BT,
+        },
         steel,
         thickness,
         formulation,
@@ -844,8 +867,52 @@ fn coupled_elastic_stress(model: CoupledModel, exx: f64, eyy: f64, gxy: f64) -> 
     (sxx, syy, sxy)
 }
 
+fn coupled_concrete_response(
+    model: CoupledModel, material: ConcreteMaterial, previous: ConcreteState,
+    exx: f64, eyy: f64, gxy: f64, step: u64, element: u64,
+) -> ([f64; 3], [f64; 9]) fails { CoupledError } {
+    if model.concrete.mazars {
+        let trial = try {
+            concrete_plane_trial(material, model.concrete.nu, previous, exx, eyy, gxy)?
+        } catch {
+            ce => fail CoupledError.Solve {
+                step,
+                reason: "element $element concrete trial failed: ${describe_concrete(ce)}",
+            },
+        };
+        for i in 0..3u64 {
+            if !coupled_finite(trial.stress[i]) {
+                fail CoupledError.Range { what: "element $element stress" }
+            }
+        }
+        for i in 0..9u64 {
+            if !coupled_finite(trial.tangent[i]) {
+                fail CoupledError.Range { what: "element $element tangent" }
+            }
+        }
+        (trial.stress, trial.tangent)
+    } else {
+        let (sxx, syy, sxy) = coupled_elastic_stress(model, exx, eyy, gxy)
+        if !coupled_finite(sxx) || !coupled_finite(syy) || !coupled_finite(sxy) {
+            fail CoupledError.Range { what: "element $element strain or stress" }
+        }
+        let E = model.concrete.E
+        let nu = model.concrete.nu
+        let d11 = E / (1.0 - nu * nu)
+        let d12 = nu * d11
+        let d33 = 0.5 * E / (1.0 + nu)
+        let mat: [f64; 9] = [
+            d11, d12, 0.0,
+            d12, d11, 0.0,
+            0.0, 0.0, d33,
+        ]
+        ([sxx, syy, sxy], mat)
+    }
+}
+
 fn coupled_trial_system(
-    model: CoupledModel, states: Vec<SteelState>, u: Vec<f64>, step: u64,
+    model: CoupledModel, states: Vec<SteelState>, concrete_states: Vec<ConcreteState>,
+    u: Vec<f64>, step: u64,
 ) -> CoupledTrialSystem fails { CoupledError } {
     let dof = 2 * model.node_count
     let force: Vec<f64> = Vec.new()
@@ -858,9 +925,7 @@ fn coupled_trial_system(
         steel_force.push(0.0)
     }
     for _ in 0..dof * dof { tangent.push(0.0) }
-    let d11 = model.concrete.E / (1.0 - model.concrete.nu * model.concrete.nu)
-    let d12 = model.concrete.nu * d11
-    let d33 = model.concrete.E * 0.5 / (1.0 + model.concrete.nu)
+    let material = coupled_concrete_material(model)
     for e in 0..model.element_count {
         let geom = coupled_triangle(model, e)?
         let n0 = model.elements[3 * e]
@@ -877,11 +942,15 @@ fn coupled_trial_system(
         let gxy = geom.gy[0] * u0x + geom.gx[0] * u0y
             + geom.gy[1] * u1x + geom.gx[1] * u1y
             + geom.gy[2] * u2x + geom.gx[2] * u2y
-        let (sxx, syy, sxy) = coupled_elastic_stress(model, exx, eyy, gxy)
-        if !coupled_finite(exx) || !coupled_finite(eyy) || !coupled_finite(gxy)
-            || !coupled_finite(sxx) || !coupled_finite(syy) || !coupled_finite(sxy) {
-            fail CoupledError.Range { what: "element $e strain or stress" }
+        if !coupled_finite(exx) || !coupled_finite(eyy) || !coupled_finite(gxy) {
+            fail CoupledError.Range { what: "element $e strain" }
         }
+        let (stress, cmat) = coupled_concrete_response(
+            model, material, concrete_states[e], exx, eyy, gxy, step, e,
+        )?
+        let sxx = stress[0]
+        let syy = stress[1]
+        let sxy = stress[2]
         let volume = model.element_volumes[e]
         let nodes = [n0, n1, n2]
         for i in 0..3u64 {
@@ -903,10 +972,22 @@ fn coupled_trial_system(
                 let gyi = geom.gy[i]
                 let gxj = geom.gx[j]
                 let gyj = geom.gy[j]
-                let kxx = volume * (d11 * gxi * gxj + d33 * gyi * gyj)
-                let kxy = volume * (d12 * gxi * gyj + d33 * gyi * gxj)
-                let kyx = volume * (d12 * gyi * gxj + d33 * gxi * gyj)
-                let kyy = volume * (d11 * gyi * gyj + d33 * gxi * gxj)
+                let kxx = volume * (
+                    gxi * gxj * cmat[0] + gxi * gyj * cmat[2]
+                    + gyi * gxj * cmat[6] + gyi * gyj * cmat[8]
+                )
+                let kxy = volume * (
+                    gxi * gyj * cmat[1] + gxi * gxj * cmat[2]
+                    + gyi * gyj * cmat[7] + gyi * gxj * cmat[8]
+                )
+                let kyx = volume * (
+                    gyi * gxj * cmat[3] + gyi * gyj * cmat[5]
+                    + gxi * gxj * cmat[6] + gxi * gyj * cmat[8]
+                )
+                let kyy = volume * (
+                    gyi * gyj * cmat[4] + gyi * gxj * cmat[5]
+                    + gxi * gyj * cmat[7] + gxi * gxj * cmat[8]
+                )
                 if !coupled_finite(kxx) || !coupled_finite(kxy)
                     || !coupled_finite(kyx) || !coupled_finite(kyy) {
                     fail CoupledError.Range { what: "element $e tangent" }
@@ -951,20 +1032,109 @@ struct CoupledAccepted {
     concrete_elements: Vec<ConcreteElementStep>,
     steel_steps: Vec<RebarStep>,
     new_states: Vec<SteelState>,
+    new_concrete_states: Vec<ConcreteState>,
     force: Vec<f64>,
     concrete_force: Vec<f64>,
     steel_force: Vec<f64>,
     tangent: Vec<f64>,
     energy_concrete: f64,
     energy_steel: f64,
+    diss_concrete_step: f64,
+    diss_concrete_cum: f64,
     diss_steel_step: f64,
     diss_steel_cum: f64,
     volume_concrete: f64,
     volume_steel: f64,
 }
 
+struct CoupledConcreteAccepted {
+    stress: [f64; 3],
+    tangent: [f64; 9],
+    damage: f64,
+    kappa: f64,
+    tangent_scalar: f64,
+    secant_scalar: f64,
+    energy_density: f64,
+    diss_step: f64,
+    diss_cum: f64,
+    state: ConcreteState,
+}
+
+fn coupled_concrete_accept(
+    model: CoupledModel, material: ConcreteMaterial, previous: ConcreteState,
+    exx: f64, eyy: f64, gxy: f64, step: u64, element: u64,
+) -> CoupledConcreteAccepted fails { CoupledError } {
+    if model.concrete.mazars {
+        let trial = try {
+            concrete_plane_trial(material, model.concrete.nu, previous, exx, eyy, gxy)?
+        } catch {
+            ce => fail CoupledError.Solve {
+                step,
+                reason: "element $element accepted concrete trial failed: ${describe_concrete(ce)}",
+            },
+        };
+        let validated = try {
+            concrete_plane_validate(material, model.concrete.nu, trial)?
+        } catch {
+            ce => fail CoupledError.Solve {
+                step,
+                reason: "element $element concrete validation failed: ${describe_concrete(ce)}",
+            },
+        };
+        if !coupled_finite(validated.energy) || !coupled_finite(validated.diss_step)
+            || !coupled_finite(validated.diss_cum) || !coupled_finite(validated.damage)
+            || !coupled_finite(validated.state.kappa) {
+            fail CoupledError.Range { what: "element $element concrete energy or damage" }
+        }
+        CoupledConcreteAccepted {
+            stress: validated.stress,
+            tangent: validated.tangent,
+            damage: validated.damage,
+            kappa: validated.state.kappa,
+            tangent_scalar: validated.tangent_scalar,
+            secant_scalar: validated.secant_scalar,
+            energy_density: validated.energy,
+            diss_step: validated.diss_step,
+            diss_cum: validated.diss_cum,
+            state: validated.state,
+        }
+    } else {
+        let (sxx, syy, sxy) = coupled_elastic_stress(model, exx, eyy, gxy)
+        if !coupled_finite(sxx) || !coupled_finite(syy) || !coupled_finite(sxy) {
+            fail CoupledError.Range { what: "element $element stress" }
+        }
+        let energy_density = 0.5 * (sxx * exx + syy * eyy + sxy * gxy)
+        if !coupled_finite(energy_density) {
+            fail CoupledError.Range { what: "element $element stored energy" }
+        }
+        let E = model.concrete.E
+        let nu = model.concrete.nu
+        let d11 = E / (1.0 - nu * nu)
+        let d12 = nu * d11
+        let d33 = 0.5 * E / (1.0 + nu)
+        let mat: [f64; 9] = [
+            d11, d12, 0.0,
+            d12, d11, 0.0,
+            0.0, 0.0, d33,
+        ]
+        CoupledConcreteAccepted {
+            stress: [sxx, syy, sxy],
+            tangent: mat,
+            damage: 0.0,
+            kappa: 0.0,
+            tangent_scalar: E,
+            secant_scalar: E,
+            energy_density,
+            diss_step: 0.0,
+            diss_cum: 0.0,
+            state: previous,
+        }
+    }
+}
+
 fn coupled_accept(
-    model: CoupledModel, states: Vec<SteelState>, u: Vec<f64>, step: u64,
+    model: CoupledModel, states: Vec<SteelState>,
+    concrete_states: Vec<ConcreteState>, u: Vec<f64>, step: u64,
 ) -> CoupledAccepted fails { CoupledError } {
     let dof = 2 * model.node_count
     let force: Vec<f64> = Vec.new()
@@ -977,11 +1147,12 @@ fn coupled_accept(
         steel_force.push(0.0)
     }
     for _ in 0..dof * dof { tangent.push(0.0) }
-    let d11 = model.concrete.E / (1.0 - model.concrete.nu * model.concrete.nu)
-    let d12 = model.concrete.nu * d11
-    let d33 = model.concrete.E * 0.5 / (1.0 + model.concrete.nu)
+    let material = coupled_concrete_material(model)
     let concrete_elements: Vec<ConcreteElementStep> = Vec.new()
+    let new_concrete_states: Vec<ConcreteState> = Vec.new()
     let energy_concrete = 0.0
+    let diss_concrete_step = 0.0
+    let diss_concrete_cum = 0.0
     let volume_concrete = 0.0
     for e in 0..model.element_count {
         let geom = coupled_triangle(model, e)?
@@ -999,14 +1170,28 @@ fn coupled_accept(
         let gxy = geom.gy[0] * u0x + geom.gx[0] * u0y
             + geom.gy[1] * u1x + geom.gx[1] * u1y
             + geom.gy[2] * u2x + geom.gx[2] * u2y
-        let (sxx, syy, sxy) = coupled_elastic_stress(model, exx, eyy, gxy)
-        let energy_density = 0.5 * (sxx * exx + syy * eyy + sxy * gxy)
+        let accepted_element = coupled_concrete_accept(
+            model, material, concrete_states[e], exx, eyy, gxy, step, e,
+        )?
+        let stress = accepted_element.stress
+        let cmat = accepted_element.tangent
+        let sxx = stress[0]
+        let syy = stress[1]
+        let sxy = stress[2]
+        let energy_density = accepted_element.energy_density
         let volume = model.element_volumes[e]
         let stored = volume * energy_density
-        if !coupled_finite(energy_density) || !coupled_finite(stored) {
+        if !coupled_finite(stored) {
             fail CoupledError.Range { what: "element $e stored energy" }
         }
+        let ediss_step = volume * accepted_element.diss_step
+        let ediss_cum = volume * accepted_element.diss_cum
+        if !coupled_finite(ediss_step) || !coupled_finite(ediss_cum) {
+            fail CoupledError.Range { what: "element $e concrete dissipation" }
+        }
         energy_concrete = energy_concrete + stored
+        diss_concrete_step = diss_concrete_step + ediss_step
+        diss_concrete_cum = diss_concrete_cum + ediss_cum
         volume_concrete = volume_concrete + volume
         concrete_elements.push(ConcreteElementStep {
             element: e,
@@ -1019,13 +1204,14 @@ fn coupled_accept(
             sxx,
             syy,
             sxy,
-            damage: 0.0,
-            kappa: 0.0,
-            tangent: model.concrete.E,
-            secant: model.concrete.E,
+            damage: accepted_element.damage,
+            kappa: accepted_element.kappa,
+            tangent: accepted_element.tangent_scalar,
+            secant: accepted_element.secant_scalar,
             energy_density,
             stored_energy: stored,
         })
+        new_concrete_states.push(accepted_element.state)
         let nodes = [n0, n1, n2]
         for i in 0..3u64 {
             let fxi = volume * (geom.gx[i] * sxx + geom.gy[i] * sxy)
@@ -1043,10 +1229,30 @@ fn coupled_accept(
                 let gyi = geom.gy[i]
                 let gxj = geom.gx[j]
                 let gyj = geom.gy[j]
-                tangent[rx * dof + cx] = tangent[rx * dof + cx] + volume * (d11 * gxi * gxj + d33 * gyi * gyj)
-                tangent[rx * dof + cy] = tangent[rx * dof + cy] + volume * (d12 * gxi * gyj + d33 * gyi * gxj)
-                tangent[ry * dof + cx] = tangent[ry * dof + cx] + volume * (d12 * gyi * gxj + d33 * gxi * gyj)
-                tangent[ry * dof + cy] = tangent[ry * dof + cy] + volume * (d11 * gyi * gyj + d33 * gxi * gxj)
+                let kxx = volume * (
+                    gxi * gxj * cmat[0] + gxi * gyj * cmat[2]
+                    + gyi * gxj * cmat[6] + gyi * gyj * cmat[8]
+                )
+                let kxy = volume * (
+                    gxi * gyj * cmat[1] + gxi * gxj * cmat[2]
+                    + gyi * gyj * cmat[7] + gyi * gxj * cmat[8]
+                )
+                let kyx = volume * (
+                    gyi * gxj * cmat[3] + gyi * gyj * cmat[5]
+                    + gxi * gxj * cmat[6] + gxi * gyj * cmat[8]
+                )
+                let kyy = volume * (
+                    gyi * gyj * cmat[4] + gyi * gxj * cmat[5]
+                    + gxi * gyj * cmat[7] + gxi * gxj * cmat[8]
+                )
+                if !coupled_finite(kxx) || !coupled_finite(kxy)
+                    || !coupled_finite(kyx) || !coupled_finite(kyy) {
+                    fail CoupledError.Range { what: "element $e tangent" }
+                }
+                tangent[rx * dof + cx] = tangent[rx * dof + cx] + kxx
+                tangent[rx * dof + cy] = tangent[rx * dof + cy] + kxy
+                tangent[ry * dof + cx] = tangent[ry * dof + cx] + kyx
+                tangent[ry * dof + cy] = tangent[ry * dof + cy] + kyy
             }
         }
     }
@@ -1101,12 +1307,15 @@ fn coupled_accept(
         concrete_elements,
         steel_steps,
         new_states,
+        new_concrete_states,
         force,
         concrete_force,
         steel_force,
         tangent,
         energy_concrete,
         energy_steel,
+        diss_concrete_step,
+        diss_concrete_cum,
         diss_steel_step,
         diss_steel_cum,
         volume_concrete,
@@ -1120,21 +1329,29 @@ fn coupled_condensed_tangent(
     let dof = 2 * model.node_count
     let nfree = free_idx.len()
     let rhs: Vec<f64> = Vec.new()
+    let lhs: Vec<f64> = Vec.new()
     for i in 0..nfree {
         let row = free_idx[i]
         let mut_sum = 0.0
+        let col_index = free_idx[i]
+        let mut_left = 0.0
+        for irow in 0..dof {
+            if model.driven[irow] != 0u8 {
+                mut_left = mut_left + tangent[irow * dof + col_index]
+            }
+        }
         for col in 0..dof {
             if model.driven[col] != 0u8 {
                 mut_sum = mut_sum + tangent[row * dof + col]
             }
         }
-        if !coupled_finite(mut_sum) {
-            fail CoupledError.Range { what: "condensed tangent right-hand side" }
+        if !coupled_finite(mut_sum) || !coupled_finite(mut_left) {
+            fail CoupledError.Range { what: "condensed tangent coupling vector" }
         }
         rhs.push(mut_sum)
+        lhs.push(mut_left)
     }
     let a_free = coupled_free_matrix(tangent, dof, free_idx)
-    let rhs_original = rhs.clone()
     let x = match coupled_dense_solve(mut a_free, mut rhs, nfree) {
         .Some(value) => value,
         .None => fail CoupledError.Solve { step, reason: "condensed tangent solve is singular or non-finite" },
@@ -1151,7 +1368,7 @@ fn coupled_condensed_tangent(
         }
     }
     for k in 0..nfree {
-        coupling = coupling + rhs_original[k] * x[k]
+        coupling = coupling + lhs[k] * x[k]
     }
     let value = direct - coupling
     if !coupled_finite(value) { fail CoupledError.Range { what: "condensed global tangent" } }
@@ -1167,15 +1384,16 @@ pub fn coupled_run(model: CoupledModel, loads: Vec<f64>) -> Vec<CoupledStep> fai
     let segment_count = model.mesh.segments.len()
     let states: Vec<SteelState> = Vec.new()
     for _ in 0..segment_count { states.push(initial_steel_state()) }
+    let concrete_states: Vec<ConcreteState> = Vec.new()
+    for _ in 0..model.element_count { concrete_states.push(initial_concrete_state()) }
     let previous_u: Vec<f64> = Vec.new()
     for _ in 0..dof { previous_u.push(0.0) }
     let previous_load = 0.0
-    let diss_concrete_cum = 0.0
     let steps: Vec<CoupledStep> = Vec.new()
     for target in loads {
         if !coupled_finite(target) { fail CoupledError.Range { what: "load target" } }
         // Tangent predictor from the previous accepted state and displacement.
-        let prev_system = coupled_trial_system(model, states, previous_u, steps.len())?
+        let prev_system = coupled_trial_system(model, states, concrete_states, previous_u, steps.len())?
         let rhs_pred: Vec<f64> = Vec.new()
         for i in 0..nfree {
             let row = free_idx[i]
@@ -1212,7 +1430,7 @@ pub fn coupled_run(model: CoupledModel, loads: Vec<f64>) -> Vec<CoupledStep> fai
         let iterations = 0u64
         let step_index = steps.len()
         for _ in 0..COUPLED_MAX_NEWTON {
-            let system = coupled_trial_system(model, states, u, step_index)?
+            let system = coupled_trial_system(model, states, concrete_states, u, step_index)?
             let rfree = coupled_free_vector(system.force, free_idx)
             let res_max = coupled_vector_max(rfree)
             let reaction_scale = coupled_prescribed_scale(model, system.force)
@@ -1249,7 +1467,7 @@ pub fn coupled_run(model: CoupledModel, loads: Vec<f64>) -> Vec<CoupledStep> fai
                 reason: "Newton did not converge in $COUPLED_MAX_NEWTON iterations (last step $last_step)",
             }
         }
-        let accepted = coupled_accept(model, states, u, step_index)?
+        let accepted = coupled_accept(model, states, concrete_states, u, step_index)?
         let (res_max, res_x, res_y) = coupled_residual_components(model, accepted.force)
         let tangent_condensed = coupled_condensed_tangent(model, accepted.tangent, free_idx, step_index)?
         let nodes: Vec<CoupledNodeStep> = Vec.new()
@@ -1281,10 +1499,12 @@ pub fn coupled_run(model: CoupledModel, loads: Vec<f64>) -> Vec<CoupledStep> fai
             }
         }
         let energy_total = accepted.energy_concrete + accepted.energy_steel
-        let diss_total_step = accepted.diss_steel_step
-        let diss_total_cum = diss_concrete_cum + accepted.diss_steel_cum
+        let diss_total_step = accepted.diss_concrete_step + accepted.diss_steel_step
+        let diss_total_cum = accepted.diss_concrete_cum + accepted.diss_steel_cum
         if !coupled_finite(energy_total) || !coupled_finite(diss_total_step)
-            || !coupled_finite(diss_total_cum) {
+            || !coupled_finite(diss_total_cum)
+            || !coupled_finite(accepted.diss_concrete_step)
+            || !coupled_finite(accepted.diss_concrete_cum) {
             fail CoupledError.Range { what: "global energy or dissipation" }
         }
         steps.push(CoupledStep {
@@ -1303,8 +1523,8 @@ pub fn coupled_run(model: CoupledModel, loads: Vec<f64>) -> Vec<CoupledStep> fai
             energy_concrete: accepted.energy_concrete,
             energy_steel: accepted.energy_steel,
             energy_total,
-            diss_concrete_step: 0.0,
-            diss_concrete_cum: diss_concrete_cum,
+            diss_concrete_step: accepted.diss_concrete_step,
+            diss_concrete_cum: accepted.diss_concrete_cum,
             diss_steel_step: accepted.diss_steel_step,
             diss_steel_cum: accepted.diss_steel_cum,
             diss_total_step,
@@ -1316,8 +1536,12 @@ pub fn coupled_run(model: CoupledModel, loads: Vec<f64>) -> Vec<CoupledStep> fai
             volume_concrete: accepted.volume_concrete,
             volume_steel: accepted.volume_steel,
         })
-        // Commit the accepted steel state only after every segment validated.
+        // Commit accepted concrete and steel histories only after every
+        // element and segment validated.
         for s in 0..segment_count { states[s] = accepted.new_states[s] }
+        for e in 0..model.element_count {
+            concrete_states[e] = accepted.new_concrete_states[e]
+        }
         for i in 0..dof { previous_u[i] = u[i] }
         previous_load = target
     }

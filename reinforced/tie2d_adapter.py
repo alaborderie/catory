@@ -6,8 +6,12 @@ that the 24 concrete T3 elements and the 8 steel segments actually carry a
 uniform mechanical state (element thickness may differ for local_net_volume);
 a heterogeneous field is rejected instead of being averaged.  External work is
 integrated independently from the endpoint stress/strain and steel states, with
-explicit splitting at the steel yield threshold, and checked against the
-stored-energy plus dissipation balance.
+explicit signed splitting at the concrete damage thresholds (K0/history) and
+steel yield thresholds, and checked against the stored-energy plus dissipation
+balance.  The Mazars work integral directly integrates sigma d eps and accepts
+only the validated nu=0 uniaxial affine path, refusing non-uniaxial or
+heterogeneous fields; the loading/hold boundary is 1e-12 relative to
+max(kappa, K0), shared with Blood, pilot and tests.
 """
 from __future__ import annotations
 
@@ -103,6 +107,185 @@ def steel_work_density(steel, eps0, eps1, eps_p0, alpha0):
     raise AdapterError("steel work integration did not reach a yield threshold")
 
 
+def _mazars_decay(arg):
+    if math.isnan(arg) or arg < 0.0:
+        raise AdapterError("Mazars damage exponent is not finite")
+    if not math.isfinite(arg) or arg > 1500.0:
+        return 0.0
+    return math.exp(-arg)
+
+
+def _mazars_keep(concrete, kappa):
+    K0, AT, BT = concrete.K0, concrete.AT, concrete.BT
+    if not kappa > K0:
+        return 1.0
+    decay = _mazars_decay(BT * (kappa - K0))
+    keep = (1.0 - AT) * (K0 / kappa) + AT * decay
+    if not math.isfinite(keep):
+        raise AdapterError("Mazars retained stiffness is not finite")
+    return min(1.0, max(0.0, keep))
+
+
+def _mazars_diss_exp_antiderivative(concrete, kappa):
+    E, K0, AT, BT = concrete.Ec, concrete.K0, concrete.AT, concrete.BT
+    if not math.isfinite(kappa) or not kappa >= K0:
+        raise AdapterError("Mazars dissipation evaluation point is invalid")
+    if AT == 0.0 or BT == 0.0:
+        return 0.0
+    decay = _mazars_decay(BT * (kappa - K0))
+    if decay == 0.0:
+        return 0.0
+    inv_bt = 1.0 / BT
+    poly = kappa * kappa + 2.0 * kappa * inv_bt + 2.0 * inv_bt * inv_bt
+    value = -0.5 * E * AT * poly * decay
+    if not math.isfinite(value):
+        raise AdapterError("Mazars dissipation antiderivative is not finite")
+    return value
+
+
+_GAUSS_X5 = (
+    -0.9061798459386640, -0.5384693101056831, 0.0,
+    0.5384693101056831, 0.9061798459386640,
+)
+_GAUSS_W5 = (
+    0.2369268850561891, 0.47862867049936647, 0.5688888888888889,
+    0.47862867049936647, 0.2369268850561891,
+)
+
+
+def _mazars_diss_increment(concrete, previous_kappa, new_kappa):
+    if not new_kappa > previous_kappa or not new_kappa > concrete.K0:
+        return 0.0
+    low = max(previous_kappa, concrete.K0)
+    span = new_kappa - low
+    if not math.isfinite(span) or not span > 0.0:
+        return 0.0
+    E, K0, AT, BT = concrete.Ec, concrete.K0, concrete.AT, concrete.BT
+    linear = 0.5 * E * (1.0 - AT) * K0 * span
+    if not math.isfinite(linear):
+        raise AdapterError("Mazars linear dissipation increment is not finite")
+    exp_part = 0.0
+    if AT != 0.0 and BT != 0.0:
+        delta_arg = BT * span
+        if math.isfinite(delta_arg) and delta_arg <= 1.0:
+            mid = 0.5 * (low + new_kappa)
+            half = 0.5 * span
+            total = 0.0
+            for gx, gw in zip(_GAUSS_X5, _GAUSS_W5):
+                node = mid + half * gx
+                decay = _mazars_decay(BT * (node - K0))
+                term = 0.5 * E * AT * BT * node * node * decay
+                if not math.isfinite(term):
+                    raise AdapterError("Mazars quadrature term is not finite")
+                total += gw * term
+            exp_part = half * total
+        else:
+            exp_part = (
+                _mazars_diss_exp_antiderivative(concrete, new_kappa)
+                - _mazars_diss_exp_antiderivative(concrete, low)
+            )
+        if not math.isfinite(exp_part):
+            raise AdapterError("Mazars exponential dissipation increment is not finite")
+    value = linear + exp_part
+    if not math.isfinite(value) or value < 0.0:
+        raise AdapterError("Mazars dissipation increment is not finite")
+    return value
+
+
+def _mazars_stress_active(concrete, eps):
+    keep = _mazars_keep(concrete, eps)
+    stress = keep * concrete.Ec * eps
+    if not math.isfinite(stress):
+        raise AdapterError("Mazars active stress is not finite")
+    return stress
+
+
+def _mazars_exp_moment_antiderivative(concrete, kappa):
+    """Primitive of eps*exp(-BT*(eps-K0)) for direct stress integration."""
+    E, K0, AT, BT = concrete.Ec, concrete.K0, concrete.AT, concrete.BT
+    if AT == 0.0 or BT == 0.0:
+        return 0.0
+    decay = _mazars_decay(BT * (kappa - K0))
+    if decay == 0.0:
+        return 0.0
+    inv_bt = 1.0 / BT
+    value = -(kappa * inv_bt + inv_bt * inv_bt) * decay
+    if not math.isfinite(value):
+        raise AdapterError("Mazars stress moment antiderivative is not finite")
+    return value
+
+
+def _mazars_active_stress_work(concrete, low, high):
+    """Direct integral of sigma(eps) d eps on the active damage branch."""
+    if not high > low:
+        return 0.0
+    E, K0, AT, BT = concrete.Ec, concrete.K0, concrete.AT, concrete.BT
+    span = high - low
+    if AT == 0.0:
+        value = E * K0 * span
+    else:
+        delta_arg = BT * span
+        if BT == 0.0 or (math.isfinite(delta_arg) and delta_arg <= 1.0):
+            mid = 0.5 * (low + high)
+            half = 0.5 * span
+            total = 0.0
+            for gx, gw in zip(_GAUSS_X5, _GAUSS_W5):
+                eps = mid + half * gx
+                total += gw * _mazars_stress_active(concrete, eps)
+            value = half * total
+        else:
+            linear = E * (1.0 - AT) * K0 * span
+            moment = (
+                _mazars_exp_moment_antiderivative(concrete, high)
+                - _mazars_exp_moment_antiderivative(concrete, low)
+            )
+            value = linear + E * AT * moment
+    if not math.isfinite(value) or value < 0.0:
+        raise AdapterError("Mazars active stress work is not finite")
+    return value
+
+
+def mazars_uniaxial_step(concrete, eps0, eps1, kappa0):
+    """Signed direct integral of sigma d eps with threshold cuts and history.
+
+    Direct integration of the uniaxial Mazars stress along the monotone
+    segment [eps0, eps1] is performed independently of stored energy and
+    dissipation. The history kappa follows the declared loading convention:
+    growth requires eps1 > kappa0 + 1e-12*max(kappa0, K0); otherwise the
+    step is a hold/reload on the fixed damage secant.
+    """
+    E, K0 = concrete.Ec, concrete.K0
+    if not all(math.isfinite(v) for v in (eps0, eps1, kappa0)):
+        raise AdapterError("Mazars strain history is not finite")
+    if kappa0 < 0.0:
+        raise AdapterError("Mazars kappa history is negative")
+    keep0 = _mazars_keep(concrete, kappa0)
+    load_tol = pilot.MAZARS_LOADING_REL * max(kappa0, K0)
+    loading = (
+        eps1 > 0.0 and eps1 > kappa0 and (eps1 - kappa0) > load_tol
+    )
+    kappa1 = eps1 if loading else kappa0
+    if eps1 == eps0:
+        work = 0.0
+    elif eps1 < eps0:
+        work = 0.5 * keep0 * E * (eps1 * eps1 - eps0 * eps0)
+    else:
+        k_start = max(kappa0, K0)
+        if not loading or eps1 <= k_start:
+            work = 0.5 * keep0 * E * (eps1 * eps1 - eps0 * eps0)
+        else:
+            work = 0.0
+            if eps0 < k_start:
+                work = 0.5 * keep0 * E * (k_start * k_start - eps0 * eps0)
+            active_low = max(eps0, k_start)
+            work += _mazars_active_stress_work(concrete, active_low, eps1)
+    if not math.isfinite(work):
+        raise AdapterError("Mazars work density is not finite")
+    diss_step = _mazars_diss_increment(concrete, kappa0, kappa1)
+    diss_cum = _mazars_diss_increment(concrete, 0.0, kappa1)
+    return work, kappa1, diss_step, diss_cum
+
+
 def _concrete_work(element_prev, element_cur):
     volume = element_cur.volume
     if element_prev is None:
@@ -124,25 +307,36 @@ def _concrete_work(element_prev, element_cur):
 def build_history_payload(
     result: pilot.CoupledResult,
     *,
-    law: str = "elastic_concrete_ep_steel",
+    law: str | None = None,
     tangent_mode: str = "analytical",
 ):
     """Convert a CoupledResult into a comparator history payload."""
     if not isinstance(result, pilot.CoupledResult):
         raise AdapterError("result must be a pilot.CoupledResult instance")
-    if law != "elastic_concrete_ep_steel":
-        if law == "mazars_tension_concrete_ep_steel":
-            raise AdapterError(
-                "mazars_tension_concrete_ep_steel is prepared but not implemented "
-                "in this increment"
-            )
+    model = result.model
+    is_mazars = isinstance(model.concrete, pilot.MazarsConcrete)
+    expected_law = (
+        "mazars_tension_concrete_ep_steel"
+        if is_mazars else "elastic_concrete_ep_steel"
+    )
+    if law is None:
+        law = expected_law
+    if law != expected_law:
+        raise AdapterError(
+            f"law {law!r} does not match the model concrete law {expected_law!r}"
+        )
+    if law not in ("elastic_concrete_ep_steel",
+                   "mazars_tension_concrete_ep_steel"):
         raise AdapterError(f"unsupported coupled law {law!r}")
+    if is_mazars and model.concrete.nu != 0.0:
+        raise AdapterError(
+            "the Mazars adapter work integration supports nu = 0 uniaxial affine paths only"
+        )
     if tangent_mode != "analytical":
         raise AdapterError(
             "the coupled Blood solver emits the consistent analytical condensed tangent; "
             f"tangent_mode={tangent_mode!r} is not supported"
         )
-    model = result.model
     if len(result.segments) == 0:
         raise AdapterError("coupled result has no steel segment")
     if len(result.steps) != len(result.loads):
@@ -184,7 +378,10 @@ def build_history_payload(
             _require_uniform(
                 (getattr(el, field) for el in concrete),
                 f"concrete {field}", idx,
-                rtol=_UNIFORM_STRESS_RTOL, atol=_UNIFORM_STRESS_ATOL,
+                rtol=_UNIFORM_STRESS_RTOL,
+                # At the Mazars stress peak the tangent vanishes by cancellation.
+                atol=(max(_UNIFORM_STRESS_ATOL, 16 * math.ulp(model.concrete.Ec))
+                      if is_mazars and field == "tangent" else _UNIFORM_STRESS_ATOL),
             )
         _require_uniform(
             (el.energy_density for el in concrete),
@@ -240,17 +437,99 @@ def build_history_payload(
         if not _close(steel_diss_cum, step.diss_steel_cum,
                       max(abs(steel_diss_cum), 1e-300), 1e-9):
             raise AdapterError(f"step {idx}: steel cumulative dissipation does not add up")
-        total_energy = concrete_energy + steel_energy
-        total_diss_step = steel_diss_step
-        total_diss_cum = steel_diss_cum
-        # Independent work integration with threshold cutting at steel yield.
-        work_concrete = math.fsum(
-            _concrete_work(
-                None if previous_elements is None else previous_elements[e],
-                concrete[e],
+        # Independent work integration with threshold cuts at concrete damage
+        # onset/history and steel yield.
+        if is_mazars:
+            if (abs(concrete_scalar.eyy) > _UNIFORM_STRAIN_ATOL
+                    or abs(concrete_scalar.gxy) > _UNIFORM_STRAIN_ATOL):
+                raise AdapterError(
+                    f"step {idx}: Mazars adapter supports uniaxial affine paths "
+                    "(eyy = gxy = 0) only"
+                )
+            concrete_regime = "elastic"
+            concrete_diss_step = 0.0
+            concrete_diss_cum = 0.0
+            work_concrete = 0.0
+            for e in range(len(concrete)):
+                cur = concrete[e]
+                prev = None if previous_elements is None else previous_elements[e]
+                eps0 = 0.0 if prev is None else prev.exx
+                kappa0 = 0.0 if prev is None else prev.kappa
+                density, kappa_expected, dd_step, dd_cum = mazars_uniaxial_step(
+                    model.concrete, eps0, cur.exx, kappa0,
+                )
+                if not _close(cur.kappa, kappa_expected,
+                              max(abs(kappa_expected), 1e-300), 1e-9):
+                    raise AdapterError(
+                        f"step {idx}: concrete element {e} kappa does not follow the "
+                        "irreversible uniaxial Mazars history"
+                    )
+                keep = _mazars_keep(model.concrete, kappa_expected)
+                if not _close(cur.damage, 1.0 - keep, 1.0, 1e-9):
+                    raise AdapterError(
+                        f"step {idx}: concrete element {e} damage does not match kappa"
+                    )
+                stress_expected = keep * model.concrete.Ec * cur.exx
+                if not _close(cur.sxx, stress_expected,
+                              max(abs(stress_expected),
+                                  model.concrete.Ec * abs(cur.exx), 1e-300), 1e-9):
+                    raise AdapterError(
+                        f"step {idx}: concrete element {e} stress does not match "
+                        "the uniaxial Mazars law"
+                    )
+                st = cur.volume * density
+                work_concrete += st
+                concrete_diss_step += cur.volume * dd_step
+                concrete_diss_cum += cur.volume * dd_cum
+                if kappa_expected <= model.concrete.K0:
+                    regime_e = "elastic"
+                elif kappa_expected > kappa0:
+                    regime_e = "damage"
+                else:
+                    regime_e = "secant"
+                if e == 0:
+                    concrete_regime = regime_e
+            step_abs = 1e-12 * max(abs(concrete_diss_cum),
+                                   abs(step.diss_concrete_cum), 1e-300)
+            if abs(concrete_diss_step - step.diss_concrete_step) > \
+                    1e-9 * max(abs(concrete_diss_step),
+                               abs(step.diss_concrete_step), 1e-300) + step_abs:
+                raise AdapterError(
+                    f"step {idx}: concrete step dissipation differs from Blood"
+                )
+            if not _close(concrete_diss_cum, step.diss_concrete_cum,
+                          max(abs(concrete_diss_cum), 1e-300), 1e-9):
+                raise AdapterError(
+                    f"step {idx}: concrete cumulative dissipation differs from Blood"
+                )
+        else:
+            concrete_regime = "elastic"
+            concrete_diss_step = 0.0
+            concrete_diss_cum = 0.0
+            if not (_close(step.diss_concrete_step, 0.0, 1.0, 1e-12)
+                    and _close(step.diss_concrete_cum, 0.0, 1.0, 1e-12)):
+                raise AdapterError(
+                    f"step {idx}: elastic concrete dissipation is not zero"
+                )
+            work_concrete = math.fsum(
+                _concrete_work(
+                    None if previous_elements is None else previous_elements[e],
+                    concrete[e],
+                )
+                for e in range(len(concrete))
             )
-            for e in range(len(concrete))
-        )
+        total_energy = concrete_energy + steel_energy
+        total_diss_step = concrete_diss_step + steel_diss_step
+        total_diss_cum = concrete_diss_cum + steel_diss_cum
+        total_step_abs = 1e-12 * max(abs(total_diss_cum),
+                                     abs(step.diss_total_cum), 1e-300)
+        if abs(total_diss_step - step.diss_total_step) > \
+                1e-9 * max(abs(total_diss_step),
+                           abs(step.diss_total_step), 1e-300) + total_step_abs:
+            raise AdapterError(f"step {idx}: total step dissipation does not add up")
+        if not _close(total_diss_cum, step.diss_total_cum,
+                      max(abs(total_diss_cum), 1e-300), 1e-9):
+            raise AdapterError(f"step {idx}: total cumulative dissipation does not add up")
         work_steel = 0.0
         for s, seg in enumerate(steel):
             prev_seg = None if previous_segments is None else previous_segments[s]
@@ -292,7 +571,8 @@ def build_history_payload(
                 free_res_y = max(free_res_y, abs(ry))
         free_res = max(free_res_x, free_res_y)
         if not _close(free_res, step.residual_max,
-                      max(abs(free_res), 1e-300), 1e-8):
+                      max(abs(free_res), abs(step.residual_max),
+                          abs(step.reaction_driven_x), 1.0), 1e-9):
             raise AdapterError(f"step {idx}: reported residual differs from nodal residual")
         reaction_left = math.fsum(
             step.nodes[n].fx_total for n in fixed_x_nodes
@@ -357,7 +637,7 @@ def build_history_payload(
             "nodes": nodes_payload,
             "right_nodal_reactions_N": right_rows,
             "concrete": {
-                "regime": "elastic",
+                "regime": concrete_regime,
                 "kappa": concrete_scalar.kappa,
                 "damage": concrete_scalar.damage,
                 "stress_Pa": concrete_scalar.sxx,
@@ -365,8 +645,8 @@ def build_history_payload(
                 "secant_Pa": concrete_scalar.secant,
                 "force_N": concrete_force,
                 "stored_energy_J": concrete_energy,
-                "dissipation_step_J": 0.0,
-                "dissipation_cum_J": 0.0,
+                "dissipation_step_J": concrete_diss_step,
+                "dissipation_cum_J": concrete_diss_cum,
             },
             "steel": {
                 "regime": steel_scalar.steel_regime,
