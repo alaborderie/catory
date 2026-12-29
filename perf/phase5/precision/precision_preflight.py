@@ -27,8 +27,13 @@ BASE_BYTES = 32 * 1024 * 1024
 SAFETY_FACTOR = 2
 RESERVE_BYTES = 1024 * 1024 * 1024
 BUILD_ESTIMATE_BYTES = 64 * 1024 * 1024
-COMPUTE_MAX_NY = 768
-COMPUTE_MAX_DOFS = 2_363_906
+# Prepared ceiling for the six-vector prototype (including the separate
+# ny=1024 prototype-only diagnostic against the archived scale witness).
+COMPUTE_MAX_NY = 1024
+COMPUTE_MAX_DOFS = 4_200_450
+# The historical witness-replay comparison path remains capped at ny=768.
+STANDARD_COMPARE_MAX_NY = 768
+STANDARD_COMPARE_MAX_DOFS = 2_363_906
 
 
 class PreflightError(RuntimeError):
@@ -84,6 +89,19 @@ def check_compute_allowed(ny):
         raise PreflightError(
             f"refused ny={ny} ({c['dofs']} dofs): p5prec computes only "
             f"ny<={COMPUTE_MAX_NY} and dofs<={COMPUTE_MAX_DOFS}"
+        )
+    return c
+
+
+def check_standard_compute_allowed(ny):
+    """Keep the standard witness-replay comparison path capped at ny=768."""
+    c = counts(ny)
+    if ny > STANDARD_COMPARE_MAX_NY or c["dofs"] > STANDARD_COMPARE_MAX_DOFS:
+        raise PreflightError(
+            f"refused ny={ny} ({c['dofs']} dofs): standard comparison "
+            f"computes only ny<={STANDARD_COMPARE_MAX_NY} and "
+            f"dofs<={STANDARD_COMPARE_MAX_DOFS}; ny=1024 requires the "
+            "explicit prototype-only diagnostic mode"
         )
     return c
 

@@ -130,19 +130,22 @@ chacune des 6 exécutions. Il plafonne ce jalon à `ny ≤ 128` et
 
 - Le harnais interroge la provenance des sources solveur via les fonctions
   partagées de `perf/phase5/bench.py` (`inspect_solver_provenance` et
-  `validate_solver_provenance`) : quatre campagnes sont admises, avec identité
-  explicite par campagne et SHA-256 exact des sources — `70f71081` :
+  `validate_solver_provenance`) : quatre campagnes mesurées et l'identité de
+  build non mesurée `d1ddcd1` sont admises, avec identité explicite par version
+  et SHA-256 exact des sources — `70f71081` :
   `7192d8b46245eaf1472a5477cfcc1f22353d6d2a8c4e37845175048fea7e2c13`,
   `ba421d34` :
   `12a6dd34fcb960c752f5c2b56359730d6dda3d1d5d653b7c2080aca1715cda37`,
   `e3d01d94` (J2) :
-  `4be46a69a5c1fa5d48a83738dfd3055f5ffa4d20c1dbdbc45fe71037d031438b` et
+  `4be46a69a5c1fa5d48a83738dfd3055f5ffa4d20c1dbdbc45fe71037d031438b`,
   `93e6d91d` (AT2) :
-  `6a928591e4fa469209f0ded2e06b384cb69c433f66aa6664c26ffc893360219d`.
+  `6a928591e4fa469209f0ded2e06b384cb69c433f66aa6664c26ffc893360219d` et
+  `d1ddcd1` :
+  `ab2ec60244302c06353e25184ae516d755e11adc49db9253b09a182367fcdb03`.
   Le contrôle Git n'est fait que quand le dépôt propre est disponible. Une copie
   sans `.git`, un dépôt Git sans l'objet privé de la campagne ou une copie non
   suivie dans un dépôt parent sont acceptés par empreinte
-  (`hash_only_no_git` ou `hash_only_commit_unavailable`), sur les quatre versions ;
+  (`hash_only_no_git` ou `hash_only_commit_unavailable`), sur les cinq versions ;
   toute source mutée, divergence ou campagne incohérente est refusée avant toute
   exécution. Le prototype opérateur reste autonome : il ne reconstruit ni
   n'utilise le binaire `plane`, et n'a aucune dépendance aux sources `solid`.
@@ -177,7 +180,7 @@ les bords et appuis, unité sur un appui, coins). **16 cas**, seuil `1e-12` :
   répétitions → code 2, stdout vide, diagnostic stderr court sans
   `blood trap` ni backtrace ;
 - sortie et checksum finis vérifiés avant écriture ; 13 tests Python OK
-  (dont provenance quatre campagnes hors Git et rejets de mutations).
+  (dont provenance cinq versions hors Git et rejets de mutations).
 
 La commande unittest imprime le détail des 16 cas (erreurs L2 et max de chaque
 opérateur).

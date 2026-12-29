@@ -1,0 +1,1230 @@
+{
+  "schema": "catory-phase5-precision-v1",
+  "kind": "prototype-only-ny1024-vs-archived-scale-witness-diagnostic",
+  "mode": "diagnostic-1024",
+  "partial": false,
+  "case": {
+    "name": "pure bending, plane stress, T3, six-vector paired PCG (prototype-only diagnostic)",
+    "ny": 1024,
+    "nx": 2048,
+    "nodes": 2100225,
+    "elements": 4194304,
+    "dofs": 4200450,
+    "free_dofs": 4200447,
+    "nnz": 58757124,
+    "target": "recursive PCG_TARGET=5e-11",
+    "accept": "PCG_ACCEPT=1e-10",
+    "rounds": 1,
+    "mode": "diagnostic-1024",
+    "prototype_mode": "pair",
+    "witness_replayed": false,
+    "witness_report_path": "../scale/results/ny1024-trial-traced.json",
+    "witness_report_sha256": "a4e8f0c9b4534a2a9f10e4331ba1ba73e212a0ee89b88f38904d6f6dad3d7a10",
+    "witness_report_expected_sha256": "a4e8f0c9b4534a2a9f10e4331ba1ba73e212a0ee89b88f38904d6f6dad3d7a10",
+    "standard_compare_cap_ny_max": 768,
+    "diagnostic_cap_ny_max": 1024,
+    "strict_vector_budget": 6,
+    "export_bounded_ny_max": 16,
+    "witness_analytic_tolerance": 0.005,
+    "witness_analytic_required_for_acceptance": true,
+    "oracle_absolute_tolerance": 2e-16,
+    "authorizes_10m": false,
+    "automatic_10m_authorization": false
+  },
+  "provenance": {
+    "pcg_source_sha256": "5054d80986b5169db1f624be91a33ad6db335c0515271885f336982dc29ec025",
+    "pcg_source_expected_sha256": "5054d80986b5169db1f624be91a33ad6db335c0515271885f336982dc29ec025",
+    "pcg_source_unchanged": true,
+    "generated_source_sha256": "b102d373b113d9b5cba4dd3c65c3abbafc3b54311b9327577f9b088ffbeef417",
+    "generated_source_expected_sha256": "b102d373b113d9b5cba4dd3c65c3abbafc3b54311b9327577f9b088ffbeef417",
+    "generated_source_regenerated_match": true,
+    "precision_binary_sha256": "3514f2a62ed16f02c8ef90ce694988122d1aa8ce609435de4e06bb311f7d8450",
+    "precision_binary_expected_sha256": "3514f2a62ed16f02c8ef90ce694988122d1aa8ce609435de4e06bb311f7d8450",
+    "precision_binary_pinned_match": true,
+    "witness_binary_path": "../scale/build/scale",
+    "witness_binary_sha256": "fde77637556c36ec011e98a9d22ed53f538682d3d6d628046700a4b39b24d561",
+    "witness_binary_expected_sha256": "fde77637556c36ec011e98a9d22ed53f538682d3d6d628046700a4b39b24d561",
+    "witness_binary_frozen_match": true,
+    "witness_generated_source_sha256": "97309d882195c1c0ab6ec1113ef1b3bd65dda3caf16ff83a5bcba7dde0562e84",
+    "witness_generated_source_expected_sha256": "97309d882195c1c0ab6ec1113ef1b3bd65dda3caf16ff83a5bcba7dde0562e84",
+    "witness_generated_source_regenerated_match": true,
+    "harness_files_sha256": {
+      "gen_precision.py": "04370b9d02fc935cb6eacdeda3f2cdd4c00f5e13a77e52e6d8c54ed6a2a4a1cc",
+      "src/precision_tail.blood": "b4f0078a2fc730d1fe65e3a9d02b94af7217121c28ba0f6fb54d27e476666db8",
+      "src/package.blood": "7c08606e9b9ed1ef088b77afcd186d921dc71e981f8364cb01d505a26d25e8a3",
+      "Makefile": "5672fca2605d18b5479c36b87aab8df4ce78444b0b9da4f60e2c5c9805af8799",
+      "precision_preflight.py": "dee386164d6d02b2bb786319ac0a2db898fb07db1a8ee41558ea6ebdb65ee685",
+      "bench_precision.py": "f70fa0b80e167014858441e6ec359bed5f0bcfb33cb6bc918ef79def06479da5",
+      "test_precision.py": "958007f665d41c65abc66433aeee79ea37a1bfcf4cd432afab1fe23972ad01e3",
+      "diagnostic_1024.py": "0de5f16c738bb45490275b9a12f571c3e7d6fc6a6c83101330c4560891224b93",
+      "test_diagnostic_1024.py": "de5f984c8970ef48537e2e51373c49c8ff5252aecdfd7f25cd12501cb8e813fa"
+    },
+    "imported_modules_sha256": {
+      "perf/phase5/scale/bench_scale.py": "805e5c72b40753436207d929d85283eb1799b33c56f1809b0192d62955febde1",
+      "perf/phase5/scale/scale_preflight.py": "438a5980e9b193f4761032d75699bc113ce71f390c442777751912df92f12f3a",
+      "perf/phase5/scale/gen_scale.py": "077a826b917547400295a898ed80cbe7918ad81344e83f6371d8ee2503346e2a",
+      "plane/validation/bending.py": "7b0763ade4366115f7545fadeaaf7832c241a024db25d974a136c10eadec8bc0",
+      "perf/phase5/bench.py": "77d0adf17266c42cff5d167b6bc4cd8024872e54666cc4d792115de68ded10c9",
+      "perf/phase5/pcg/bench_pcg.py": "ea53cc5e91cc9fae8b34116fa9cfe9eeb7e7c9fcc845853168e5d858c318879a"
+    },
+    "imported_modules_expected_sha256": {
+      "perf/phase5/scale/bench_scale.py": "805e5c72b40753436207d929d85283eb1799b33c56f1809b0192d62955febde1",
+      "perf/phase5/scale/scale_preflight.py": "438a5980e9b193f4761032d75699bc113ce71f390c442777751912df92f12f3a",
+      "perf/phase5/scale/gen_scale.py": "077a826b917547400295a898ed80cbe7918ad81344e83f6371d8ee2503346e2a",
+      "plane/validation/bending.py": "7b0763ade4366115f7545fadeaaf7832c241a024db25d974a136c10eadec8bc0",
+      "perf/phase5/bench.py": "77d0adf17266c42cff5d167b6bc4cd8024872e54666cc4d792115de68ded10c9",
+      "perf/phase5/pcg/bench_pcg.py": "ea53cc5e91cc9fae8b34116fa9cfe9eeb7e7c9fcc845853168e5d858c318879a"
+    },
+    "imported_modules_matches_pinned": {
+      "perf/phase5/scale/bench_scale.py": true,
+      "perf/phase5/scale/scale_preflight.py": true,
+      "perf/phase5/scale/gen_scale.py": true,
+      "plane/validation/bending.py": true,
+      "perf/phase5/bench.py": true,
+      "perf/phase5/pcg/bench_pcg.py": true
+    },
+    "imported_modules_all_pinned_match": true,
+    "imported_modules_mismatched": [],
+    "imported_modules_strict_enforced": true,
+    "blood_version": "blood 0.0.22 (#22a8a91f, store vintage #97d9c993)",
+    "is_git_worktree": false,
+    "git_head": null,
+    "git_dirty": null,
+    "git_modified_files": null,
+    "git_modified_truncated": null,
+    "source_generation": "gen_precision.py verifies pcg/src/main.blood SHA-256 before generating; both generated sources are regenerated and compared to the pinned on-disk files before any heavy run",
+    "diagnostic_mode": "diagnostic-1024",
+    "witness_report_path": "../scale/results/ny1024-trial-traced.json",
+    "witness_report_sha256": "a4e8f0c9b4534a2a9f10e4331ba1ba73e212a0ee89b88f38904d6f6dad3d7a10",
+    "witness_report_expected_sha256": "a4e8f0c9b4534a2a9f10e4331ba1ba73e212a0ee89b88f38904d6f6dad3d7a10",
+    "witness_report_bytes": 15065,
+    "witness_report_verified_before_launch": true,
+    "witness_report_replayed": false
+  },
+  "environment": {
+    "cpu": "AMD Ryzen 7 3700X 8-Core Processor",
+    "physical_cores": 8,
+    "logical_cpus": 16,
+    "kernel": "Linux 7.0.0-48-generic x86_64",
+    "python": "3.15.3",
+    "blood_threads": "1",
+    "catory_threads": "1",
+    "load_average_before": [
+      0.31,
+      0.56,
+      0.59
+    ],
+    "load_average_after": [
+      1.22,
+      1.25,
+      1.13
+    ]
+  },
+  "witness": {
+    "archived": true,
+    "replayed": false,
+    "path": "../scale/results/ny1024-trial-traced.json",
+    "sha256": "a4e8f0c9b4534a2a9f10e4331ba1ba73e212a0ee89b88f38904d6f6dad3d7a10",
+    "expected_sha256": "a4e8f0c9b4534a2a9f10e4331ba1ba73e212a0ee89b88f38904d6f6dad3d7a10",
+    "bytes": 15065,
+    "sha256_verified_before_launch": true,
+    "loaded_from_verified_bytes": true
+  },
+  "prototype_block": {
+    "completed": true,
+    "preflight": {
+      "host": {
+        "memtotal_bytes": 32480301056,
+        "memavailable_bytes": 19450667008
+      },
+      "cgroup": {
+        "cgroup_v2_verified": true,
+        "levels": [
+          {
+            "level": 0,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 6367264768,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 5312143360,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 1,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 9465552896,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 6611824640,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 2,
+            "memory_max_bytes": 28185333760,
+            "memory_high_bytes": 26037850112,
+            "memory_current_bytes": 9824907264,
+            "headroom_max_bytes": 18360426496,
+            "headroom_high_bytes": 16212942848,
+            "swap_current_bytes": 6654664704,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 3,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 9824944128,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 6654664704,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 4,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 16502824960,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 11703336960,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 5,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 16901451776,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 12081946624,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 6,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 16902496256,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 12083630080,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 7,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 16971411456,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 12270059520,
+            "swap_max_bytes": null
+          }
+        ],
+        "mount_root_memory_interface": false,
+        "effective_headroom_bytes": 16212942848,
+        "limiting_constraint": {
+          "level": 2,
+          "field": "memory.high",
+          "headroom_bytes": 16212942848
+        },
+        "finite_limit_present": true,
+        "swap_excluded": true
+      },
+      "effective_available_bytes": 16212942848,
+      "swap_excluded": true,
+      "estimated_peak_bytes": 235176032,
+      "allocated_vector_bytes": 201621600,
+      "safety_factor": 2,
+      "reserve_bytes": 1073741824,
+      "required_bytes": 1544093888,
+      "margin_bytes": 14668848960,
+      "margin_ok": true,
+      "estimate_basis": "6 length-dof f64 vectors (201621600 bytes) + 33554432 bytes runtime base; no parser or matrix",
+      "lock": {
+        "path": "/tmp/catory-heavy.lock",
+        "held": "caller must hold exclusive flock for the load/build"
+      }
+    },
+    "build_preflight": {
+      "host": {
+        "memtotal_bytes": 32480301056,
+        "memavailable_bytes": 19450667008
+      },
+      "cgroup": {
+        "cgroup_v2_verified": true,
+        "levels": [
+          {
+            "level": 0,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 6367264768,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 5312143360,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 1,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 9465552896,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 6611824640,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 2,
+            "memory_max_bytes": 28185333760,
+            "memory_high_bytes": 26037850112,
+            "memory_current_bytes": 9824907264,
+            "headroom_max_bytes": 18360426496,
+            "headroom_high_bytes": 16212942848,
+            "swap_current_bytes": 6654664704,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 3,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 9824944128,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 6654664704,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 4,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 16502824960,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 11703336960,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 5,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 16901451776,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 12081946624,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 6,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 16902496256,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 12083630080,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 7,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 16971411456,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 12270059520,
+            "swap_max_bytes": null
+          }
+        ],
+        "mount_root_memory_interface": false,
+        "effective_headroom_bytes": 16212942848,
+        "limiting_constraint": {
+          "level": 2,
+          "field": "memory.high",
+          "headroom_bytes": 16212942848
+        },
+        "finite_limit_present": true,
+        "swap_excluded": true
+      },
+      "effective_available_bytes": 16212942848,
+      "swap_excluded": true,
+      "estimated_peak_bytes": 67108864,
+      "safety_factor": 2,
+      "reserve_bytes": 1073741824,
+      "required_bytes": 1207959552,
+      "margin_bytes": 15004983296,
+      "margin_ok": true,
+      "estimate_basis": "build path: compiler/runtime base estimate, no parser or matrix"
+    },
+    "sample": {
+      "stdout_path": "prec.out",
+      "stderr_path": "prec.err",
+      "wall_s": 1692.38,
+      "user_s": 1691.83,
+      "system_s": 0.11,
+      "cpu_s": 1691.94,
+      "peak_rss_kib": 198848,
+      "peak_rss_MiB": 194.2,
+      "guarded_monotonic_s": 1692.386,
+      "address_space_limit_bytes": 1074921856,
+      "timeout_s": 9918.674,
+      "mode": "pair",
+      "ny": 1024,
+      "nodes": 2100225,
+      "elements": 4194304,
+      "dofs": 4200450,
+      "free": 4200447,
+      "iterations": 26187,
+      "reported_relative_residual": 4.97905163475753e-11,
+      "true_relative_residual_paired": 5.26900096709193e-11,
+      "true_relative_residual_rounded": 5.538769178181502e-11,
+      "residual_difference_relative": 1.707936789642605e-11,
+      "passes": [
+        {
+          "index": 1,
+          "pass_iterations": 26187,
+          "total_iterations": 26187,
+          "reported_relative_residual": 4.97905163475753e-11,
+          "true_relative_residual_paired": 5.26900096709193e-11,
+          "true_relative_residual_rounded": 5.538769178181502e-11,
+          "residual_difference_relative": 1.707936789642605e-11,
+          "best_true_relative_residual": 5.26900096709193e-11,
+          "status": "accept"
+        }
+      ],
+      "setup_ns": 1720,
+      "assembly_ns": 150997491,
+      "solve_ns": 1692094466840,
+      "residual_ns": 113258410,
+      "write_ns": 63681,
+      "total_ns": 1692358788162,
+      "output_sha256": "b49a5ef6ac241fbec5786b26ec7b51b6a8005c2762d7f700215d6296fe725939",
+      "hard_guard": {
+        "address_space_limit_bytes": 1074921856,
+        "timeout_s": 9918.674,
+        "vector_count": 6,
+        "allocated_vector_bytes": 201621600,
+        "estimated_peak_bytes": 235176032,
+        "required_bytes": 1544093888,
+        "safety_factor": 2,
+        "reserve_bytes": 1073741824,
+        "timeout_reference_ny": 256,
+        "timeout_safety_factor": 8.0,
+        "timeout_base_s": 120.0,
+        "timeout_max_s": 43200.0
+      }
+    },
+    "parsed_last": {
+      "header": {
+        "mode": "pair",
+        "ny": 1024,
+        "nodes": 2100225,
+        "elements": 4194304,
+        "dofs": 4200450,
+        "free": 4200447
+      },
+      "iterations": 26187,
+      "reported_relative_residual": 4.97905163475753e-11,
+      "true_relative_residual_paired": 5.26900096709193e-11,
+      "true_relative_residual_rounded": 5.538769178181502e-11,
+      "residual_difference_relative": 1.707936789642605e-11,
+      "external_work_J": 317.45927303196567,
+      "strain_energy_J": 158.72963662858956,
+      "strain_energy_over_exact": 0.9999967107601142,
+      "reaction": {
+        "rx_middle_N": 0.0007274654418841231,
+        "ry_middle_N": 0.00030876110782082633,
+        "rx_top_N": -0.0007260892986096223
+      },
+      "balance": {
+        "total_fx_N": -1.1587900416998309e-07,
+        "total_fy_N": 1.1621730738875513e-07,
+        "total_mz_Nm": 1.6462476537526527e-07
+      },
+      "witnesses": {
+        "left_mid": {
+          "node": 1049088,
+          "x_m": 0.0,
+          "y_m": 0.0,
+          "ux_m": 0.0,
+          "uy_m": 0.0
+        },
+        "right_mid": {
+          "node": 1051136,
+          "x_m": 2.0,
+          "y_m": 0.0,
+          "ux_m": -1.7094528414418438e-12,
+          "uy_m": -0.0019047492410143444
+        },
+        "left_bottom": {
+          "node": 0,
+          "x_m": 0.0,
+          "y_m": -0.5,
+          "ux_m": -2.8160150871599926e-09,
+          "uy_m": -3.570996179001587e-05
+        },
+        "right_top": {
+          "node": 2100224,
+          "x_m": 2.0,
+          "y_m": 0.5,
+          "ux_m": 0.0009523718039724789,
+          "uy_m": -0.0019404592023346187
+        },
+        "center": {
+          "node": 1050112,
+          "x_m": 1.0,
+          "y_m": 0.0,
+          "ux_m": -4.780140885499555e-11,
+          "uy_m": -0.0004761857216890983
+        }
+      }
+    },
+    "passes_last": [
+      {
+        "index": 1,
+        "pass_iterations": 26187,
+        "total_iterations": 26187,
+        "reported_relative_residual": 4.97905163475753e-11,
+        "true_relative_residual_paired": 5.26900096709193e-11,
+        "true_relative_residual_rounded": 5.538769178181502e-11,
+        "residual_difference_relative": 1.707936789642605e-11,
+        "best_true_relative_residual": 5.26900096709193e-11,
+        "status": "accept"
+      }
+    ],
+    "validation_last": {
+      "checks": {
+        "iterations_positive": true,
+        "reported_residual_within_accept": true,
+        "paired_residual_within_accept": true,
+        "rounded_residual_within_accept": true,
+        "residual_difference_finite_nonnegative": true,
+        "support_reaction_middle_x": true,
+        "support_reaction_middle_y": true,
+        "support_reaction_top_x": true,
+        "balance_fx": true,
+        "balance_fy": true,
+        "balance_mz": true,
+        "work_positive": true,
+        "energy_positive": true,
+        "work_equals_twice_energy": true,
+        "energy_not_above_exact": true,
+        "energy_ratio_matches_values": true,
+        "energy_ratio_reasonable": true,
+        "fixed_witness_middle_exact_zero": true,
+        "witness_analytic_within_tolerance": true
+      },
+      "failures": [],
+      "passed": true,
+      "witness_analytic": {
+        "max_relative_gap": 0.00012106987955557326,
+        "finite": true,
+        "required_for_acceptance": true,
+        "tolerance_enforced": true,
+        "tolerance": 0.005,
+        "within_tolerance": true,
+        "status": "within_tolerance",
+        "criterion": "required_acceptance_finite_relative_gap",
+        "points": {
+          "left_mid": {
+            "analytic_ux_m": 0.0,
+            "analytic_uy_m": -0.0,
+            "gap_ux": 0.0,
+            "gap_uy": 0.0,
+            "relative_gap": 0.0
+          },
+          "right_mid": {
+            "analytic_ux_m": 0.0,
+            "analytic_uy_m": -0.0019047619047619048,
+            "gap_ux": 8.974627417569679e-10,
+            "gap_uy": 6.648467469188299e-06,
+            "relative_gap": 6.648467469188299e-06
+          },
+          "left_bottom": {
+            "analytic_ux_m": -0.0,
+            "analytic_uy_m": -3.571428571428571e-05,
+            "gap_ux": 7.88484224404798e-05,
+            "gap_uy": 0.00012106987955557326,
+            "relative_gap": 0.00012106987955557326
+          },
+          "right_top": {
+            "analytic_ux_m": 0.0009523809523809524,
+            "analytic_uy_m": -0.0019404761904761906,
+            "gap_ux": 4.714517250135774e-06,
+            "gap_uy": 8.754625104515488e-06,
+            "relative_gap": 8.754625104515488e-06
+          },
+          "center": {
+            "analytic_ux_m": 0.0,
+            "analytic_uy_m": -0.0004761904761904762,
+            "gap_ux": 1.0038295859549064e-07,
+            "gap_uy": 9.984452893564873e-06,
+            "relative_gap": 9.984452893564873e-06
+          }
+        }
+      },
+      "witness_analytic_max_relative_gap": 0.00012106987955557326,
+      "witness_analytic_finite": true,
+      "witness_analytic_required_for_acceptance": true,
+      "paired_over_rounded_ratio": 0.9512945561710259,
+      "sqrt_square_difference_indicator": 1.7075107080067465e-11
+    }
+  },
+  "prototype": {
+    "completed": true,
+    "preflight": {
+      "host": {
+        "memtotal_bytes": 32480301056,
+        "memavailable_bytes": 19450667008
+      },
+      "cgroup": {
+        "cgroup_v2_verified": true,
+        "levels": [
+          {
+            "level": 0,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 6367264768,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 5312143360,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 1,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 9465552896,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 6611824640,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 2,
+            "memory_max_bytes": 28185333760,
+            "memory_high_bytes": 26037850112,
+            "memory_current_bytes": 9824907264,
+            "headroom_max_bytes": 18360426496,
+            "headroom_high_bytes": 16212942848,
+            "swap_current_bytes": 6654664704,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 3,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 9824944128,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 6654664704,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 4,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 16502824960,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 11703336960,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 5,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 16901451776,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 12081946624,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 6,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 16902496256,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 12083630080,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 7,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 16971411456,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 12270059520,
+            "swap_max_bytes": null
+          }
+        ],
+        "mount_root_memory_interface": false,
+        "effective_headroom_bytes": 16212942848,
+        "limiting_constraint": {
+          "level": 2,
+          "field": "memory.high",
+          "headroom_bytes": 16212942848
+        },
+        "finite_limit_present": true,
+        "swap_excluded": true
+      },
+      "effective_available_bytes": 16212942848,
+      "swap_excluded": true,
+      "estimated_peak_bytes": 235176032,
+      "allocated_vector_bytes": 201621600,
+      "safety_factor": 2,
+      "reserve_bytes": 1073741824,
+      "required_bytes": 1544093888,
+      "margin_bytes": 14668848960,
+      "margin_ok": true,
+      "estimate_basis": "6 length-dof f64 vectors (201621600 bytes) + 33554432 bytes runtime base; no parser or matrix",
+      "lock": {
+        "path": "/tmp/catory-heavy.lock",
+        "held": "caller must hold exclusive flock for the load/build"
+      }
+    },
+    "build_preflight": {
+      "host": {
+        "memtotal_bytes": 32480301056,
+        "memavailable_bytes": 19450667008
+      },
+      "cgroup": {
+        "cgroup_v2_verified": true,
+        "levels": [
+          {
+            "level": 0,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 6367264768,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 5312143360,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 1,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 9465552896,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 6611824640,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 2,
+            "memory_max_bytes": 28185333760,
+            "memory_high_bytes": 26037850112,
+            "memory_current_bytes": 9824907264,
+            "headroom_max_bytes": 18360426496,
+            "headroom_high_bytes": 16212942848,
+            "swap_current_bytes": 6654664704,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 3,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 9824944128,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 6654664704,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 4,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 16502824960,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 11703336960,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 5,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 16901451776,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 12081946624,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 6,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 16902496256,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 12083630080,
+            "swap_max_bytes": null
+          },
+          {
+            "level": 7,
+            "memory_max_bytes": null,
+            "memory_high_bytes": null,
+            "memory_current_bytes": 16971411456,
+            "headroom_max_bytes": null,
+            "headroom_high_bytes": null,
+            "swap_current_bytes": 12270059520,
+            "swap_max_bytes": null
+          }
+        ],
+        "mount_root_memory_interface": false,
+        "effective_headroom_bytes": 16212942848,
+        "limiting_constraint": {
+          "level": 2,
+          "field": "memory.high",
+          "headroom_bytes": 16212942848
+        },
+        "finite_limit_present": true,
+        "swap_excluded": true
+      },
+      "effective_available_bytes": 16212942848,
+      "swap_excluded": true,
+      "estimated_peak_bytes": 67108864,
+      "safety_factor": 2,
+      "reserve_bytes": 1073741824,
+      "required_bytes": 1207959552,
+      "margin_bytes": 15004983296,
+      "margin_ok": true,
+      "estimate_basis": "build path: compiler/runtime base estimate, no parser or matrix"
+    },
+    "sample": {
+      "stdout_path": "prec.out",
+      "stderr_path": "prec.err",
+      "wall_s": 1692.38,
+      "user_s": 1691.83,
+      "system_s": 0.11,
+      "cpu_s": 1691.94,
+      "peak_rss_kib": 198848,
+      "peak_rss_MiB": 194.2,
+      "guarded_monotonic_s": 1692.386,
+      "address_space_limit_bytes": 1074921856,
+      "timeout_s": 9918.674,
+      "mode": "pair",
+      "ny": 1024,
+      "nodes": 2100225,
+      "elements": 4194304,
+      "dofs": 4200450,
+      "free": 4200447,
+      "iterations": 26187,
+      "reported_relative_residual": 4.97905163475753e-11,
+      "true_relative_residual_paired": 5.26900096709193e-11,
+      "true_relative_residual_rounded": 5.538769178181502e-11,
+      "residual_difference_relative": 1.707936789642605e-11,
+      "passes": [
+        {
+          "index": 1,
+          "pass_iterations": 26187,
+          "total_iterations": 26187,
+          "reported_relative_residual": 4.97905163475753e-11,
+          "true_relative_residual_paired": 5.26900096709193e-11,
+          "true_relative_residual_rounded": 5.538769178181502e-11,
+          "residual_difference_relative": 1.707936789642605e-11,
+          "best_true_relative_residual": 5.26900096709193e-11,
+          "status": "accept"
+        }
+      ],
+      "setup_ns": 1720,
+      "assembly_ns": 150997491,
+      "solve_ns": 1692094466840,
+      "residual_ns": 113258410,
+      "write_ns": 63681,
+      "total_ns": 1692358788162,
+      "output_sha256": "b49a5ef6ac241fbec5786b26ec7b51b6a8005c2762d7f700215d6296fe725939",
+      "hard_guard": {
+        "address_space_limit_bytes": 1074921856,
+        "timeout_s": 9918.674,
+        "vector_count": 6,
+        "allocated_vector_bytes": 201621600,
+        "estimated_peak_bytes": 235176032,
+        "required_bytes": 1544093888,
+        "safety_factor": 2,
+        "reserve_bytes": 1073741824,
+        "timeout_reference_ny": 256,
+        "timeout_safety_factor": 8.0,
+        "timeout_base_s": 120.0,
+        "timeout_max_s": 43200.0
+      }
+    },
+    "parsed_last": {
+      "header": {
+        "mode": "pair",
+        "ny": 1024,
+        "nodes": 2100225,
+        "elements": 4194304,
+        "dofs": 4200450,
+        "free": 4200447
+      },
+      "iterations": 26187,
+      "reported_relative_residual": 4.97905163475753e-11,
+      "true_relative_residual_paired": 5.26900096709193e-11,
+      "true_relative_residual_rounded": 5.538769178181502e-11,
+      "residual_difference_relative": 1.707936789642605e-11,
+      "external_work_J": 317.45927303196567,
+      "strain_energy_J": 158.72963662858956,
+      "strain_energy_over_exact": 0.9999967107601142,
+      "reaction": {
+        "rx_middle_N": 0.0007274654418841231,
+        "ry_middle_N": 0.00030876110782082633,
+        "rx_top_N": -0.0007260892986096223
+      },
+      "balance": {
+        "total_fx_N": -1.1587900416998309e-07,
+        "total_fy_N": 1.1621730738875513e-07,
+        "total_mz_Nm": 1.6462476537526527e-07
+      },
+      "witnesses": {
+        "left_mid": {
+          "node": 1049088,
+          "x_m": 0.0,
+          "y_m": 0.0,
+          "ux_m": 0.0,
+          "uy_m": 0.0
+        },
+        "right_mid": {
+          "node": 1051136,
+          "x_m": 2.0,
+          "y_m": 0.0,
+          "ux_m": -1.7094528414418438e-12,
+          "uy_m": -0.0019047492410143444
+        },
+        "left_bottom": {
+          "node": 0,
+          "x_m": 0.0,
+          "y_m": -0.5,
+          "ux_m": -2.8160150871599926e-09,
+          "uy_m": -3.570996179001587e-05
+        },
+        "right_top": {
+          "node": 2100224,
+          "x_m": 2.0,
+          "y_m": 0.5,
+          "ux_m": 0.0009523718039724789,
+          "uy_m": -0.0019404592023346187
+        },
+        "center": {
+          "node": 1050112,
+          "x_m": 1.0,
+          "y_m": 0.0,
+          "ux_m": -4.780140885499555e-11,
+          "uy_m": -0.0004761857216890983
+        }
+      }
+    },
+    "passes_last": [
+      {
+        "index": 1,
+        "pass_iterations": 26187,
+        "total_iterations": 26187,
+        "reported_relative_residual": 4.97905163475753e-11,
+        "true_relative_residual_paired": 5.26900096709193e-11,
+        "true_relative_residual_rounded": 5.538769178181502e-11,
+        "residual_difference_relative": 1.707936789642605e-11,
+        "best_true_relative_residual": 5.26900096709193e-11,
+        "status": "accept"
+      }
+    ],
+    "validation_last": {
+      "checks": {
+        "iterations_positive": true,
+        "reported_residual_within_accept": true,
+        "paired_residual_within_accept": true,
+        "rounded_residual_within_accept": true,
+        "residual_difference_finite_nonnegative": true,
+        "support_reaction_middle_x": true,
+        "support_reaction_middle_y": true,
+        "support_reaction_top_x": true,
+        "balance_fx": true,
+        "balance_fy": true,
+        "balance_mz": true,
+        "work_positive": true,
+        "energy_positive": true,
+        "work_equals_twice_energy": true,
+        "energy_not_above_exact": true,
+        "energy_ratio_matches_values": true,
+        "energy_ratio_reasonable": true,
+        "fixed_witness_middle_exact_zero": true,
+        "witness_analytic_within_tolerance": true
+      },
+      "failures": [],
+      "passed": true,
+      "witness_analytic": {
+        "max_relative_gap": 0.00012106987955557326,
+        "finite": true,
+        "required_for_acceptance": true,
+        "tolerance_enforced": true,
+        "tolerance": 0.005,
+        "within_tolerance": true,
+        "status": "within_tolerance",
+        "criterion": "required_acceptance_finite_relative_gap",
+        "points": {
+          "left_mid": {
+            "analytic_ux_m": 0.0,
+            "analytic_uy_m": -0.0,
+            "gap_ux": 0.0,
+            "gap_uy": 0.0,
+            "relative_gap": 0.0
+          },
+          "right_mid": {
+            "analytic_ux_m": 0.0,
+            "analytic_uy_m": -0.0019047619047619048,
+            "gap_ux": 8.974627417569679e-10,
+            "gap_uy": 6.648467469188299e-06,
+            "relative_gap": 6.648467469188299e-06
+          },
+          "left_bottom": {
+            "analytic_ux_m": -0.0,
+            "analytic_uy_m": -3.571428571428571e-05,
+            "gap_ux": 7.88484224404798e-05,
+            "gap_uy": 0.00012106987955557326,
+            "relative_gap": 0.00012106987955557326
+          },
+          "right_top": {
+            "analytic_ux_m": 0.0009523809523809524,
+            "analytic_uy_m": -0.0019404761904761906,
+            "gap_ux": 4.714517250135774e-06,
+            "gap_uy": 8.754625104515488e-06,
+            "relative_gap": 8.754625104515488e-06
+          },
+          "center": {
+            "analytic_ux_m": 0.0,
+            "analytic_uy_m": -0.0004761904761904762,
+            "gap_ux": 1.0038295859549064e-07,
+            "gap_uy": 9.984452893564873e-06,
+            "relative_gap": 9.984452893564873e-06
+          }
+        }
+      },
+      "witness_analytic_max_relative_gap": 0.00012106987955557326,
+      "witness_analytic_finite": true,
+      "witness_analytic_required_for_acceptance": true,
+      "paired_over_rounded_ratio": 0.9512945561710259,
+      "sqrt_square_difference_indicator": 1.7075107080067465e-11
+    }
+  },
+  "prototype_failure": null,
+  "diagnostic": {
+    "schema": "catory-phase5-precision-diagnostic-1024-v1",
+    "kind": "prototype-only-vs-archived-scale-witness-diagnostic",
+    "authorizes_10m": false,
+    "automatic_10m_authorization": false,
+    "note": "Diagnostic born\u00e9 sans calcul ; aucune autorisation automatique de l'essai 10M. Toute sortie conserve authorizes_10m=false.",
+    "planned_guard": {
+      "address_space_limit_bytes": 1074921856,
+      "timeout_s": 9918.674,
+      "vector_count": 6,
+      "allocated_vector_bytes": 201621600,
+      "witness_address_space_limit_bytes": 940507456,
+      "note": "Valeurs pr\u00e9vues pour l'int\u00e9gration ult\u00e9rieure ny=1024 ; aucun harnais ni plafond existant n'est modifi\u00e9 ici."
+    },
+    "thresholds": {
+      "accept_true_residual_le": 1e-10,
+      "pause_true_residual_gt": 8e-11,
+      "required_single_accept_pass_iterations": 26187,
+      "analytic_tolerance_le": 0.005,
+      "normalized_balance_reaction_le": 1e-08,
+      "pause_peak_rss_kib_gt": 256000,
+      "pause_time_s_gt": 3200.0
+    },
+    "criteria": {
+      "witness_archived": {
+        "ok": true,
+        "issue_count": 0,
+        "issues": []
+      },
+      "prototype_block": {
+        "ok": true,
+        "issue_count": 0,
+        "issues": []
+      },
+      "acceptance": {
+        "ok": true,
+        "issue_count": 0,
+        "issues": [],
+        "residuals": {
+          "prototype_reported_recursive": 4.97905163475753e-11,
+          "prototype_true_paired": 5.26900096709193e-11,
+          "prototype_true_rounded": 5.538769178181502e-11,
+          "prototype_residual_difference_relative": 1.707936789642605e-11,
+          "accept_limit": 1e-10,
+          "reported_within_accept": true,
+          "paired_within_accept": true,
+          "rounded_within_accept": true,
+          "difference_finite_nonnegative": true
+        }
+      },
+      "analytic": {
+        "ok": true,
+        "tolerance": 0.005,
+        "witness": {
+          "finite": true,
+          "max_relative_gap": 0.00012108342635529583,
+          "within_tolerance": true
+        },
+        "prototype": {
+          "finite": true,
+          "max_relative_gap": 0.00012106987955557326,
+          "within_tolerance": true,
+          "points": {
+            "left_mid": {
+              "analytic_ux_m": 0.0,
+              "analytic_uy_m": -0.0,
+              "gap_ux": 0.0,
+              "gap_uy": 0.0,
+              "relative_gap": 0.0
+            },
+            "right_mid": {
+              "analytic_ux_m": 0.0,
+              "analytic_uy_m": -0.0019047619047619048,
+              "gap_ux": 8.974627417569679e-10,
+              "gap_uy": 6.648467469188299e-06,
+              "relative_gap": 6.648467469188299e-06
+            },
+            "left_bottom": {
+              "analytic_ux_m": -0.0,
+              "analytic_uy_m": -3.571428571428571e-05,
+              "gap_ux": 7.88484224404798e-05,
+              "gap_uy": 0.00012106987955557326,
+              "relative_gap": 0.00012106987955557326
+            },
+            "right_top": {
+              "analytic_ux_m": 0.0009523809523809524,
+              "analytic_uy_m": -0.0019404761904761906,
+              "gap_ux": 4.714517250135774e-06,
+              "gap_uy": 8.754625104515488e-06,
+              "relative_gap": 8.754625104515488e-06
+            },
+            "center": {
+              "analytic_ux_m": 0.0,
+              "analytic_uy_m": -0.0004761904761904762,
+              "gap_ux": 1.0038295859549064e-07,
+              "gap_uy": 9.984452893564873e-06,
+              "relative_gap": 9.984452893564873e-06
+            }
+          }
+        },
+        "issues": []
+      },
+      "balance_and_reactions": {
+        "ok": true,
+        "limit": 1e-08,
+        "traction_N": 250000.0,
+        "length_m": 2.0,
+        "moment_scale_Nm": 166666.66666666666,
+        "witness": {
+          "values": {
+            "reaction.rx_middle_N": 5.706487107293157e-13,
+            "reaction.ry_middle_N": 3.7268515784560917e-13,
+            "reaction.rx_top_N": 1.6055696505645756e-13,
+            "balance.total_fx_N": 4.64444838144118e-13,
+            "balance.total_fy_N": 4.646488068749122e-13,
+            "balance.total_mz_Nm": 9.884107612379012e-13
+          },
+          "max_reaction_over_traction": 5.706487107293157e-13,
+          "max_balance_force_over_traction": 4.646488068749122e-13,
+          "max_balance_moment_over_moment": 9.884107612379012e-13,
+          "max_normalized": 9.884107612379012e-13,
+          "all_finite": true,
+          "within_limit": true
+        },
+        "prototype": {
+          "values": {
+            "reaction.rx_middle_N": 2.9098617675364923e-09,
+            "reaction.ry_middle_N": 1.2350444312833054e-09,
+            "reaction.rx_top_N": 2.9043571944384892e-09,
+            "balance.total_fx_N": 4.635160166799324e-13,
+            "balance.total_fy_N": 4.648692295550206e-13,
+            "balance.total_mz_Nm": 9.877485922515917e-13
+          },
+          "max_reaction_over_traction": 2.9098617675364923e-09,
+          "max_balance_force_over_traction": 4.648692295550206e-13,
+          "max_balance_moment_over_moment": 9.877485922515917e-13,
+          "max_normalized": 2.9098617675364923e-09,
+          "all_finite": true,
+          "within_limit": true
+        },
+        "issues": []
+      },
+      "points_vs_witness": {
+        "informative": true,
+        "ok": true,
+        "points": {
+          "left_mid": {
+            "abs_max": 0.0,
+            "relative": 0.0
+          },
+          "right_mid": {
+            "abs_max": 2.873595241967286e-11,
+            "relative": 1.50864755498704e-08
+          },
+          "left_bottom": {
+            "abs_max": 8.540623067504512e-12,
+            "relative": 2.3916640497791015e-07
+          },
+          "right_top": {
+            "abs_max": 2.8753822239879767e-11,
+            "relative": 1.4818050609546886e-08
+          },
+          "center": {
+            "abs_max": 1.4473078443176524e-11,
+            "relative": 3.039376911959868e-08
+          }
+        },
+        "max_relative_gap": 2.3916640497791015e-07,
+        "issues": []
+      },
+      "iterations_vs_witness": {
+        "informative": true,
+        "prototype_iterations": 26187,
+        "witness_final_iterations": 41363,
+        "additional_iterations_witness_minus_prototype": 15176,
+        "witness_pass1_iterations": 26187,
+        "witness_remaining_passes_iterations": [
+          15169,
+          7
+        ],
+        "witness_remaining_iterations_sum": 15176
+      },
+      "diagnostic_pause": {
+        "true_residual_paired_above_8e-11": false,
+        "true_residual_rounded_above_8e-11": false,
+        "single_accept_pass_at_26187": true,
+        "recursive_matches_witness_pass1": true,
+        "prototype_recursive_residual": 4.97905163475753e-11,
+        "witness_pass1_recursive_residual": 4.97905163475753e-11,
+        "peak_rss_kib": 198848,
+        "rss_above_256000_kib": false,
+        "time_values_s": {
+          "wall_s": 1692.38,
+          "guarded_monotonic_s": 1692.386,
+          "solve_ns_over_1e9": 1692.09446684,
+          "total_ns_over_1e9": 1692.358788162
+        },
+        "max_time_s": 1692.386,
+        "time_above_3200_s": false
+      }
+    },
+    "passed": true,
+    "failures": [],
+    "pause_triggers": [],
+    "triggers": [],
+    "trigger_labels": [],
+    "pause_required": false,
+    "decision": "NO_PAUSE_TRIGGERED_MANUAL_REVIEW_ONLY"
+  },
+  "diagnostic_passed": true,
+  "authorizes_10m": false,
+  "automatic_10m_authorization": false,
+  "passed": true,
+  "pause_required": false,
+  "decision": "NO_PAUSE_TRIGGERED_MANUAL_REVIEW_ONLY",
+  "pause_triggers": [],
+  "triggers": [],
+  "failures": []
+}

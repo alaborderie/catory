@@ -37,6 +37,7 @@ import bench_scale as witness_harness  # noqa: E402
 import bending  # noqa: E402
 import gen_precision  # noqa: E402
 import gen_scale as witness_gen  # noqa: E402
+import diagnostic_1024 as diagnostic_1024  # noqa: E402
 
 PRECISION = HERE / "build" / "precision"
 GENERATED_SOURCE = HERE / "build" / "gen" / "src" / "main.blood"
@@ -44,14 +45,50 @@ PCG_SOURCE = PHASE5 / "pcg" / "src" / "main.blood"
 PCG_SOURCE_SHA256 = "5054d80986b5169db1f624be91a33ad6db335c0515271885f336982dc29ec025"
 PRECISION_TAIL = HERE / "src" / "precision_tail.blood"
 PRECISION_GENERATED_SOURCE_SHA256 = (
-    "a5856dea7a11eada2f9e71e182345cebf14a5ade82b6a25787a7814971ba719c")
+    "b102d373b113d9b5cba4dd3c65c3abbafc3b54311b9327577f9b088ffbeef417")
 PRECISION_BINARY_SHA256 = (
-    "427800f93dc0d50b96ab7b282bc0be8e1d1848c6ffaa64a522a800c08c448bcd")
+    "3514f2a62ed16f02c8ef90ce694988122d1aa8ce609435de4e06bb311f7d8450")
 WITNESS = PHASE5 / "scale" / "build" / "scale"
 WITNESS_SHA256 = "fde77637556c36ec011e98a9d22ed53f538682d3d6d628046700a4b39b24d561"
 WITNESS_SOURCE = PHASE5 / "scale" / "build" / "gen" / "src" / "main.blood"
 WITNESS_SOURCE_SHA256 = "97309d882195c1c0ab6ec1113ef1b3bd65dda3caf16ff83a5bcba7dde0562e84"
 WITNESS_TAIL = PHASE5 / "scale" / "src" / "command_tail.blood"
+ARCHIVED_WITNESS_REPORT = (
+    PHASE5 / "scale" / "results" / "ny1024-trial-traced.json")
+ARCHIVED_WITNESS_REPORT_SHA256 = (
+    "a4e8f0c9b4534a2a9f10e4331ba1ba73e212a0ee89b88f38904d6f6dad3d7a10")
+ARCHIVED_WITNESS_REPORT_RELATIVE = "../scale/results/ny1024-trial-traced.json"
+ARCHIVED_WITNESS_REPORT_LIMIT = 4 * 1024 * 1024
+IMPORTED_MODULE_PATHS = {
+    "perf/phase5/scale/bench_scale.py": PHASE5 / "scale" / "bench_scale.py",
+    "perf/phase5/scale/scale_preflight.py": (
+        PHASE5 / "scale" / "scale_preflight.py"),
+    "perf/phase5/scale/gen_scale.py": PHASE5 / "scale" / "gen_scale.py",
+    "plane/validation/bending.py": (
+        REPOSITORY / "plane" / "validation" / "bending.py"),
+    "perf/phase5/bench.py": PHASE5 / "bench.py",
+    "perf/phase5/pcg/bench_pcg.py": PHASE5 / "pcg" / "bench_pcg.py",
+}
+IMPORTED_MODULE_EXPECTED_SHA256 = {
+    "perf/phase5/scale/bench_scale.py": (
+        "805e5c72b40753436207d929d85283eb1799b33c56f1809b0192d62955febde1"),
+    "perf/phase5/scale/scale_preflight.py": (
+        "438a5980e9b193f4761032d75699bc113ce71f390c442777751912df92f12f3a"),
+    "perf/phase5/scale/gen_scale.py": (
+        "077a826b917547400295a898ed80cbe7918ad81344e83f6371d8ee2503346e2a"),
+    "plane/validation/bending.py": (
+        "7b0763ade4366115f7545fadeaaf7832c241a024db25d974a136c10eadec8bc0"),
+    "perf/phase5/bench.py": (
+        "77d0adf17266c42cff5d167b6bc4cd8024872e54666cc4d792115de68ded10c9"),
+    "perf/phase5/pcg/bench_pcg.py": (
+        "ea53cc5e91cc9fae8b34116fa9cfe9eeb7e7c9fcc845853168e5d858c318879a"),
+}
+GIT_MODIFIED_FILES_LIMIT = 64
+DIAGNOSTIC_1024_NY = 1024
+DIAGNOSTIC_1024_MODE = "diagnostic-1024"
+DIAGNOSTIC_1024_KIND = (
+    "prototype-only-ny1024-vs-archived-scale-witness-diagnostic")
+STANDARD_COMPARE_MAX_NY = preflight.STANDARD_COMPARE_MAX_NY
 PCG_TARGET = 5e-11
 PCG_ACCEPT = 1e-10
 ORACLE_ABS_TOLERANCE = 2e-16
@@ -101,6 +138,14 @@ class HarnessInterrupted(PrecisionError):
 class WitnessValidationError(PrecisionError):
     """The witness completed but its complete validation (including ny>=512
     analytic acceptance) failed before any prototype launch."""
+
+
+class ArchivedWitnessError(PrecisionError):
+    """The archived scale witness report is missing, malformed or has a wrong SHA."""
+
+
+class ImportedModuleError(PrecisionError):
+    """An imported harness or validation module is missing or has a wrong SHA."""
 
 
 class SignalGuard:
@@ -159,6 +204,7 @@ class ExclusiveOutput:
         self.path = Path(path)
         self._fd = None
         self._committed = False
+        self._written_size = None
 
     def open(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -193,6 +239,7 @@ class ExclusiveOutput:
             raise
         self._fd = None
         self._committed = True
+        self._written_size = len(data)
 
     def abort(self):
         if self._fd is not None:
@@ -246,6 +293,158 @@ def read_bounded(path, limit=SMALL_STDERR_LIMIT):
     with open(path, "rb") as stream:
         data = stream.read(limit + 1)
     return data[:limit].decode("utf-8", "replace"), len(data) > limit
+
+
+def _absent_stream_evidence(limit):
+    return {
+        "present": False,
+        "text": None,
+        "bytes": None,
+        "captured_bytes": 0,
+        "limit_bytes": int(limit),
+        "truncated": False,
+        "sha256": None,
+    }
+
+
+def _capture_stream_evidence(path, limit):
+    """Capture bounded text, truncation flag, byte size and full SHA-256."""
+    limit = int(limit)
+    try:
+        digest = hashlib.sha256()
+        head = bytearray()
+        total_bytes = 0
+        with open(path, "rb") as stream:
+            while True:
+                chunk = stream.read(65536)
+                if not chunk:
+                    break
+                digest.update(chunk)
+                total_bytes += len(chunk)
+                remaining = limit - len(head)
+                if remaining > 0:
+                    head.extend(chunk[:remaining])
+    except OSError:
+        return _absent_stream_evidence(limit), ""
+    text = bytes(head).decode("utf-8", "replace")
+    return {
+        "present": True,
+        "text": text,
+        "bytes": total_bytes,
+        "captured_bytes": len(head),
+        "limit_bytes": limit,
+        "truncated": total_bytes > limit,
+        "sha256": digest.hexdigest(),
+    }, text
+
+
+def _try_read_partial_cost(time_path, out_path, err_path, limit, timeout_s):
+    """Best-effort GNU time recovery if prec.time was written before failure."""
+    try:
+        stats_text, stats_cut = read_bounded(time_path, 4096)
+    except OSError:
+        return None
+    if stats_cut:
+        return None
+    lines = [line.strip() for line in stats_text.splitlines() if line.strip()]
+    if not lines:
+        return None
+    fields = lines[-1].split()
+    if len(fields) != 4:
+        return None
+    try:
+        wall, user, system = (float(value) for value in fields[:3])
+        rss_kib = int(fields[3])
+    except ValueError:
+        return None
+    if not all(math.isfinite(v) and v >= 0 for v in (wall, user, system)) or rss_kib < 0:
+        return None
+    return {
+        "stdout_path": str(out_path),
+        "stderr_path": str(err_path),
+        "wall_s": wall,
+        "user_s": user,
+        "system_s": system,
+        "cpu_s": round(user + system, 2),
+        "peak_rss_kib": rss_kib,
+        "peak_rss_MiB": round(rss_kib / 1024, 1),
+        "address_space_limit_bytes": limit,
+        "timeout_s": timeout_s,
+        "partial_from_time_file": True,
+    }
+
+
+def _extract_exit_code(error):
+    match = re.search(r"\bexit\s+(-?[0-9]+)\b", str(error))
+    if match:
+        try:
+            return int(match.group(1))
+        except ValueError:
+            return None
+    return None
+
+
+def _build_hard_guard(ny, limit, budget, timeout_s):
+    return {
+        "address_space_limit_bytes": limit,
+        "timeout_s": timeout_s,
+        "vector_count": preflight.VECTOR_COUNT,
+        "allocated_vector_bytes": budget["vector_bytes"],
+        "estimated_peak_bytes": budget["estimated_peak_bytes"],
+        "required_bytes": budget["required_bytes"],
+        "safety_factor": budget["safety_factor"],
+        "reserve_bytes": budget["reserve_bytes"],
+        "timeout_reference_ny": TIMEOUT_REFERENCE_NY,
+        "timeout_safety_factor": TIMEOUT_SAFETY_FACTOR,
+        "timeout_base_s": TIMEOUT_BASE_S,
+        "timeout_max_s": TIMEOUT_MAX_S,
+    }
+
+
+def _build_failure_evidence(error, *, stage, stdout, stderr, preflight_check,
+                            build_preflight, hard_guard, cost,
+                            exit_code=None):
+    kind = classify_prototype_failure(error)
+    signum = failure_signal(error)
+    if exit_code is None:
+        if cost is not None and not cost.get("partial_from_time_file"):
+            exit_code = 0
+        else:
+            exit_code = _extract_exit_code(error)
+    if signum is not None:
+        status = "signal"
+    elif kind == "timeout":
+        status = "timeout"
+    elif kind == "preflight":
+        status = "preflight_refused"
+    elif stage in ("stdout_limit", "stderr_limit"):
+        status = stage
+    elif stage == "parse_output_or_timing":
+        status = "output_invalid"
+    elif exit_code is not None and exit_code != 0:
+        status = f"exit_{exit_code}"
+    else:
+        status = kind
+    return {
+        "stage": stage,
+        "status": status,
+        "exit_code": exit_code,
+        "signal": signum,
+        "stdout": stdout,
+        "stderr": stderr,
+        "preflight": preflight_check,
+        "build_preflight": build_preflight,
+        "hard_guard": hard_guard,
+        "cost": cost,
+    }
+
+
+def _attach_failure_evidence(error, evidence):
+    try:
+        setattr(error, "precision_evidence", evidence)
+    except (AttributeError, TypeError):
+        pass
+    return error
 
 def parse_precision_output(text, counts, mode):
     lines = [line.rstrip("\n") for line in text.splitlines() if line.strip()]
@@ -671,6 +870,53 @@ def _require_pinned_file(path, expected_sha, label):
     return actual
 
 
+def _read_archived_witness_bytes(path=None):
+    path = Path(ARCHIVED_WITNESS_REPORT if path is None else path)
+    try:
+        with open(path, "rb") as stream:
+            data = stream.read(ARCHIVED_WITNESS_REPORT_LIMIT + 1)
+    except OSError as error:
+        raise ArchivedWitnessError(
+            f"cannot read archived witness report {path}: {error}") from error
+    if len(data) > ARCHIVED_WITNESS_REPORT_LIMIT:
+        raise ArchivedWitnessError(
+            "archived witness report exceeds bounded size")
+    return data
+
+
+def _check_archived_witness_bytes(data, expected_sha):
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != expected_sha:
+        raise ArchivedWitnessError(
+            "archived witness report SHA-256 mismatch: "
+            f"{actual} != {expected_sha}; refusing")
+    return actual
+
+
+def verify_archived_witness_report(path=None,
+                                   expected_sha=ARCHIVED_WITNESS_REPORT_SHA256):
+    """Verify the full archived witness report SHA-256 before any calculation."""
+    data = _read_archived_witness_bytes(path)
+    return _check_archived_witness_bytes(data, expected_sha)
+
+
+def load_archived_witness_report(path=None,
+                                 expected_sha=ARCHIVED_WITNESS_REPORT_SHA256):
+    """Load the exact archived witness object from SHA-verified bytes only."""
+    data = _read_archived_witness_bytes(path)
+    actual = _check_archived_witness_bytes(data, expected_sha)
+    try:
+        report = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError,
+            RecursionError) as error:
+        raise ArchivedWitnessError(
+            f"malformed archived witness report JSON: {error}") from error
+    if not isinstance(report, dict):
+        raise ArchivedWitnessError(
+            "archived witness report is not a JSON object")
+    return report, actual, len(data)
+
+
 def verify_artifacts(*, pcg_source=PCG_SOURCE, generated_source=GENERATED_SOURCE,
                      precision_binary=PRECISION, witness_binary=WITNESS,
                      witness_source=WITNESS_SOURCE, check_witness=True):
@@ -729,47 +975,134 @@ def verify_artifacts(*, pcg_source=PCG_SOURCE, generated_source=GENERATED_SOURCE
     }
 
 
-def git_head_for_repository(repository=REPOSITORY):
-    """Return HEAD only if repository is the real git worktree root.
+def verify_imported_modules(*, module_paths=None, expected_shas=None,
+                            strict=True):
+    """Compute and optionally enforce pinned SHA-256 for imported modules.
+
+    In diagnostic mode (strict=True), any missing or mutated import is refused
+    so worktree edits (e.g. concurrent agent changes to bench.py/bench_pcg.py)
+    cannot silently alter the provenance of a diagnostic run.  In standard
+    comparisons (strict=False), real SHAs and mismatch flags are always
+    recorded without blocking historical comparisons.
+    """
+    paths = IMPORTED_MODULE_PATHS if module_paths is None else module_paths
+    expected_map = (IMPORTED_MODULE_EXPECTED_SHA256
+                    if expected_shas is None else expected_shas)
+    actual_shas = {}
+    expected_record = {}
+    matches = {}
+    mismatches = []
+    for rel_path, expected_sha in expected_map.items():
+        path = Path(paths[rel_path])
+        expected_record[rel_path] = expected_sha
+        if not path.is_file():
+            actual_shas[rel_path] = None
+            matches[rel_path] = False
+            mismatches.append(rel_path)
+            if strict:
+                raise ImportedModuleError(
+                    f"missing imported module {rel_path} ({path})")
+            continue
+        actual = sha256_file(path)
+        actual_shas[rel_path] = actual
+        ok = actual == expected_sha
+        matches[rel_path] = ok
+        if not ok:
+            mismatches.append(rel_path)
+            if strict:
+                raise ImportedModuleError(
+                    f"imported module {rel_path} SHA-256 mismatch: "
+                    f"{actual} != {expected_sha}; refusing mutated import")
+    return {
+        "sha256": actual_shas,
+        "expected_sha256": expected_record,
+        "matches_pinned": matches,
+        "all_pinned_match": not mismatches,
+        "mismatched": mismatches,
+        "strict_enforced": bool(strict),
+    }
+
+
+def git_worktree_state(repository=REPOSITORY):
+    """Return git HEAD and dirty state only if repository is the real root.
 
     An archive nested inside another git worktree must not inherit the outer
-    repository's HEAD; a missing/not-repository archive yields null.
+    repository's HEAD or dirty status; a missing/not-repository archive yields
+    null for git_head, git_dirty and git_modified_files.
     """
+    absent = {
+        "is_git_worktree": False,
+        "git_head": None,
+        "git_dirty": None,
+        "git_modified_files": None,
+        "git_modified_truncated": None,
+    }
     repository_path = Path(repository).resolve()
     try:
         top = witness_harness.subprocess.run(
             ["git", "rev-parse", "--show-toplevel"], cwd=repository_path,
             capture_output=True, text=True, timeout=10)
     except (OSError, witness_harness.subprocess.SubprocessError):
-        return None
+        return absent
     if top.returncode != 0:
-        return None
+        return absent
     top_text = top.stdout.strip()
     if not top_text:
-        return None
+        return absent
     try:
         if Path(top_text).resolve() != repository_path:
-            return None
+            return absent
     except OSError:
-        return None
+        return absent
+    head_value = None
     try:
         head = witness_harness.subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=repository_path,
             capture_output=True, text=True, timeout=10)
+        if head.returncode == 0:
+            head_value = head.stdout.strip() or None
     except (OSError, witness_harness.subprocess.SubprocessError):
-        return None
-    if head.returncode != 0:
-        return None
-    value = head.stdout.strip()
-    return value or None
+        head_value = None
+    dirty = None
+    modified_files = None
+    modified_truncated = None
+    try:
+        status = witness_harness.subprocess.run(
+            ["git", "status", "--porcelain=v1"], cwd=repository_path,
+            capture_output=True, text=True, timeout=10)
+        if status.returncode == 0:
+            entries = [
+                line.rstrip("\r\n")
+                for line in status.stdout.splitlines()
+                if line.strip()
+            ]
+            dirty = bool(entries)
+            modified_files = entries[:GIT_MODIFIED_FILES_LIMIT]
+            modified_truncated = len(entries) > GIT_MODIFIED_FILES_LIMIT
+    except (OSError, witness_harness.subprocess.SubprocessError):
+        pass
+    return {
+        "is_git_worktree": True,
+        "git_head": head_value,
+        "git_dirty": dirty,
+        "git_modified_files": modified_files,
+        "git_modified_truncated": modified_truncated,
+    }
 
 
-def provenance():
+def git_head_for_repository(repository=REPOSITORY):
+    """Return HEAD only if repository is the real git worktree root."""
+    return git_worktree_state(repository)["git_head"]
+
+
+def provenance(*, strict_imports=False):
     artifacts = verify_artifacts()
+    imports = verify_imported_modules(strict=strict_imports)
     files = {}
     for name in ("gen_precision.py", "src/precision_tail.blood",
                  "src/package.blood", "Makefile", "precision_preflight.py",
-                 "bench_precision.py", "test_precision.py"):
+                 "bench_precision.py", "test_precision.py",
+                 "diagnostic_1024.py", "test_diagnostic_1024.py"):
         path = HERE / name
         files[name] = sha256_file(path) if path.is_file() else None
     blood = os.environ.get("BLOOD", str(Path.home() / ".local/bin/blood"))
@@ -779,7 +1112,7 @@ def provenance():
             env=witness_harness.clean_environment()).stdout.splitlines()[0]
     except (OSError, IndexError, witness_harness.subprocess.SubprocessError):
         blood_version = "unknown"
-    head = git_head_for_repository(REPOSITORY)
+    git_state = git_worktree_state(REPOSITORY)
     return {
         "pcg_source_sha256": artifacts["pcg_source_sha256"],
         "pcg_source_expected_sha256": PCG_SOURCE_SHA256,
@@ -801,8 +1134,18 @@ def provenance():
         "witness_generated_source_regenerated_match": artifacts[
             "witness_generated_source_regenerated_match"],
         "harness_files_sha256": files,
+        "imported_modules_sha256": imports["sha256"],
+        "imported_modules_expected_sha256": imports["expected_sha256"],
+        "imported_modules_matches_pinned": imports["matches_pinned"],
+        "imported_modules_all_pinned_match": imports["all_pinned_match"],
+        "imported_modules_mismatched": imports["mismatched"],
+        "imported_modules_strict_enforced": imports["strict_enforced"],
         "blood_version": blood_version,
-        "git_head": head,
+        "is_git_worktree": git_state["is_git_worktree"],
+        "git_head": git_state["git_head"],
+        "git_dirty": git_state["git_dirty"],
+        "git_modified_files": git_state["git_modified_files"],
+        "git_modified_truncated": git_state["git_modified_truncated"],
         "source_generation": (
             "gen_precision.py verifies pcg/src/main.blood SHA-256 before "
             "generating; both generated sources are regenerated and compared "
@@ -838,30 +1181,127 @@ def run_precision_case(ny, mode="pair", max_iterations=MAX_ITERATIONS):
     if mode == "export" and ny > 16:
         raise PrecisionError("export is bounded to ny <= 16")
     limit = hard_address_limit(ny)
+    budget = preflight.allocation_budget(ny)
+    timeout_s = case_timeout(ny)
+    hard_guard = _build_hard_guard(ny, limit, budget, timeout_s)
+    out_limit = EXPORT_OUTPUT_LIMIT if mode == "export" else SCALE_OUTPUT_LIMIT
+    check = None
+    build_check = None
+    cost = None
+    stdout_evidence = _absent_stream_evidence(out_limit)
+    stderr_evidence = _absent_stream_evidence(SMALL_STDERR_LIMIT)
+    out_text = ""
+    err_text = ""
     with preflight.HeavyLock():
         verify_artifacts()
+        if ny == DIAGNOSTIC_1024_NY:
+            verify_imported_modules(strict=True)
+            verify_archived_witness_report()
         if not os.access(PRECISION, os.X_OK):
             raise PrecisionError(f"missing executable {PRECISION}")
-        check = preflight.preflight_memory(ny, allocated=True)
-        build_check = preflight.preflight_build()
+        try:
+            check = preflight.preflight_memory(ny, allocated=True)
+            build_check = preflight.preflight_build()
+        except BaseException as error:
+            _attach_failure_evidence(
+                error,
+                _build_failure_evidence(
+                    error,
+                    stage="preflight",
+                    stdout=stdout_evidence,
+                    stderr=stderr_evidence,
+                    preflight_check=check,
+                    build_preflight=build_check,
+                    hard_guard=hard_guard,
+                    cost=None,
+                ),
+            )
+            raise
         with tempfile.TemporaryDirectory() as temporary:
             folder = Path(temporary)
-            cost = witness_harness.execute_guarded(
-                [str(PRECISION), mode, str(ny), str(max_iterations)], folder, "prec",
-                timeout=case_timeout(ny), address_limit_bytes=limit)
-            out_limit = EXPORT_OUTPUT_LIMIT if mode == "export" else SCALE_OUTPUT_LIMIT
-            out_text, out_cut = read_bounded(cost["stdout_path"], out_limit)
-            if out_cut:
-                raise PrecisionError("precision stdout exceeded bounded limit")
-            err_text, err_cut = read_bounded(cost["stderr_path"], SMALL_STDERR_LIMIT)
-            if err_cut:
-                raise PrecisionError("precision stderr exceeded bounded limit")
-    parsed = parse_precision_output(out_text, counts, mode)
-    timing = parse_precision_timing(err_text, mode, ny, counts, parsed["iterations"])
-    for key in ("reported_relative_residual", "true_relative_residual_paired",
-                "true_relative_residual_rounded", "residual_difference_relative"):
-        if abs(timing[key] - parsed[key]) > 1e-15:
-            raise PrecisionError(f"precision timing and stdout {key} disagree")
+            out_path = folder / "prec.out"
+            err_path = folder / "prec.err"
+            time_path = folder / "prec.time"
+            stage = "execute_guarded"
+            try:
+                cost = witness_harness.execute_guarded(
+                    [str(PRECISION), mode, str(ny), str(max_iterations)],
+                    folder, "prec", timeout=timeout_s,
+                    address_limit_bytes=limit)
+                if isinstance(cost, dict):
+                    if cost.get("stdout_path"):
+                        out_path = Path(cost["stdout_path"])
+                    if cost.get("stderr_path"):
+                        err_path = Path(cost["stderr_path"])
+                    if "timeout_s" in cost:
+                        hard_guard["timeout_s"] = cost["timeout_s"]
+                stage = "capture_streams"
+                stdout_evidence, out_text = _capture_stream_evidence(
+                    out_path, out_limit)
+                stderr_evidence, err_text = _capture_stream_evidence(
+                    err_path, SMALL_STDERR_LIMIT)
+                if not stdout_evidence["present"]:
+                    stage = "stdout_missing"
+                    raise PrecisionError("missing precision stdout file")
+                if stdout_evidence["truncated"]:
+                    stage = "stdout_limit"
+                    raise PrecisionError("precision stdout exceeded bounded limit")
+                if not stderr_evidence["present"]:
+                    stage = "stderr_missing"
+                    raise PrecisionError("missing precision stderr file")
+                if stderr_evidence["truncated"]:
+                    stage = "stderr_limit"
+                    raise PrecisionError("precision stderr exceeded bounded limit")
+            except BaseException as error:
+                with BlockedSignals():
+                    if not stdout_evidence["present"] and out_path.is_file():
+                        stdout_evidence, _ = _capture_stream_evidence(
+                            out_path, out_limit)
+                    if not stderr_evidence["present"] and err_path.is_file():
+                        stderr_evidence, _ = _capture_stream_evidence(
+                            err_path, SMALL_STDERR_LIMIT)
+                    if cost is None and time_path.is_file():
+                        cost = _try_read_partial_cost(
+                            time_path, out_path, err_path, limit, timeout_s)
+                    _attach_failure_evidence(
+                        error,
+                        _build_failure_evidence(
+                            error,
+                            stage=stage,
+                            stdout=stdout_evidence,
+                            stderr=stderr_evidence,
+                            preflight_check=check,
+                            build_preflight=build_check,
+                            hard_guard=hard_guard,
+                            cost=cost,
+                        ),
+                    )
+                raise
+    try:
+        parsed = parse_precision_output(out_text, counts, mode)
+        timing = parse_precision_timing(
+            err_text, mode, ny, counts, parsed["iterations"])
+        for key in ("reported_relative_residual", "true_relative_residual_paired",
+                    "true_relative_residual_rounded",
+                    "residual_difference_relative"):
+            if abs(timing[key] - parsed[key]) > 1e-15:
+                raise PrecisionError(f"precision timing and stdout {key} disagree")
+    except BaseException as error:
+        _attach_failure_evidence(
+            error,
+            _build_failure_evidence(
+                error,
+                stage="parse_output_or_timing",
+                stdout=stdout_evidence,
+                stderr=stderr_evidence,
+                preflight_check=check,
+                build_preflight=build_check,
+                hard_guard=hard_guard,
+                cost=cost,
+                exit_code=0,
+            ),
+        )
+        raise
     validation = validate_precision_result(parsed, counts)
     return {
         "counts": counts, "parsed": parsed, "timing": timing, "cost": cost,
@@ -869,14 +1309,7 @@ def run_precision_case(ny, mode="pair", max_iterations=MAX_ITERATIONS):
         "stderr_timing_line": next(
             line for line in err_text.splitlines() if line.startswith("timing ")),
         "preflight": check, "build_preflight": build_check,
-        "hard_guard": {
-            "address_space_limit_bytes": limit, "timeout_s": cost["timeout_s"],
-            "vector_count": preflight.VECTOR_COUNT,
-            "allocated_vector_bytes": preflight.allocation_budget(ny)["vector_bytes"],
-            "timeout_reference_ny": TIMEOUT_REFERENCE_NY,
-            "timeout_safety_factor": TIMEOUT_SAFETY_FACTOR,
-            "timeout_base_s": TIMEOUT_BASE_S, "timeout_max_s": TIMEOUT_MAX_S,
-        },
+        "hard_guard": hard_guard,
         "validation": validation,
     }
 
@@ -884,6 +1317,10 @@ def run_witness_case(ny, mode="stencil", max_iterations=MAX_ITERATIONS):
     """Run the frozen scale witness with artifacts rechecked under the lock."""
     witness_preflight = witness_harness.preflight
     counts = witness_preflight.check_compute_allowed(ny)
+    if ny > STANDARD_COMPARE_MAX_NY:
+        raise witness_harness.ScaleError(
+            f"frozen witness replay is capped at ny<={STANDARD_COMPARE_MAX_NY}; "
+            "ny=1024 uses the archived report without replay")
     if mode not in ("witness", "stencil"):
         raise witness_harness.ScaleError("mode must be witness or stencil")
     if not WITNESS.is_file() or not os.access(WITNESS, os.X_OK):
@@ -1266,7 +1703,7 @@ def case_block(ny, counts, export):
         "prototype_mode": "export" if export else "pair",
         "strict_vector_budget": 6,
         "export_bounded_ny_max": 16,
-        "trial_cap_ny_max": preflight.COMPUTE_MAX_NY,
+        "trial_cap_ny_max": STANDARD_COMPARE_MAX_NY,
         "witness_analytic_tolerance": WITNESS_ANALYTIC_TOLERANCE,
         "witness_analytic_required_for_acceptance": witness_analytic_required(ny),
         "oracle_absolute_tolerance": ORACLE_ABS_TOLERANCE,
@@ -1280,11 +1717,7 @@ def build_partial_report(ny, prov, env, witness_run, counts, export, error,
     kind = classify_prototype_failure(error)
     signum = failure_signal(error)
     if prototype_run is None:
-        prototype = {
-            "completed": False,
-            "failure_kind": kind,
-            "error": str(error),
-        }
+        prototype = prototype_failure_block(error)
         if kind == "witness_validation":
             prototype["not_run"] = True
         proto_analytic = None
@@ -1324,10 +1757,297 @@ def build_partial_report(ny, prov, env, witness_run, counts, export, error,
     return report
 
 
+def diagnostic_case_block(counts, witness_sha):
+    return {
+        "name": (
+            "pure bending, plane stress, T3, six-vector paired PCG "
+            "(prototype-only diagnostic)"),
+        "ny": DIAGNOSTIC_1024_NY, **counts,
+        "target": "recursive PCG_TARGET=5e-11",
+        "accept": "PCG_ACCEPT=1e-10",
+        "rounds": 1,
+        "mode": DIAGNOSTIC_1024_MODE,
+        "prototype_mode": "pair",
+        "witness_replayed": False,
+        "witness_report_path": ARCHIVED_WITNESS_REPORT_RELATIVE,
+        "witness_report_sha256": witness_sha,
+        "witness_report_expected_sha256": ARCHIVED_WITNESS_REPORT_SHA256,
+        "standard_compare_cap_ny_max": STANDARD_COMPARE_MAX_NY,
+        "diagnostic_cap_ny_max": preflight.COMPUTE_MAX_NY,
+        "strict_vector_budget": 6,
+        "export_bounded_ny_max": 16,
+        "witness_analytic_tolerance": WITNESS_ANALYTIC_TOLERANCE,
+        "witness_analytic_required_for_acceptance": True,
+        "oracle_absolute_tolerance": ORACLE_ABS_TOLERANCE,
+        "authorizes_10m": False,
+        "automatic_10m_authorization": False,
+    }
+
+
+def prototype_failure_block(error):
+    """Raw incomplete prototype block preserved when the run raises."""
+    block = {
+        "completed": False,
+        "failure_kind": classify_prototype_failure(error),
+        "error": str(error),
+    }
+    signum = failure_signal(error)
+    if signum is not None:
+        block["interrupted_signal"] = signum
+    evidence = getattr(error, "precision_evidence", None)
+    if isinstance(evidence, dict):
+        block["failure_evidence"] = evidence
+        block["status"] = evidence.get("status")
+        if evidence.get("exit_code") is not None:
+            block["exit_code"] = evidence["exit_code"]
+        if evidence.get("signal") is not None:
+            block.setdefault("interrupted_signal", evidence["signal"])
+        if evidence.get("preflight") is not None:
+            block["preflight"] = evidence["preflight"]
+        if evidence.get("build_preflight") is not None:
+            block["build_preflight"] = evidence["build_preflight"]
+        if evidence.get("hard_guard") is not None:
+            block["hard_guard"] = evidence["hard_guard"]
+        if evidence.get("cost") is not None:
+            block["cost"] = evidence["cost"]
+        block["stdout"] = evidence.get("stdout")
+        block["stderr"] = evidence.get("stderr")
+    return block
+
+
+def evaluate_diagnostic_fail_closed(witness_report, prototype_block):
+    """Call evaluate_diagnostic(witness_report, prototype_block), fail closed."""
+    try:
+        result = diagnostic_1024.evaluate_diagnostic(
+            witness_report, prototype_block)
+    except Exception as error:
+        return {
+            "schema": "catory-phase5-precision-diagnostic-1024-v1",
+            "kind": "prototype-only-vs-archived-scale-witness-diagnostic",
+            "authorizes_10m": False,
+            "automatic_10m_authorization": False,
+            "passed": False,
+            "failures": [
+                f"diagnostic raised {type(error).__name__}: {error}"],
+            "pause_triggers": [],
+            "triggers": [],
+            "trigger_labels": [],
+            "pause_required": True,
+            "decision": "FAILED",
+        }
+    if not isinstance(result, dict):
+        return {
+            "schema": "catory-phase5-precision-diagnostic-1024-v1",
+            "kind": "prototype-only-vs-archived-scale-witness-diagnostic",
+            "authorizes_10m": False,
+            "automatic_10m_authorization": False,
+            "passed": False,
+            "failures": ["diagnostic returned a non-object result"],
+            "pause_triggers": [],
+            "triggers": [],
+            "trigger_labels": [],
+            "pause_required": True,
+            "decision": "FAILED",
+        }
+    result = dict(result)
+    result["authorizes_10m"] = False
+    result["automatic_10m_authorization"] = False
+    return result
+
+
+def _diagnostic_provenance(base, witness_sha, witness_bytes):
+    provenance_value = dict(base) if isinstance(base, dict) else {}
+    provenance_value.update({
+        "diagnostic_mode": DIAGNOSTIC_1024_MODE,
+        "witness_report_path": ARCHIVED_WITNESS_REPORT_RELATIVE,
+        "witness_report_sha256": witness_sha,
+        "witness_report_expected_sha256": ARCHIVED_WITNESS_REPORT_SHA256,
+        "witness_report_bytes": witness_bytes,
+        "witness_report_verified_before_launch": True,
+        "witness_report_replayed": False,
+    })
+    return provenance_value
+
+
+def build_diagnostic_report(ny, counts, prov, env, witness_sha, witness_bytes,
+                            prototype_block, diagnostic, failure=None):
+    """Preserve the raw prototype block and diagnostic even on failure."""
+    run_failures = []
+    failure_kind = None
+    failure_message = None
+    signum = None
+    if failure is not None:
+        failure_kind = classify_prototype_failure(failure)
+        failure_message = str(failure)
+        signum = failure_signal(failure)
+        run_failures.append(
+            f"prototype failed ({failure_kind}): {failure_message}")
+    diagnostic_failures = []
+    raw_failures = diagnostic.get("failures") if isinstance(diagnostic, dict) else None
+    if isinstance(raw_failures, list):
+        diagnostic_failures = list(dict.fromkeys(str(item) for item in raw_failures))
+    failures = list(dict.fromkeys(run_failures + diagnostic_failures))
+    decision = diagnostic.get("decision") if isinstance(diagnostic, dict) else None
+    if not isinstance(decision, str):
+        decision = "FAILED"
+    diagnostic_passed = (
+        isinstance(diagnostic, dict) and diagnostic.get("passed") is True)
+    passed = (
+        failure is None
+        and diagnostic_passed
+        and decision == "NO_PAUSE_TRIGGERED_MANUAL_REVIEW_ONLY")
+    pause_required = bool(
+        failure is not None
+        or not passed
+        or not isinstance(diagnostic, dict)
+        or diagnostic.get("pause_required") is True)
+    if failure is None and diagnostic_passed and decision != "FAILED" \
+            and not diagnostic.get("pause_required"):
+        pause_required = False
+    triggers = diagnostic.get("pause_triggers") if isinstance(
+        diagnostic, dict) else None
+    if not isinstance(triggers, list):
+        triggers = []
+    report = {
+        "schema": "catory-phase5-precision-v1",
+        "kind": DIAGNOSTIC_1024_KIND,
+        "mode": DIAGNOSTIC_1024_MODE,
+        "partial": failure is not None,
+        "case": diagnostic_case_block(counts, witness_sha),
+        "provenance": prov,
+        "environment": {
+            **(env if isinstance(env, dict) else {}),
+            "load_average_after": [round(v, 2) for v in os.getloadavg()],
+        },
+        "witness": {
+            "archived": True,
+            "replayed": False,
+            "path": ARCHIVED_WITNESS_REPORT_RELATIVE,
+            "sha256": witness_sha,
+            "expected_sha256": ARCHIVED_WITNESS_REPORT_SHA256,
+            "bytes": witness_bytes,
+            "sha256_verified_before_launch": True,
+            "loaded_from_verified_bytes": True,
+        },
+        "prototype_block": prototype_block,
+        "prototype": prototype_block,
+        "prototype_failure": (
+            {
+                "kind": failure_kind,
+                "error": failure_message,
+                **({"interrupted_signal": signum} if signum is not None else {}),
+                **(
+                    {
+                        "status": failure.precision_evidence.get("status"),
+                        "exit_code": failure.precision_evidence.get("exit_code"),
+                        "signal": failure.precision_evidence.get("signal"),
+                    }
+                    if isinstance(
+                        getattr(failure, "precision_evidence", None), dict)
+                    else {}
+                ),
+            }
+            if failure is not None else None
+        ),
+        "diagnostic": diagnostic,
+        "diagnostic_passed": diagnostic_passed,
+        "authorizes_10m": False,
+        "automatic_10m_authorization": False,
+        "passed": passed,
+        "pause_required": pause_required,
+        "decision": decision,
+        "pause_triggers": triggers,
+        "triggers": triggers,
+        "failures": failures,
+    }
+    if signum is not None:
+        report["interrupted_signal"] = signum
+    return report
+
+
+def measure_diagnostic_1024(ny=DIAGNOSTIC_1024_NY, result_holder=None):
+    """Run only the six-vector prototype at ny=1024 against archived witness.
+
+    The archived five-vector witness report is never replayed.  Its exact bytes
+    are SHA-256 verified before the prototype launch (again under the lock in
+    ``run_precision_case``), the unchanged ``evaluate_diagnostic(witness_report,
+    prototype_block)`` API is called, and the raw prototype block plus the
+    diagnostic are preserved even on failure.  No output authorizes 10M.
+    """
+    if isinstance(ny, bool) or not isinstance(ny, int) \
+            or ny != DIAGNOSTIC_1024_NY:
+        raise PrecisionError(
+            f"diagnostic mode supports only ny={DIAGNOSTIC_1024_NY}")
+    counts = preflight.check_compute_allowed(ny)
+    result = None
+    prov = None
+    env = None
+    witness_report = None
+    witness_sha = None
+    witness_bytes = None
+    prototype_block = None
+    diagnostic = None
+    failure = None
+    try:
+        with SignalGuard():
+            prov = provenance(strict_imports=True)
+            witness_report, witness_sha, witness_bytes = \
+                load_archived_witness_report()
+            prov = _diagnostic_provenance(prov, witness_sha, witness_bytes)
+            env = environment()
+            try:
+                prec_run = run_precision_case(DIAGNOSTIC_1024_NY, "pair")
+                prototype_block = prototype_report_block(prec_run)
+                failure = None
+            except (ArchivedWitnessError, ImportedModuleError):
+                raise
+            except PrecisionError as error:
+                if "archived witness report" in str(error):
+                    raise
+                failure = error
+                prototype_block = prototype_failure_block(error)
+            except Exception as error:
+                failure = error
+                prototype_block = prototype_failure_block(error)
+            diagnostic = evaluate_diagnostic_fail_closed(
+                witness_report, prototype_block)
+            result = build_diagnostic_report(
+                ny, counts, prov, env, witness_sha, witness_bytes,
+                prototype_block, diagnostic, failure=failure)
+            if result_holder is not None:
+                result_holder.append(result)
+    except (HarnessInterrupted, witness_harness.HarnessInterrupted) as error:
+        if result is None and witness_report is not None and prov is not None:
+            try:
+                post_run = prototype_block is not None and failure is None
+                block = (prototype_block if prototype_block is not None
+                         else prototype_failure_block(error))
+                diagnostic = evaluate_diagnostic_fail_closed(
+                    witness_report, block)
+                result = build_diagnostic_report(
+                    ny, counts, prov, env, witness_sha, witness_bytes,
+                    block, diagnostic,
+                    failure=(None if post_run else error))
+                if post_run:
+                    result["interrupted_after_completion"] = True
+            except Exception:
+                result = None
+        if result is None:
+            raise
+        result.setdefault("interrupted_signal", int(error.signum))
+        if not result.get("partial"):
+            result.setdefault("interrupted_after_completion", True)
+        if (result_holder is not None
+                and not any(item is result for item in result_holder)):
+            result_holder.append(result)
+        return result
+    return result
+
+
 def measure_compare(ny, repeats=1, result_holder=None):
     if repeats != 1:
         raise PrecisionError("this campaign runs exactly one resolution per variant and size")
-    counts = preflight.check_compute_allowed(ny)
+    counts = preflight.check_standard_compute_allowed(ny)
     export = ny <= 16
     witness_run = None
     prototype_run = None
@@ -1438,9 +2158,15 @@ def _mark_interrupted_result(report, signum):
 
 
 def commit_report(output, report, args, *, forced_signal=None):
-    """Serialize and write the report with signals blocked through fsync/close."""
+    """Serialize and write the report with signals blocked through fsync/close.
+
+    A signal received during the final stderr display is also absorbed: the
+    already committed report stays intact and the exit status remains
+    ``128 + signal`` (143 for SIGTERM).  A repeated commit on an already
+    committed output is idempotent and never fails with "not open".
+    """
     text = None
-    written = False
+    written = bool(getattr(output, "_committed", False))
     pending_signal = forced_signal
     while True:
         try:
@@ -1457,11 +2183,14 @@ def commit_report(output, report, args, *, forced_signal=None):
             if written:
                 break
         except (OSError, PrecisionError) as error:
+            if written:
+                break
             output.abort()
             print(f"bench_precision: {error}", file=sys.stderr)
             return 1
         except BaseException:
-            output.abort()
+            if not written:
+                output.abort()
             raise
     digest = None
     while digest is None:
@@ -1473,24 +2202,44 @@ def commit_report(output, report, args, *, forced_signal=None):
     signal_value = report.get("interrupted_signal")
     if signal_value is None and pending_signal is not None:
         signal_value = int(pending_signal)
-    if signal_value is not None:
-        if report.get("partial"):
-            print(
-                f"bench_precision: interrupted by signal {signal_value}; "
-                f"partial report={args.out}",
-                file=sys.stderr,
-            )
-        else:
-            print(
-                f"bench_precision: interrupted by signal {signal_value}; "
-                f"complete report preserved={args.out}",
-                file=sys.stderr,
-            )
-    print(
-        f"report={args.out} ny={args.ny} passed={report['passed']} "
-        f"bytes={len(text)} sha256={digest}",
-        file=sys.stderr,
-    )
+    case = report.get("case")
+    report_ny = case.get("ny", args.ny) if isinstance(case, dict) else args.ny
+    text_size = len(text) if text is not None else getattr(
+        output, "_written_size", None)
+    if text_size is None:
+        try:
+            text_size = Path(args.out).stat().st_size
+        except OSError:
+            text_size = 0
+    messages_done = False
+    while not messages_done:
+        try:
+            with BlockedSignals():
+                if signal_value is not None:
+                    if report.get("partial"):
+                        print(
+                            f"bench_precision: interrupted by signal "
+                            f"{signal_value}; partial report={args.out}",
+                            file=sys.stderr,
+                        )
+                    else:
+                        print(
+                            f"bench_precision: interrupted by signal "
+                            f"{signal_value}; complete report preserved="
+                            f"{args.out}",
+                            file=sys.stderr,
+                        )
+                print(
+                    f"report={args.out} ny={report_ny} "
+                    f"passed={report['passed']} bytes={text_size} "
+                    f"sha256={digest}",
+                    file=sys.stderr,
+                )
+                messages_done = True
+        except (HarnessInterrupted, witness_harness.HarnessInterrupted) as error:
+            if pending_signal is None:
+                pending_signal = int(error.signum)
+            signal_value = int(pending_signal)
     if signal_value is not None:
         return 128 + int(signal_value)
     return 0 if report["passed"] else 1
@@ -1498,9 +2247,18 @@ def commit_report(output, report, args, *, forced_signal=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--ny", type=int, required=True)
+    parser.add_argument("--ny", type=int)
+    parser.add_argument(
+        "--diagnostic-1024", action="store_true",
+        help=("explicit prototype-only ny=1024 diagnostic against the "
+              "archived scale witness report (never replayed)"))
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    if args.diagnostic_1024:
+        if args.ny is not None and args.ny != DIAGNOSTIC_1024_NY:
+            parser.error("--diagnostic-1024 supports only ny=1024")
+    elif args.ny is None:
+        parser.error("--ny is required unless --diagnostic-1024 is used")
     output = None
     report_holder = []
     try:
@@ -1511,8 +2269,12 @@ def main():
                 except PrecisionError as error:
                     parser.error(str(error))
             try:
-                report = measure_compare(
-                    args.ny, result_holder=report_holder)
+                if args.diagnostic_1024:
+                    report = measure_diagnostic_1024(
+                        result_holder=report_holder)
+                else:
+                    report = measure_compare(
+                        args.ny, result_holder=report_holder)
             except (HarnessInterrupted,
                     witness_harness.HarnessInterrupted) as error:
                 if report_holder:

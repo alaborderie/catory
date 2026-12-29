@@ -888,13 +888,98 @@ fn at2_spectral_next_down(x: f64) -> f64 {
 // accepted move recenters the search. When no single-ulp move improves the
 // primary score, maximum force or tie count, a bounded pair search over two
 // distinct one-ulp moves in the same critical neighborhood tries to escape the
-// local minimum. Ordering and ties can still depend on element and dof
-// numbering. The search caps total full evaluations at 512, including the
-// committed fresh final check; pair work is bounded by the same remaining
-// budget. Equal primary scores are ordered by force residual, fewer tied
-// maxima, then worst plus force, and a move that only lowers a non-dominant
-// component is not committed. Exhaustion returns no state; the start state is
-// never mutated and Range failures on a trial discard only that candidate.
+// local minimum. If pairs fail too, a bounded triple search over three
+// distinct one-ulp moves in that neighborhood uses a deterministic mechanical
+// order: maximum-force dofs first, then roundoff-allowance dofs, then
+// decreasing absolute residual and dof index, trying the direction suggested
+// by the residual sign first. The first strictly improving triple is verified
+// by a fresh full evaluation, recentered, and single and pair searches resume.
+// Ordering and ties can still depend on element and dof numbering. The search
+// caps total full evaluations at 512, including the committed fresh final
+// check; pair and triple work share the same remaining budget and reserve one
+// evaluation for a fresh commit. Equal primary scores are ordered by force
+// residual, fewer tied maxima, then worst plus force, and a move that only
+// lowers a non-dominant component is not committed. Exhaustion returns no
+// state; the start state is never mutated and Range failures on a trial
+// discard only that candidate.
+fn at2_spectral_polish_has_dof(dofs: [u64], d: u64) -> bool {
+    for k in 0..dofs.len() {
+        if dofs[k] == d { return true }
+    }
+    false
+}
+
+fn at2_spectral_polish_dof_before(
+    force_dofs: [u64], needed_dofs: [u64], residual: [f64], a: u64, b: u64,
+) -> bool {
+    let af = at2_spectral_polish_has_dof(force_dofs, a)
+    let bf = at2_spectral_polish_has_dof(force_dofs, b)
+    if af != bf { return af }
+    let an = at2_spectral_polish_has_dof(needed_dofs, a)
+    let bn = at2_spectral_polish_has_dof(needed_dofs, b)
+    if an != bn { return an }
+    let ar = std.f64.abs(residual[a])
+    let br = std.f64.abs(residual[b])
+    if ar != br { return ar > br }
+    a < b
+}
+
+fn at2_spectral_polish_ranked(
+    local: [u64], force_dofs: [u64], needed_dofs: [u64], residual: [f64],
+) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(local.len())
+    for k in 0..local.len() { out.push(local[k]) }
+    let n = out.len()
+    let i = 0u64
+    while i < n {
+        let j = i + 1u64
+        while j < n {
+            if at2_spectral_polish_dof_before(
+                force_dofs, needed_dofs, residual, out[j], out[i],
+            ) {
+                let tmp = out[i]
+                out[i] = out[j]
+                out[j] = tmp
+            }
+            j = j + 1u64
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+fn at2_spectral_polish_first_dir(residual: f64) -> u64 {
+    if residual < 0.0 { 1 } else { 0 }
+}
+
+fn at2_spectral_polish_can_trial(evals: u64) -> bool {
+    evals + 2 <= AT2_SPECTRAL_POLISH_EVALS
+}
+
+fn at2_spectral_polish_can_commit(evals: u64) -> bool {
+    evals + 1 <= AT2_SPECTRAL_POLISH_EVALS
+}
+
+fn at2_spectral_polish_better(
+    score: f64, force: f64, ties: u64, secondary: f64,
+    base_score: f64, base_force: f64, base_ties: u64, base_secondary: f64,
+) -> bool {
+    score < base_score
+        || (score == base_score && (force < base_force
+            || (force == base_force && (ties < base_ties
+                || (ties == base_ties && secondary < base_secondary)))))
+}
+
+fn at2_spectral_polish_accepts(
+    score: f64, force: f64, ties: u64, secondary: f64,
+    base_score: f64, base_force: f64, base_ties: u64, base_secondary: f64,
+) -> bool {
+    at2_spectral_polish_better(
+        score, force, ties, secondary,
+        base_score, base_force, base_ties, base_secondary,
+    ) && (score < base_score || force < base_force || ties < base_ties)
+}
+
 fn at2_spectral_polish_candidates(
     model: Model, eval: At2SpectralEvaluation, fixed: [bool],
 ) -> Vec<u64> {
@@ -962,6 +1047,7 @@ fn at2_spectral_roundoff_polish(
         let base_force = cur.force_residual
         let base_ties = cur.force_dofs.len()
         let base_worst = cur.worst
+        let base_secondary = base_worst + base_force
         let local = at2_spectral_polish_candidates(model, cur, fixed)
         let best_score = base_score
         let best_force = base_force
@@ -1170,6 +1256,168 @@ fn at2_spectral_roundoff_polish(
                 .None => return .None,
             }
             continue
+        }
+        // Single- and pair-ulp local minimum: bounded distinct triple escape
+        // in deterministic mechanical order over the same neighborhood. Scan
+        // stops at the first strictly improving triple, reserves one fresh
+        // full evaluation for its commit, then recenters into the unchanged
+        // single and pair loop under the same total budget.
+        let ranked = at2_spectral_polish_ranked(
+            local.view_of(), cur.force_dofs.view_of(),
+            cur.needed_dofs.view_of(), cur.residual.view_of(),
+        )
+        let triple_stop = false
+        let triple_found = false
+        let triple_d1 = dofs
+        let triple_d2 = dofs
+        let triple_d3 = dofs
+        let triple_dir1 = 0u64
+        let triple_dir2 = 0u64
+        let triple_dir3 = 0u64
+        let ti = 0u64
+        while ti < ranked.len() && !triple_stop {
+            let da = ranked[ti]
+            let dir1_first = at2_spectral_polish_first_dir(cur.residual[da])
+            let tj = ti + 1u64
+            while tj < ranked.len() && !triple_stop {
+                let db = ranked[tj]
+                let dir2_first = at2_spectral_polish_first_dir(cur.residual[db])
+                let tk = tj + 1u64
+                while tk < ranked.len() && !triple_stop {
+                    let dc = ranked[tk]
+                    let dir3_first = at2_spectral_polish_first_dir(cur.residual[dc])
+                    let q1 = 0u64
+                    while q1 < 2u64 && !triple_stop {
+                        let dir1 = if q1 == 0u64 { dir1_first } else { 1u64 - dir1_first }
+                        let q2 = 0u64
+                        while q2 < 2u64 && !triple_stop {
+                            let dir2 = if q2 == 0u64 { dir2_first } else { 1u64 - dir2_first }
+                            let q3 = 0u64
+                            while q3 < 2u64 && !triple_stop {
+                                let dir3 = if q3 == 0u64 { dir3_first } else { 1u64 - dir3_first }
+                                if !at2_spectral_polish_can_trial(evals) {
+                                    triple_stop = true
+                                    break
+                                }
+                                for k in 0..dofs { trial[k] = u[k] }
+                                trial[da] = if dir1 == 0u64 {
+                                    at2_spectral_next_up(u[da])
+                                } else {
+                                    at2_spectral_next_down(u[da])
+                                }
+                                trial[db] = if dir2 == 0u64 {
+                                    at2_spectral_next_up(u[db])
+                                } else {
+                                    at2_spectral_next_down(u[db])
+                                }
+                                trial[dc] = if dir3 == 0u64 {
+                                    at2_spectral_next_up(u[dc])
+                                } else {
+                                    at2_spectral_next_down(u[dc])
+                                }
+                                evals = evals + 1
+                                let attempted: Option<At2SpectralEvaluation> = try {
+                                    .Some(at2_spectral_evaluate(
+                                        model, triangles, mean_g, trial.view_of(),
+                                        external, fixed,
+                                    )?)
+                                } catch {
+                                    At2SpectralError.Range { .. } => .None,
+                                    err => fail err,
+                                }
+                                match attempted {
+                                    .Some(cand) => {
+                                        if !cand.unresolved_load {
+                                            let score = std.num.max(
+                                                cand.worst, cand.force_residual,
+                                            )
+                                            let ties = cand.force_dofs.len()
+                                            let secondary = cand.worst + cand.force_residual
+                                            if at2_spectral_polish_accepts(
+                                                score, cand.force_residual, ties, secondary,
+                                                base_score, base_force, base_ties, base_secondary,
+                                            ) {
+                                                triple_found = true
+                                                triple_d1 = da
+                                                triple_d2 = db
+                                                triple_d3 = dc
+                                                triple_dir1 = dir1
+                                                triple_dir2 = dir2
+                                                triple_dir3 = dir3
+                                                triple_stop = true
+                                                break
+                                            }
+                                        }
+                                    },
+                                    .None => {},
+                                }
+                                q3 = q3 + 1u64
+                            }
+                            q2 = q2 + 1u64
+                        }
+                        q1 = q1 + 1u64
+                    }
+                    tk = tk + 1u64
+                }
+                tj = tj + 1u64
+            }
+            ti = ti + 1u64
+        }
+        if triple_found {
+            if !at2_spectral_polish_can_commit(evals) { return .None }
+            let old_d1 = u[triple_d1]
+            let old_d2 = u[triple_d2]
+            let old_d3 = u[triple_d3]
+            u[triple_d1] = if triple_dir1 == 0u64 {
+                at2_spectral_next_up(u[triple_d1])
+            } else {
+                at2_spectral_next_down(u[triple_d1])
+            }
+            u[triple_d2] = if triple_dir2 == 0u64 {
+                at2_spectral_next_up(u[triple_d2])
+            } else {
+                at2_spectral_next_down(u[triple_d2])
+            }
+            u[triple_d3] = if triple_dir3 == 0u64 {
+                at2_spectral_next_up(u[triple_d3])
+            } else {
+                at2_spectral_next_down(u[triple_d3])
+            }
+            evals = evals + 1
+            let committed: Option<At2SpectralEvaluation> = try {
+                .Some(at2_spectral_evaluate(
+                    model, triangles, mean_g, u.view_of(), external, fixed,
+                )?)
+            } catch {
+                At2SpectralError.Range { .. } => .None,
+                err => fail err,
+            }
+            match committed {
+                .Some(eval) => {
+                    let fresh_score = std.num.max(eval.worst, eval.force_residual)
+                    let fresh_ties = eval.force_dofs.len()
+                    let fresh_secondary = eval.worst + eval.force_residual
+                    let fresh_accept = !eval.unresolved_load
+                        && at2_spectral_polish_accepts(
+                            fresh_score, eval.force_residual, fresh_ties, fresh_secondary,
+                            base_score, base_force, base_ties, base_secondary,
+                        )
+                    if fresh_accept {
+                        cur = eval
+                        continue
+                    }
+                    u[triple_d1] = old_d1
+                    u[triple_d2] = old_d2
+                    u[triple_d3] = old_d3
+                    done = true
+                },
+                .None => {
+                    u[triple_d1] = old_d1
+                    u[triple_d2] = old_d2
+                    u[triple_d3] = old_d3
+                    return .None
+                },
+            }
         }
         done = true
     }

@@ -99,6 +99,16 @@ SOURCES = {
     "m2di": ("perf/pcg/results/bending-integrated-ny512-t4.json",
              "make -C plane plane && CATORY_THREADS=4 BLOOD_THREADS=4 nice -n 10 "
              "python3 -I plane/validation/bending.py --ny 256 512 --repeat 1 --json linux-4.json"),
+    "m2di_pre_triples": ("perf/pcg/results/history/bending-integrated-ny512-t4-6a928591.json",
+                 "archive du rapport antérieur à la recherche par triplets, non rejoué"),
+    "bend_pre_triples": ("plane/validation/history/results-6a928591.json",
+                 "archive du rapport antérieur à la recherche par triplets, non rejoué"),
+    "le1_pre_triples": ("plane/validation/history/le1-replay-6a928591.json",
+                "archive du rapport antérieur à la recherche par triplets, non rejoué"),
+    "bilayer_pre_triples": ("plane/validation/history/bilayer-6189aa90.json",
+                    "archive du rapport antérieur à la recherche par triplets, non rejoué"),
+    "thermo_pre_triples": ("plane/validation/history/thermoelastic-6189aa90.json",
+                   "archive du rapport antérieur à la recherche par triplets, non rejoué"),
     "m2di_pre_spectral": ("perf/pcg/results/history/bending-integrated-ny512-t4-4be46a69.json",
                  "archive du rapport antérieur à la correction mécanique spectrale, non rejoué"),
     "bend_pre_spectral": ("plane/validation/history/results-4be46a69.json",
@@ -160,6 +170,8 @@ SOURCES = {
                "python3 -I perf/phase5/parallel/bench_parallel.py --ny 256 --repeat 1 "
                "--threads 1 2 4 8 16 --out "
                "perf/phase5/parallel/results/ny256-parallel-traced-replay.json"),
+    "par512": ("perf/phase5/parallel/results/ny512-parallel-traced.json",
+               "rapport partiel archivé, sans relance"),
     "par_note": ("perf/phase5/parallel/README.md",
                  "python3 -m unittest discover -s perf/phase5/parallel -v"),
     "reinforced_note": ("reinforced/README.md", "make -C reinforced check lint test verify-tie2d"),
@@ -2962,6 +2974,26 @@ def check_pause_gate(d):
 
 
 def check_parallel_prototype(d):
+    raw = d.data("par512")
+    reason = "t2 comparison to reference failed: ['witness_gap_tight']"
+    claim(raw["kind"] == "ny512-thread-campaign" and raw["status"] == "partial_failed"
+          and raw["partial"] is True and raw["completed"] is False
+          and raw["passed"] is False and raw["stopped_on_first_failure"] is True
+          and raw["failures"] == [reason] and raw["stopped_at"] == {
+              "round": 1, "config": "t2", "stage": "comparison", "reason": reason}
+          and set(raw["configs"]) == {"t1", "t2"} and raw["case"]["ny"] == 512
+          and raw["partial_results"]["completed_configs"] == {"t1": 1, "t2": 1}
+          and raw["determinism"]["repeatability_proven"] is False,
+          "par512 : arrêt au premier écart à deux fils")
+    trial = raw["configs"]["t2"]
+    gaps = trial["samples_detail"][0]["comparison_to_reference"]["witness_gaps"]
+    tol = raw["case"]["tol_witness"]
+    claim(tol == 1e-10 and 0 < trial["true_relative_residual"] <= 1e-10
+          and set(gaps) == {"left_mid", "right_mid", "left_bottom", "right_top", "center"}
+          and gaps["left_bottom"] > tol
+          and all(0 <= gap <= tol for name, gap in gaps.items() if name != "left_bottom"),
+          "par512 : seul le témoin inférieur gauche dépasse la tolérance")
+
     tables = []
     for key, ny, rounds in (("par128", 128, 3), ("par256", 256, 1)):
         raw = d.data(key)
@@ -3345,7 +3377,7 @@ physique. La porte n'autorise jamais automatiquement un passage à dix millions 
 <h3>Prototype PCG parallèle plafonné</h3>
 <p>Le dossier <code>perf/phase5/parallel/</code> {d.ref("par_note")} contient une variante
 parallèle du même prototype stencil sans matrice, distincte du moteur <code>plane</code> intégré.
-Le plafond est passé à <code>ny=512</code>. Les mesures parallèles s’arrêtent à <code>ny=256</code>.
+Le plafond est passé à <code>ny=512</code>. Les campagnes parallèles complètes s’arrêtent à <code>ny=256</code>.
 Avec ce nouveau plafond, un essai de régression à <code>ny=128</code> a reproduit les empreintes
 des sorties archivées. Cet essai unique ne démontre pas la répétabilité.
 La campagne historique <code>ny128</code> répète trois tours par
@@ -3376,13 +3408,21 @@ reproduit numériquement la référence séquentielle épinglée.</p>
 référence ; les autres écarts restent sous les tolérances du rapport. L'empreinte de sortie est
 unique pour les configurations de deux à seize fils, et le chemin à un fil reproduit exactement la
 référence.</p>
+<p>À <code>ny={d.n("par512", "case/ny")}</code>, la campagne {d.ref("par512")} s’est arrêtée
+à deux fils. Le résidu relatif vrai de {d.n("par512", "configs/t2/true_relative_residual", "s3")}
+respecte le critère du solveur. Parmi les cinq témoins, seul le déplacement en bas à gauche
+(<code>left_bottom</code>) dépasse la tolérance de comparaison avec la référence.
+Son écart relatif vaut {d.n("par512", "configs/t2/samples_detail/0/comparison_to_reference/witness_gaps/left_bottom", "s3")}
+pour une limite de {d.n("par512", "case/tol_witness", "s2")}. La cause reste indéterminée.
+Les essais à quatre, huit et seize fils n’ont pas eu lieu. Cet essai partiel ne démontre
+ni répétabilité ni accélération.</p>
 <h3>Trois séries distinctes, sans extrapolation</h3>
 <p>Les essais uniques monofil du prototype <code>scale</code> (<code>ny=384</code> à
 <code>ny=1024</code>), les campagnes du prototype parallèle (<code>ny=128</code> et
 <code>ny=256</code>) et les mesures du moteur <code>plane</code> intégré ne sont pas comparables
 terme à terme : solveurs et codes différents (stencil sans matrice contre assemblage creux),
 nombre de fils, critères d'arrêt, sorties, mémoire et charge machine distincts. Les essais
-<code>scale</code> sont uniques et séquentiels ; la campagne parallèle ne dépasse pas
+<code>scale</code> sont uniques et séquentiels ; les campagnes parallèles complètes ne dépassent pas
 <code>ny=256</code> ; depuis la fusion, le moteur intégré a fait l’objet d’un seul essai partagé par niveau, avec
 la demande de quatre tâches. Les gains affichés pour le prototype parallèle sont internes à sa
 série, avec le même binaire sur la même machine partagée. Ces séries ne démontrent donc aucune accélération entre
@@ -4254,7 +4294,7 @@ Il exclut plasticité, endommagement, thermique, dynamique et contact.</li>
 <li>Endommagement cohésif : barre unidimensionnelle en petites déformations avec une seule interface fixe en mode I, loi bilinéaire adoucissante et décharges sécantes ; stabilité sous déplacement seulement avec rejet du snap-back, aucune propagation spatiale, aucun champ d'endommagement réparti, ni plasticité, viscosité, dynamique ou thermique.</li>
 <li>Dynamique : vibration longitudinale du premier mode libre d'une barre homogène sans amortissement ni force extérieure ; rien sur les modes supérieurs ni la réponse forcée.</li>
 <li>Le module <code>reinforced/</code> {d.ref("reinforced_note")} comprend un tirant uniaxial avec endommagement de Mazars en traction. En 2D, le solveur assemble la contribution acier d’une barre élastoplastique et celle du béton sur des triangles T3, avec une loi élastique ou un endommagement de Mazars en traction. Il résout les déplacements libres par la méthode de Newton. Pour un coefficient de Poisson nul et une adhérence parfaite, les réactions, la tangente et les énergies concordent avec la référence analytique en charge et en décharge, que le volume de l’acier soit déduit localement ou uniformément. Pour certaines recharges non affines, Newton échoue même lorsqu’un équilibre existe. Ces comparaisons analytiques ne constituent pas une validation structurelle ou expérimentale.</li>
-<li>La flexion 2D intégrée utilise les sources publiées. Les rapports linéaires actuels suivent la correction mécanique spectrale. Les archives distinguent les mesures antérieures à cette correction de celles réalisées avant le correctif J2. Les études historiques <code>Ep121</code> précèdent le correctif J2.</li>
+<li>La flexion 2D intégrée utilise les sources publiées. Les archives conservent les rapports linéaires précédant chacune des trois modifications du solveur : le correctif J2, la correction mécanique spectrale et la recherche par triplets. Les études historiques <code>Ep121</code> précèdent le correctif J2.</li>
 </ul>
 </section>""")
     return "".join(out)
@@ -4279,6 +4319,18 @@ def reproduce(d):
         ("s3dh", "source/binary_sha256"),
         ("m2d", "environment/solver_sources_sha256"), ("m2dv", "environment/solver_sources_sha256"),
         ("m2di", "environment/solver_sources_sha256"), ("m2di", "environment/solver_binary_sha256"),
+        ("bend_pre_triples", "environment/solver_sources_sha256"),
+        ("bend_pre_triples", "environment/solver_binary_sha256"),
+        ("le1_pre_triples", "environment/solver_sources_sha256"),
+        ("le1_pre_triples", "environment/solver_binary_sha256"),
+        ("bilayer_pre_triples", "environment/solver_sources_sha256"),
+        ("bilayer_pre_triples", "environment/plane_sources_sha256"),
+        ("bilayer_pre_triples", "environment/plane_binary_sha256"),
+        ("thermo_pre_triples", "environment/solver_sources_sha256"),
+        ("thermo_pre_triples", "environment/plane_sources_sha256"),
+        ("thermo_pre_triples", "environment/plane_binary_sha256"),
+        ("m2di_pre_triples", "environment/solver_sources_sha256"),
+        ("m2di_pre_triples", "environment/solver_binary_sha256"),
         ("bend_pre_spectral", "environment/solver_sources_sha256"),
         ("bend_pre_spectral", "environment/solver_binary_sha256"),
         ("le1_pre_spectral", "environment/solver_sources_sha256"),

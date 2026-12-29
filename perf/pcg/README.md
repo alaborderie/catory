@@ -126,13 +126,13 @@ The unchanged checker also passed on ny 256 and 512 with 8 threads
 `results/bending-integrated-ny512-t4.json` records the current one-shot Linux execution of the
 integrated engine on ny 256 and 512, with `CATORY_THREADS=4`, `BLOOD_THREADS=4`, `nice -n 10` and
 `--repeat 1`. The report records the requested environment only, not the active task count. It is a
-single shared run on a loaded machine (one-minute load 1.9 before and 4.8 after), so it does not
+single shared run on a loaded machine (one-minute load 1.4 before and 4.8 after), so it does not
 measure scaling or speedup.
 
 | ny | free dofs | iterations | wall s | CPU s | peak RSS MiB | true relative residual | L2 u relative | L2 stress relative |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 256 | 263,679 | 6,239 | 25.64 | 91.91 | 159.7 | 1.28e-10 | 9.76e-5 | 7.45e-3 |
-| 512 | 1,051,647 | 12,508 | 189.50 | 716.01 | 599.7 | 4.63e-10 | 2.68e-5 | 3.73e-3 |
+| 256 | 263,679 | 6,239 | 23.15 | 85.05 | 159.9 | 1.28e-10 | 9.76e-5 | 7.45e-3 |
+| 512 | 1,051,647 | 12,508 | 182.20 | 696.71 | 599.8 | 4.63e-10 | 2.68e-5 | 3.73e-3 |
 
 Both levels pass the independent checker (`passed: true`, empty `failures`). At ny=512 the energy
 ratio is 0.999986840375002 and the observed orders are 1.87 in u, 2.00 in the strain part of u and
@@ -143,9 +143,12 @@ runs are not a speedup comparison: the engines, source hashes and machine loads 
 is a single sample.
 
 The report's source list covers `workspace.blood`, `fem/*.blood` and `plane/src/*.blood` (including
-`fem/direct.blood`), and `environment/solver_sources_sha256` (`6a928591...`) equals the hash of those
-published files at the measured revision. Its binary hash is `084ca858...`. The previous
+`fem/direct.blood`), and `environment/solver_sources_sha256` (`ab2ec602...`) equals the hash of those
+published files at the measured revision. Its binary hash is `3adcf122...`. The previous
 integrated run is archived as
+[`results/history/bending-integrated-ny512-t4-6a928591.json`](results/history/bending-integrated-ny512-t4-6a928591.json)
+(sources `6a928591...`, binary `084ca858...`, 25.64 s and 189.50 s wall, loads 1.9 and 4.8).
+The preceding run is archived as
 [`results/history/bending-integrated-ny512-t4-4be46a69.json`](results/history/bending-integrated-ny512-t4-4be46a69.json)
 (sources `4be46a69...`, binary `8335398a...`, 23.96 s and 179.07 s wall, loads 3.9 and 3.8).
 The run before that is archived as

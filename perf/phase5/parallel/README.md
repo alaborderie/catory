@@ -115,7 +115,7 @@ python3 -I perf/phase5/parallel/bench_parallel.py --ny 128 --repeat 3 \
 python3 -I perf/phase5/parallel/bench_parallel.py --ny 256 --repeat 1 \
   --threads 1 2 4 8 16 \
   --out perf/phase5/parallel/results/ny256-parallel-traced.json
-# Commande préparée pour le palier ny=512 (NON lancée dans ce lot) :
+# Campagne ny=512 exécutée une seule fois (NON relancée ; rapport e0e0e95) :
 python3 -I perf/phase5/parallel/bench_parallel.py --ny 512 --repeat 1 \
   --threads 1 2 4 8 16 \
   --out perf/phase5/parallel/results/ny512-parallel-traced.json
@@ -137,8 +137,9 @@ python3 -m unittest \
 ```
 
 `--out` refuse d'écraser un rapport existant ; utiliser un chemin neuf pour
-rejouer. Les mesures archivées restent à `ny<=256` ; le palier `ny=512` est
-préparé et vérifié sans être lancé. Les tests ne sont pas enveloppés dans un
+rejouer. Les campagnes conformes archivées restent à `ny<=256` ; le palier
+`ny=512` a ensuite été exécuté une seule fois et s'est arrêté en échec à `t2`
+(section dédiée), sans `t4`/`t8`/`t16`. Les tests ne sont pas enveloppés dans un
 `flock` externe : le code prend lui-même `/tmp/catory-heavy.lock` autour de
 chaque processus lourd et le libère entre variantes, et les tests légers de
 signaux utilisent un verrou privé temporaire.
@@ -296,9 +297,10 @@ Le rapport historique `results/ny128-parallel.json` (binaire `4cf60de`, SHA
   empreintes et aux résidus archivés est une régression, **pas une preuve de
   répétabilité**. La politique pré-essai reste inchangée : écart témoin
   `<=1e-10`, arrêt au premier échec sans relance automatique, y compris dès
-  `t2` pour `ny=512`. **Aucune campagne `ny=512` n'est réalisée à ce stade.**
+  `t2` pour `ny=512`. **Aucune campagne `ny=512` n'est réalisée à ce stade de
+  la préparation (voir le résultat unique ci-dessous).**
 
-## Préparation du palier `ny=512` (NON lancé)
+## Préparation du palier `ny=512` (NON lancé lors de cette préparation ; voir le résultat unique ci-dessous)
 
 - **Géométrie et taille** : `nx=1024`, `ny=512`, `525 825` nœuds, `1 048 576` T3,
   `1 051 650` DDL, `1 051 647` DDL libres, `14 698 500` nnz. Algorithme PCG
@@ -375,6 +377,106 @@ Le rapport historique `results/ny128-parallel.json` (binaire `4cf60de`, SHA
 | 4 | 42 066 000 | 2 056 | 33 554 432 | 109 176 920 | 1 232,24 | 456,48 | 1 346,628 |
 | 8 | 42 066 000 | 2 056 | 67 108 864 | 142 731 352 | 1 296,24 | 488,48 | 1 346,628 |
 | 16 | 42 066 000 | 2 056 | 134 217 728 | 209 840 216 | 1 424,24 | 552,48 | 1 346,628 |
+
+## Campagne `ny=512` — résultat négatif unique arrêté à `t2` (`e0e0e95`, rapport `5700ee41…`)
+
+- **Résultat et provenance** : le commit local `e0e0e95` ajoute le rapport
+  `results/ny512-parallel-traced.json` (59 738 octets, SHA-256
+  `5700ee41b2be45d7cebcdecd44772ea0a5a9be727dc876c25c0a05863cd58ce5`),
+  conservé intact sans chemin ni détail de copie privée publié. Le stderr
+  solveur brut n'est pas conservé séparément dans le rapport (seuls des
+  diagnostics bornés du harnais peuvent l'être). Campagne **unique**, lancée
+  le `2026-12-29T04:42:18Z` et terminée le `2026-12-29T04:50:11Z`, code retour
+  **`rc=1`**, **`status=partial_failed`**, `partial=true`, `completed=false`,
+  `passed=false`, `interrupted_signal=null`,
+  `stopped_on_first_failure=true`. Arrêt au premier échec :
+  `stopped_at={round: 1, config: t2, stage: comparison}`,
+  `failures=["t2 comparison to reference failed: ['witness_gap_tight']"]`,
+  `partial_results={preserved: true, explicit_partial: true, completed_rounds: 0,
+  reference_samples: 1, completed_configs: {t1: 1, t2: 1}}` (où
+  `completed_configs` compte les essais exécutés, y compris l'essai `t2`
+  refusé à la comparaison). Seules la
+  référence, `t1` et `t2` ont été exécutés ; **`t4`, `t8` et `t16` sont
+  absents**. Aucune relance ni reprise.
+- **Géométrie et DDL** : `ny=512`, `nx=1024`, `525 825` nœuds, `1 048 576`
+  éléments, **`1 051 650` DDL au total et `1 051 647` DDL libres vérifiés**
+  (3 appuis), `14 698 500` nnz ; seuil parallèle `CATORY_PARALLEL_MIN=50000`,
+  cibles inchangées `PCG_TARGET=5e-11`, `PCG_ACCEPT=1e-10`, 16 passes max,
+  stagnation après 2 passes sans amélioration. Aucun seuil ni code modifié.
+- **Référence, `t1`, `t2` — mesures et résidus** (une résolution par processus) :
+
+| config | chemin | tâches réelles (apply/update/reduce) | itérations (passes) | résidu récursif | résidu vrai | solve s | mural s | RSS Mio | écart analytique max |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| référence `scale` | séquentiel | 1 (séquentiel) | 12527 (12523+4) | 3,781206483210602e-11 | 3,976260914990405e-11 | 180,467527061 | 180,51 | 41,9 | 4,297391996813431e-4 |
+| `t1` | séquentiel (`parallel=false`) | 1 (1/1/1) | 12527 (12523+4) | 3,781206483210602e-11 | 3,976260914990405e-11 | 174,672600624 | 174,71 | 42,3 | 4,297391996813431e-4 |
+| `t2` | parallèle (`parallel=true`) | 2 (2/2/2) | 12512 (12508+4) | 3,7944724891345704e-11 | 3,979222926881015e-11 | 108,838348580 | 108,88 | 42,3 | 4,297398217109519e-4 |
+
+  Toutes les passes sont `restart` puis `accept` ; résidus vrais
+  `<=1e-10`, écarts analytiques `<=5e-3`. `t1` est numériquement identique à
+  la référence (`t1_matches_reference_numerically=true`, tous les écarts vs
+  référence exactement `0`, itérations égales). `t2` a un compteur
+  d'itérations diagnostique différent (`12512` vs `12527`, égalité non
+  requise après reprise) et un résidu vrai `3,979222926881015e-11` ; son coût
+  brut est `solve 108,838348580 s` (`wall 108,88 s`, CPU `216,30 s`, dont
+  `user 215,17 s`, `sys 1,13 s`), soit un ratio brut déclaré `1,6049×` vs
+  `t1`, **mais aucune accélération ni répétabilité n'est validée** :
+  campagne unique en échec, arrêt à `t2`, `t4`/`t8`/`t16` absents,
+  `determinism.repeatability_proven=false`, `repeat_one_warning=true`.
+  `per_config_stdout_sha_equal=false` est la conséquence de la campagne
+  incomplète/échouée (`completed=false`, échec de comparaison) : ce champ
+  exige `completed` et zéro échec. Un seul échantillon par configuration,
+  donc aucune comparaison entre répétitions d'une même configuration n'est
+  possible. Les trois SHA-256 stdout entre configurations sont distincts :
+  référence `772bd67c…`, `t1` `fe083513…` (en-tête différent, résultats
+  numériques identiques), `t2` `9bfc99f9…` (valeurs différentes) ;
+  `parallel_configs_2_16_single_sha=true` ne couvre que le seul `t2` exécuté,
+  pas l'ensemble `2..16` fils.
+- **Seuil et formule du gap `left_bottom`** : pour chaque témoin,
+  `gap = max(|ux_échantillon − ux_référence|, |uy_échantillon − uy_référence|)
+  / max(|ux_référence|, |uy_référence|, 1e-30)` ; `worst` est le maximum des
+  5 témoins (`left_mid`, `right_mid`, `left_bottom`, `right_top`, `center`) et
+  le seuil inchangé est `witness_gap_tight: worst <= 1e-10`. Pour
+  `left_bottom` (nœud `0`, `(0, -0.5)`), référence/`t1` :
+  `ux=-1,0005987914798142e-08`, `uy=-3,569893788572566e-05` ; `t2` :
+  `ux=-1,000599706861511e-08`, `uy=-3,569893786351032e-05` ; différences
+  `|Δux|=9,153816967469198e-15`, `|Δuy|=2,2215343171809454e-14` ;
+  dénominateur dominé par `|uy_réf|=3,569893788572566e-05` ; gap
+  **`6,222970342401232e-10 > 1e-10`** (environ `6,22×` le seuil). C'est le
+  seul contrôle en échec.
+- **Autres écarts (hors `left_bottom` ci-dessus, tous dans le seuil)** :
+  témoins `t2` vs référence `left_mid=0`,
+  `right_mid=1,6204560375919193e-12`,
+  `right_top=1,9496949594254266e-12`,
+  `center=4,048681816192543e-12` ; réactions normalisées
+  `4,691485989605226e-11 <=1e-10` ; énergie `1,961234608808387e-11 <=1e-10` ;
+  travail `9,801696567677546e-12 <=1e-10` ; bilan `4,28985913458746e-15
+  <=1e-10` ; écart absolu de résidu vrai `2,962011890610075e-14 <=1e-12` ;
+  `all_values_finite=true` ; seuls `witness_gap_tight=false` et
+  `failures=["witness_gap_tight"]`. **Aucun autre écart hors seuil.** La cause
+  de ce dépassement n'est pas isolée par ce seul rapport.
+- **Préflight, verrou et contention** : préflight initial `ny=512` (16 fils)
+  disponible effectif `16 357 027 840` octets, requis `1 493 422 256`, marge
+  `14 863 605 584` ; préflight build disponible `16 357 277 696`, requis
+  `1 207 959 552`, marge `15 149 318 144` ; 8 niveaux cgroup v2 vérifiés,
+  contrainte limitante niveau 2 `memory.high`, swap exclu. Essais : référence
+  disponible `16 356 507 648`, requis `1 241 764 016`, marge `15 114 743 632`,
+  garde `RLIMIT_AS=453 484 896` o ; `t1` disponible `16 581 726 208`, requis
+  `1 241 764 016`, marge `15 339 962 192`, garde `453 484 896` o ; `t2`
+  disponible `18 536 787 968`, requis `1 258 541 232`, marge `17 278 246 736`,
+  garde `461 873 504` o ; délai `1346,628 s` pour les trois. Charge système
+  avant/après `[0,74, 0,92, 1,02]` / `[2,38, 1,78, 1,35]`. Preuve de verrou :
+  observations avant/après uniquement (`lslocks`, `fuser`) : aucun détenteur de
+  `/tmp/catory-heavy.lock` avant et aucun après (`lslocks=NO_HOLDER`,
+  `fuser=NO_HOLDER`, sonde `flock` non bloquante libre) ; la détention du verrou
+  pendant l'exécution est déduite du code du harnais (acquisition autour de
+  chaque processus), non observée en continu ; aucun processus résiduel,
+  `0` entrée temporaire privée restante ; **aucune contention supplémentaire
+  n'est renseignée**.
+- **Portée** : lot strictement documentaire depuis `e0e0e95` ; seuls ce README
+  et l'append privé du journal sont ajoutés, sans modification de code, JSON,
+  seuil ni autre fichier suivi ; aucun solveur, rejeu, verrou, build, réseau,
+  push, publication, VM, dépense, CEA/Gibiane, écriture hors Catory ni
+  délégation. Les sections et archives historiques restent intactes.
 
 ## Tests et preuves de préparation (`ny<=16` et négatifs uniquement)
 
@@ -455,7 +557,8 @@ Les non-régressions ciblées des signaux, sauvegardes, parsing et SHA sous
 verrou ont également réussi ; lors de cette reprise ciblée, `Ny128Comparison`
 n'a pas été lancée et aucune résolution `ny>16` n'a eu lieu. La régression
 ultérieure `fb85933` a exécuté `Ny128Comparison` et `ny=128` sous plafond
-`ny<=512` (section dédiée), mais toujours aucune campagne `ny=512`.
+`ny<=512` (section dédiée), mais toujours aucune campagne `ny=512` à cette
+date de préparation (voir le résultat unique ci-dessus).
 
 ## SHA-256 principaux
 
@@ -485,6 +588,7 @@ ultérieure `fb85933` a exécuté `Ny128Comparison` et `ny=128` sous plafond
 | `results/ny128-parallel.json` (historique intact) | `355bceefdb79316c81106759d0757685f73e4b805ba9e2ef02257be0243c6248` |
 | `results/ny256-parallel-traced.json` (archive préservée, binaires `ny<=256`) | `71b50c4b602cf1b9a7e6dad6edf34256f2948302449115e4dce34b73953c9414` |
 | `results/ny128-regression-512-cap.json` (régression `ny<=512`, `f4ea1ea`/`fb85933`) | `0c8eb1badcf767982311d2ee3b45d06f46c675a36a96607b988bc5a5e887f8b5` |
+| `results/ny512-parallel-traced.json` (campagne unique arrêtée à `t2`, négatif `e0e0e95`) | `5700ee41b2be45d7cebcdecd44772ea0a5a9be727dc876c25c0a05863cd58ce5` |
 | source généré `p5parallel` (`ny<=512`) | `8633e5970a413633f90b5669065dc6a2f6190295b17541fc72ad06d6056b6bc4` |
 | source généré `p5profile` (`ny<=512`) | `d09a6225aba69b94857d980616b64d3b28c888a7492954bd0c6dd74c83f10dd0` |
 | source généré référence `p5scale` (`ny<=512`) | `7441a0ad65109b4549d80324d48a058d8835b5d4dc1964d43c06a3f5e7059014` |
@@ -517,13 +621,15 @@ reconstruisent à partir des instantanés `reference/` épinglés.
 - `perf/phase5/parallel/results/ny256-parallel-traced.json` (rapport distinct)
 - `perf/phase5/parallel/results/ny128-regression-512-cap.json` (régression
   `ny=128` sous plafond `ny<=512`)
+- `perf/phase5/parallel/results/ny512-parallel-traced.json` (campagne unique
+  `ny=512` arrêtée à `t2`, résultat négatif)
 
 Aucun journal privé, chemin temporaire, secret ou résultat d'autre projet n'est
 inclus ; `GOAL.md` et les sorties de build restent exclus.
 
 ## Fichiers exactement suivis par Git dans `perf/phase5/parallel/`
 
-Commande de vérification : `git ls-files perf/phase5/parallel/` (25 fichiers après ce lot) :
+Commande de vérification : `git ls-files perf/phase5/parallel/` (26 fichiers après ce lot) :
 
 ```
 perf/phase5/parallel/.gitignore
@@ -545,6 +651,7 @@ perf/phase5/parallel/results/ny128-profile-traced.json
 perf/phase5/parallel/results/ny128-profile.json
 perf/phase5/parallel/results/ny128-regression-512-cap.json
 perf/phase5/parallel/results/ny256-parallel-traced.json
+perf/phase5/parallel/results/ny512-parallel-traced.json
 perf/phase5/parallel/run_locked.py
 perf/phase5/parallel/src/package.blood
 perf/phase5/parallel/src/parallel_tail.blood
@@ -555,12 +662,16 @@ perf/phase5/parallel/workspace.blood
 
 ## Limites
 
-- **Palier `ny=512` préparé, non mesuré** : aucune résolution `>16` ni campagne
-  `ny=512` n'ont été exécutées dans les lots de préparation ; la seule
-  résolution ultérieure est la régression `ny=128` `fb85933` sous plafond
-  `ny<=512` (section dédiée). Aucune projection 10M n'est lancée ici. Le
-  plafond `ny<=512` (`1 051 650` DDL) est appliqué et testé en refus (`514`,
-  `516`, etc.) par les trois binaires, le préflight et la campagne.
+- **Palier `ny=512` : campagne unique arrêtée à `t2`, résultat négatif** :
+  après la préparation (aucune résolution `>16` ni campagne `ny=512` dans ces
+  lots) et la régression `ny=128` `fb85933` sous plafond `ny<=512`, une seule
+  campagne `ny=512` a été exécutée (`e0e0e95`, rapport `5700ee41…`, section
+  dédiée) : `rc=1`, `partial_failed`, échec `witness_gap_tight` à `t2`
+  (`left_bottom`, `6,222970342401232e-10 > 1e-10`), arrêt immédiat, `t4`/`t8`/
+  `t16` absents, aucune relance, cause non isolée, aucune répétabilité ni
+  accélération validée. Aucune projection 10M n'est lancée ici. Le plafond
+  `ny<=512` (`1 051 650` DDL) est appliqué et testé en refus (`514`, `516`,
+  etc.) par les trois binaires, le préflight et la campagne.
 - La régression `ny=128` (`fb85933`, harnais `f4ea1ea`) sous plafond `ny<=512`
   a été exécutée après la préparation : `Ny128Comparison` OK, rapport conforme
   aux empreintes de l'archive. Elle ne constitue ni une campagne `ny=512`, ni
@@ -571,12 +682,15 @@ perf/phase5/parallel/workspace.blood
   peut omettre le dernier essai et le JSON peut rester `in_progress` ou
   `passed=true` après `t16` malgré le code 143 ; exiger rc 0 + `completed=true`
   + `passed=true` + `interrupted_signal` nul.
-- La sortie 1 fil (somme séquentielle brute) et 2..16 fils (blocs fixes)
-  diffèrent de quelques `1e-11` en témoins tout en restant dans les tolérances
-  inchangées ; chaque famille est déterministe bit à bit. À `ny=256` la reprise
-  fait différer le compteur d'itérations (6242 contre 6241) : il est
-  diagnostique entre ordres de sommation, strictement égal entre 1 fil et la
-  référence.
+- À `ny<=256`, la sortie 1 fil (somme séquentielle brute) et 2..16 fils
+  (blocs fixes) diffèrent de quelques `1e-11` en témoins tout en restant dans
+  les tolérances inchangées ; le déterminisme bit à bit n'est démontré que là
+  où des répétitions ont eu lieu (`ny=128`, `--repeat 3`), pas à `ny=256`
+  (`repeat=1`) ni à `ny=512`. À `ny=512`, l'unique essai `t2` dépasse le seuil
+  témoin (`left_bottom`, `6,222970342401232e-10 > 1e-10`) et aucun déterminisme
+  n'est démontré. À `ny=256` la reprise fait différer le compteur d'itérations
+  (6242 contre 6241) : il est diagnostique entre ordres de sommation,
+  strictement égal entre 1 fil et la référence.
 - Machine partagée (8 cœurs physiques / 16 logiques) ; la charge système et
   d'autres agents peut affecter les temps ; la campagne `ny=256` est un seul
   essai par configuration dans l'ordre fixé, sans médiane multi-tours.

@@ -3,6 +3,7 @@
 
 import copy
 import fcntl
+import io
 import json
 import math
 import os
@@ -73,9 +74,9 @@ class BuildAndProvenance(unittest.TestCase):
         self.assertEqual(prov["witness_generated_source_sha256"],
                          bench.WITNESS_SOURCE_SHA256)
         text = generated.decode()
-        self.assertIn("const MAX_NY: u64 = 768", text)
-        self.assertIn("const MAX_DOFS: u64 = 2363906", text)
-        self.assertIn("[2, 768]", text)
+        self.assertIn("const MAX_NY: u64 = 1024", text)
+        self.assertIn("const MAX_DOFS: u64 = 4200450", text)
+        self.assertIn("[2, 1024]", text)
         self.assertIn("const VECTOR_COUNT: u64 = 6", text)
         self.assertIn("PCG_TARGET: f64 = 5e-11", text)
         self.assertIn("PCG_ACCEPT: f64 = 1e-10", text)
@@ -168,6 +169,46 @@ class BuildAndProvenance(unittest.TestCase):
                         bench.verify_artifacts(**kwargs)
                     self.assertIn(message, str(caught.exception))
 
+class RealBlockBudgetFields(unittest.TestCase):
+    def test_real_run_precision_block_exposes_budget_fields(self):
+        ny = 2
+        run = bench.run_precision_case(ny, "pair")
+        self.assertTrue(run["validation"]["passed"],
+                        run["validation"]["failures"])
+        block = bench.prototype_report_block(run)
+        budget = preflight.allocation_budget(ny)
+        self.assertEqual(preflight.VECTOR_COUNT, 6)
+        guard = block["sample"]["hard_guard"]
+        self.assertEqual(guard, run["hard_guard"])
+        self.assertEqual(guard["allocated_vector_bytes"],
+                         budget["vector_bytes"])
+        self.assertEqual(guard["estimated_peak_bytes"],
+                         budget["estimated_peak_bytes"])
+        self.assertEqual(guard["required_bytes"], budget["required_bytes"])
+        self.assertEqual(
+            guard["required_bytes"],
+            2 * guard["estimated_peak_bytes"] + guard["reserve_bytes"])
+        self.assertEqual(guard["vector_count"], 6)
+        self.assertEqual(run["preflight"]["allocated_vector_bytes"],
+                         budget["vector_bytes"])
+        self.assertEqual(run["preflight"]["estimated_peak_bytes"],
+                         budget["estimated_peak_bytes"])
+        self.assertEqual(run["preflight"]["required_bytes"],
+                         budget["required_bytes"])
+        self.assertEqual(
+            run["preflight"]["margin_bytes"],
+            run["preflight"]["effective_available_bytes"]
+            - run["preflight"]["required_bytes"])
+        self.assertEqual(
+            run["build_preflight"]["required_bytes"],
+            2 * run["build_preflight"]["estimated_peak_bytes"]
+            + run["build_preflight"]["reserve_bytes"])
+        self.assertEqual(
+            run["build_preflight"]["margin_bytes"],
+            run["build_preflight"]["effective_available_bytes"]
+            - run["build_preflight"]["required_bytes"])
+
+
 class SmallMeshesAndOracle(unittest.TestCase):
     def test_small_pair_states_balances_energy(self):
         for ny in (2, 4):
@@ -187,6 +228,34 @@ class SmallMeshesAndOracle(unittest.TestCase):
                                  "above_tolerance_discrete_convergence")
                 self.assertTrue(all(
                     value is not None for value in analytic["points"].values()))
+                # Real run_precision_case block must expose the full preflight
+                # and hard_guard budget fields, not test-added placeholders.
+                block = bench.prototype_report_block(run)
+                budget = preflight.allocation_budget(ny)
+                guard = block["sample"]["hard_guard"]
+                self.assertEqual(guard["allocated_vector_bytes"],
+                                 budget["vector_bytes"])
+                self.assertEqual(guard["estimated_peak_bytes"],
+                                 budget["estimated_peak_bytes"])
+                self.assertEqual(guard["required_bytes"],
+                                 budget["required_bytes"])
+                self.assertEqual(
+                    guard["required_bytes"],
+                    2 * guard["estimated_peak_bytes"]
+                    + guard["reserve_bytes"])
+                self.assertEqual(
+                    block["sample"]["hard_guard"],
+                    run["hard_guard"])
+                self.assertEqual(block["preflight"]["allocated_vector_bytes"],
+                                 budget["vector_bytes"])
+                self.assertEqual(block["preflight"]["estimated_peak_bytes"],
+                                 budget["estimated_peak_bytes"])
+                self.assertEqual(block["preflight"]["required_bytes"],
+                                 budget["required_bytes"])
+                self.assertEqual(
+                    block["build_preflight"]["required_bytes"],
+                    2 * block["build_preflight"]["estimated_peak_bytes"]
+                    + block["build_preflight"]["reserve_bytes"])
 
     def test_decimal60_oracle_on_pair_exports_ny8_ny16(self):
         observed_max = 0.0
@@ -610,7 +679,7 @@ class Refusals(unittest.TestCase):
     def test_invalid_arguments_cap_and_nonconvergence(self):
         bad = [
             [], ["bogus", "2", "10"], ["pair", "3", "10"],
-            ["pair", "0", "10"], ["pair", "770", "10"],
+            ["pair", "0", "10"], ["pair", "1026", "10"],
             ["pair", "18446744073709551615", "10"], ["pair", "2", "0"],
             ["pair", "2", "1000001"], ["pair", "2", "-1"], ["pair", "2", "abc"],
             ["pair", "2"], ["export", "18", "10"], ["export", "2"],
@@ -621,10 +690,10 @@ class Refusals(unittest.TestCase):
                 with self.subTest(argv=argv):
                     done = run_raw(argv)
                     check_refused(self, done, 2)
-            done = run_raw(["pair", "770", "10"])
-            check_refused(self, done, 2, "[2, 768]")
+            done = run_raw(["pair", "1026", "10"])
+            check_refused(self, done, 2, "[2, 1024]")
             self.assertEqual(done.stderr.strip(),
-                             "p5prec: ny '770' must be an even integer in [2, 768]")
+                             "p5prec: ny '1026' must be an even integer in [2, 1024]")
             done = run_raw(["pair", "8", "1"])
             check_refused(self, done, 1, "did not converge")
             done = run_raw(["export", "8", "1"])
@@ -688,16 +757,39 @@ class PreflightAndBudget(unittest.TestCase):
         self.assertEqual(budget768["vector_bytes"], 6 * 8 * 2363906)
         self.assertEqual(budget768["required_bytes"], 1_367_785_664)
         self.assertEqual(preflight.allocation_budget(128)["vectors"], 6)
+        c1024 = preflight.check_compute_allowed(1024)
+        self.assertEqual(c1024["dofs"], 4200450)
+        self.assertEqual(c1024["nodes"], 2100225)
+        self.assertEqual(c1024["elements"], 4194304)
+        self.assertEqual(c1024["free_dofs"], 4200447)
+        budget1024 = preflight.allocation_budget(1024)
+        self.assertEqual(budget1024["vectors"], 6)
+        self.assertEqual(budget1024["vector_bytes"], 201621600)
+        self.assertEqual(budget1024["required_bytes"], 1_544_093_888)
+        self.assertEqual(preflight.STANDARD_COMPARE_MAX_NY, 768)
+        self.assertEqual(preflight.COMPUTE_MAX_NY, 1024)
         with self.assertRaises(preflight.PreflightError):
-            preflight.check_compute_allowed(770)
+            preflight.check_compute_allowed(1026)
         with self.assertRaises(preflight.PreflightError):
-            preflight.preflight_memory(770, allocated=True)
+            preflight.check_standard_compute_allowed(770)
+        with self.assertRaises(preflight.PreflightError):
+            preflight.check_standard_compute_allowed(1024)
+        with self.assertRaises(preflight.PreflightError):
+            preflight.preflight_memory(1026, allocated=True)
         with self.assertRaises(preflight.PreflightError):
             preflight.preflight_memory(256, allocated=False)
         self.assertEqual(bench.case_block(512, c512, False)["trial_cap_ny_max"],
                          768)
         self.assertEqual(bench.case_block(768, c768, False)["trial_cap_ny_max"],
                          768)
+        self.assertEqual(bench.case_block(1024, c1024, False)["trial_cap_ny_max"],
+                         768)
+        self.assertEqual(
+            bench.diagnostic_case_block(c1024, bench.ARCHIVED_WITNESS_REPORT_SHA256)
+            ["standard_compare_cap_ny_max"], 768)
+        self.assertEqual(
+            bench.diagnostic_case_block(c1024, bench.ARCHIVED_WITNESS_REPORT_SHA256)
+            ["diagnostic_cap_ny_max"], 1024)
         self.assertGreater(bench.hard_address_limit(256), budget["vector_bytes"])
         self.assertGreater(bench.hard_address_limit(512),
                            budget512["vector_bytes"])
@@ -705,9 +797,14 @@ class PreflightAndBudget(unittest.TestCase):
                            budget768["vector_bytes"])
         self.assertEqual(bench.hard_address_limit(768), 4 * 6 * 8 * 2363906
                          + bench.HARD_ADDRESS_MIN_BYTES)
+        self.assertEqual(bench.hard_address_limit(1024), 1_074_921_856)
+        self.assertEqual(bench.hard_address_limit(1024),
+                         4 * budget1024["vector_bytes"]
+                         + bench.HARD_ADDRESS_MIN_BYTES)
         self.assertGreater(bench.case_timeout(512), bench.case_timeout(256))
         self.assertGreater(bench.case_timeout(768), bench.case_timeout(512))
         self.assertEqual(bench.case_timeout(768), 4255.832)
+        self.assertEqual(bench.case_timeout(1024), 9918.674)
         self.assertGreater(bench.case_timeout(256), bench.case_timeout(128))
         self.assertGreaterEqual(bench.case_timeout(128), 120.0)
 
@@ -733,15 +830,32 @@ class PreflightAndBudget(unittest.TestCase):
                 512, meminfo_text=meminfo, proc_cgroup_text="0::/a\n",
                 cgroup_root=root)
             self.assertEqual(result512["required_bytes"], 1_241_809_088)
+            result1024 = preflight.preflight_memory(
+                1024, meminfo_text=meminfo, proc_cgroup_text="0::/a\n",
+                cgroup_root=root)
+            self.assertEqual(result1024["allocated_vector_bytes"],
+                             201_621_600)
+            self.assertEqual(result1024["required_bytes"], 1_544_093_888)
+            self.assertEqual(
+                result1024["margin_bytes"],
+                result1024["effective_available_bytes"]
+                - result1024["required_bytes"])
+            self.assertTrue(result1024["margin_ok"])
         with mock.patch.object(
                 bench, "run_witness_case",
                 side_effect=AssertionError("solver must not run")) as mocked, \
+             mock.patch.object(
+                bench, "run_precision_case",
+                side_effect=AssertionError("solver must not run")) as proto_mocked, \
              mock.patch.object(
                 bench, "provenance", side_effect=AssertionError(
                     "cap refusal must precede provenance")):
             with self.assertRaises(preflight.PreflightError):
                 bench.measure_compare(770)
+            with self.assertRaises(preflight.PreflightError):
+                bench.measure_compare(1024)
             mocked.assert_not_called()
+            proto_mocked.assert_not_called()
         for ny in (512, 768):
             with self.subTest(ny=ny), \
                  mock.patch.object(bench, "provenance", return_value={}), \
@@ -879,6 +993,608 @@ def _run_main(ny, out):
             sys, "argv",
             ["bench_precision.py", "--ny", str(ny), "--out", str(out)]):
         return bench.main()
+
+
+def _diagnostic_fake_run(witness, *, paired=5.0e-11, rounded=5.1e-11,
+                         difference=1.1e-11, iterations=26_187,
+                         peak_rss_kib=150_000, wall_s=2000.0,
+                         guarded_monotonic_s=2000.001,
+                         solve_ns=2_000_000_000_000, total_ns=None):
+    """Fake run_precision_case(1024) shaped exactly like prototype_report_block."""
+    counts = preflight.counts(1024)
+    wparsed = witness["parsed_last"]
+    first_recursive = witness["passes_last"][0]["reported_relative_residual"]
+    header = {
+        "mode": "pair", "ny": 1024, "nodes": counts["nodes"],
+        "elements": counts["elements"], "dofs": counts["dofs"],
+        "free": counts["free_dofs"],
+    }
+    parsed = {
+        "header": header,
+        "iterations": iterations,
+        "reported_relative_residual": first_recursive,
+        "true_relative_residual_paired": paired,
+        "true_relative_residual_rounded": rounded,
+        "residual_difference_relative": difference,
+        "external_work_J": wparsed["external_work_J"],
+        "strain_energy_J": wparsed["strain_energy_J"],
+        "strain_energy_over_exact": wparsed["strain_energy_over_exact"],
+        "reaction": copy.deepcopy(wparsed["reaction"]),
+        "balance": copy.deepcopy(wparsed["balance"]),
+        "witnesses": copy.deepcopy(wparsed["witnesses"]),
+    }
+    pass_entry = {
+        "index": 1,
+        "pass_iterations": iterations,
+        "total_iterations": iterations,
+        "reported_relative_residual": first_recursive,
+        "true_relative_residual_paired": paired,
+        "true_relative_residual_rounded": rounded,
+        "residual_difference_relative": difference,
+        "best_true_relative_residual": paired,
+        "status": "accept",
+    }
+    setup_ns = 1000
+    assembly_ns = 1000
+    residual_ns = 1000
+    write_ns = 1000
+    if total_ns is None:
+        total_ns = (setup_ns + assembly_ns + solve_ns
+                    + residual_ns + write_ns)
+    passes = [copy.deepcopy(pass_entry)]
+    timing = {
+        "mode": "pair", "ny": 1024, "nodes": counts["nodes"],
+        "elements": counts["elements"], "dofs": counts["dofs"],
+        "free": counts["free_dofs"], "iterations": iterations,
+        "reported_relative_residual": first_recursive,
+        "true_relative_residual_paired": paired,
+        "true_relative_residual_rounded": rounded,
+        "residual_difference_relative": difference,
+        "passes": passes,
+        "setup_ns": setup_ns, "assembly_ns": assembly_ns,
+        "solve_ns": solve_ns, "residual_ns": residual_ns,
+        "write_ns": write_ns, "total_ns": total_ns,
+    }
+    cost = {
+        "stdout_path": "/tmp/prototype.out",
+        "stderr_path": "/tmp/prototype.err",
+        "wall_s": wall_s, "user_s": 1999.0, "system_s": 0.1,
+        "cpu_s": 1999.1, "peak_rss_kib": peak_rss_kib,
+        "peak_rss_MiB": round(peak_rss_kib / 1024.0, 1),
+        "guarded_monotonic_s": guarded_monotonic_s,
+        "address_space_limit_bytes": bench.hard_address_limit(1024),
+        "timeout_s": bench.case_timeout(1024),
+    }
+    effective = 17_575_616_512
+    compute_budget = preflight.allocation_budget(1024)
+    build_estimate = preflight.BUILD_ESTIMATE_BYTES
+    build_required = (int(math.ceil(build_estimate * preflight.SAFETY_FACTOR))
+                      + preflight.RESERVE_BYTES)
+    preflight_compute = {
+        "effective_available_bytes": effective,
+        "required_bytes": compute_budget["required_bytes"],
+        "margin_bytes": effective - compute_budget["required_bytes"],
+        "margin_ok": True,
+        "swap_excluded": True,
+        "allocated_vector_bytes": compute_budget["vector_bytes"],
+        "estimated_peak_bytes": compute_budget["estimated_peak_bytes"],
+        "safety_factor": compute_budget["safety_factor"],
+        "reserve_bytes": compute_budget["reserve_bytes"],
+        "refused": False,
+    }
+    preflight_build = {
+        "effective_available_bytes": effective,
+        "required_bytes": build_required,
+        "margin_bytes": effective - build_required,
+        "margin_ok": True,
+        "swap_excluded": True,
+        "estimated_peak_bytes": build_estimate,
+        "safety_factor": preflight.SAFETY_FACTOR,
+        "reserve_bytes": preflight.RESERVE_BYTES,
+        "refused": False,
+    }
+    hard_guard = {
+        "address_space_limit_bytes": bench.hard_address_limit(1024),
+        "timeout_s": bench.case_timeout(1024),
+        "vector_count": 6,
+        "allocated_vector_bytes": compute_budget["vector_bytes"],
+        "estimated_peak_bytes": compute_budget["estimated_peak_bytes"],
+        "required_bytes": compute_budget["required_bytes"],
+        "safety_factor": compute_budget["safety_factor"],
+        "reserve_bytes": compute_budget["reserve_bytes"],
+        "timeout_reference_ny": 256,
+        "timeout_safety_factor": 8.0,
+        "timeout_base_s": 120.0,
+        "timeout_max_s": 43200.0,
+    }
+    validation = bench.validate_precision_result(parsed, counts)
+    return {
+        "counts": counts, "parsed": parsed, "timing": timing, "cost": cost,
+        "stdout_sha256": "a" * 64, "stderr_timing_line": "timing injected",
+        "preflight": preflight_compute, "build_preflight": preflight_build,
+        "hard_guard": hard_guard, "validation": validation,
+    }
+
+
+def _controlled_imports():
+    """Fixture of controlled imported files with matching pinned hashes."""
+    from contextlib import contextmanager
+
+    @contextmanager
+    def controlled():
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "controlled-imports"
+            paths = {}
+            expected = {}
+            for index, rel in enumerate(bench.IMPORTED_MODULE_PATHS):
+                target = root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(
+                    f"# controlled fixture {index} {rel}\n".encode("utf-8"))
+                paths[rel] = target
+                expected[rel] = bench.sha256_file(target)
+            with mock.patch.object(bench, "IMPORTED_MODULE_PATHS", paths), \
+                 mock.patch.object(bench, "IMPORTED_MODULE_EXPECTED_SHA256",
+                                   expected):
+                yield {"root": root, "paths": paths, "expected": expected}
+
+    return controlled()
+
+
+class Diagnostic1024Harness(unittest.TestCase):
+    def test_end_to_end_injection_uses_archived_witness_without_replay(self):
+        witness, witness_sha, witness_bytes = \
+            bench.load_archived_witness_report()
+        fake_run = _diagnostic_fake_run(witness)
+        with tempfile.TemporaryDirectory() as temporary, _controlled_imports():
+            out = Path(temporary) / "ny1024-diagnostic.json"
+            with mock.patch.object(
+                    bench, "run_precision_case",
+                    return_value=copy.deepcopy(fake_run)) as prototype, \
+                 mock.patch.object(
+                    bench, "run_witness_case",
+                    side_effect=AssertionError("witness must not be replayed")) as replay, \
+                 mock.patch.object(
+                    sys, "argv",
+                    ["bench_precision.py", "--diagnostic-1024",
+                     "--ny", "1024", "--out", str(out)]):
+                code = bench.main()
+            self.assertEqual(code, 0)
+            prototype.assert_called_once_with(1024, "pair")
+            replay.assert_not_called()
+            report = json.loads(out.read_text())
+            self.assertEqual(report["mode"], "diagnostic-1024")
+            self.assertFalse(report["partial"])
+            self.assertTrue(report["passed"])
+            self.assertFalse(report["pause_required"])
+            self.assertEqual(report["decision"],
+                             "NO_PAUSE_TRIGGERED_MANUAL_REVIEW_ONLY")
+            self.assertIs(report["authorizes_10m"], False)
+            self.assertIs(report["automatic_10m_authorization"], False)
+            self.assertFalse(report["witness"]["replayed"])
+            self.assertEqual(report["witness"]["sha256"], witness_sha)
+            self.assertEqual(report["witness"]["bytes"], witness_bytes)
+            self.assertEqual(report["witness"]["expected_sha256"],
+                             bench.ARCHIVED_WITNESS_REPORT_SHA256)
+            self.assertEqual(report["provenance"]["witness_report_sha256"],
+                             bench.ARCHIVED_WITNESS_REPORT_SHA256)
+            self.assertTrue(report["provenance"]
+                            ["witness_report_verified_before_launch"])
+            self.assertEqual(
+                set(report["provenance"]["imported_modules_sha256"]),
+                set(bench.IMPORTED_MODULE_EXPECTED_SHA256))
+            self.assertTrue(
+                report["provenance"]["imported_modules_all_pinned_match"])
+            self.assertTrue(
+                report["provenance"]["imported_modules_strict_enforced"])
+            self.assertIn("git_dirty", report["provenance"])
+            self.assertIn("is_git_worktree", report["provenance"])
+            self.assertTrue(report["prototype_block"]["completed"])
+            self.assertEqual(report["prototype_block"], report["prototype"])
+            block = report["prototype_block"]
+            self.assertEqual(block["preflight"]["allocated_vector_bytes"],
+                             201_621_600)
+            self.assertEqual(block["preflight"]["required_bytes"],
+                             1_544_093_888)
+            self.assertEqual(
+                block["preflight"]["required_bytes"],
+                2 * block["preflight"]["estimated_peak_bytes"]
+                + block["preflight"]["reserve_bytes"])
+            self.assertEqual(block["build_preflight"]["required_bytes"],
+                             1_207_959_552)
+            self.assertEqual(
+                block["build_preflight"]["required_bytes"],
+                2 * block["build_preflight"]["estimated_peak_bytes"]
+                + block["build_preflight"]["reserve_bytes"])
+            self.assertEqual(block["sample"]["hard_guard"]
+                             ["allocated_vector_bytes"], 201_621_600)
+            self.assertEqual(block["sample"]["hard_guard"]["required_bytes"],
+                             1_544_093_888)
+            self.assertEqual(block["sample"]["hard_guard"]
+                             ["estimated_peak_bytes"],
+                             preflight.allocation_budget(1024)
+                             ["estimated_peak_bytes"])
+            self.assertEqual(block["sample"]["hard_guard"]["required_bytes"],
+                             2 * block["sample"]["hard_guard"]
+                             ["estimated_peak_bytes"]
+                             + block["sample"]["hard_guard"]["reserve_bytes"])
+            self.assertEqual(block["sample"]["total_ns"],
+                             sum(block["sample"][key] for key in
+                                 ("setup_ns", "assembly_ns", "solve_ns",
+                                  "residual_ns", "write_ns")))
+            diagnostic = report["diagnostic"]
+            self.assertTrue(diagnostic["passed"])
+            self.assertEqual(diagnostic["decision"],
+                             "NO_PAUSE_TRIGGERED_MANUAL_REVIEW_ONLY")
+            self.assertIs(diagnostic["authorizes_10m"], False)
+            self.assertIs(diagnostic["automatic_10m_authorization"], False)
+            self.assertTrue(diagnostic["criteria"]["witness_archived"]["ok"])
+            self.assertTrue(diagnostic["criteria"]["prototype_block"]["ok"])
+
+    def test_witness_sha_mismatch_is_refused_before_calculation(self):
+        with tempfile.TemporaryDirectory() as temporary, _controlled_imports():
+            folder = Path(temporary)
+            tampered = folder / "ny1024-trial-traced.json"
+            tampered.write_bytes(bench.ARCHIVED_WITNESS_REPORT.read_bytes()
+                                 + b" ")
+            out = folder / "diagnostic.json"
+            with mock.patch.object(
+                    bench, "ARCHIVED_WITNESS_REPORT", tampered), \
+                 mock.patch.object(
+                    bench, "run_precision_case",
+                    side_effect=AssertionError("must not calculate")) as prototype, \
+                 mock.patch.object(
+                    sys, "argv",
+                    ["bench_precision.py", "--diagnostic-1024",
+                     "--out", str(out)]):
+                code = bench.main()
+            self.assertEqual(code, 2)
+            prototype.assert_not_called()
+            self.assertFalse(out.exists())
+            with self.assertRaisesRegex(
+                    bench.PrecisionError, "archived witness report SHA-256"):
+                bench.verify_archived_witness_report(tampered)
+            with self.assertRaisesRegex(
+                    bench.PrecisionError, "archived witness report SHA-256"):
+                bench.load_archived_witness_report(tampered)
+
+    def test_precision_1024_verifies_witness_under_lock_before_child(self):
+        events = []
+        held = {"value": False}
+
+        class FakeLock:
+            def __init__(self, path=None):
+                self.path = path
+
+            def __enter__(self):
+                held["value"] = True
+                events.append("lock_enter")
+                return self
+
+            def __exit__(self, *exc_info):
+                held["value"] = False
+                events.append("lock_exit")
+                return False
+
+        def verify_artifacts():
+            self.assertTrue(held["value"])
+            events.append("verify_artifacts")
+            return {}
+
+        original_verify_imports = bench.verify_imported_modules
+
+        def verify_imports(*args, **kwargs):
+            self.assertTrue(held["value"])
+            self.assertTrue(kwargs.get("strict", True))
+            events.append("verify_imported_modules")
+            return original_verify_imports(*args, **kwargs)
+
+        def verify_witness():
+            self.assertTrue(held["value"])
+            events.append("verify_witness")
+            return bench.ARCHIVED_WITNESS_REPORT_SHA256
+
+        with _controlled_imports(), \
+             mock.patch.object(bench.preflight, "HeavyLock", FakeLock), \
+             mock.patch.object(bench, "verify_artifacts",
+                               side_effect=verify_artifacts), \
+             mock.patch.object(bench, "verify_imported_modules",
+                               side_effect=verify_imports), \
+             mock.patch.object(bench, "verify_archived_witness_report",
+                               side_effect=verify_witness), \
+             mock.patch.object(
+                 bench.preflight, "preflight_memory",
+                 side_effect=bench.PrecisionError("injected stop")) as memory, \
+             mock.patch.object(
+                 bench.witness_harness, "execute_guarded",
+                 side_effect=AssertionError("child must not launch")) as child:
+            with self.assertRaisesRegex(bench.PrecisionError, "injected stop"):
+                bench.run_precision_case(1024, "pair")
+        self.assertEqual(events, ["lock_enter", "verify_artifacts",
+                                  "verify_imported_modules",
+                                  "verify_witness", "lock_exit"])
+        memory.assert_called_once()
+        child.assert_not_called()
+
+    def test_precision_1024_refuses_tampered_witness_inside_lock(self):
+        class FakeLock:
+            def __init__(self, path=None):
+                self.path = path
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc_info):
+                return False
+
+        with tempfile.TemporaryDirectory() as temporary, _controlled_imports():
+            tampered = Path(temporary) / "witness.json"
+            tampered.write_bytes(bench.ARCHIVED_WITNESS_REPORT.read_bytes()
+                                 + b" ")
+            with mock.patch.object(bench, "ARCHIVED_WITNESS_REPORT", tampered), \
+                 mock.patch.object(bench.preflight, "HeavyLock", FakeLock), \
+                 mock.patch.object(bench, "verify_artifacts", return_value={}), \
+                 mock.patch.object(
+                     bench.preflight, "preflight_memory",
+                     side_effect=AssertionError("preflight must not run")) as memory, \
+                 mock.patch.object(
+                     bench.witness_harness, "execute_guarded",
+                     side_effect=AssertionError("child must not launch")) as child:
+                with self.assertRaisesRegex(
+                        bench.PrecisionError, "archived witness report SHA-256"):
+                    bench.run_precision_case(1024, "pair")
+            memory.assert_not_called()
+            child.assert_not_called()
+
+    def test_failures_preserve_raw_block_and_diagnostic_even_on_error(self):
+        cases = (
+            ("preflight", preflight.PreflightError(
+                "memory preflight refused: injected")),
+            ("os_error", OSError("injected I/O failure")),
+            ("timeout", bench.witness_harness.ScaleError(
+                "prec exceeded bounded timeout 120.0s")),
+            ("signal", bench.HarnessInterrupted(int(signal.SIGTERM))),
+        )
+        for kind, error in cases:
+            with self.subTest(kind=kind):
+                with tempfile.TemporaryDirectory() as temporary:
+                    out = Path(temporary) / f"{kind}.json"
+                    with mock.patch.object(
+                            bench, "provenance", return_value={}), \
+                         mock.patch.object(
+                            bench, "environment", return_value={}), \
+                         mock.patch.object(
+                            bench, "run_witness_case",
+                            side_effect=AssertionError("no replay")), \
+                         mock.patch.object(
+                            bench, "run_precision_case",
+                            side_effect=error), \
+                         mock.patch.object(
+                            sys, "argv",
+                            ["bench_precision.py", "--diagnostic-1024",
+                             "--out", str(out)]):
+                        code = bench.main()
+                    expected = (128 + int(signal.SIGTERM)
+                                if kind == "signal" else 1)
+                    self.assertEqual(code, expected)
+                    report = json.loads(out.read_text())
+                    self.assertTrue(report["partial"])
+                    self.assertFalse(report["passed"])
+                    self.assertEqual(report["decision"], "FAILED")
+                    self.assertIs(report["authorizes_10m"], False)
+                    self.assertIs(report["automatic_10m_authorization"], False)
+                    block = report["prototype_block"]
+                    self.assertEqual(block, report["prototype"])
+                    self.assertFalse(block["completed"])
+                    self.assertEqual(block["failure_kind"], kind)
+                    self.assertIn(str(error), block["error"])
+                    diagnostic = report["diagnostic"]
+                    self.assertIsInstance(diagnostic, dict)
+                    self.assertFalse(diagnostic["passed"])
+                    self.assertEqual(diagnostic["decision"], "FAILED")
+                    self.assertIs(diagnostic["authorizes_10m"], False)
+                    self.assertIs(diagnostic["automatic_10m_authorization"],
+                                  False)
+                    self.assertTrue(diagnostic["criteria"][
+                        "prototype_block"]["issues"])
+                    if kind == "signal":
+                        self.assertEqual(report["interrupted_signal"],
+                                         int(signal.SIGTERM))
+                        self.assertEqual(block["interrupted_signal"],
+                                         int(signal.SIGTERM))
+                    else:
+                        self.assertNotIn("interrupted_signal", report)
+
+    def test_witness_refusal_under_lock_aborts_before_calculation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "lock-mismatch.json"
+            with mock.patch.object(
+                    bench, "provenance", return_value={}), \
+                 mock.patch.object(
+                    bench, "run_precision_case",
+                    side_effect=bench.ArchivedWitnessError(
+                        "archived witness report SHA-256 mismatch: "
+                        "injected")), \
+                 mock.patch.object(
+                    sys, "argv",
+                    ["bench_precision.py", "--diagnostic-1024",
+                     "--out", str(out)]):
+                code = bench.main()
+            self.assertEqual(code, 2)
+            self.assertFalse(out.exists())
+
+    def test_validation_failure_after_run_preserves_raw_block_and_diagnostic(self):
+        witness, _, _ = bench.load_archived_witness_report()
+        fake_run = _diagnostic_fake_run(
+            witness, paired=1.5e-10, rounded=1.6e-10)
+        with tempfile.TemporaryDirectory() as temporary, _controlled_imports():
+            out = Path(temporary) / "validation-fail.json"
+            with mock.patch.object(
+                    bench, "run_precision_case",
+                    return_value=copy.deepcopy(fake_run)), \
+                 mock.patch.object(
+                    bench, "run_witness_case",
+                    side_effect=AssertionError("no replay")), \
+                 mock.patch.object(
+                    sys, "argv",
+                    ["bench_precision.py", "--diagnostic-1024",
+                     "--out", str(out)]):
+                code = bench.main()
+            self.assertEqual(code, 1)
+            report = json.loads(out.read_text())
+            self.assertFalse(report["partial"])
+            self.assertFalse(report["passed"])
+            block = report["prototype_block"]
+            self.assertTrue(block["completed"])
+            self.assertFalse(block["validation_last"]["passed"])
+            self.assertIn("paired_residual_within_accept",
+                          block["validation_last"]["failures"])
+            self.assertIsNotNone(report["diagnostic"])
+            self.assertFalse(report["diagnostic"]["passed"])
+            self.assertEqual(report["diagnostic"]["decision"], "FAILED")
+            self.assertIs(report["authorizes_10m"], False)
+
+    def test_evaluator_exception_fails_closed_and_preserves_raw_block(self):
+        witness, _, _ = bench.load_archived_witness_report()
+        fake_run = _diagnostic_fake_run(witness)
+        with tempfile.TemporaryDirectory() as temporary, _controlled_imports():
+            out = Path(temporary) / "evaluator-error.json"
+            with mock.patch.object(
+                    bench, "run_precision_case",
+                    return_value=copy.deepcopy(fake_run)), \
+                 mock.patch.object(
+                    bench.diagnostic_1024, "evaluate_diagnostic",
+                    side_effect=RuntimeError("injected evaluator failure")), \
+                 mock.patch.object(
+                    sys, "argv",
+                    ["bench_precision.py", "--diagnostic-1024",
+                     "--out", str(out)]):
+                code = bench.main()
+            self.assertEqual(code, 1)
+            report = json.loads(out.read_text())
+            self.assertFalse(report["passed"])
+            self.assertTrue(report["prototype_block"]["completed"])
+            self.assertEqual(report["diagnostic"]["decision"], "FAILED")
+            self.assertIn("injected evaluator failure",
+                          " ".join(report["diagnostic"]["failures"]))
+            self.assertIs(report["diagnostic"]["authorizes_10m"], False)
+            self.assertIs(report["authorizes_10m"], False)
+
+    def test_pause_decision_exits_1_and_never_authorizes_10m(self):
+        witness, _, _ = bench.load_archived_witness_report()
+        fake_run = _diagnostic_fake_run(
+            witness, paired=8.5e-11, rounded=8.6e-11)
+        with tempfile.TemporaryDirectory() as temporary, _controlled_imports():
+            out = Path(temporary) / "pause.json"
+            with mock.patch.object(
+                    bench, "run_precision_case",
+                    return_value=copy.deepcopy(fake_run)), \
+                 mock.patch.object(
+                    sys, "argv",
+                    ["bench_precision.py", "--diagnostic-1024",
+                     "--out", str(out)]):
+                code = bench.main()
+            self.assertEqual(code, 1)
+            report = json.loads(out.read_text())
+            self.assertFalse(report["partial"])
+            self.assertFalse(report["passed"])
+            self.assertTrue(report["pause_required"])
+            self.assertEqual(report["decision"], "PAUSE")
+            self.assertEqual(report["diagnostic"]["decision"], "PAUSE")
+            self.assertTrue(report["diagnostic"]["passed"])
+            self.assertIn("true_residual_above_8e-11",
+                          report["pause_triggers"])
+            self.assertIs(report["authorizes_10m"], False)
+            self.assertIs(report["automatic_10m_authorization"], False)
+            self.assertIs(report["diagnostic"]["authorizes_10m"], False)
+            self.assertIs(report["diagnostic"]["automatic_10m_authorization"],
+                          False)
+
+    def test_explicit_diagnostic_mode_only_and_standard_cap_stays_768(self):
+        with mock.patch.object(
+                bench, "provenance",
+                side_effect=AssertionError("refusal must precede provenance")), \
+             mock.patch.object(
+                bench, "run_witness_case",
+                side_effect=AssertionError("no witness replay")) as replay, \
+             mock.patch.object(
+                bench, "run_precision_case",
+                side_effect=AssertionError("no calculation")) as prototype:
+            with self.assertRaises(preflight.PreflightError):
+                bench.measure_compare(1024)
+            with self.assertRaises(bench.PrecisionError):
+                bench.measure_diagnostic_1024(768)
+            replay.assert_not_called()
+            prototype.assert_not_called()
+        with self.assertRaises(bench.witness_harness.ScaleError):
+            bench.run_witness_case(1024, "stencil")
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "standard-1024.json"
+            with mock.patch.object(
+                    sys, "argv",
+                    ["bench_precision.py", "--ny", "1024",
+                     "--out", str(out)]):
+                code = bench.main()
+            self.assertEqual(code, 2)
+            self.assertFalse(out.exists())
+            with mock.patch.object(
+                    sys, "argv",
+                    ["bench_precision.py", "--diagnostic-1024",
+                     "--ny", "768", "--out", str(out)]):
+                with self.assertRaises(SystemExit) as caught:
+                    bench.main()
+            self.assertEqual(caught.exception.code, 2)
+
+    def test_evaluate_diagnostic_receives_exact_archived_witness_bytes(self):
+        witness, witness_sha, _ = bench.load_archived_witness_report()
+        fake_run = _diagnostic_fake_run(witness)
+        captured = {}
+
+        def capture(witness_arg, prototype_block):
+            captured["witness"] = witness_arg
+            captured["block"] = prototype_block
+            return {
+                "schema": "catory-phase5-precision-diagnostic-1024-v1",
+                "kind": "prototype-only-vs-archived-scale-witness-diagnostic",
+                "authorizes_10m": True,
+                "automatic_10m_authorization": True,
+                "passed": True,
+                "failures": [],
+                "pause_triggers": [],
+                "triggers": [],
+                "pause_required": False,
+                "decision": "NO_PAUSE_TRIGGERED_MANUAL_REVIEW_ONLY",
+            }
+
+        with mock.patch.object(
+                bench, "provenance", return_value={}), \
+             mock.patch.object(
+                bench, "environment", return_value={}), \
+             mock.patch.object(
+                bench, "run_precision_case",
+                return_value=copy.deepcopy(fake_run)), \
+             mock.patch.object(
+                bench.diagnostic_1024, "evaluate_diagnostic",
+                side_effect=capture), \
+             mock.patch.object(
+                sys, "argv",
+                ["bench_precision.py", "--diagnostic-1024", "--out",
+                 str(Path(tempfile.gettempdir()) / "unused-diagnostic.json")]):
+            report = bench.measure_diagnostic_1024()
+        self.assertEqual(captured["witness"], witness)
+        self.assertEqual(bench.load_archived_witness_report()[0],
+                         captured["witness"])
+        self.assertEqual(captured["witness"],
+                         json.loads(bench.ARCHIVED_WITNESS_REPORT.read_text()))
+        self.assertTrue(captured["block"]["completed"])
+        self.assertEqual(captured["block"]["preflight"]
+                         ["allocated_vector_bytes"], 201_621_600)
+        self.assertIs(report["authorizes_10m"], False)
+        self.assertIs(report["automatic_10m_authorization"], False)
+        self.assertIs(report["diagnostic"]["authorizes_10m"], False)
+        self.assertIs(report["diagnostic"]
+                      ["automatic_10m_authorization"], False)
+        self.assertEqual(report["witness"]["sha256"], witness_sha)
 
 
 class Ny512AnalyticAcceptance(unittest.TestCase):
@@ -1297,6 +2013,647 @@ class SignalProtectionBoundaries(unittest.TestCase):
             self.assertEqual(written["marker"], 7)
             self.assertEqual(written["interrupted_signal"],
                              int(signal.SIGTERM))
+
+    def test_sigterm_during_final_display_preserves_report_and_returns_143(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "final-display.json"
+            report = {"schema": "test-display", "passed": True,
+                      "partial": False, "marker": 143}
+            original_print = print
+            sent = []
+
+            def print_then_signal(*args, **kwargs):
+                original_print(*args, **kwargs)
+                if not sent:
+                    sent.append(True)
+                    os.kill(os.getpid(), signal.SIGTERM)
+
+            def return_with_holder(ny, result_holder=None):
+                if result_holder is not None:
+                    result_holder.append(dict(report))
+                return dict(report)
+
+            with mock.patch.object(bench, "measure_compare",
+                                   side_effect=return_with_holder), \
+                 mock.patch("builtins.print", print_then_signal):
+                code = _run_main(2, out)
+            self.assertEqual(code, 128 + int(signal.SIGTERM))
+            self.assertTrue(sent)
+            self.assertEqual(json.loads(out.read_text()), report)
+
+
+class FailureEvidenceCapture(unittest.TestCase):
+    """Inject all 4 failure cases on the real run_precision_case path without solver."""
+
+    def _valid_1024_stdout_and_stderr(self):
+        counts = preflight.counts(1024)
+        nx, ny = counts["nx"], counts["ny"]
+        stride = nx + 1
+        witness_lines = []
+        for name, node in (
+            ("left_mid", (ny // 2) * stride),
+            ("right_mid", (ny // 2) * stride + nx),
+            ("left_bottom", 0),
+            ("right_top", ny * stride + nx),
+            ("center", (ny // 2) * stride + nx // 2),
+        ):
+            i = node % stride
+            j = node // stride
+            x = bending.LENGTH * i / nx
+            y = bending.HEIGHT * (j / ny - 0.5)
+            ux, uy = bending.exact_u(x, y)
+            witness_lines.append(
+                f"witness {name} node {node} x_m {x:.17g} y_m {y:.17g} "
+                f"ux_m {ux:.17g} uy_m {uy:.17g}"
+            )
+        stdout_text = "\n".join([
+            (f"# p5prec mode pair ny {ny} nodes {counts['nodes']} "
+             f"elements {counts['elements']} dofs {counts['dofs']} "
+             f"free {counts['free_dofs']}"),
+            ("residual iterations 26187 reported_relative_residual 4.9e-11 "
+             "true_relative_residual_paired 5.0e-11 "
+             "true_relative_residual_rounded 5.1e-11 "
+             "residual_difference_relative 1.1e-11"),
+            (f"energy external_work_J {2.0 * bending.ENERGY:.17g} "
+             f"strain_energy_J {bending.ENERGY:.17g} "
+             "strain_energy_over_exact 1.0"),
+            "reaction rx_middle_N 0.0 ry_middle_N 0.0 rx_top_N 0.0",
+            "balance total_fx_N 0.0 total_fy_N 0.0 total_mz_Nm 0.0",
+            *witness_lines,
+        ]) + "\n"
+        stderr_text = (
+            "pass index=1 iterations=26187 total_iterations=26187 "
+            "reported_relative_residual=4.9e-11 "
+            "true_relative_residual_paired=5.0e-11 "
+            "true_relative_residual_rounded=5.1e-11 "
+            "residual_difference_relative=1.1e-11 "
+            "best_true_relative_residual=5.0e-11 status=accept\n"
+            f"timing mode=pair ny={ny} nodes={counts['nodes']} "
+            f"elements={counts['elements']} dofs={counts['dofs']} "
+            f"free={counts['free_dofs']} iterations=26187 "
+            "reported_relative_residual=4.9e-11 "
+            "true_relative_residual_paired=5.0e-11 "
+            "true_relative_residual_rounded=5.1e-11 "
+            "residual_difference_relative=1.1e-11 "
+            "setup_ns=1000 assembly_ns=1000 solve_ns=2000000 "
+            "residual_ns=1000 write_ns=1000 total_ns=2004000\n"
+        )
+        return stdout_text, stderr_text
+
+    def _run_simulated_diagnostic(self, execute_fn, out_path):
+        class FakeLock:
+            def __init__(self, path=None):
+                self.path = path
+            def __enter__(self):
+                return self
+            def __exit__(self, *exc_info):
+                return False
+
+        budget = preflight.allocation_budget(1024)
+        fake_mem = {
+            "effective_available_bytes": 20_000_000_000,
+            "required_bytes": budget["required_bytes"],
+            "margin_bytes": 20_000_000_000 - budget["required_bytes"],
+            "margin_ok": True,
+            "swap_excluded": True,
+            "allocated_vector_bytes": budget["vector_bytes"],
+            "estimated_peak_bytes": budget["estimated_peak_bytes"],
+            "safety_factor": budget["safety_factor"],
+            "reserve_bytes": budget["reserve_bytes"],
+            "refused": False,
+        }
+        fake_build = {
+            "effective_available_bytes": 20_000_000_000,
+            "required_bytes": 1_207_959_552,
+            "margin_bytes": 20_000_000_000 - 1_207_959_552,
+            "margin_ok": True,
+            "swap_excluded": True,
+            "estimated_peak_bytes": preflight.BUILD_ESTIMATE_BYTES,
+            "safety_factor": preflight.SAFETY_FACTOR,
+            "reserve_bytes": preflight.RESERVE_BYTES,
+            "refused": False,
+        }
+        with _controlled_imports(), \
+             mock.patch.object(bench.preflight, "HeavyLock", FakeLock), \
+             mock.patch.object(bench, "verify_artifacts", return_value={}), \
+             mock.patch.object(bench, "provenance", return_value={"sim": True}), \
+             mock.patch.object(bench, "environment", return_value={"sim": True}), \
+             mock.patch.object(bench.os, "access", return_value=True), \
+             mock.patch.object(bench.preflight, "preflight_memory",
+                               return_value=fake_mem), \
+             mock.patch.object(bench.preflight, "preflight_build",
+                               return_value=fake_build), \
+             mock.patch.object(bench.witness_harness, "execute_guarded",
+                               side_effect=execute_fn), \
+             mock.patch.object(
+                 sys, "argv",
+                 ["bench_precision.py", "--diagnostic-1024",
+                  "--out", str(out_path)]):
+            return bench.main(), fake_mem, fake_build
+
+    def test_extra_stderr_preserves_bounded_evidence_and_json_report(self):
+        stdout_text, stderr_text = self._valid_1024_stdout_and_stderr()
+        extra_stderr = stderr_text + "unexpected extra diagnostic line\n"
+
+        def fake_exec(cmd, folder, name, *, timeout, address_limit_bytes):
+            out_file = Path(folder) / f"{name}.out"
+            err_file = Path(folder) / f"{name}.err"
+            out_file.write_text(stdout_text, encoding="utf-8")
+            err_file.write_text(extra_stderr, encoding="utf-8")
+            return {
+                "stdout_path": str(out_file), "stderr_path": str(err_file),
+                "wall_s": 12.34, "user_s": 12.0, "system_s": 0.1,
+                "cpu_s": 12.1, "peak_rss_kib": 140000, "peak_rss_MiB": 136.7,
+                "guarded_monotonic_s": 12.35,
+                "address_space_limit_bytes": address_limit_bytes,
+                "timeout_s": timeout,
+            }
+
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "extra-stderr.json"
+            code, fake_mem, fake_build = self._run_simulated_diagnostic(
+                fake_exec, out)
+            self.assertEqual(code, 1)
+            report = json.loads(out.read_text())
+            self.assertTrue(report["partial"])
+            self.assertFalse(report["passed"])
+            block = report["prototype_block"]
+            self.assertFalse(block["completed"])
+            self.assertEqual(block["status"], "output_invalid")
+            self.assertEqual(block["exit_code"], 0)
+            self.assertEqual(block["preflight"], fake_mem)
+            self.assertEqual(block["build_preflight"], fake_build)
+            self.assertEqual(block["hard_guard"]["allocated_vector_bytes"],
+                             201_621_600)
+            self.assertEqual(block["cost"]["wall_s"], 12.34)
+            self.assertTrue(block["stderr"]["present"])
+            self.assertFalse(block["stderr"]["truncated"])
+            self.assertIn("unexpected extra diagnostic line",
+                          block["stderr"]["text"])
+            self.assertEqual(block["stderr"]["sha256"],
+                             bench.sha256_text(extra_stderr))
+            self.assertTrue(block["stdout"]["present"])
+            self.assertFalse(block["stdout"]["truncated"])
+            self.assertEqual(block["stdout"]["sha256"],
+                             bench.sha256_text(stdout_text))
+            self.assertEqual(block["failure_evidence"]["exit_code"], 0)
+            self.assertIsNone(block["failure_evidence"]["signal"])
+
+    def test_truncated_and_oversized_stdout_preserve_evidence(self):
+        stdout_text, stderr_text = self._valid_1024_stdout_and_stderr()
+        oversized_stdout = stdout_text + ("X" * (bench.SCALE_OUTPUT_LIMIT + 512))
+        short_stdout = "\n".join(stdout_text.splitlines()[:3]) + "\n"
+        cases = (
+            ("oversized", oversized_stdout, True, "stdout_limit"),
+            ("short_truncated", short_stdout, False, "output_invalid"),
+        )
+        for label, payload, expect_truncated, expect_status in cases:
+            with self.subTest(case=label):
+                def fake_exec(cmd, folder, name, *, timeout,
+                              address_limit_bytes, _payload=payload):
+                    out_file = Path(folder) / f"{name}.out"
+                    err_file = Path(folder) / f"{name}.err"
+                    out_file.write_text(_payload, encoding="utf-8")
+                    err_file.write_text(stderr_text, encoding="utf-8")
+                    return {
+                        "stdout_path": str(out_file),
+                        "stderr_path": str(err_file),
+                        "wall_s": 5.5, "user_s": 5.4, "system_s": 0.1,
+                        "cpu_s": 5.5, "peak_rss_kib": 120000,
+                        "peak_rss_MiB": 117.2, "guarded_monotonic_s": 5.51,
+                        "address_space_limit_bytes": address_limit_bytes,
+                        "timeout_s": timeout,
+                    }
+
+                with tempfile.TemporaryDirectory() as temporary:
+                    out = Path(temporary) / f"stdout-{label}.json"
+                    code, fake_mem, fake_build = self._run_simulated_diagnostic(
+                        fake_exec, out)
+                    self.assertEqual(code, 1)
+                    report = json.loads(out.read_text())
+                    block = report["prototype_block"]
+                    self.assertFalse(block["completed"])
+                    self.assertEqual(block["status"], expect_status)
+                    self.assertEqual(block["exit_code"], 0)
+                    self.assertTrue(block["stdout"]["present"])
+                    self.assertEqual(block["stdout"]["truncated"],
+                                     expect_truncated)
+                    self.assertEqual(block["stdout"]["sha256"],
+                                     bench.sha256_text(payload))
+                    self.assertEqual(block["stdout"]["bytes"],
+                                     len(payload.encode("utf-8")))
+                    if expect_truncated:
+                        self.assertEqual(block["stdout"]["captured_bytes"],
+                                         bench.SCALE_OUTPUT_LIMIT)
+                    else:
+                        self.assertEqual(block["stdout"]["text"], payload)
+                    self.assertTrue(block["stderr"]["present"])
+                    self.assertEqual(block["stderr"]["sha256"],
+                                     bench.sha256_text(stderr_text))
+                    self.assertEqual(block["preflight"], fake_mem)
+                    self.assertEqual(block["build_preflight"], fake_build)
+                    self.assertEqual(block["cost"]["wall_s"], 5.5)
+
+    def test_timeout_preserves_evidence_with_partial_and_absent_files(self):
+        for with_files in (True, False):
+            with self.subTest(with_files=with_files):
+                partial_out = "# p5prec partial stdout before timeout\n"
+                partial_err = "pass index=1 iterations=5000 status=restart\n"
+
+                def fake_exec(cmd, folder, name, *, timeout,
+                              address_limit_bytes, _with_files=with_files):
+                    if _with_files:
+                        (Path(folder) / f"{name}.out").write_text(
+                            partial_out, encoding="utf-8")
+                        (Path(folder) / f"{name}.err").write_text(
+                            partial_err, encoding="utf-8")
+                    raise bench.witness_harness.ScaleError(
+                        f"{name} exceeded bounded timeout {timeout}s")
+
+                with tempfile.TemporaryDirectory() as temporary:
+                    out = Path(temporary) / f"timeout-{with_files}.json"
+                    code, fake_mem, fake_build = self._run_simulated_diagnostic(
+                        fake_exec, out)
+                    self.assertEqual(code, 1)
+                    report = json.loads(out.read_text())
+                    block = report["prototype_block"]
+                    self.assertFalse(block["completed"])
+                    self.assertEqual(block["failure_kind"], "timeout")
+                    self.assertEqual(block["status"], "timeout")
+                    self.assertIsNone(block["failure_evidence"]["signal"])
+                    self.assertEqual(block["preflight"], fake_mem)
+                    self.assertEqual(block["build_preflight"], fake_build)
+                    self.assertEqual(block["hard_guard"]["timeout_s"],
+                                     bench.case_timeout(1024))
+                    self.assertIsNone(block["failure_evidence"]["cost"])
+                    if with_files:
+                        self.assertTrue(block["stdout"]["present"])
+                        self.assertEqual(block["stdout"]["text"], partial_out)
+                        self.assertEqual(block["stdout"]["sha256"],
+                                         bench.sha256_text(partial_out))
+                        self.assertTrue(block["stderr"]["present"])
+                        self.assertEqual(block["stderr"]["text"], partial_err)
+                        self.assertEqual(block["stderr"]["sha256"],
+                                         bench.sha256_text(partial_err))
+                    else:
+                        self.assertFalse(block["stdout"]["present"])
+                        self.assertIsNone(block["stdout"]["text"])
+                        self.assertIsNone(block["stdout"]["sha256"])
+                        self.assertFalse(block["stderr"]["present"])
+                        self.assertIsNone(block["stderr"]["text"])
+                        self.assertIsNone(block["stderr"]["sha256"])
+
+    def test_sigterm_preserves_evidence_exit_143_with_partial_and_absent_files(self):
+        for with_files in (True, False):
+            with self.subTest(with_files=with_files):
+                partial_out = "# p5prec partial stdout before sigterm\n"
+                partial_err = "pass index=1 iterations=9000 status=restart\n"
+                partial_time = "Command terminated by signal 9\n42.50 42.10 0.20 155000\n"
+
+                def fake_exec(cmd, folder, name, *, timeout,
+                              address_limit_bytes, _with_files=with_files):
+                    if _with_files:
+                        (Path(folder) / f"{name}.out").write_text(
+                            partial_out, encoding="utf-8")
+                        (Path(folder) / f"{name}.err").write_text(
+                            partial_err, encoding="utf-8")
+                        (Path(folder) / f"{name}.time").write_text(
+                            partial_time, encoding="utf-8")
+                    raise bench.witness_harness.HarnessInterrupted(
+                        int(signal.SIGTERM))
+
+                with tempfile.TemporaryDirectory() as temporary:
+                    out = Path(temporary) / f"sigterm-{with_files}.json"
+                    code, fake_mem, fake_build = self._run_simulated_diagnostic(
+                        fake_exec, out)
+                    self.assertEqual(code, 128 + int(signal.SIGTERM))
+                    report = json.loads(out.read_text())
+                    self.assertTrue(report["partial"])
+                    self.assertEqual(report["interrupted_signal"],
+                                     int(signal.SIGTERM))
+                    block = report["prototype_block"]
+                    self.assertFalse(block["completed"])
+                    self.assertEqual(block["failure_kind"], "signal")
+                    self.assertEqual(block["status"], "signal")
+                    self.assertEqual(block["interrupted_signal"],
+                                     int(signal.SIGTERM))
+                    self.assertEqual(block["failure_evidence"]["signal"],
+                                     int(signal.SIGTERM))
+                    self.assertEqual(block["preflight"], fake_mem)
+                    self.assertEqual(block["build_preflight"], fake_build)
+                    self.assertEqual(block["hard_guard"]["allocated_vector_bytes"],
+                                     201_621_600)
+                    if with_files:
+                        self.assertTrue(block["stdout"]["present"])
+                        self.assertEqual(block["stdout"]["text"], partial_out)
+                        self.assertEqual(block["stdout"]["sha256"],
+                                         bench.sha256_text(partial_out))
+                        self.assertTrue(block["stderr"]["present"])
+                        self.assertEqual(block["stderr"]["text"], partial_err)
+                        self.assertEqual(block["stderr"]["sha256"],
+                                         bench.sha256_text(partial_err))
+                        self.assertEqual(block["cost"]["wall_s"], 42.5)
+                        self.assertEqual(block["cost"]["peak_rss_kib"], 155000)
+                        self.assertTrue(block["cost"]["partial_from_time_file"])
+                    else:
+                        self.assertFalse(block["stdout"]["present"])
+                        self.assertIsNone(block["stdout"]["text"])
+                        self.assertIsNone(block["stdout"]["sha256"])
+                        self.assertFalse(block["stderr"]["present"])
+                        self.assertIsNone(block["stderr"]["text"])
+                        self.assertIsNone(block["stderr"]["sha256"])
+                        self.assertIsNone(block["failure_evidence"]["cost"])
+
+
+class ImportedModulesAndGitProvenance(unittest.TestCase):
+    EXPECTED_IMPORTS = (
+        "perf/phase5/scale/bench_scale.py",
+        "perf/phase5/scale/scale_preflight.py",
+        "perf/phase5/scale/gen_scale.py",
+        "plane/validation/bending.py",
+        "perf/phase5/bench.py",
+        "perf/phase5/pcg/bench_pcg.py",
+    )
+
+    def test_expected_import_inventory_and_non_at2_files_match(self):
+        self.assertEqual(
+            tuple(bench.IMPORTED_MODULE_EXPECTED_SHA256.keys()),
+            self.EXPECTED_IMPORTS)
+        self.assertEqual(
+            tuple(bench.IMPORTED_MODULE_PATHS.keys()),
+            self.EXPECTED_IMPORTS)
+        for rel in self.EXPECTED_IMPORTS[:4]:
+            path = bench.IMPORTED_MODULE_PATHS[rel]
+            self.assertTrue(path.is_file(), rel)
+            self.assertEqual(
+                bench.sha256_file(path),
+                bench.IMPORTED_MODULE_EXPECTED_SHA256[rel],
+                rel)
+        at2_imports = (
+            "perf/phase5/bench.py",
+            "perf/phase5/pcg/bench_pcg.py",
+        )
+        actual = {
+            rel: bench.sha256_file(bench.IMPORTED_MODULE_PATHS[rel])
+            for rel in at2_imports
+        }
+        mismatched = [
+            rel for rel in at2_imports
+            if actual[rel] != bench.IMPORTED_MODULE_EXPECTED_SHA256[rel]
+        ]
+        recorded = bench.verify_imported_modules(strict=False)
+        if not mismatched:
+            # Pinned archive 1e12c83: the AT2 variants are absent.
+            self.assertTrue(recorded["all_pinned_match"])
+            self.assertEqual(recorded["mismatched"], [])
+            self.assertTrue(
+                bench.verify_imported_modules(strict=True)["all_pinned_match"])
+            return
+        # AT2 worktree: standard provenance records both imports without
+        # blocking, while the real diagnostic path refuses them explicitly.
+        self.assertFalse(recorded["all_pinned_match"])
+        self.assertEqual(set(recorded["mismatched"]), set(mismatched))
+        for rel in mismatched:
+            self.assertFalse(recorded["matches_pinned"][rel])
+            self.assertEqual(recorded["sha256"][rel], actual[rel])
+        for rel in mismatched:
+            expected = dict(bench.IMPORTED_MODULE_EXPECTED_SHA256)
+            for other in mismatched:
+                if other != rel:
+                    expected[other] = actual[other]
+            with self.assertRaises(bench.ImportedModuleError) as caught:
+                bench.verify_imported_modules(
+                    expected_shas=expected, strict=True)
+            self.assertIn(rel, str(caught.exception))
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "at2-diagnostic-refused.json"
+            captured = io.StringIO()
+            with mock.patch.object(
+                    bench, "run_precision_case",
+                    side_effect=AssertionError("no calculation")) as calc, \
+                 mock.patch.object(
+                    bench.witness_harness, "execute_guarded",
+                    side_effect=AssertionError("no child")) as child, \
+                 mock.patch.object(sys, "stderr", captured), \
+                 mock.patch.object(
+                    sys, "argv",
+                    ["bench_precision.py", "--diagnostic-1024",
+                     "--out", str(out)]):
+                code = bench.main()
+            self.assertEqual(code, 2)
+            message = captured.getvalue()
+            self.assertIn(
+                f"imported module {mismatched[0]} SHA-256 mismatch", message)
+            self.assertIn("refusing mutated import", message)
+            self.assertFalse(out.exists())
+            calc.assert_not_called()
+            child.assert_not_called()
+
+    def test_mutation_of_each_import_refused_in_diagnostic_and_recorded_in_standard(self):
+        class FakeLock:
+            def __init__(self, path=None):
+                self.path = path
+            def __enter__(self):
+                return self
+            def __exit__(self, *exc_info):
+                return False
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            base_paths = {}
+            base_shas = {}
+            for index, rel in enumerate(self.EXPECTED_IMPORTS):
+                target = root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                content = f"# clean fixture {index} {rel}\n".encode("utf-8")
+                target.write_bytes(content)
+                base_paths[rel] = target
+                base_shas[rel] = bench.sha256_file(target)
+
+            # Clean set passes strict verification.
+            clean = bench.verify_imported_modules(
+                module_paths=base_paths, expected_shas=base_shas, strict=True)
+            self.assertTrue(clean["all_pinned_match"])
+            self.assertEqual(clean["mismatched"], [])
+            self.assertEqual(clean["sha256"], base_shas)
+
+            for mutated_rel in self.EXPECTED_IMPORTS:
+                with self.subTest(mutated=mutated_rel):
+                    original = base_paths[mutated_rel].read_bytes()
+                    mutated_bytes = original + b"# silent mutation\n"
+                    base_paths[mutated_rel].write_bytes(mutated_bytes)
+                    mutated_sha = bench.sha256_file(base_paths[mutated_rel])
+                    try:
+                        # Strict mode refuses the mutation.
+                        with self.assertRaises(bench.ImportedModuleError) as caught:
+                            bench.verify_imported_modules(
+                                module_paths=base_paths,
+                                expected_shas=base_shas, strict=True)
+                        self.assertIn(mutated_rel, str(caught.exception))
+
+                        # Non-strict mode (standard/historical compare) records
+                        # real SHA and mismatch without blocking.
+                        recorded = bench.verify_imported_modules(
+                            module_paths=base_paths,
+                            expected_shas=base_shas, strict=False)
+                        self.assertFalse(recorded["all_pinned_match"])
+                        self.assertEqual(recorded["mismatched"], [mutated_rel])
+                        self.assertFalse(recorded["matches_pinned"][mutated_rel])
+                        self.assertEqual(recorded["sha256"][mutated_rel],
+                                         mutated_sha)
+                        self.assertEqual(
+                            recorded["expected_sha256"][mutated_rel],
+                            base_shas[mutated_rel])
+
+                        # Under lock in run_precision_case(1024, "pair"),
+                        # mutation is refused before preflight or child launch.
+                        with mock.patch.object(
+                                bench, "IMPORTED_MODULE_PATHS", base_paths), \
+                             mock.patch.object(
+                                bench, "IMPORTED_MODULE_EXPECTED_SHA256",
+                                base_shas), \
+                             mock.patch.object(
+                                bench.preflight, "HeavyLock", FakeLock), \
+                             mock.patch.object(
+                                bench, "verify_artifacts", return_value={}), \
+                             mock.patch.object(
+                                bench.preflight, "preflight_memory",
+                                side_effect=AssertionError("no preflight")) as mem, \
+                             mock.patch.object(
+                                bench.witness_harness, "execute_guarded",
+                                side_effect=AssertionError("no child")) as child:
+                            with self.assertRaises(bench.ImportedModuleError):
+                                bench.run_precision_case(1024, "pair")
+                            mem.assert_not_called()
+                            child.assert_not_called()
+
+                        # CLI --diagnostic-1024 refuses with exit code 2 and
+                        # removes the empty output file.
+                        out = root / f"diag-{mutated_rel.replace('/', '_')}.json"
+                        with mock.patch.object(
+                                bench, "IMPORTED_MODULE_PATHS", base_paths), \
+                             mock.patch.object(
+                                bench, "IMPORTED_MODULE_EXPECTED_SHA256",
+                                base_shas), \
+                             mock.patch.object(
+                                bench, "verify_artifacts",
+                                return_value={
+                                    "pcg_source_sha256": bench.PCG_SOURCE_SHA256,
+                                    "generated_source_sha256":
+                                        bench.PRECISION_GENERATED_SOURCE_SHA256,
+                                    "generated_source_regenerated_match": True,
+                                    "precision_binary_sha256":
+                                        bench.PRECISION_BINARY_SHA256,
+                                    "witness_generated_source_sha256":
+                                        bench.WITNESS_SOURCE_SHA256,
+                                    "witness_generated_source_regenerated_match": True,
+                                    "witness_binary_sha256": bench.WITNESS_SHA256,
+                                }), \
+                             mock.patch.object(
+                                bench, "run_precision_case",
+                                side_effect=AssertionError("no calc")) as calc, \
+                             mock.patch.object(
+                                sys, "argv",
+                                ["bench_precision.py", "--diagnostic-1024",
+                                 "--out", str(out)]):
+                            code = bench.main()
+                        self.assertEqual(code, 2)
+                        self.assertFalse(out.exists())
+                        calc.assert_not_called()
+                    finally:
+                        base_paths[mutated_rel].write_bytes(original)
+
+    def test_git_dirty_state_and_nested_archive_null(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            outer = Path(temporary) / "outer"
+            outer.mkdir()
+            env = dict(os.environ)
+            env.update({
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "test",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "test",
+            })
+            subprocess.run(["git", "init", "-q", str(outer)], check=True,
+                           capture_output=True, env=env)
+            (outer / "file.txt").write_text("clean\n")
+            subprocess.run(["git", "-C", str(outer), "add", "file.txt"],
+                           check=True, capture_output=True, env=env)
+            subprocess.run(["git", "-C", str(outer), "commit", "-qm", "init"],
+                           check=True, capture_output=True, env=env)
+            expected_head = subprocess.run(
+                ["git", "-C", str(outer), "rev-parse", "HEAD"],
+                check=True, capture_output=True, text=True, env=env).stdout.strip()
+
+            # Clean real worktree.
+            clean_state = bench.git_worktree_state(outer)
+            self.assertTrue(clean_state["is_git_worktree"])
+            self.assertEqual(clean_state["git_head"], expected_head)
+            self.assertIs(clean_state["git_dirty"], False)
+            self.assertEqual(clean_state["git_modified_files"], [])
+            self.assertIs(clean_state["git_modified_truncated"], False)
+
+            # Dirty real worktree.
+            (outer / "file.txt").write_text("modified\n")
+            dirty_state = bench.git_worktree_state(outer)
+            self.assertTrue(dirty_state["is_git_worktree"])
+            self.assertEqual(dirty_state["git_head"], expected_head)
+            self.assertIs(dirty_state["git_dirty"], True)
+            self.assertTrue(any("file.txt" in entry
+                                for entry in dirty_state["git_modified_files"]))
+
+            # Nested archive inside the dirty worktree must yield null, not
+            # inherit outer HEAD or outer dirty state.
+            nested = outer / "archive"
+            nested.mkdir()
+            nested_state = bench.git_worktree_state(nested)
+            self.assertFalse(nested_state["is_git_worktree"])
+            self.assertIsNone(nested_state["git_head"])
+            self.assertIsNone(nested_state["git_dirty"])
+            self.assertIsNone(nested_state["git_modified_files"])
+            self.assertIsNone(nested_state["git_modified_truncated"])
+
+            # Plain directory outside git also yields null.
+            plain = Path(temporary) / "plain"
+            plain.mkdir()
+            plain_state = bench.git_worktree_state(plain)
+            self.assertFalse(plain_state["is_git_worktree"])
+            self.assertIsNone(plain_state["git_head"])
+            self.assertIsNone(plain_state["git_dirty"])
+            self.assertIsNone(plain_state["git_modified_files"])
+            self.assertIsNone(plain_state["git_modified_truncated"])
+
+            # Provenance propagates git_dirty=None for nested archive and
+            # git_dirty=True for dirty real worktree.
+            artifacts = {
+                "pcg_source_sha256": bench.PCG_SOURCE_SHA256,
+                "generated_source_sha256": bench.PRECISION_GENERATED_SOURCE_SHA256,
+                "generated_source_regenerated_match": True,
+                "precision_binary_sha256": bench.PRECISION_BINARY_SHA256,
+                "witness_generated_source_sha256": bench.WITNESS_SOURCE_SHA256,
+                "witness_generated_source_regenerated_match": True,
+                "witness_binary_sha256": bench.WITNESS_SHA256,
+            }
+            with mock.patch.object(bench, "REPOSITORY", nested), \
+                 mock.patch.object(bench, "verify_artifacts",
+                                   return_value=artifacts):
+                prov_nested = bench.provenance(strict_imports=False)
+            self.assertFalse(prov_nested["is_git_worktree"])
+            self.assertIsNone(prov_nested["git_head"])
+            self.assertIsNone(prov_nested["git_dirty"])
+            self.assertIsNone(prov_nested["git_modified_files"])
+
+            with mock.patch.object(bench, "REPOSITORY", outer), \
+                 mock.patch.object(bench, "verify_artifacts",
+                                   return_value=artifacts):
+                prov_dirty = bench.provenance(strict_imports=False)
+            self.assertTrue(prov_dirty["is_git_worktree"])
+            self.assertEqual(prov_dirty["git_head"], expected_head)
+            self.assertIs(prov_dirty["git_dirty"], True)
+            self.assertTrue(any("file.txt" in entry
+                                for entry in prov_dirty["git_modified_files"]))
 
 
 if __name__ == "__main__":

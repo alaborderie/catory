@@ -391,13 +391,16 @@ not part of the `plane` solver.
 | [Matrix-free PCG](perf/phase5/pcg/README.md) | Jacobi-preconditioned solve on one thread | The bending case only, `ny <= 128` |
 | [Distributed operator](perf/phase5/distributed/README.md) | `Kx` split between local processes with halo exchange | One host, no distributed solve |
 | [Vulkan operator](perf/phase5/gpu/README.md) | FP64 `Kx` on a GPU | Accepts only the PCI id `1002:73bf`; product only |
-| [Hybrid PCG](perf/phase5/gpu_pcg/README.md) | Vulkan FP64 projected product with CPU Jacobi PCG | One trial each at `ny = 8` and `16`, no demonstrated speedup |
-| [Precision study](perf/phase5/precision/README.md) | Paired displacement accumulation compared with the five-vector stencil | Isolated trials through `ny = 768` |
+| [Hybrid PCG](perf/phase5/gpu_pcg/README.md) | Vulkan FP64 projected product with CPU Jacobi PCG | [CPU and hybrid comparison](perf/phase5/gpu_pcg/COMPARISON.md) at `ny = 8` and `16`, one trial each, no demonstrated speedup |
+| [Precision study](perf/phase5/precision/README.md) | Paired displacement accumulation compared with the five-vector stencil | Paired trials through `ny = 768`. A [single diagnostic](perf/phase5/precision/PROTOCOLE_1024.md) at `ny = 1024` took 26,187 iterations. No demonstrated speedup. |
 | [Isolated stencil scale](perf/phase5/scale/README.md) | Matrix-free stencil PCG, one Blood thread, single sequential trials on the bending case up to `ny = 1024` | 4,200,450 total DOFs and 4,200,447 free at `ny = 1024`; no full nodal oracle or determinism proof; PAUSE before 10 million DOFs; not the integrated engine |
-| [Parallel stencil prototype](perf/phase5/parallel/README.md) | Parallel variant of the same stencil PCG prototype, one to 16 threads | Measured through `ny = 256` with one trial per configuration at that level. The new cap is `ny = 512`. Reported gains apply only within this prototype series through `ny = 256`. |
+| [Parallel stencil prototype](perf/phase5/parallel/README.md) | Parallel variant of the same stencil PCG prototype, one to 16 threads | Complete campaigns through `ny = 256` with one trial per configuration at that level. The new cap is `ny = 512`. Reported gains apply only within this prototype series through `ny = 256`. |
 
 The isolated stencil trials are all sequential one-thread runs; the parallel
-prototype is a separate code path. Its new `ny = 512` limit remains unmeasured.
+prototype is a separate code path. The [partial trial at `ny = 512`](perf/phase5/parallel/results/ny512-parallel-traced.json)
+stopped at two threads. The true residual passed, but the `left_bottom` displacement
+differed from the reference by more than the allowed tolerance. No speedup can be
+inferred at this level.
 A [single regression run](perf/phase5/parallel/results/ny128-regression-512-cap.json)
 at `ny = 128` reproduced the six archived output hashes. This single run
 cannot establish repeatability. Both prototypes run separately from the

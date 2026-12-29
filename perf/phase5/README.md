@@ -6,9 +6,9 @@ solveur `plane` linéaire Blood existant sur un petit cas de flexion pure déjà
 
 ## Provenance épinglée par campagne
 
-Quatre campagnes sont enregistrées avec une identité explicite, chacune fixée
-par son commit et le SHA-256 exact de ses 38 sources solveur (`workspace.blood`,
-`fem/*.blood`, `plane/src/*.blood`) :
+Quatre campagnes mesurées et une identité de build non mesurée sont enregistrées
+avec une identité explicite, chacune fixée par son commit et le SHA-256 exact de
+ses 38 sources solveur (`workspace.blood`, `fem/*.blood`, `plane/src/*.blood`) :
 
 - `70f71081` : commit `70f71081ead7d1f41baf301ea0a03adeca582290`, sources
   SHA-256 `7192d8b46245eaf1472a5477cfcc1f22353d6d2a8c4e37845175048fea7e2c13`,
@@ -41,11 +41,19 @@ par son commit et le SHA-256 exact de ses 38 sources solveur (`workspace.blood`,
   `93e6d91d` porte exactement ces 38 sources ; elles diffèrent de `e3d01d94`
   par `plane/src/at2_spectral.blood` et `plane/src/at2_spectral_tests.blood`,
   hors du chemin linéaire élastique mesuré.
+- `d1ddcd1` (identité de build non mesurée, sans campagne ni rapport JSON) :
+  commit `d1ddcd19d431455f8caa1526ac52d460100a4cf1`, sources SHA-256
+  `ab2ec60244302c06353e25184ae516d755e11adc49db9253b09a182367fcdb03`
+  (calculées depuis l'archive propre de ce commit), binaire `plane` reconstruit
+  proprement avec Blood `0.0.22` (`plane.main --opt 2`) et vérifié sans
+  recompilation SHA-256
+  `3adcf1221ebda0c89158cede1a4fadbd8f7d624cc4492b18645e98e151bbb6ab`.
 
-Le harnais accepte une campagne explicite (`--campaign 70f71081`,
-`--campaign ba421d34`, `--campaign e3d01d94` ou `--campaign 93e6d91d`, sinon
-identité déduite de l'empreinte exacte des sources) et refuse toute autre
-empreinte, toute incohérence campagne/sources et toute mutation. Aucune dépendance aux sources
+Le harnais accepte une campagne ou identité explicite (`--campaign 70f71081`,
+`--campaign ba421d34`, `--campaign e3d01d94`, `--campaign 93e6d91d` ou
+`--campaign d1ddcd1`, sinon identité déduite de l'empreinte exacte des sources)
+et refuse toute autre empreinte, toute incohérence campagne/sources et toute
+mutation. Aucune dépendance aux sources
 `solid` n'existe dans ce périmètre : le profil ne construit et ne vérifie que
 `plane`, et aucun guide, script, test ou rapport de `perf/phase5/` hors
 `scale/`, `parallel/` et `JOURNAL.md` ne référence `solid`. Dans une copie sans Git, dans un dépôt Git simulé sans l'objet de
@@ -61,9 +69,10 @@ inchangée : `mutation_git_worktree` ; contenu de source modifié :
 `divergence_sources_hash`). Le rapport distingue le contrôle par l'objet Git
 contre le commit de la campagne (`hash_and_commit_match`), l'historique absent
 (`hash_only_commit_unavailable`), l'absence de dépôt propre
-(`hash_only_no_git`) et les divergences. Les tests couvrent les quatre
-campagnes hors Git, sans objet privé, avec refus des mutations et des
-incohérences de campagne.
+(`hash_only_no_git`) et les divergences. Les tests couvrent les cinq versions
+hors Git (quatre campagnes mesurées et l'identité de build non mesurée
+`d1ddcd1`), sans objet privé, avec refus des mutations et des incohérences de
+campagne.
 
 Chaque binaire est construit avec Blood `0.0.22 (#22a8a91f, store vintage
 #97d9c993)`. Les reconstructions propres de `ba421d34` et de `e3d01d94` ont été
@@ -425,6 +434,8 @@ Les campagnes historiques `70f71081` (`7192d8b4…` / `4384e3fd…`),
 `ba421d34` (`12a6dd34…` / `fcf858a4…`) et `e3d01d94` (`4be46a69…` /
 `8335398a…`) exigent leurs arbres anciens ; elles ne sont pas rejouables depuis
 la copie AT2 (`6a928591…` / `084ca858…`).
+`d1ddcd1` admet exactement l'archive de ce commit (`ab2ec602…` / `3adcf122…`)
+comme identité de build non mesurée, sans rapport de campagne.
 `70f71081` est vérifié octet pour octet par `bench.verify_archived_report`
 (SHA-256 figé, rejet d'une copie altérée). Pour `ba421d34`, `e3d01d94` (comme
 pour `93e6d91d`), `test_bench.CampaignReportIntegrity` ne contrôle que le schéma,

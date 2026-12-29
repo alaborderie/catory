@@ -285,7 +285,9 @@ class Article(unittest.TestCase):
                 "Décision de PAUSE avant dix millions de DDL",
                 "Prototype PCG parallèle plafonné",
                 "Le plafond est passé à <code>ny=512</code>",
-                "Les mesures parallèles s’arrêtent à <code>ny=256</code>",
+                "Les campagnes parallèles complètes s’arrêtent à <code>ny=256</code>",
+                "perf/phase5/parallel/results/ny512-parallel-traced.json",
+                "ni répétabilité ni accélération",
                 "Trois séries distinctes, sans extrapolation",
                 "prototype PCG sans matrice", "aucune accélération entre",
                 "ni loi d'échelle",
@@ -712,6 +714,10 @@ class Update(unittest.TestCase):
             for index, change in enumerate(changes):
                 with self.subTest(key=key, mutation=index):
                     self.refused(key, change)
+        self.refused("par512", lambda d: d.update(passed=True))
+        self.refused("par512", lambda d: d["configs"].update(t4={}))
+        self.refused("par512", lambda d: d["configs"]["t2"]["samples_detail"][0]
+                     ["comparison_to_reference"]["witness_gaps"].update(left_bottom=0))
         self.refused("par128", lambda d: d["configs"]["t2"]["timing"]["solve_ns"].update(
             median=10 ** 9))
         for key in ("par128", "par256"):
@@ -732,6 +738,11 @@ class Update(unittest.TestCase):
                 "plane/validation/history/bilayer-d3306bb5.json",
                 "plane/validation/history/thermoelastic-d3306bb5.json",
                 "perf/pcg/results/history/bending-integrated-ny512-t4-12a6dd34.json",
+                "perf/pcg/results/history/bending-integrated-ny512-t4-6a928591.json",
+                "plane/validation/history/results-6a928591.json",
+                "plane/validation/history/le1-replay-6a928591.json",
+                "plane/validation/history/bilayer-6189aa90.json",
+                "plane/validation/history/thermoelastic-6189aa90.json",
                 "perf/pcg/results/history/bending-integrated-ny512-t4-4be46a69.json",
                 "plane/validation/history/results-4be46a69.json",
                 "plane/validation/history/le1-replay-4be46a69.json",

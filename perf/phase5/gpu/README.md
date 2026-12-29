@@ -168,12 +168,13 @@ non nuls, unité sur un appui, coins. Soit **16 cas**, seuil `1e-12` :
   et sélection refusant `llvmpipe`, un mauvais GPU ou l'absence de
   `shaderFloat64`.
 
-Les tests de provenance couvrent les quatre campagnes par empreinte exacte
-(`70f71081`, `ba421d34`, `e3d01d94` J2 et `93e6d91d` AT2, identités et SHA
-distincts), l'acceptation hors Git sans objet privé, le refus d'une incohérence
-campagne/sources et le refus d'une source mutée via
-`bench_gpu.build_provenance` ; `pinned_base_commit` suit le commit de la
-campagne (`93e6d91d`, `e3d01d94`, `ba421d34` ou `70f71081`). Le prototype GPU reste
+Les tests de provenance couvrent les cinq versions par empreinte exacte
+(`70f71081`, `ba421d34`, `e3d01d94` J2, `93e6d91d` AT2 et l'identité de build
+non mesurée `d1ddcd1`, identités et SHA distincts), l'acceptation hors Git sans
+objet privé, le refus d'une incohérence campagne/sources et le refus d'une
+source mutée via `bench_gpu.build_provenance` ; `pinned_base_commit` suit le
+commit de la version (`d1ddcd1`, `93e6d91d`, `e3d01d94`, `ba421d34` ou
+`70f71081`). Le prototype GPU reste
 autonome : sa référence Blood est sa propre source, sans binaire `plane` ni
 dépendance aux sources `solid`.
 
@@ -262,9 +263,10 @@ Résultats mesurés, médianes (min–max sur 3 tours) :
   sources solveur historiques
   `7192d8b46245eaf1472a5477cfcc1f22353d6d2a8c4e37845175048fea7e2c13`
   (`hash_and_commit_match`, inchangées). Le harnais actualisé accepte
-  explicitement les quatre campagnes par SHA distincts — `70f71081`
-  (`7192d8b4…`), `ba421d34` (`12a6dd34…`), `e3d01d94` J2 (`4be46a69…`) et
-  `93e6d91d` AT2 (`6a928591…`) —
+  explicitement les cinq versions par SHA distincts — `70f71081`
+  (`7192d8b4…`), `ba421d34` (`12a6dd34…`), `e3d01d94` J2 (`4be46a69…`),
+  `93e6d91d` AT2 (`6a928591…`) et l'identité de build non mesurée `d1ddcd1`
+  (`ab2ec602…`) —
   et inscrit `campaign`,
   `campaign_commit`, `pinned_base_commit` égal au commit de la campagne,
   `campaign_solver_sources_sha256` et `campaign_solver_binary_sha256` ; le JSON

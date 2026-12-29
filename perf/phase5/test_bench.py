@@ -717,11 +717,12 @@ class CampaignIdentityAndFingerprints(unittest.TestCase):
     def test_registered_campaigns_are_unique_and_include_at2(self):
         entries = bench.SOLVER_VERSIONS
         self.assertEqual(
-            sorted(entries), ["70f71081", "93e6d91d", "ba421d34", "e3d01d94"]
+            sorted(entries),
+            ["70f71081", "93e6d91d", "ba421d34", "d1ddcd1", "e3d01d94"],
         )
-        self.assertEqual(len({entry["commit"] for entry in entries.values()}), 4)
-        self.assertEqual(len({entry["sources_sha256"] for entry in entries.values()}), 4)
-        self.assertEqual(len({entry["binary_sha256"] for entry in entries.values()}), 4)
+        self.assertEqual(len({entry["commit"] for entry in entries.values()}), 5)
+        self.assertEqual(len({entry["sources_sha256"] for entry in entries.values()}), 5)
+        self.assertEqual(len({entry["binary_sha256"] for entry in entries.values()}), 5)
         j2 = entries["e3d01d94"]
         self.assertEqual(
             j2["commit"], "e3d01d94ca76d236807e5902ee0047744b5d65b2"
@@ -745,6 +746,19 @@ class CampaignIdentityAndFingerprints(unittest.TestCase):
         self.assertEqual(
             at2["binary_sha256"],
             "084ca858945cbfdeb05de4210d0d0d96253a562ad03d18bf8d6b390a5a98491b",
+        )
+        d1ddcd1 = entries["d1ddcd1"]
+        self.assertEqual(
+            d1ddcd1["commit"],
+            "d1ddcd19d431455f8caa1526ac52d460100a4cf1",
+        )
+        self.assertEqual(
+            d1ddcd1["sources_sha256"],
+            "ab2ec60244302c06353e25184ae516d755e11adc49db9253b09a182367fcdb03",
+        )
+        self.assertEqual(
+            d1ddcd1["binary_sha256"],
+            "3adcf1221ebda0c89158cede1a4fadbd8f7d624cc4492b18645e98e151bbb6ab",
         )
 
     def test_all_campaigns_accepted_by_exact_hash_without_git(self):

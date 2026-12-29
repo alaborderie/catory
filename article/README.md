@@ -14,9 +14,10 @@ de `ladder-797eff4.json`, comparé à la campagne historique `ladder.json`. L'é
 vient de `python/studies/notched_beam/mesh_refinement/results.json` (binaire historique pré-J2). Les
 paliers PCG isolés séquentiels viennent de `perf/phase5/scale/results/ny384-trial-traced.json`,
 `ny512-trial-traced.json`, `ny768-trial-traced.json` et `ny1024-trial-traced.json`, avec la décision
-`ny1024-pause.json` ; les campagnes du prototype parallèle (mesuré jusqu’à `ny=256`, plafond actuel `ny=512`) viennent de
-`perf/phase5/parallel/results/ny128-parallel-traced.json` et `ny256-parallel-traced.json`. Ces deux
-prototypes restent distincts du moteur `plane` intégré. La note sur le tirant couplé vient de
+`ny1024-pause.json` ; les campagnes complètes du prototype parallèle viennent de
+`perf/phase5/parallel/results/ny128-parallel-traced.json` et `ny256-parallel-traced.json`. Le rapport partiel
+`ny512-parallel-traced.json` documente l’arrêt à deux fils sur le témoin `left_bottom`.
+Ces deux prototypes restent distincts du moteur `plane` intégré. La note sur le tirant couplé vient de
 `reinforced/README.md`. La commande `make -C reinforced test verify-tie2d` vérifie
 les cas non affines et la comparaison analytique du béton élastique avec acier
 élastoplastique. La validation expérimentale reste ouverte.
@@ -26,9 +27,11 @@ par les chiffres arrête la construction (`claim`). Les cas et les niveaux atten
 dans `CMP_LEVELS` et `C3M_LEVELS`. La mesure de flexion 2D sur le moteur intégré (`m2di`)
 vérifie aussi l'empreinte des sources publiées `workspace.blood`, `fem/*.blood` et
 `plane/src/*.blood` ; les sections LE1, bicouche et thermoélastique vérifient de même les
-empreintes courantes de leurs sources. Les archives de `plane/validation/history/` et
-`perf/pcg/results/history/` distinguent les mesures antérieures au correctif J2 de celles
-antérieures à la correction mécanique spectrale. La section cohésive vérifie les états, les bilans, les points de référence
+empreintes courantes de leurs sources. Les dossiers `plane/validation/history/` et
+`perf/pcg/results/history/` conservent notamment les mesures effectuées avant chacune
+des trois modifications du solveur que décrit l’article (correctif J2, correction
+mécanique spectrale et recherche par triplets). La section cohésive vérifie les
+états, les bilans, les points de référence
 et les empreintes du rapport `benchmarks/cohesive/results.json`, ainsi que la concordance des
 sources présentes, depuis `benchmarks/cohesive/README.md` et `damage/README.md`.
 

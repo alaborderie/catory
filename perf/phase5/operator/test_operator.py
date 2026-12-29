@@ -526,7 +526,10 @@ class OperatorProvenanceWithoutPrivateHistory(unittest.TestCase):
 class OperatorCampaignIdentity(unittest.TestCase):
     def test_all_campaigns_accepted_by_exact_hash_without_git(self):
         bench = bench_operator.bench
-        self.assertEqual(len(bench.SOLVER_VERSIONS), 4)
+        self.assertEqual(
+            sorted(bench.SOLVER_VERSIONS),
+            ["70f71081", "93e6d91d", "ba421d34", "d1ddcd1", "e3d01d94"],
+        )
         for name, entry in sorted(bench.SOLVER_VERSIONS.items()):
             for requested in (name, None):
                 with self.subTest(campaign=name, requested=requested), \

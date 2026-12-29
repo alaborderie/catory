@@ -269,15 +269,18 @@ class ProvenanceBiVersion(Base):
     def test_all_campaigns_accepted_and_campaign_mismatch_refused(self):
         bench = bench_gpu.bench
         names = sorted(bench.SOLVER_VERSIONS)
-        self.assertEqual(len(names), 4)
+        self.assertEqual(
+            names,
+            ["70f71081", "93e6d91d", "ba421d34", "d1ddcd1", "e3d01d94"],
+        )
         sources = {
             bench.SOLVER_VERSIONS[name]["sources_sha256"] for name in names
         }
         binaries = {
             bench.SOLVER_VERSIONS[name]["binary_sha256"] for name in names
         }
-        self.assertEqual(len(sources), 4)
-        self.assertEqual(len(binaries), 4)
+        self.assertEqual(len(sources), 5)
+        self.assertEqual(len(binaries), 5)
         campaign, entry = current_solver_campaign()
         env, prov = bench_gpu.build_provenance(REFERENCE, SHADER, SCRIPT)
         self.assertEqual(prov["campaign"], campaign)
