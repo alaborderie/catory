@@ -11,9 +11,9 @@ modifié. L'import, l'édition et l'export ne lancent aucun calcul.
   - `read_gmsh(path, *, unit)` et `parse_gmsh_text(text, *, unit)` :
     import strict MSH 2.2 ASCII 2D. `unit` est obligatoire et vaut `"m"` ou
     `"mm"`; les coordonnées sont converties en mètres SI.
-  - `import_gmsh(path, *, unit, E_Pa, nu, thickness_m)` : renvoie un
-    `EditorModel` SI complet (maillage, groupes physiques, matériau élastique
-    en contraintes planes, épaisseur).
+  - `import_gmsh(path, *, unit, E_Pa, nu, thickness_m, hypothesis="plane_stress")`
+    renvoie un `EditorModel` SI avec maillage, groupes physiques, matériau,
+    épaisseur et hypothèse 2D.
   - `EditorModel` : modèle éditable. Nœuds, triangles T3, matériau élastique
     (`E_Pa`, `nu`), épaisseur (`thickness_m`), contraintes nodales
     (`fix`), charges nodales (`force`), groupes physiques.
@@ -78,7 +78,7 @@ modifié. L'import, l'édition et l'export ne lancent aucun calcul.
       trou. Ces mécanismes et le conditionnement numérique restent du ressort
       de `plane`.
   - `model.save(path)` / `EditorModel.load(path)` : JSON versionné
-    (`format: "catory-editor-model"`, version 1, 2 ou 3), unités SI explicites,
+    (`format: "catory-editor-model"`, version 1, 2, 3 ou 4), unités SI explicites,
     écriture atomique, relecture stricte.
   - `model.to_plane_text()` / `model.write_plane(path)` : entrée texte
     complète pour `plane`, sans commentaire, lignes LF, ordre canonique
@@ -162,6 +162,25 @@ printf 'Comparaison vérifiée dans %s\n' "$OUT/delta.csv"
 )
 ```
 
+## Choisir l'hypothèse 2D
+
+Par défaut, `plane_stress` impose une contrainte hors plan nulle (contraintes
+planes). Pour imposer une déformation hors plan nulle (déformations planes),
+choisir `plane_strain` à l'import Gmsh T3. La contrainte `szz` peut alors être
+non nulle. L'épaisseur reste obligatoire dans les deux cas.
+
+```sh
+python3 ui/editor/run.py import piece.msh --unit mm --E 70e9 --nu 0.33 \
+  --thickness 0.002 --hypothesis plane_strain --model piece.json --plane piece.txt
+```
+
+En Python, passer `hypothesis="plane_strain"` à `import_gmsh` ou appeler
+`model.set_hypothesis("plane_strain")`. Dans la liste des opérations de
+`edit`, utiliser `{"op":"set_hypothesis","hypothesis":"plane_strain"}`.
+Seules ces deux clés sont admises. Pour revenir aux contraintes planes,
+remplacer la valeur par `"plane_stress"`. Une valeur invalide laisse le
+modèle intact.
+
 ## Du maillage au calcul
 
 Cet exemple suppose un maillage connecté avec un groupe de nœuds `appui`
@@ -209,9 +228,14 @@ Le JSON UTF-8 impose les clés exactes de chaque version.
   les clés de cet exemple `{"group": "insert", "E_Pa": 210000000000.0, "nu": 0.3}`.
   Les doublons de groupe sont refusés. Les v1 et v2 interdisent cette clé.
 
-Toute autre version est refusée. L'écriture trie les affectations par groupe
-et utilise la v3 dès qu'il en existe une. Sans affectation, elle conserve
-la v2 avec pressions persistantes et la v1 sans pression persistante.
+- La v4 exige exactement les clés de la v3 et `hypothesis`, avec la valeur
+  `"plane_strain"` ou `"plane_stress"`. Les listes `pressures` et
+  `material_assignments` restent obligatoires même vides. Les versions
+  précédentes interdisent `hypothesis` et impliquent `plane_stress`.
+
+Toute autre version est refusée. L'écriture trie les affectations par groupe.
+Elle produit la v4 en déformations planes. En contraintes planes, elle produit
+la v3 avec affectations, sinon la v2 avec pressions et la v1 sans pressions.
 
 ```json
 {
@@ -297,12 +321,21 @@ Le texte produit est directement celui lu par `plane/src/input.blood` :
 `thickness` et `material` uniques, `node`/`element` aux identifiants `1..n`
 dans l'ordre du modèle, puis une ligne `material_element ID E_Pa nu` par
 cellule explicitement affectée, par ID croissant, avant `fix`/`force`.
+En déformations planes uniquement, une ligne `plane_strain` suit immédiatement
+`material E_Pa nu`, avant le premier nœud.
 Un recouvrement compatible produit une seule ligne. Les groupes physiques restent dans
 le modèle JSON pour l'édition et ne sont pas écrits dans l'entrée `plane`.
 `to_plane_text()` refuse tout modèle invalide. Les nombres sont écrits avec
 `repr(float)` comme le fait l'API Python `catory.PlaneModel.to_text()`.
 
 ## Vérifier la provenance avant comparaison
+
+En déformations planes, le paquet de provenance v2 embarque le résultat
+`CATORY-EDITOR-RESULT 2` dans `result_v2`. Il contient l'énergie élastique
+(`ENERGY`, J) et la contrainte `szz` utilisée pour le von Mises 3D.
+`--check-mechanics` vérifie aussi ces grandeurs et l'équilibre. La comparaison
+CSV exige la même hypothèse des deux côtés, même avec `--match-exact`.
+Voir [le contrat de calcul](SOLVE.md).
 
 Le V1 nu, sans paquet de provenance, ne distingue pas toujours deux calculs.
 Par exemple, 1 000 N multipliés par 2 et 2 000 N multipliés par 1 peuvent
@@ -397,7 +430,7 @@ puis écrit les variantes A (acier `E = 210 GPa`) et B (aluminium
 ## Refus et limites
 
 - Seule la commande `solve` lance le solveur Blood.
-- Matériau élastique isotrope en contraintes planes uniquement (`E > 0`,
+- Matériau élastique isotrope en contraintes ou déformations planes (`E > 0`,
   `-1 < nu < 0.5`), épaisseur unique `> 0`. Pas de plasticité, thermique,
   AT2, endommagement, contact, anisotropie, éléments quadratiques ou 3D.
 - Les fichiers Gmsh version 4.1, binaires, non planaires ou avec sections

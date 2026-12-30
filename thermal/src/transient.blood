@@ -40,6 +40,11 @@ pub struct TransientResults {
     steps: Vec<StepResult>,
     pcg_ns: u64,
     post_ns: u64,
+    post_temp_ns: u64,
+    post_flux_ns: u64,
+    post_reaction_ns: u64,
+    post_storage_ns: u64,
+    post_energy_ns: u64,
 }
 
 fn element_volume(model: Model, s: Simplex) -> fem.Wide {
@@ -178,6 +183,22 @@ pub fn assemble_transient(model: Model, simplices: Vec<Simplex>) -> TransientAss
     TransientAssembly { a_total, k_cond, m_dt, factor }
 }
 
+fn storage_range(model: Model, shares: [fem.Wide], delta: [f64], first: u64, end: u64) -> (Exact, bool) {
+    let s = exact()
+    let corners = model.corners()
+    for e in first..end {
+        for k in 0..corners {
+            let d_t = delta[model.conn[corners * e + k]]
+            if !std.f64.is_finite(d_t) { return (s, false) }
+            if d_t == 0.0 { continue }
+            let term = shares[e].times(fem.wide(d_t)).value()
+            if !std.f64.is_finite(term) { return (s, false) }
+            s.add(term)
+        }
+    }
+    (s, true)
+}
+
 /// Runs `model.steps` Backward Euler time steps with consistent heat capacity.
 pub fn solve_transient(
     model: Model, simplices: Vec<Simplex>, ta: TransientAssembly, method: fem.Method, plan: fem.Plan, parts: u64,
@@ -249,9 +270,20 @@ pub fn solve_transient(
     let half_denom = fem.wide((dim * (dim + 1) / 2).to_f64())
     let dt_w = fem.wide(model.dt)
     let corners_w = fem.wide(corners.to_f64())
+    let elements = model.elements()
+    let storage_share: Vec<fem.Wide> = Vec.new()
+    for e in 0..elements {
+        let vol_w = element_volume(model, simplices[e])
+        storage_share.push(fem.wide(model.element_capacity[e]).times(vol_w).over(dt_w).over(corners_w))
+    }
     let history: Vec<StepResult> = Vec.new()
     let pcg_ns = 0u64
     let post_ns = 0u64
+    let post_temp_ns = 0u64
+    let post_flux_ns = 0u64
+    let post_reaction_ns = 0u64
+    let post_storage_ns = 0u64
+    let post_energy_ns = 0u64
 
     for step in 1..model.steps + 1 {
         let time_s = step.to_f64() * model.dt
@@ -388,17 +420,44 @@ pub fn solve_transient(
             field.factor_bytes = std.num.max(field.factor_bytes, solution.factor_bytes)
         }
 
+        let elem_tasks = if (method is .Pcg) && max_tasks > 1 { plan.tasks(elements) } else { 1u64 }
+        let chunk_elems = (elements + elem_tasks - 1) / elem_tasks
         let post_start = std.perf.now_ns()
         let temperature = fem.zeros(nodes)
         for i in 0..nodes {
             temperature[i] = field.temperature(i)
             if !std.f64.is_finite(temperature[i]) { fail TransientError.Range }
         }
-        let flux: Vec<f64> = Vec.new()
-        for e in 0..model.elements() {
-            let Some(q) = heat_flux(model, simplices[e], e, field) else { fail TransientError.Range }
-            for a in 0..dim { flux.push(q[a]) }
+        let flux_start = std.perf.now_ns()
+        let flux: Vec<f64> = if elem_tasks <= 1 {
+            let out: Vec<f64> = Vec.new()
+            for e in 0..elements {
+                let Some(q) = heat_flux(model, simplices[e], e, field) else { fail TransientError.Range }
+                for a in 0..dim { out.push(q[a]) }
+            }
+            out
+        } else {
+            let out = fem.zeros(elements * dim)
+            let chunk_floats = chunk_elems * dim
+            std.tasks.par_for_chunks_mut(mut out.items.slice_mut(0, elements * dim), chunk_floats, |c, mut part| {
+                let first_e = c * chunk_elems
+                let count_e = part.len() / dim
+                for k in 0..count_e {
+                    let e = first_e + k
+                    let Some(q) = heat_flux(model, simplices[e], e, field) else {
+                        // A successful chunk contains only finite fluxes.
+                        part[0] = std.f64.NAN
+                        return
+                    }
+                    for a in 0..dim { part[dim * k + a] = q[a] }
+                }
+            })
+            for c in 0..(elements + chunk_elems - 1) / chunk_elems {
+                if !std.f64.is_finite(out[c * chunk_elems * dim]) { fail TransientError.Range }
+            }
+            out
         }
+        let reaction_start = std.perf.now_ns()
 
         // Exact step energy balance and nodal reactions (including thermal storage).
         let reaction = fem.zeros(nodes)
@@ -463,20 +522,29 @@ pub fn solve_transient(
         }
         held.merge(model.on_supports, -1)
 
-        let storage = exact()
-        for e in 0..model.elements() {
-            let vol_w = element_volume(model, simplices[e])
-            let share_w = fem.wide(model.element_capacity[e]).times(vol_w).over(dt_w).over(corners_w)
-            for k in 0..corners {
-                let node = model.conn[corners * e + k]
-                let d_t = delta[node]
-                if !std.f64.is_finite(d_t) { fail TransientError.Energy { error: EnergyError.Range } }
-                let term = share_w.times(fem.wide(d_t)).value()
-                if !std.f64.is_finite(term) { fail TransientError.Energy { error: EnergyError.Range } }
-                storage.add(term)
+        let storage_start = std.perf.now_ns()
+        let shares = storage_share.view_of()
+        let changes = delta.view_of()
+        let storage = if elem_tasks <= 1 {
+            let (s, ok) = storage_range(model, shares, changes, 0, elements)
+            if !ok { fail TransientError.Energy { error: EnergyError.Range } }
+            s
+        } else {
+            let partials = std.tasks.for_n_bounded(elem_tasks, elem_tasks, |t| {
+                let first = t * chunk_elems
+                let end = std.num.min(first + chunk_elems, elements)
+                storage_range(model, shares, changes, first, end)
+            })
+            let s = exact()
+            for result in partials {
+                let (part, ok) = result
+                if !ok { fail TransientError.Energy { error: EnergyError.Range } }
+                s.merge(part, 1)
             }
+            s
         }
 
+        let energy_start = std.perf.now_ns()
         let conv_heat = exact()
         if has_conv {
             for conv in model.convections {
@@ -534,17 +602,102 @@ pub fn solve_transient(
         })
         prev_base = field.base
         prev_offset = field.offset
-        post_ns = post_ns + (std.perf.now_ns() - post_start)
+        let post_end = std.perf.now_ns()
+        post_temp_ns = post_temp_ns + (flux_start - post_start)
+        post_flux_ns = post_flux_ns + (reaction_start - flux_start)
+        post_reaction_ns = post_reaction_ns + (storage_start - reaction_start)
+        post_storage_ns = post_storage_ns + (energy_start - storage_start)
+        post_energy_ns = post_energy_ns + (post_end - energy_start)
+        post_ns = post_ns + (post_end - post_start)
     }
 
-    TransientResults { tasks: max_tasks, parts, free, steps: history, pcg_ns, post_ns }
+    TransientResults {
+        tasks: max_tasks, parts, free, steps: history, pcg_ns, post_ns,
+        post_temp_ns, post_flux_ns, post_reaction_ns, post_storage_ns, post_energy_ns,
+    }
 }
 
-pub fn write_transient(model: Model, method: fem.Method, tr: TransientResults) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+@derive(Copy)
+pub struct WriteTimings {
+    header_ns: u64,
+    node_fmt_ns: u64,
+    elem_fmt_ns: u64,
+    io_ns: u64,
+}
+
+fn flush_timed(mut out: std.bytes.Bytes, all: bool) -> u64 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if all || out.len() >= 65536 {
+        let t0 = std.perf.now_ns()
+        std.sys.Stdio.write_out(out.view_of())?
+        out.clear()
+        return std.perf.now_ns() - t0
+    }
+    0
+}
+
+const WRITE_BLOCK: u64 = 4096
+
+fn format_node_block(coords: [f64], dim: u64, temp: [f64], reaction: [f64], first: u64, end: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if dim == 2 {
+        for i in first..end {
+            let id = i + 1
+            let x0 = coords[2 * i]
+            let x1 = coords[2 * i + 1]
+            let t = temp[i]
+            let r = reaction[i]
+            out.push_str("node $id $x0 $x1 $t $r\n")
+        }
+    } else {
+        for i in first..end {
+            let id = i + 1
+            let x0 = coords[3 * i]
+            let x1 = coords[3 * i + 1]
+            let x2 = coords[3 * i + 2]
+            let t = temp[i]
+            let r = reaction[i]
+            out.push_str("node $id $x0 $x1 $x2 $t $r\n")
+        }
+    }
+    out
+}
+
+fn format_elem_block(flux: [f64], dim: u64, first: u64, end: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if dim == 2 {
+        for e in first..end {
+            let id = e + 1
+            let q0 = flux[2 * e]
+            let q1 = flux[2 * e + 1]
+            out.push_str("element $id $q0 $q1\n")
+        }
+    } else {
+        for e in first..end {
+            let id = e + 1
+            let q0 = flux[3 * e]
+            let q1 = flux[3 * e + 1]
+            let q2 = flux[3 * e + 2]
+            out.push_str("element $id $q0 $q1 $q2\n")
+        }
+    }
+    out
+}
+
+pub fn write_transient(model: Model, method: fem.Method, plan: fem.Plan, tr: TransientResults) -> WriteTimings
+    needs { std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError }
+{
+    let write_start = std.perf.now_ns()
+    let node_fmt_ns = 0u64
+    let elem_fmt_ns = 0u64
+    let io_ns = 0u64
     let out = std.bytes.Bytes.new()
     let dim = model.dim
     let nodes = model.nodes()
     let elements = model.elements()
+    let coords = model.coords.view_of()
+    let node_tasks = if (method is .Pcg) && tr.tasks > 1 { plan.tasks(nodes) } else { 1u64 }
+    let elem_tasks = if (method is .Pcg) && tr.tasks > 1 { plan.tasks(elements) } else { 1u64 }
     let parts = tr.parts
     let free = tr.free
     let dt = model.dt
@@ -572,29 +725,98 @@ pub fn write_transient(model: Model, method: fem.Method, tr: TransientResults) -
             out.push_str("# convection heat_W $conv_heat neumann_flux_W $neumann facets $conv_facets\n")
         }
         out.push_str(if dim == 2 { "# node id x_m y_m T reaction_W\n" } else { "# node id x_m y_m z_m T reaction_W\n" })
-        for i in 0..nodes {
-            let id = i + 1
-            out.push_str("node $id")
-            for a in 0..dim {
-                let x = model.coords[dim * i + a]
-                out.push_str(" $x")
+        let node_io_start = io_ns
+        let node_start = std.perf.now_ns()
+        let temp = s.temperature.view_of()
+        let reaction = s.reaction.view_of()
+        if node_tasks <= 1 {
+            if dim == 2 {
+                for i in 0..nodes {
+                    let id = i + 1
+                    let x0 = coords[2 * i]
+                    let x1 = coords[2 * i + 1]
+                    let t = temp[i]
+                    let r = reaction[i]
+                    out.push_str("node $id $x0 $x1 $t $r\n")
+                    io_ns = io_ns + flush_timed(mut out, false)?
+                }
+            } else {
+                for i in 0..nodes {
+                    let id = i + 1
+                    let x0 = coords[3 * i]
+                    let x1 = coords[3 * i + 1]
+                    let x2 = coords[3 * i + 2]
+                    let t = temp[i]
+                    let r = reaction[i]
+                    out.push_str("node $id $x0 $x1 $x2 $t $r\n")
+                    io_ns = io_ns + flush_timed(mut out, false)?
+                }
             }
-            let t = s.temperature[i]
-            let r = s.reaction[i]
-            out.push_str(" $t $r\n")
-            fem.flush(mut out, false)?
+        } else {
+            io_ns = io_ns + flush_timed(mut out, true)?
+            let blocks = (nodes + WRITE_BLOCK - 1) / WRITE_BLOCK
+            let base = 0u64
+            while base < blocks {
+                let count = std.num.min(node_tasks, blocks - base)
+                let round = std.tasks.for_n_bounded(count, count, |k| {
+                    let first = (base + k) * WRITE_BLOCK
+                    let end = std.num.min(first + WRITE_BLOCK, nodes)
+                    format_node_block(coords, dim, temp, reaction, first, end)
+                })
+                let io_start = std.perf.now_ns()
+                for block in round { std.sys.Stdio.write_out(block.view_of())? }
+                io_ns = io_ns + (std.perf.now_ns() - io_start)
+                base = base + count
+            }
         }
+        let node_end = std.perf.now_ns()
+        node_fmt_ns = node_fmt_ns + ((node_end - node_start) - (io_ns - node_io_start))
         out.push_str(if dim == 2 { "# element id qx_W_m2 qy_W_m2\n" } else { "# element id qx_W_m2 qy_W_m2 qz_W_m2\n" })
-        for e in 0..elements {
-            let id = e + 1
-            out.push_str("element $id")
-            for a in 0..dim {
-                let q = s.flux[dim * e + a]
-                out.push_str(" $q")
+        let elem_io_start = io_ns
+        let elem_start = std.perf.now_ns()
+        let flux = s.flux.view_of()
+        if elem_tasks <= 1 {
+            if dim == 2 {
+                for e in 0..elements {
+                    let id = e + 1
+                    let q0 = flux[2 * e]
+                    let q1 = flux[2 * e + 1]
+                    out.push_str("element $id $q0 $q1\n")
+                    io_ns = io_ns + flush_timed(mut out, false)?
+                }
+            } else {
+                for e in 0..elements {
+                    let id = e + 1
+                    let q0 = flux[3 * e]
+                    let q1 = flux[3 * e + 1]
+                    let q2 = flux[3 * e + 2]
+                    out.push_str("element $id $q0 $q1 $q2\n")
+                    io_ns = io_ns + flush_timed(mut out, false)?
+                }
             }
-            out.push_str("\n")
-            fem.flush(mut out, false)?
+        } else {
+            io_ns = io_ns + flush_timed(mut out, true)?
+            let blocks = (elements + WRITE_BLOCK - 1) / WRITE_BLOCK
+            let base = 0u64
+            while base < blocks {
+                let count = std.num.min(elem_tasks, blocks - base)
+                let round = std.tasks.for_n_bounded(count, count, |k| {
+                    let first = (base + k) * WRITE_BLOCK
+                    let end = std.num.min(first + WRITE_BLOCK, elements)
+                    format_elem_block(flux, dim, first, end)
+                })
+                let io_start = std.perf.now_ns()
+                for block in round { std.sys.Stdio.write_out(block.view_of())? }
+                io_ns = io_ns + (std.perf.now_ns() - io_start)
+                base = base + count
+            }
         }
+        let elem_end = std.perf.now_ns()
+        elem_fmt_ns = elem_fmt_ns + ((elem_end - elem_start) - (io_ns - elem_io_start))
     }
-    fem.flush(mut out, true)?
+    if out.len() > 0 { io_ns = io_ns + flush_timed(mut out, true)? }
+    let write_end = std.perf.now_ns()
+    // Headers include writer setup and bookkeeping outside the row loops and flushes.
+    let header_ns = (write_end - write_start) - node_fmt_ns - elem_fmt_ns - io_ns
+    WriteTimings { header_ns, node_fmt_ns, elem_fmt_ns, io_ns }
 }

@@ -88,6 +88,9 @@ def _apply_one(target, op, entry):
     if op == "set_material":
         _fields(entry, ("E_Pa", "nu"))
         target.set_material(entry["E_Pa"], entry["nu"])
+    elif op == "set_hypothesis":
+        _fields(entry, ("hypothesis",))
+        target.set_hypothesis(entry["hypothesis"])
     elif op == "set_thickness":
         _fields(entry, ("thickness_m",))
         target.set_thickness(entry["thickness_m"])

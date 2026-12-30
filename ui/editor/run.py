@@ -4,7 +4,7 @@
 Usage depuis la racine du dépôt :
 
     python3 ui/editor/run.py import MSH --unit m|mm --E PA --nu NU \
-        --thickness M --model MODEL.json [--plane MODEL.txt]
+        --thickness M --model MODEL.json [--plane MODEL.txt] [--hypothesis plane_stress|plane_strain]
     python3 ui/editor/run.py export MODEL.json MODEL.txt
     python3 ui/editor/run.py validate MODEL.json
     python3 ui/editor/run.py edit MODEL.json --ops OPS.json --out OUT.json [--plane OUT.txt]
@@ -32,6 +32,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from ui.editor import (  # noqa: E402
+    DEFAULT_HYPOTHESIS,
     EditorError, EditorModel, OutputError, edit_command, import_gmsh, length_scale,
 )
 from ui.editor.model import (  # noqa: E402
@@ -76,7 +77,8 @@ def _parse_import(args):
         raise UsageError("maillage MSH manquant")
     msh = args[0]
     options = {"--unit": None, "--E": None, "--nu": None,
-               "--thickness": None, "--model": None, "--plane": None}
+               "--thickness": None, "--model": None, "--plane": None,
+               "--hypothesis": None}
     index = 1
     while index < len(args):
         key = args[index]
@@ -106,6 +108,8 @@ def _parse_import(args):
         "E_Pa": young,
         "nu": nu,
         "thickness_m": thickness,
+        "hypothesis": (DEFAULT_HYPOTHESIS if options["--hypothesis"] is None
+                       else options["--hypothesis"]),
         "model": options["--model"],
         "plane": options["--plane"],
     }
@@ -153,7 +157,8 @@ def run(argv):
         _refuse_collisions([("maillage source", parsed["msh"]), *outputs])
         model = import_gmsh(
             parsed["msh"], unit=parsed["unit"], E_Pa=parsed["E_Pa"],
-            nu=parsed["nu"], thickness_m=parsed["thickness_m"])
+            nu=parsed["nu"], thickness_m=parsed["thickness_m"],
+            hypothesis=parsed["hypothesis"])
         # Valider et préparer les deux sorties avant toute écriture.
         items = [(parsed["model"], model.to_json().encode("utf-8"))]
         if parsed["plane"] is not None:

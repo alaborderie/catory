@@ -10,8 +10,9 @@ from pathlib import Path
 import re
 
 from .model import (
-    EditorError, EditorModel, ElasticMaterial, Groups, ModelError, Node,
-    Triangle, length_scale, _number as check_number, _number_text,
+    DEFAULT_HYPOTHESIS, EditorError, EditorModel, ElasticMaterial, Groups,
+    ModelError, Node, Triangle, length_scale, _number as check_number,
+    _number_text,
 )
 
 _ALLOWED_SECTIONS = {"MeshFormat", "PhysicalNames", "Nodes", "Elements"}
@@ -421,7 +422,10 @@ def read_gmsh(path, *, unit):
     return parse_gmsh_text(text, unit=unit)
 
 
-def import_gmsh(path, *, unit, E_Pa, nu, thickness_m):
+def import_gmsh(path, *, unit, E_Pa, nu, thickness_m,
+                hypothesis=DEFAULT_HYPOTHESIS):
     """Importe un MSH 2.2 dans un EditorModel SI avec matériau et épaisseur."""
     mesh = read_gmsh(path, unit=unit)
-    return mesh.to_model(E_Pa, nu, thickness_m)
+    model = mesh.to_model(E_Pa, nu, thickness_m)
+    model.set_hypothesis(hypothesis)
+    return model

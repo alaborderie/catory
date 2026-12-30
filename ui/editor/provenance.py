@@ -15,19 +15,20 @@ from .model import (
     _loads_strict_json,
 )
 from .solve import (
-    MAX_MODEL_BYTES, MAX_RESULT_BYTES, RESULT_HEADER, SolveError,
+    MAX_MODEL_BYTES, MAX_RESULT_BYTES, RESULT_HEADER, RESULT_HEADER_V2, SolveError,
     _refuse_path_collision, load_model, parse_factor,
 )
 
 PROVENANCE_FORMAT = "catory-editor-provenance"
 PROVENANCE_VERSION = 1
+PROVENANCE_VERSION_V2 = 2
 PROVENANCE_INTEGRITY = "unauthenticated-sha256"
 PROVENANCE_ROLES = ("A", "B", "single")
 MAX_BUNDLE_BYTES = 128 * 1024 * 1024
 
 _KEYS = {
     "format", "version", "integrity", "role", "factor", "model_sha256",
-    "result_format", "result_sha256", "binding_sha256", "model", "result_v1",
+    "result_format", "result_sha256", "binding_sha256", "model",
 }
 
 
@@ -35,38 +36,49 @@ class ProvenanceError(SolveError):
     """Paquet invalide ou incompatible avec les entrées attendues."""
 
 
-def _result_bytes(text):
+def _result_bytes(text, version=PROVENANCE_VERSION):
     if (not isinstance(text, str) or len(text) > MAX_RESULT_BYTES
             or not text.isascii()):
-        raise ProvenanceError("résultat V1 non ASCII ou trop volumineux")
+        raise ProvenanceError(f"résultat V{version} non ASCII ou trop volumineux")
     return text.encode("ascii")
 
 
 def parse_result_v1(text, expected_model):
+    if expected_model.hypothesis != "plane_stress":
+        raise ProvenanceError("résultat V1 incompatible avec les déformations planes")
+    return parse_result(text, expected_model)
+
+
+def parse_result(text, expected_model):
     """Relit les champs et exige la sérialisation canonique du solveur."""
-    _result_bytes(text)
+    strain = expected_model.hypothesis == "plane_strain"
+    version, header, _ = _contract(expected_model)
+    _result_bytes(text, version)
+    label = f"V{version}"
     cursor = 0
 
     def line():
         nonlocal cursor
         end = text.find("\n", cursor)
         if end < 0:
-            raise ProvenanceError("résultat V1 tronqué ou LF final absent")
+            raise ProvenanceError(f"résultat {label} tronqué ou LF final absent")
         value = text[cursor:end]
         cursor = end + 1
         return value
 
     def expect(value):
         if line() != value:
-            raise ProvenanceError(f"résultat V1 incompatible, attendu {value!r}")
+            raise ProvenanceError(f"résultat {label} incompatible, attendu {value!r}")
 
     def numbers(width):
         fields = line().split(" ", width)
         if len(fields) != width:
-            raise ProvenanceError("ligne numérique V1 invalide")
+            raise ProvenanceError(f"ligne numérique {label} invalide")
         return [float(field) for field in fields]
 
-    expect(RESULT_HEADER)
+    expect(header)
+    if strain:
+        expect("HYPOTHESIS plane_strain")
     nodes = len(expected_model.nodes)
     cells = len(expected_model.triangles)
     expect(f"NODES {nodes}")
@@ -80,26 +92,46 @@ def parse_result_v1(text, expected_model):
         if tag != "SOLVE" or not iterations.isdecimal():
             raise ProvenanceError("ligne SOLVE invalide")
         result = SimpleNamespace(iterations=int(iterations), residual=float(residual))
+        if strain:
+            result.hypothesis = "plane_strain"
+            tag, energy = line().split(" ", 1)
+            if tag != "ENERGY":
+                raise ProvenanceError("ligne ENERGY invalide")
+            result.elastic_energy = float(energy)
         expect(f"DISPLACEMENTS {nodes}")
         result.displacement = [numbers(2) for _ in range(nodes)]
         expect(f"REACTIONS {nodes}")
         result.reaction = [numbers(2) for _ in range(nodes)]
         expect(f"STRESSES {cells}")
-        rows = [numbers(4) for _ in range(cells)]
-        result.stress = [row[:3] for row in rows]
-        result.von_mises = [row[3] for row in rows]
+        rows = [numbers(5 if strain else 4) for _ in range(cells)]
+        if strain:
+            result.stress_zz = [row[2] for row in rows]
+            result.stress = [(row[0], row[1], row[3]) for row in rows]
+        else:
+            result.stress = [row[:3] for row in rows]
+        result.von_mises = [row[-1] for row in rows]
         expect("END")
         # format_result appelle validate_result (finis, signes et von Mises).
         if cursor != len(text) or solve.format_result(expected_model, result) != text:
-            raise ProvenanceError("résultat V1 non canonique ou contenu après END")
+            raise ProvenanceError(f"résultat {label} non canonique ou contenu après END")
     except (ValueError, OverflowError, solve.ResultError) as error:
-        raise ProvenanceError(f"résultat V1 invalide : {error}") from None
+        raise ProvenanceError(f"résultat {label} invalide : {error}") from None
     return result
 
 
-def compute_binding_sha256(role, factor_hex, model_sha256, result_sha256):
-    binding = (f"{PROVENANCE_FORMAT}\n{PROVENANCE_VERSION}\n{role}\n{factor_hex}\n"
-               f"{model_sha256}\n{RESULT_HEADER}\n{result_sha256}\n")
+def _contract(model):
+    if model.hypothesis == "plane_strain":
+        return PROVENANCE_VERSION_V2, RESULT_HEADER_V2, "result_v2"
+    return PROVENANCE_VERSION, RESULT_HEADER, "result_v1"
+
+
+def compute_binding_sha256(role, factor_hex, model_sha256, result_sha256,
+                           version=PROVENANCE_VERSION, result_format=RESULT_HEADER):
+    if type(version) is not int or (version, result_format) not in (
+            (PROVENANCE_VERSION, RESULT_HEADER), (PROVENANCE_VERSION_V2, RESULT_HEADER_V2)):
+        raise ProvenanceError("version et format du résultat incompatibles")
+    binding = (f"{PROVENANCE_FORMAT}\n{version}\n{role}\n{factor_hex}\n"
+               f"{model_sha256}\n{result_format}\n{result_sha256}\n")
     return sha256(binding.encode("utf-8")).hexdigest()
 
 
@@ -130,21 +162,22 @@ def build_bundle(model, factor_text, factor_value, role, result_text):
         raise ProvenanceError("rôle de provenance invalide")
     model_hash = _model_digest(model)
     value = _factor(factor_text, factor_value)
-    parse_result_v1(result_text, model)
-    result_hash = sha256(_result_bytes(result_text)).hexdigest()
+    version, header, key = _contract(model)
+    parse_result(result_text, model)
+    result_hash = sha256(_result_bytes(result_text, version)).hexdigest()
     return {
         "format": PROVENANCE_FORMAT,
-        "version": PROVENANCE_VERSION,
+        "version": version,
         "integrity": PROVENANCE_INTEGRITY,
         "role": role,
         "factor": {"input": factor_text, "value": value, "hex": value.hex()},
         "model_sha256": model_hash,
-        "result_format": RESULT_HEADER,
+        "result_format": header,
         "result_sha256": result_hash,
         "binding_sha256": compute_binding_sha256(
-            role, value.hex(), model_hash, result_hash),
+            role, value.hex(), model_hash, result_hash, version, header),
         "model": model.to_dict(),
-        "result_v1": result_text,
+        key: result_text,
     }
 
 
@@ -178,15 +211,18 @@ def load_bundle(path):
     raw = _read(path, MAX_BUNDLE_BYTES, "paquet")
     try:
         data = _loads_strict_json(raw.decode("utf-8"))
-        if (not isinstance(data, dict) or set(data) != _KEYS
-                or data["format"] != PROVENANCE_FORMAT
-                or type(data["version"]) is not int
-                or data["version"] != PROVENANCE_VERSION
-                or data["integrity"] != PROVENANCE_INTEGRITY
-                or data["role"] not in PROVENANCE_ROLES
-                or data["result_format"] != RESULT_HEADER):
+        if not isinstance(data, dict) or not _KEYS.issubset(data):
             raise ProvenanceError("en-tête ou clés du paquet invalides")
         model = EditorModel.from_dict(data["model"])
+        version, header, key = _contract(model)
+        if (set(data) != _KEYS | {key}
+                or data["format"] != PROVENANCE_FORMAT
+                or type(data["version"]) is not int
+                or data["version"] != version
+                or data["integrity"] != PROVENANCE_INTEGRITY
+                or data["role"] not in PROVENANCE_ROLES
+                or data["result_format"] != header):
+            raise ProvenanceError("en-tête ou clés du paquet invalides")
     except (ModelError, ValueError, OverflowError, RecursionError) as error:
         raise ProvenanceError(f"paquet invalide : {error}") from None
     model_hash = _model_digest(model)
@@ -198,19 +234,21 @@ def load_bundle(path):
     value = _factor(factor["input"], factor["value"])
     if factor["hex"] != value.hex():
         raise ProvenanceError("hexadécimal du facteur incohérent")
-    result = _result_bytes(data["result_v1"])
+    result = _result_bytes(data[key], version)
     result_hash = sha256(result).hexdigest()
     if data["result_sha256"] != result_hash:
         raise ProvenanceError("empreinte du résultat altérée")
-    parse_result_v1(data["result_v1"], model)
-    binding = compute_binding_sha256(data["role"], value.hex(), model_hash, result_hash)
+    parse_result(data[key], model)
+    binding = compute_binding_sha256(
+        data["role"], value.hex(), model_hash, result_hash, version, header)
     if data["binding_sha256"] != binding:
         raise ProvenanceError("empreinte de liaison altérée")
     return {
         "model": model, "model_sha256": model_hash,
         "factor_value": value, "factor_hex": value.hex(),
         "factor_input": factor["input"], "role": data["role"],
-        "result_v1": data["result_v1"], "result_bytes": result,
+        key: data[key], "result_bytes": result,
+        "result_text": data[key], "result_format": header,
         "result_sha256": result_hash, "binding_sha256": binding,
         "integrity": data["integrity"],
     }
@@ -244,6 +282,7 @@ def _differences(expected, actual):
     fields = {
         "maillage": (expected.nodes != actual.nodes
                      or expected.triangles != actual.triangles),
+        "hypothèse": expected.hypothesis != actual.hypothesis,
         "matériau E_Pa": expected.material.E_Pa != actual.material.E_Pa,
         "matériau nu": expected.material.nu != actual.material.nu,
         "matériaux par groupe": (
@@ -272,8 +311,8 @@ def _check_bundle_mechanics(bundle):
         constraints, forces = solve.scaled_loads(model, factor)
         plane_model = solve.build_plane_model(model, constraints, forces)
 
-        parsed = parse_result_v1(bundle["result_v1"], model)
-        # Le format V1 ne sérialise ni l'historique ni le bilan global.
+        parsed = parse_result(bundle["result_text"], model)
+        # Aucun des deux formats ne sérialise l'historique ou le bilan global.
         parsed.fraction_history = ()
         parsed.equilibrium = {"sum_fx_N": 0.0, "sum_fy_N": 0.0, "sum_mz_Nm": 0.0}
         verify_plane_linear(plane_model, parsed)
@@ -303,7 +342,8 @@ def verify_bundle(bundle_path, *, model_path, factor_text, expected_role=None,
     if result_path is not None:
         raw = _read(result_path, MAX_RESULT_BYTES, "résultat")
         if sha256(raw).hexdigest() != bundle["result_sha256"]:
-            raise ProvenanceError("résultat V1 périmé ou altéré")
+            label = "V2" if bundle["result_format"] == RESULT_HEADER_V2 else "V1"
+            raise ProvenanceError(f"résultat {label} périmé ou altéré")
     if check_mechanics:
         _check_bundle_mechanics(bundle)
     if extract_path is not None:
@@ -363,13 +403,16 @@ def _match_exact_mesh(first, second):
 
 def _comparison_csv(a, b, *, match_exact=False):
     first, second = a["model"], b["model"]
+    if first.hypothesis != second.hypothesis:
+        raise ProvenanceError(
+            "comparaison impossible : hypothèses 2D différentes (plane_stress vs plane_strain)")
     pairs = None
     if match_exact:
         pairs = _match_exact_mesh(first, second)
     elif first.nodes != second.nodes or first.triangles != second.triangles:
         raise ProvenanceError("comparaison impossible : maillages ou numérotations différents")
-    left = parse_result_v1(a["result_v1"], first)
-    right = parse_result_v1(b["result_v1"], second)
+    left = parse_result(a["result_text"], first)
+    right = parse_result(b["result_text"], second)
     return _field_csv(left, right, a["factor_value"], b["factor_value"], pairs=pairs)
 
 
@@ -410,6 +453,8 @@ def _field_csv(left, right, factor_a, factor_b, *, pairs=None):
         index = id_a if pairs is None else f"{id_a},{id_b}"
         ia, ib = id_a - 1, id_b - 1
         for j, field in enumerate(("sxx", "syy", "sxy")):
+            if field == "sxy" and hasattr(left, "stress_zz"):
+                emit("cell", index, "szz", "Pa", left.stress_zz[ia], right.stress_zz[ib])
             emit("cell", index, field, "Pa", left.stress[ia][j], right.stress[ib][j])
         emit("cell", index, "von_mises", "Pa",
              left.von_mises[ia], right.von_mises[ib])
@@ -438,6 +483,10 @@ def verify_ab(model_a_path, factor_a_text, bundle_a_path,
     b = verify_bundle(bundle_b_path, model_path=model_b_path,
                       factor_text=factor_b_text, expected_role="B",
                       result_path=result_b_path, check_mechanics=check_mechanics)
+    if a["model"].hypothesis != b["model"].hypothesis:
+        raise ProvenanceError(
+            "comparaison impossible : hypothèses 2D différentes "
+            "(plane_stress vs plane_strain)")
     items = [(path, bundle["result_bytes"]) for path, bundle in
              ((extract_a_path, a), (extract_b_path, b)) if path is not None]
     if comparison_path is not None:

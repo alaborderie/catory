@@ -21,6 +21,9 @@ FORMAT_NAME = "catory-editor-model"
 FORMAT_VERSION = 1
 PRESSURE_FORMAT_VERSION = 2
 MATERIAL_FORMAT_VERSION = 3
+HYPOTHESIS_FORMAT_VERSION = 4
+HYPOTHESES = ("plane_stress", "plane_strain")
+DEFAULT_HYPOTHESIS = "plane_stress"
 UNITS = {"system": "SI", "length": "m", "force": "N", "stress": "Pa"}
 PLANE_STRESS = "linear_elastic_plane_stress"
 AXES = ("x", "y")
@@ -396,12 +399,25 @@ def _normalize_groups(groups):
     )
 
 
+def _check_hypothesis(hypothesis):
+    if not isinstance(hypothesis, str) or hypothesis not in HYPOTHESES:
+        raise ModelError("hypothèse invalide : plane_stress ou plane_strain attendu")
+
+
+def import_gmsh(path, *, unit, E_Pa, nu, thickness_m, hypothesis=DEFAULT_HYPOTHESIS):
+    from .gmsh22 import import_gmsh as load_mesh_model
+
+    model = load_mesh_model(path, unit=unit, E_Pa=E_Pa, nu=nu, thickness_m=thickness_m)
+    return model.set_hypothesis(hypothesis)
+
+
 class EditorModel:
     """Modèle plan T3 linéaire élastique en unités SI, éditable et validable."""
 
     def __init__(self, nodes, triangles, material, thickness_m,
                  constraints=(), forces=(), groups=None, pressures=(),
-                 material_assignments=()):
+                 material_assignments=(), hypothesis=DEFAULT_HYPOTHESIS):
+        self.set_hypothesis(hypothesis)
         if not isinstance(nodes, (list, tuple)):
             raise ModelError("nodes doit être une liste de Node")
         if not isinstance(triangles, (list, tuple)):
@@ -453,6 +469,7 @@ class EditorModel:
             raise ModelError(
                 f"trop de triangles : {len(self.triangles)} "
                 f"(maximum {MAX_ELEMENTS})")
+        _check_hypothesis(self.hypothesis)
         material = _coerce_material(self.material)
         if material != self.material:
             raise ModelError("matériau non canonique")
@@ -766,6 +783,11 @@ class EditorModel:
                 self._replace_material_assignments(assignments)
                 return item
         raise ModelError(f"affectation de matériau absente pour {group!r}")
+
+    def set_hypothesis(self, hypothesis):
+        _check_hypothesis(hypothesis)
+        self.hypothesis = hypothesis
+        return self
 
     def set_thickness(self, thickness_m):
         thickness = _number(thickness_m, "thickness_m")
@@ -1449,16 +1471,20 @@ class EditorModel:
                           for name, members in self.groups.cells.items()},
             },
         }
-        if self.pressures or self.material_assignments:
+        strain = self.hypothesis == "plane_strain"
+        if self.pressures or self.material_assignments or strain:
             data["version"] = PRESSURE_FORMAT_VERSION
             data["pressures"] = [
                 {"name": p.name, "group": p.group, "pressure_Pa": p.pressure_Pa}
                 for p in self.pressures]
-        if self.material_assignments:
+        if self.material_assignments or strain:
             data["version"] = MATERIAL_FORMAT_VERSION
             data["material_assignments"] = [
                 {"group": a.group, "E_Pa": a.material.E_Pa, "nu": a.material.nu}
                 for a in self.material_assignments]
+        if strain:
+            data["version"] = HYPOTHESIS_FORMAT_VERSION
+            data["hypothesis"] = self.hypothesis
         return data
 
     def to_json(self):
@@ -1473,16 +1499,18 @@ class EditorModel:
         version = data.get("version")
         if (isinstance(version, bool) or not isinstance(version, int)
                 or version not in (FORMAT_VERSION, PRESSURE_FORMAT_VERSION,
-                                   MATERIAL_FORMAT_VERSION)):
+                                   MATERIAL_FORMAT_VERSION, HYPOTHESIS_FORMAT_VERSION)):
             raise ModelError(
                 f"version de modèle non prise en charge : {version!r} "
-                "(attendu 1, 2 ou 3)")
+                "(attendu 1, 2, 3 ou 4)")
         keys = set(data)
         expected = _TOP_KEYS
         if version >= PRESSURE_FORMAT_VERSION:
             expected = expected | {"pressures"}
-        if version == MATERIAL_FORMAT_VERSION:
+        if version >= MATERIAL_FORMAT_VERSION:
             expected = expected | {"material_assignments"}
+        if version == HYPOTHESIS_FORMAT_VERSION:
+            expected = expected | {"hypothesis"}
         if keys != expected:
             missing = sorted(expected - keys)
             extra = sorted(map(str, keys - expected))
@@ -1581,7 +1609,7 @@ class EditorModel:
                 pressures.append(EdgePressure(
                     entry["name"], entry["group"], entry["pressure_Pa"]))
         assignments = []
-        if version == MATERIAL_FORMAT_VERSION:
+        if version >= MATERIAL_FORMAT_VERSION:
             if not isinstance(data["material_assignments"], list):
                 raise ModelError("material_assignments doit être une liste")
             for index, entry in enumerate(data["material_assignments"]):
@@ -1605,7 +1633,8 @@ class EditorModel:
             cells=groups_entry["cells"],
         )
         return cls(nodes, triangles, material, thickness,
-                   constraints, forces, groups, pressures, assignments)
+                   constraints, forces, groups, pressures, assignments,
+                   hypothesis=data.get("hypothesis", DEFAULT_HYPOTHESIS))
 
     @classmethod
     def loads(cls, text):
@@ -1636,6 +1665,8 @@ class EditorModel:
             f"thickness {self.thickness_m!r}",
             f"material {self.material.E_Pa!r} {self.material.nu!r}",
         ]
+        if self.hypothesis == "plane_strain":
+            lines.append("plane_strain")
         for node in self.nodes:
             lines.append(f"node {node.id} {node.x_m!r} {node.y_m!r}")
         for triangle in self.triangles:

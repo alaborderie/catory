@@ -36,6 +36,7 @@ from .model import EditorError, EditorModel, OutputError, _atomic_write  # noqa:
 
 RESULT_FORMAT_VERSION = 1
 RESULT_HEADER = f"CATORY-EDITOR-RESULT {RESULT_FORMAT_VERSION}"
+RESULT_HEADER_V2 = "CATORY-EDITOR-RESULT 2"
 
 DEFAULT_HEAVY_LOCK = "/tmp/catory-heavy.lock"
 LOCK_PATH = Path(DEFAULT_HEAVY_LOCK)
@@ -509,7 +510,8 @@ def build_plane_model(model, constraints, forces):
     ]
     mesh = catory.Mesh(points, cells)
     plane = catory.PlaneModel(
-        mesh, model.material.E_Pa, model.material.nu, model.thickness_m)
+        mesh, model.material.E_Pa, model.material.nu, model.thickness_m,
+        plane_strain=(model.hypothesis == "plane_strain"))
     for item in model.material_assignments:
         group = mesh.cell_group([c - 1 for c in model.groups.cells[item.group]])
         plane.assign_material(group, catory.Material(
@@ -607,6 +609,18 @@ def validate_result(model, result):
     """Valide strictement le résultat du solveur avant toute écriture."""
     if result is None:
         raise ResultError("aucun résultat reçu du solveur")
+    strain = model.hypothesis == "plane_strain"
+    if getattr(result, "hypothesis", "plane_stress") != model.hypothesis:
+        raise ResultError("hypothèse du résultat incompatible avec le modèle")
+    extra = {}
+    if strain:
+        energy = _finite_number(getattr(result, "elastic_energy", None), "elastic_energy")
+        if energy < 0.0:
+            raise ResultError("énergie élastique négative")
+        zz = _sequence(getattr(result, "stress_zz", None), len(model.triangles), "stress_zz")
+        stress_zz = [_finite_number(value, f"stress_zz[{i}]") for i, value in enumerate(zz)]
+        extra = {"hypothesis": model.hypothesis, "elastic_energy": energy,
+                 "stress_zz": stress_zz}
     try:
         iterations = result.iterations
         residual = result.residual
@@ -642,14 +656,20 @@ def validate_result(model, result):
         # Forme normalisée : les composantes sont divisées par leur maximum
         # avant élévation au carré, sans débordement intermédiaire.
         scale = max(abs(sxx), abs(syy), abs(sxy))
+        if strain:
+            scale = max(scale, abs(stress_zz[index]))
         if scale == 0.0:
             expected = 0.0
         else:
             a = sxx / scale
             b = syy / scale
             c = sxy / scale
-            squared = a * a - a * b + b * b + 3.0 * c * c
-            if not math.isfinite(squared) or squared <= 0.0:
+            if strain:
+                z = stress_zz[index] / scale
+                squared = 0.5 * ((a - b)**2 + (b - z)**2 + (z - a)**2) + 3.0 * c * c
+            else:
+                squared = a * a - a * b + b * b + 3.0 * c * c
+            if not math.isfinite(squared) or (not strain and squared <= 0.0):
                 raise ResultError(
                     f"contraintes du triangle {index} invalides pour von Mises")
             expected = scale * math.sqrt(squared)
@@ -658,8 +678,9 @@ def validate_result(model, result):
                     f"von Mises[{index}] hors plage après contrôle de cohérence")
         tolerance = VON_MISES_REL_TOL * max(scale, abs(vm), abs(expected))
         if abs(vm - expected) > tolerance:
+            components = "contraintes 3D" if strain else "contraintes planes"
             raise ResultError(
-                f"von Mises[{index}] incohérent avec les contraintes planes : "
+                f"von Mises[{index}] incohérent avec les {components} : "
                 f"{vm!r} au lieu de {expected!r}")
     return {
         "iterations": iterations,
@@ -668,6 +689,7 @@ def validate_result(model, result):
         "reactions": reactions,
         "stresses": stresses,
         "von_mises": vm_values,
+        **extra,
     }
 
 
@@ -676,9 +698,11 @@ def _number_text(value):
 
 
 def format_result(model, result):
-    """Sérialise le contrat texte ASCII CATORY-EDITOR-RESULT 1."""
+    """Sérialise le résultat ASCII V1 (contraintes) ou V2 (déformations)."""
     data = validate_result(model, result)
-    lines = [RESULT_HEADER, f"NODES {len(model.nodes)}"]
+    strain = model.hypothesis == "plane_strain"
+    lines = [RESULT_HEADER_V2, "HYPOTHESIS plane_strain"] if strain else [RESULT_HEADER]
+    lines.append(f"NODES {len(model.nodes)}")
     for node in model.nodes:
         lines.append(
             f"{_number_text(node.x_m)} {_number_text(node.y_m)}")
@@ -688,6 +712,8 @@ def format_result(model, result):
             f"{triangle.n1 - 1} {triangle.n2 - 1} {triangle.n3 - 1}")
     lines.append(
         f"SOLVE {data['iterations']} {_number_text(data['residual'])}")
+    if strain:
+        lines.append(f"ENERGY {_number_text(data['elastic_energy'])}")
     lines.append(f"DISPLACEMENTS {len(model.nodes)}")
     for ux, uy in data["displacements"]:
         lines.append(f"{_number_text(ux)} {_number_text(uy)}")
@@ -696,10 +722,8 @@ def format_result(model, result):
         lines.append(f"{_number_text(rx)} {_number_text(ry)}")
     lines.append(f"STRESSES {len(model.triangles)}")
     for index, (sxx, syy, sxy) in enumerate(data["stresses"]):
-        lines.append(
-            f"{_number_text(sxx)} {_number_text(syy)} "
-            f"{_number_text(sxy)} "
-            f"{_number_text(data['von_mises'][index])}")
+        values = (sxx, syy, data["stress_zz"][index], sxy) if strain else (sxx, syy, sxy)
+        lines.append(" ".join(map(_number_text, (*values, data["von_mises"][index]))))
     lines.append("END")
     text = "\n".join(lines) + "\n"
     try:

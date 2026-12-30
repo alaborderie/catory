@@ -100,12 +100,13 @@ class FakePlaneModel:
     result = None
     error = None
 
-    def __init__(self, mesh, young, poisson, thickness):
+    def __init__(self, mesh, young, poisson, thickness, plane_strain=False):
         type(self).instances.append(self)
         self.mesh = mesh
         self.young = young
         self.poisson = poisson
         self.thickness = thickness
+        self.plane_strain = plane_strain
         self.calls = []
         self.solve_kwargs = None
 

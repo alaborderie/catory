@@ -6,13 +6,21 @@ Le pont `ui/editor/run.py` expose la commande de calcul Blood `plane` de l'édit
 python3 ui/editor/run.py solve MODEL.json FACTOR RESULT.txt
 ```
 
-Elle charge strictement un modèle JSON `catory-editor-model` version 1, 2 ou 3 en
+Elle charge strictement un modèle JSON `catory-editor-model` version 1, 2, 3 ou 4 en
 unités SI, le traduit vers l'API Python existante `catory.PlaneModel`, prend le
 verrou partagé `/tmp/catory-heavy.lock` une seule fois, exécute le préflight
 mémoire hôte + tous les ancêtres cgroup v2 sous ce verrou, lance le vrai
-solveur Blood `plane` en élasticité linéaire en contraintes planes, valide le
+solveur Blood `plane` en élasticité linéaire selon l'hypothèse 2D, valide le
 résultat puis écrit `RESULT.txt` atomiquement. Aucune mécanique n'est
 réimplémentée en Python.
+
+## Hypothèse du calcul
+
+`import --hypothesis plane_strain` sélectionne les déformations planes.
+L'opération `{"op":"set_hypothesis","hypothesis":"plane_strain"}` fait
+le même choix après import. L'export ajoute `plane_strain` immédiatement
+après `material E_Pa nu`. En contraintes planes (`plane_stress`, défaut),
+l'export ne contient aucune ligne d'hypothèse.
 
 ## Provenance et comparaison A/B
 
@@ -36,7 +44,7 @@ les rôles A et B sont imposés et les paquets doivent être deux fichiers
 distincts. Le modèle et le facteur attendus sont obligatoires pour chaque
 cas. Les options de résultat et d'extraction sont indépendantes et facultatives.
 La vérification ne lance aucun calcul. Elle compare les octets du résultat
-externe si fourni et extrait le V1 embarqué seulement après tous les contrôles.
+externe si fourni et extrait le résultat embarqué après tous les contrôles.
 Les cibles doivent être distinctes des entrées, du verrou et l'une de l'autre.
 Les extractions et le CSV sont préparés ensemble avant toute écriture.
 Chaque remplacement est atomique. Si l'un échoue, l'écriture groupée tente
@@ -56,7 +64,11 @@ entity,id,field,unit,factor_a,factor_b,a,b,delta_b_minus_a
 
 Les identifiants commencent à 1. Chaque nœud (`node`) donne dans l'ordre
 `ux` (m), `rx` (N), `uy` (m), `ry` (N), puis chaque triangle (`cell`) donne
-`sxx`, `syy`, `sxy` et `von_mises` (Pa). Les valeurs SI `a` et `b` intègrent
+les champs en Pa dans l'ordre `sxx, syy, sxy, von_mises` en contraintes planes
+ou `sxx, syy, szz, sxy, von_mises` en déformations planes. `verify-ab`
+refuse deux hypothèses différentes (avec ou sans `--comparison` ou
+`--match-exact`) avant toute extraction ou écriture.
+Les valeurs SI `a` et `b` intègrent
 déjà les facteurs de charge `factor_a` et `factor_b`. La dernière colonne
 donne l'écart signé B − A, y compris pour les deux scalaires de von Mises.
 Un écart non représentable ou un CSV dépassant 64 Mio (`solve.MAX_RESULT_BYTES`)
@@ -94,6 +106,12 @@ format, la version, le rôle, le facteur hexadécimal, l'empreinte du modèle,
 l'en-tête V1 et l'empreinte du résultat, chaque champ suivi d'un LF.
 Les écritures équivalentes du facteur comme `1` et `1.0` sont admises.
 
+En déformations planes, la provenance passe en version 2. Le champ
+`result_format` vaut `CATORY-EDITOR-RESULT 2` et `result_v2` remplace
+`result_v1`. La liaison utilise la version 2 et l'en-tête V2 aux mêmes
+positions. Toute discordance entre hypothèse, version, clé et en-tête
+est refusée. La relecture exige une resérialisation identique octet par octet.
+
 **SHA-256 non authentifié.** Une réécriture volontaire peut recalculer les
 empreintes. Ce contrôle détecte des erreurs de manipulation et ne prouve
 ni l'identité du producteur ni l'exécution de Blood. Le V1 nu, sans paquet de
@@ -105,22 +123,27 @@ provenance, reste utilisable seul. Aucun paquet ne peut être certifié rétroac
 `verify-bundle` et `verify-ab` acceptent le drapeau facultatif `--check-mechanics`
 (`check_mechanics=True` en bibliothèque). Sans lancer le solveur Blood, il
 reconstruit un `catory.PlaneModel` depuis le modèle SI vérifié (charges résolues
-v1/v2/v3 et déplacements imposés mis à l'échelle par le facteur exact) et délègue le
+v1/v2/v3/v4 et déplacements imposés mis à l'échelle par le facteur exact) et délègue le
 contrôle discret au vérificateur du noyau `catory._linear_balance.verify_plane_linear`
 (sans dupliquer la mécanique). Pour `verify-ab`, les deux paquets A et B doivent
 réussir avant toute extraction ou écriture CSV. Si le vérificateur du noyau est
 indisponible ou détecte un écart, la commande échoue (code 1) sans modifier aucune
 sortie existante.
 
-Tolérances et limites de `catory._linear_balance` (et de son intégration V1) :
+En déformations planes, `--check-mechanics` contrôle également la contrainte
+hors plan `szz`, le von Mises 3D et l'énergie élastique, en plus de l'équilibre
+et des réactions.
+
+Tolérances et limites de `catory._linear_balance` pour les deux formats
 - **Appuis (y compris déplacements imposés non nuls)** : écart relatif `<= 1e-12`.
-- **Loi de comportement T3 (déplacements -> contraintes planes et von Mises)** :
+- **Loi de comportement T3 (déplacements -> contraintes et von Mises)** :
   écart relatif `<= 1e-9` de l'échelle de formation (plus sensibilité `1e-12` sur `|u|`).
 - **Réactions nodales et équilibre des DDL libres** : réactions nodales à `<= 1e-8`
   (plus marge d'arrondi), et DDL libres à `min(2 * residual, 1e-8) * ||ref||` plus
   les planchers d'arrondi (`1e-12` de l'échelle de bruit et borne de contraintes).
-- **Fermeture globale (`sum_fx_N`, `sum_fy_N`, `sum_mz_Nm`)** : `CATORY-EDITOR-RESULT 1`
-  n'embarquant pas de section d'équilibre séparée, le bilan rapporté est passé à
+- **Fermeture globale (`sum_fx_N`, `sum_fy_N`, `sum_mz_Nm`)**. Aucun des deux
+  formats n'embarque ni l'historique des fractions (`fraction_history` vide) ni
+  de section d'équilibre séparée. Le bilan rapporté est passé à
   `0.0`, ce qui rend la fermeture globale effective `<= 1e-7 * size + marge`
   (`marge = 1e-11 * somme(|bruit|)`), plus stricte que la borne `1e-6 * size + marge`
   du noyau seul (risque uniquement de refus conservateur, jamais d'acceptation à tort).
@@ -141,7 +164,7 @@ pour chaque groupe de cellules T3, avant les appuis et les forces.
 L'export texte correspondant utilise `material_element` entre les éléments
 et les appuis. Les cellules non affectées gardent le matériau global.
 
-Chaque matériau est isotrope en contraintes planes, avec `E_Pa > 0` et
+Chaque matériau est isotrope, avec `E_Pa > 0` et
 `-1 < nu < 0.5`. L'épaisseur reste commune. Un groupe absent, de nœuds ou
 d'arêtes, une affectation en double ou des matériaux différents sur une même
 cellule entraînent un refus. La provenance inclut les affectations par groupe,
@@ -153,7 +176,9 @@ Le résultat V1 et le paquet de provenance v1 conservent leurs formats.
 - `MODEL.json` : contrat strict `catory-editor-model`. La v1 contient nœuds,
   triangles T3, matériau `E_Pa`/`nu`, épaisseur `thickness_m`, contraintes,
   charges et groupes. La v2 ajoute `pressures`. La v3 exige les deux listes
-  `pressures` et `material_assignments`. Les clés supplémentaires sont refusées. Unités
+  `pressures` et `material_assignments`. La v4 ajoute obligatoirement `hypothesis`
+  (`plane_stress` ou `plane_strain`). Les v1 à v3 imposent implicitement
+  `plane_stress`. Les clés supplémentaires sont refusées. Unités
   SI strictes (`m`, `N`, `Pa`). Les identifiants du modèle
   `1..n` sont convertis en indices Python `0..n-1` dans l'ordre du modèle ;
   l'orientation des triangles est conservée.
@@ -257,6 +282,23 @@ forme quadratique, plus l'arrondi du jeton von Mises). Un résultat invalide,
 incomplet ou incohérent n'écrit rien. La comparaison A/B de l'éditeur appelle
 simplement `solve` deux fois avec les facteurs A et B.
 
+## Résultat `CATORY-EDITOR-RESULT 2`
+
+Seules les déformations planes utilisent la V2. Les règles ASCII, les fins de
+ligne LF et les sections de maillage, déplacements et réactions restent celles
+de la V1. La première ligne devient `CATORY-EDITOR-RESULT 2`, immédiatement
+suivie de `HYPOTHESIS plane_strain` puis de `NODES n`. Entre `SOLVE` et
+`DISPLACEMENTS`, la ligne obligatoire `ENERGY elastic_energy` donne l'énergie
+élastique totale en joules, finie et positive ou nulle.
+
+Après `STRESSES m`, chaque triangle fournit cinq nombres finis en Pa dans
+l'ordre `sxx syy szz sxy von_mises`. Le fichier se termine par `END` et un LF.
+Le contrôle du von Mises 3D utilise la même tolérance relative de `1e-10`.
+Il normalise les quatre contraintes par leur maximum absolu avant de calculer
+`sqrt(((sxx-syy)² + (syy-szz)² + (szz-sxx)²)/2 + 3·sxy²)`, puis rétablit
+l'échelle en Pa. Si toutes les composantes sont nulles, le résultat attendu
+est nul.
+
 ## Tests
 
 Tests légers simulés, sans solveur, build, rendu ni mesure réelle
@@ -264,7 +306,8 @@ Tests légers simulés, sans solveur, build, rendu ni mesure réelle
 
 ```sh
 CATORY_EDITOR_REAL_TESTS=0 python3 -m unittest -v \
-  ui.editor.tests.test_solve ui.editor.tests.test_provenance ui.editor.tests.test_edit
+  ui.editor.tests.test_solve ui.editor.tests.test_provenance \
+  ui.editor.tests.test_edit ui.editor.tests.test_plane_strain
 ```
 
 Ils couvrent le format texte exact, les unités/indexation 0-based, le facteur
@@ -273,15 +316,16 @@ les bornes interactives, le verrou unique et occupé, sa transmission au
 solveur enfant et sa tenue après mort brutale du pont, le préflight hôte et
 tous ancêtres cgroup avec swap exclu, les entrées malformées, les échecs
 solveur, les résultats invalides, la provenance/comparaison A/B, la commande
-`edit` et l'écriture atomique. Par défaut, `RealSolveTests`,
-`RealProvenanceTests` et `RealEditWorkflowTests` sont sautées : aucun calcul
+`edit`, les déformations planes et l'écriture atomique. Par défaut, `RealSolveTests`,
+`RealProvenanceTests`, `RealEditWorkflowTests` et `RealPlaneStrainTests` sont sautées : aucun calcul
 Blood n'est lancé.
 
-Essais réels (`RealSolveTests`, `RealProvenanceTests` et `RealEditWorkflowTests`),
+Essais réels (`RealSolveTests`, `RealProvenanceTests`, `RealEditWorkflowTests` et `RealPlaneStrainTests`),
 à exécuter séparément **sous réservation du verrou partagé**. Chaque appel
 lance le pont une seule fois : un refus de verrou occupé échoue immédiatement,
-sans boucle, attente ni relance, et le format des preuves `CATORY-EDITOR-RESULT 1`
-ci-dessus reste inchangé. Sans découverte de tests, cibler une épreuve ou une
+sans boucle, attente ni relance ; les épreuves en contraintes planes produisent
+le format `CATORY-EDITOR-RESULT 1` ci-dessus inchangé, et `RealPlaneStrainTests`
+produit le format `CATORY-EDITOR-RESULT 2`. Sans découverte de tests, cibler une épreuve ou une
 classe réelle avec `-f` (failfast) :
 
 ```sh
@@ -293,6 +337,9 @@ CATORY_EDITOR_REAL_TESTS=1 python3 -m unittest -v -f \
 
 CATORY_EDITOR_REAL_TESTS=1 python3 -m unittest -v -f \
   ui.editor.tests.test_edit.RealEditWorkflowTests
+
+CATORY_EDITOR_REAL_TESTS=1 python3 -m unittest -v -f \
+  ui.editor.tests.test_plane_strain.RealPlaneStrainTests
 ```
 
 Le préflight réel de 4 Gio, le verrou partagé et le solveur Blood `plane`

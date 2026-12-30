@@ -174,7 +174,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             },
         }
         let solved = std.perf.now_ns()
-        try { write_transient(model, method, tr)? } catch {
+        let wt = try {
+            provide { std.tasks.PoolTasks } {
+                write_transient(model, method, plan, tr)?
+            }
+        } catch {
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("thermal: cannot write results"); return 1 },
         }
         let written = std.perf.now_ns()
@@ -190,6 +194,20 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             let total_ns = written - start
             std.sys.Stdio.eprintln(
                 "timing tasks=$tasks parse_ns=$parse_ns references_ns=$references_ns assembly_ns=$assembly_ns solve_ns=$solve_ns pcg_ns=$pcg_ns post_ns=$post_ns write_ns=$write_ns total_ns=$total_ns",
+            )
+        }
+        if std.sys.Env.var("CATORY_TIMING_DETAIL") is .Some(_) {
+            let post_temp_ns = tr.post_temp_ns
+            let post_flux_ns = tr.post_flux_ns
+            let post_reaction_ns = tr.post_reaction_ns
+            let post_storage_ns = tr.post_storage_ns
+            let post_energy_ns = tr.post_energy_ns
+            let write_header_ns = wt.header_ns
+            let write_node_fmt_ns = wt.node_fmt_ns
+            let write_elem_fmt_ns = wt.elem_fmt_ns
+            let write_io_ns = wt.io_ns
+            std.sys.Stdio.eprintln(
+                "timing_detail post_temp_ns=$post_temp_ns post_flux_ns=$post_flux_ns post_reaction_ns=$post_reaction_ns post_storage_ns=$post_storage_ns post_energy_ns=$post_energy_ns write_header_ns=$write_header_ns write_node_fmt_ns=$write_node_fmt_ns write_elem_fmt_ns=$write_elem_fmt_ns write_io_ns=$write_io_ns",
             )
         }
         return 0
