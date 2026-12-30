@@ -24,12 +24,14 @@ from .edit import (
 from .quality import (
     QualityError, QualityReport, TriangleQuality, check_mesh_quality,
 )
+from .vtu import VTK_TRIANGLE, VtuError, render_vtu, write_vtu
 
 __all__ = [
     "QualityError", "QualityReport", "TriangleQuality", "check_mesh_quality",
     "ConformityError", "InterfaceIssue",
     "check_interface_conformity", "require_interface_conformity",
     "MAX_SVG_BYTES", "render_conformity_svg", "write_conformity_svg",
+    "VTK_TRIANGLE", "VtuError", "render_vtu", "write_vtu",
     "DEFAULT_HYPOTHESIS", "HYPOTHESES", "HYPOTHESIS_FORMAT_VERSION",
     "EDITS_FORMAT_NAME", "EDITS_FORMAT_VERSION", "EditError",
     "apply_operations", "edit_command", "load_operations",

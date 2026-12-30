@@ -25,6 +25,7 @@ from .material import Material
 from .mesh import CellGroup, Mesh, box, rectangle
 from .models import PlaneModel, SolidModel, ThermalModel
 from .plastic import PlasticHistory, PlasticMaterial, PlasticState, PlasticStep
+from .quality import ElementQuality, MeshQualityReport, mesh_quality
 from .results import (At2ElementRecord, At2FractionRecord, At2NodeRecord,
                       ConvectionResult, FractionRecord, FrictionFractionRecord,
                       FrictionNodeRecord, HyperelasticFractionRecord,
@@ -45,16 +46,18 @@ __all__ = [
     "CohesiveInterfaceState", "CohesiveNodeState", "CohesiveSectionState",
     "CohesiveStep",
     "DynamicBar", "DynamicElement", "DynamicElementState", "DynamicHistory",
-    "DynamicNodeState", "DynamicStep", "FiniteStrainBar", "FiniteStrainElement",
-    "FiniteStrainElementState", "FiniteStrainHistory", "FiniteStrainNodeState",
-    "FiniteStrainStep", "FractionRecord", "FrictionFractionRecord",
+    "DynamicNodeState", "DynamicStep", "ElementQuality", "FiniteStrainBar",
+    "FiniteStrainElement", "FiniteStrainElementState", "FiniteStrainHistory",
+    "FiniteStrainNodeState", "FiniteStrainStep", "FractionRecord",
+    "FrictionFractionRecord",
     "FrictionNodeRecord", "HyperelasticFractionRecord", "InputRejected",
     "Material", "MazarsElementRecord", "MazarsFractionRecord",
-    "MechanicalResult", "Mesh", "ModelError", "OutputError", "PlaneModel",
+    "MechanicalResult", "Mesh", "MeshQualityReport", "ModelError",
+    "OutputError", "PlaneModel",
     "PlasticChain", "PlasticHistory", "PlasticMaterial", "PlasticState", "PlasticStep",
     "SolidFractionRecord", "SolidFrictionFractionRecord",
     "SolidFrictionNodeRecord", "SolidHyperelasticFractionRecord", "SolidModel",
     "SolveFailed", "SolverError", "ThermalModel", "ThermalResult",
     "ThermalStepResult", "ThermalTransientResult", "box",
-    "read_gmsh", "rectangle",
+    "mesh_quality", "read_gmsh", "rectangle",
 ]

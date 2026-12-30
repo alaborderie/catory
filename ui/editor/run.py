@@ -7,6 +7,7 @@ Usage depuis la racine du dépôt :
         --thickness M --model MODEL.json [--plane MODEL.txt] [--hypothesis plane_stress|plane_strain]
     python3 ui/editor/run.py export MODEL.json MODEL.txt
     python3 ui/editor/run.py validate MODEL.json [--check-conformity] [--svg OUT.svg]
+    python3 ui/editor/run.py vtu MODEL.json --out OUT.vtu [--result RESULT.txt]
     python3 ui/editor/run.py quality MODEL.json [--json] [--min-angle ...] \
         [--max-angle ...] [--max-aspect ...] [--min-mean-ratio ...]
     python3 ui/editor/run.py edit MODEL.json --ops OPS.json --out OUT.json [--plane OUT.txt]
@@ -38,7 +39,7 @@ from ui.editor import (  # noqa: E402
     DEFAULT_HYPOTHESIS,
     EditorError, EditorModel, OutputError, check_mesh_quality, edit_command,
     import_gmsh, length_scale, require_interface_conformity,
-    write_conformity_svg,
+    write_conformity_svg, write_vtu,
 )
 from ui.editor.model import (  # noqa: E402
     _atomic_write_many, _number_text,
@@ -210,7 +211,7 @@ def _quality_command(args):
 def run(argv):
     if not argv:
         raise UsageError("commande manquante (import, export, validate, quality, "
-                         "edit, solve, verify-bundle ou verify-ab)")
+                         "edit, vtu, solve, verify-bundle ou verify-ab)")
     command = argv[0]
     if command == "import":
         parsed = _parse_import(argv[1:])
@@ -273,6 +274,41 @@ def run(argv):
         edit_command(argv[1], opts["--ops"], opts["--out"],
                      plane_path=opts.get("--plane"))
         return
+    if command == "vtu":
+        if not argv[1:] or not argv[1] or argv[1].startswith("--"):
+            raise UsageError(
+                "usage attendu : vtu MODEL.json --out OUT.vtu [--result RESULT.txt]")
+        opts = _options(argv[2:], ("--out",), ("--result",))
+        model_path = argv[1]
+        output_path = opts["--out"]
+        result_path = opts.get("--result")
+        collisions = [("modèle source", model_path),
+                      ("sortie VTU", output_path)]
+        if result_path is not None:
+            collisions.append(("résultat source", result_path))
+        _refuse_collisions(collisions)
+        model = EditorModel.load(model_path)
+        result = None
+        if result_path is not None:
+            from ui.editor.provenance import parse_result
+            from ui.editor.vtu import VtuError
+            try:
+                raw = Path(result_path).read_bytes()
+            except OSError as error:
+                raise VtuError(
+                    f"impossible de lire le résultat {result_path} : {error}") from None
+            try:
+                text = raw.decode("ascii")
+            except UnicodeDecodeError:
+                raise VtuError(
+                    f"résultat non ASCII : {result_path}") from None
+            result = parse_result(text, model)
+        protected = [model_path]
+        if result_path is not None:
+            protected.append(result_path)
+        write_vtu(model, output_path, result=result,
+                  protected_paths=tuple(protected))
+        return
     if command == "solve":
         if len(argv) < 4:
             raise UsageError(
@@ -315,7 +351,7 @@ def run(argv):
         return
     raise UsageError(
         f"commande inconnue : {command!r} "
-        "(attendu : import, export, validate, quality, edit, solve, "
+        "(attendu : import, export, validate, quality, edit, vtu, solve, "
         "verify-bundle ou verify-ab)")
 
 

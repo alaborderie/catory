@@ -263,6 +263,42 @@ printf 'Comparaison vérifiée dans %s\n' "$OUT/delta.csv"
 )
 ```
 
+### Export ParaView `.vtu` facultatif (VTK XML ASCII)
+
+```sh
+python3 ui/editor/run.py vtu MODEL.json --out MODEL.vtu [--result RESULT.txt]
+```
+
+En Python : `ui.editor.render_vtu(model, result=None)` renvoie une chaîne XML
+ASCII et `ui.editor.write_vtu(model, path, *, result=None, protected_paths=())`
+l'écrit atomiquement en renvoyant le `Path`. Seule la bibliothèque standard est
+utilisée et les sources (modèle JSON, résultat optionnel) ne sont jamais
+modifiées. La CLI `vtu` protège automatiquement les chemins du modèle et du
+résultat source ; l'API Python `write_vtu` protège le verrou partagé, les
+répertoires, les liens symboliques et tout chemin passé dans
+`protected_paths` (collision exacte, résolue ou par inode).
+
+Le maillage T3 exporte les points 3D `(x, y, 0)` et des cellules
+`VTK_TRIANGLE = 5` en `PointData`/`CellData` ASCII. Le modèle fournit toujours
+`cell_id`, `young_Pa`, `poisson` et `thickness_m` par élément (matériaux par
+groupe résolus), ainsi que `material_group_id` (identifiant 1..n des groupes de
+cellules triés, 0 hors groupe) si le modèle contient des groupes de cellules.
+Avec un résultat `CATORY-EDITOR-RESULT 1` (`plane_stress`) ou `2`
+(`plane_strain`, champ `szz_Pa` en plus), l'export ajoute le vecteur
+`displacement_m`, le vecteur `reaction_N` (composante z nulle) et les scalaires
+`sxx_Pa`, `syy_Pa`, `sxy_Pa`, `von_mises_Pa`. Les longueurs, déplacements,
+contraintes et contraintes de von Mises sont en unités SI (m, N, Pa).
+
+Le résultat est validé strictement contre le modèle (mêmes nombres de nœuds et
+de triangles, hypothèse cohérente, valeurs toutes finies, cohérence du von
+Mises). Si le résultat fournit `node_ids`/`cell_ids` (ou les alias `nodes` et
+`triangles` portant des identifiants), ils doivent correspondre exactement aux
+identifiants du modèle dans l'ordre. Le rendu et l'écriture refusent les
+valeurs non finies ou incompatibles, les répertoires, toute destination lien
+symbolique (même pendant), le verrou partagé `/tmp/catory-heavy.lock`, ainsi
+que tout chemin protégé ou alias vers celui-ci. En cas d'échec, aucune sortie
+partielle n'est laissée.
+
 ## Choisir l'hypothèse 2D
 
 Par défaut, `plane_stress` impose une contrainte hors plan nulle (contraintes
