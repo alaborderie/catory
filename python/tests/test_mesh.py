@@ -2,7 +2,7 @@ import math
 import sys
 import unittest
 from collections import Counter
-from itertools import combinations
+from itertools import combinations, permutations, product
 from pathlib import Path
 from unittest.mock import patch
 
@@ -30,6 +30,8 @@ class Generators(unittest.TestCase):
         shared = Counter(frozenset(f) for c in mesh.cells for f in combinations(c, mesh.dim))
         self.assertLessEqual(max(shared.values()), 2)
         exterior = {f for f, n in shared.items() if n == 1}
+        self.assertEqual(mesh._facet_counts(), {tuple(sorted(f)): n for f, n in shared.items()})
+        self.assertEqual(mesh.exterior_facets(), {tuple(sorted(f)) for f in exterior})
         listed = [frozenset(f) for facets in mesh.boundaries.values() for f in facets]
         # Every face with a single owner is in exactly one group: no crack inside.
         self.assertEqual(Counter(listed), Counter(dict.fromkeys(exterior, 1)))
@@ -123,6 +125,70 @@ class Connectivity(unittest.TestCase):
         for cell in (-1, 2, True, (0, 1), (0, 1, 1)):
             with self.assertRaises(catory.ModelError):
                 mesh.signed_measure(cell)
+
+
+class SharedFacetTests(unittest.TestCase):
+    def test_all_numberings_and_windings(self):
+        for dim in (2, 3):
+            base = [(0, 0), (1, 0)] if dim == 2 else [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+            top = (0,) * (dim - 1) + (1,)
+            bottom = (0,) * (dim - 1) + (-1,)
+            inside = (0.125,) * dim
+            points = base + [top, bottom]
+            for order in permutations(range(dim + 2)):
+                valid = [points[i] for i in order]
+                folded = valid.copy()
+                folded[order.index(dim + 1)] = inside
+                facet = tuple(order.index(i) for i in range(dim))
+                first = facet + (order.index(dim),)
+                second = facet + (order.index(dim + 1),)
+                pairs = (
+                    (first, second),
+                    (first, second[1:] + second[:1]),
+                    (first, (second[1], second[0], *second[2:])),
+                )
+                for a, b in pairs:
+                    cells = [a, b]
+                    self.assertEqual(catory.Mesh(valid, cells).cells, [a, b], order)
+                    with self.assertRaisesRegex(catory.ModelError, "same side of shared facet",
+                                                msg=(order, cells)):
+                        catory.Mesh(folded, cells)
+            valid = list(points)
+            folded = base + [top, inside]
+            first = tuple(range(dim + 1))
+            second = tuple(range(dim)) + (dim + 1,)
+            for a, b in product(permutations(first), permutations(second)):
+                cells = [a, b]
+                self.assertEqual(catory.Mesh(valid, cells).cells, [a, b])
+                with self.assertRaisesRegex(catory.ModelError, "same side of shared facet",
+                                            msg=cells):
+                    catory.Mesh(folded, cells)
+
+    def test_exact_sign_at_extreme_scales(self):
+        for scales in [(1e-200, 1e-200), (1e200, 1e200), (1e200, 1e-200),
+                       (1e-200,) * 3, (1e200,) * 3,
+                       (1e200, 1e-200, 1e-200), (1e-200, 1e200, 1e200)]:
+            with self.subTest(scales=scales):
+                dim = len(scales)
+                points = [(0,) * dim] + [tuple(s if i == j else 0 for j in range(dim))
+                                         for i, s in enumerate(scales)]
+                facet = tuple(range(dim))
+                cells = [facet + (dim,), facet + (dim + 1,)]
+                points.append((0,) * (dim - 1) + (-scales[-1],))
+                self.assertEqual(catory.Mesh(points, cells).cells, cells)
+                points[-1] = tuple(s / 8 for s in scales)
+                with self.assertRaisesRegex(catory.ModelError, "same side of shared facet"):
+                    catory.Mesh(points, cells)
+
+    def test_invalid_neighbors(self):
+        for base in [[(0, 0), (1, 0)], [(0, 0, 0), (1, 0, 0), (0, 1, 0)]]:
+            dim = len(base)
+            points = base + [(0,) * (dim - 1) + (h,) for h in (1, 2, -1, 0)]
+            a, b, c, flat = [tuple(range(dim)) + (i,) for i in range(dim, dim + 4)]
+            for cells, error in [([a, b, c], "non-manifold"), ([a, c, b], "non-manifold"),
+                                 ([a, flat], "degenerate"), ([a, a[::-1]], "duplicate cell")]:
+                with self.subTest(cells=cells), self.assertRaisesRegex(catory.ModelError, error):
+                    catory.Mesh(points, cells)
 
 
 class Geometry(unittest.TestCase):
@@ -278,6 +344,290 @@ $EndElements
         )
         with self.assertRaisesRegex(catory.ModelError, "overlapping physical groups"):
             self.read(dup)
+
+
+class GeometryBinding(unittest.TestCase):
+    @staticmethod
+    def domain(dim):
+        if dim == 2:
+            return catory.Mesh([(0, 0), (1, 0), (0, 1), (0, -1)],
+                               [(0, 1, 2), (0, 3, 1)])
+        return catory.Mesh([(0, 0, 0), (1, 0, 0), (0, 1, 0),
+                            (0, 0, 1), (0, 0, -1)],
+                           [(0, 1, 2, 3), (0, 2, 1, 4)])
+
+    @staticmethod
+    def model(mesh, thermal):
+        if thermal:
+            return catory.ThermalModel(mesh, 5, 0.1 if mesh.dim == 2 else None)
+        if mesh.dim == 2:
+            return catory.PlaneModel(mesh, 1000, 0.25, 0.1)
+        return catory.SolidModel(mesh, 1000, 0.25)
+
+    def test_fold_before_binding(self):
+        for d in (2, 3):
+            for thermal in (True, False):
+                with self.subTest(d=d, thermal=thermal):
+                    mesh = self.domain(d)
+                    mesh.points[-1] = (0.125,) * d
+                    with self.assertRaisesRegex(catory.ModelError, "same side"):
+                        self.model(mesh, thermal)
+
+    def test_geometry_mutations_stop_before_solver(self):
+        for d in (2, 3):
+            for thermal in (True, False):
+                for change in ("fold", "renumber", "drop", "add_point", "add_cell",
+                               "drop_cell", "wrong_dim", "swap_mesh", "bool"):
+                    with self.subTest(d=d, thermal=thermal, change=change):
+                        mesh = self.domain(d)
+                        model = self.model(mesh, thermal)
+                        if change == "fold":
+                            mesh.points[-1] = (0.125,) * d
+                        elif change == "renumber":
+                            mesh.cells.reverse()
+                        elif change == "drop":
+                            mesh.points.pop()
+                        elif change == "add_point":
+                            mesh.points.append((2.0,) * d)
+                        elif change == "add_cell":
+                            mesh.cells.append(mesh.cells[0])
+                        elif change == "drop_cell":
+                            mesh.cells.pop()
+                        elif change == "wrong_dim":
+                            mesh.dim = 5 - d
+                        elif change == "swap_mesh":
+                            model.mesh = self.domain(5 - d)
+                        else:
+                            mesh.cells[0] = (False,) + mesh.cells[0][1:]
+                        with patch("catory.models.engine.run_captured") as run:
+                            with self.assertRaises(catory.ModelError):
+                                model.to_text()
+                            with self.assertRaises(catory.ModelError):
+                                model.solve()
+                            run.assert_not_called()
+
+    def test_rebind_after_edit_and_preserve_inverted_cells(self):
+        for d in (2, 3):
+            mesh = self.domain(d)
+            first = self.model(mesh, False)
+            original = first.to_text()
+            previous = mesh.cells.copy()
+            mesh.cells = [(b, a, *rest) for a, b, *rest in mesh.cells]
+            second = self.model(mesh, True)
+            self.assertIn("element 1 2 1 3", second.to_text())
+            with self.assertRaises(catory.ModelError):
+                first.to_text()
+            mesh.cells = previous
+            self.assertEqual(first.to_text(), original)
+            with self.assertRaises(catory.ModelError):
+                second.to_text()
+
+    def test_equal_looking_values_and_malformed_storage(self):
+        for d in (2, 3):
+            point = (0.0,) * d
+            cell = tuple(range(d + 1))
+            for name, value in (
+                    ("dim", float(d)), ("dim", True),
+                    ("points", None), ("cells", {}),
+                    ("points", [list(point)]), ("cells", [list(cell)]),
+                    ("points", [(False, *point[1:])]), ("points", [(0, *point[1:])]),
+                    ("points", [(math.nan, *point[1:])]), ("cells", [(0.0, *cell[1:])]),
+                    ("cells", [(False, *cell[1:])])):
+                with self.subTest(d=d, name=name, value=value):
+                    mesh = self.domain(d)
+                    model = self.model(mesh, True)
+                    if type(value) is list:
+                        value = value + getattr(mesh, name)[1:]
+                    setattr(mesh, name, value)
+                    with self.assertRaises(catory.ModelError):
+                        model.to_text()
+                    with self.assertRaises(catory.ModelError):
+                        self.model(mesh, True)
+
+    def test_group_checks_both_domains_and_preserves_hash(self):
+        for d in (2, 3):
+            mesh = self.domain(d)
+            group = mesh.cell_group([1, 0])
+            lookup = {group: "original"}
+            original = mesh._geometry_for_model()
+            mesh.cells.reverse()
+            fresh = mesh.cell_group([0, 1])
+            revised = mesh._geometry_for_model()
+            self.assertNotEqual(group, fresh)
+            self.assertEqual(lookup[group], "original")
+            for read in (lambda: group.cells, lambda: iter(group),
+                         lambda: group._indices_for(original),
+                         lambda: fresh._indices_for(original)):
+                with self.assertRaises(catory.ModelError):
+                    read()
+            mesh.cells.reverse()
+            with self.assertRaises(catory.OutputError):
+                group._indices_for(geometry=revised, error=catory.OutputError)
+            mesh.cells[0] = mesh.cells[0][::-1]
+            self.assertEqual(lookup[mesh.cell_group([0, 1])], "original")
+            self.assertEqual(group.cells, (0, 1))
+
+    def test_invalid_group_storage_before_and_after_selection(self):
+        for d in (2, 3):
+            for name, value in (("dim", float(d)), ("dim", None), ("dim", 5 - d),
+                                ("cells", None), ("cells", {0: tuple(range(d + 1))}),
+                                ("cells", [(0,) * (d + 1)]),
+                                ("cells", [(False, *range(1, d + 1))]),
+                                ("cells", [(99, *range(1, d + 1))]),
+                                ("points", [])):
+                with self.subTest(d=d, name=name, value=value):
+                    mesh = self.domain(d)
+                    group = mesh.cell_group([0])
+                    setattr(mesh, name, value)
+                    with self.assertRaises(catory.ModelError):
+                        mesh.cell_group([0])
+                    with self.assertRaises(catory.ModelError):
+                        tuple(group)
+
+    def test_stale_model_rejects_assignments_before_recording(self):
+        material = catory.Material(young=50, poisson=.1, conductivity=2)
+        for d in (2, 3):
+            mesh = self.domain(d)
+            mesh.boundaries["face"] = [tuple(range(1, d + 1))]
+            group = mesh.cell_group([0])
+            thermal = self.model(mesh, True)
+            mechanical = self.model(mesh, False)
+            plastic = self.model(mesh, False)
+            plastic.plastic = (100., 1.)
+            operations = [
+                (thermal, lambda: thermal.source(2)),
+                (thermal, lambda: thermal.source(2, [0])),
+                (thermal, lambda: thermal.source(2, group)),
+                (thermal, lambda: thermal.heat_capacity(2)),
+                (thermal, lambda: thermal.heat_capacity(2, group)),
+                (thermal, lambda: thermal.assign_material(group, material)),
+                (thermal, lambda: thermal.temperature("face", 10)),
+                (thermal, lambda: thermal.initial_temperature(20)),
+                (thermal, lambda: thermal.flux("face", 1)),
+                (thermal, lambda: thermal.convection("face", 1, 10)),
+                (mechanical, lambda: mechanical.clamp("face")),
+                (mechanical, lambda: mechanical.force(0, fx=1)),
+                (mechanical, lambda: mechanical.traction("face", tx=1)),
+                (plastic, lambda: plastic.assign_plastic(group, (200., 2.))),
+                (plastic, lambda: plastic.plastic_element(0, (200., 2.))),
+            ]
+            if d == 2:
+                operations.append((mechanical, lambda: mechanical.assign_material(group, material)))
+            else:
+                mechanical.thermal_expansion(self.field(mesh), alpha=1e-5, reference=20)
+                operations.extend([
+                    (mechanical, lambda: mechanical.assign_expansion(group, 2e-5)),
+                    (mechanical, lambda: mechanical.expansion_element(0, 2e-5)),
+                ])
+            for index, (model, apply) in enumerate(operations):
+                with self.subTest(d=d, operation=index):
+                    before = model.to_text()
+                    old = mesh.points[1]
+                    mesh.points[1] = (2.0, *old[1:])
+                    self.model(mesh, True)
+                    with self.assertRaises(catory.ModelError):
+                        apply()
+                    mesh.points[1] = old
+                    self.assertEqual(model.to_text(), before)
+                    self.assertFalse(thermal._convection_facets)
+
+    @staticmethod
+    def field(mesh):
+        return catory.ThermalResult(mesh, [300.] * len(mesh.points), [0.] * len(mesh.points),
+                                    [(0.,) * mesh.dim] * len(mesh.cells), "K", 0, 0., {}, "cg", 0)
+
+    def test_transfer_checks_types_and_signed_zero(self):
+        for d in (2, 3):
+            source = self.domain(d)
+            target = self.domain(d)
+            model = self.model(target, False)
+            result = self.field(source)
+            model.thermal_expansion(result, alpha=1e-5, reference=20)
+            before = model.to_text()
+            for mesh in (source, target):
+                for rows, value in ((mesh.points, 0), (mesh.cells, False), (mesh.points, -0.0)):
+                    original = rows[0]
+                    rows[0] = (value, *original[1:])
+                    with self.assertRaises(catory.ModelError):
+                        model.thermal_expansion(result, alpha=2e-5, reference=10)
+                    rows[0] = original
+                    self.assertEqual(model.to_text(), before)
+            source.points[0] = (-0.0, *source.points[0][1:])
+            with self.assertRaises(catory.ModelError):
+                model.thermal_expansion(self.field(source), alpha=2e-5, reference=10)
+            self.assertEqual(model.to_text(), before)
+
+    def test_source_validates_group_and_stages_iterables(self):
+        mesh = self.domain(2)
+        old = mesh.cell_group([0])
+        mesh.cells.reverse()
+        model = self.model(mesh, True)
+        model.source(2, mesh.cell_group([1]))
+        before = model.to_text()
+        self.assertIn("source 2 2.0", before)
+        for cells in (old, self.domain(2).cell_group([0]), [0, False], [0, 2], 0):
+            with self.assertRaises(catory.ModelError):
+                model.source(3, cells)
+            self.assertEqual(model.to_text(), before)
+
+        def selection():
+            yield 0
+            mesh.cells.reverse()
+
+        with self.assertRaises(catory.ModelError):
+            model.source(3, selection())
+        mesh.cells.reverse()
+        self.assertEqual(model.to_text(), before)
+
+    def test_boundary_rows_are_checked_and_frozen(self):
+        mesh = self.domain(2)
+        mesh.boundaries["edge"] = [[1, 2]]
+        model = self.model(mesh, False)
+        model.traction("edge", tx=1)
+        before = model.to_text()
+        mesh.boundaries["edge"][0][:] = [False, 2]
+        self.assertEqual(model.to_text(), before)
+        with self.assertRaises(catory.ModelError):
+            model.clamp("edge")
+        self.assertEqual(model.to_text(), before)
+
+    def test_iterable_cannot_rebind_during_transfer_or_prescription(self):
+        mesh = self.domain(3)
+        model = self.model(mesh, False)
+        result = self.field(mesh)
+        before = model.to_text()
+
+        def overrides():
+            yield 0, 1e-5
+            mesh.cells.reverse()
+
+        with self.assertRaises(catory.ModelError):
+            model.thermal_expansion(result, alpha=2e-5, reference=20, element_alpha=overrides())
+        mesh.cells.reverse()
+        self.assertEqual(model.to_text(), before)
+
+        def nodes():
+            yield 0
+            mesh.points.reverse()
+
+        with self.assertRaises(catory.ModelError):
+            model.clamp(nodes())
+        mesh.points.reverse()
+        self.assertEqual(model.to_text(), before)
+
+    def test_solver_cannot_return_results_on_changed_mesh(self):
+        mesh = self.domain(2)
+        model = self.model(mesh, True)
+
+        def run(*args, **kwargs):
+            mesh.cells.reverse()
+            return "", ""
+
+        with patch("catory.models.engine.run_captured", side_effect=run), \
+                patch.object(model, "_read") as read:
+            with self.assertRaises(catory.ModelError):
+                model.solve()
+            read.assert_not_called()
 
 
 if __name__ == "__main__":

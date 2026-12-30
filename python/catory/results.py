@@ -9,11 +9,13 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from contextlib import suppress
+from dataclasses import InitVar, dataclass, field
 from decimal import Context, Decimal, localcontext
+from pathlib import Path
 from typing import NamedTuple, Optional
 
-from .errors import OutputError
+from .errors import ModelError, OutputError
 from .mesh import CellGroup, Mesh
 
 
@@ -454,8 +456,44 @@ class SolidFrictionFractionRecord:
         return self.dissipation_J
 
 
+class _ResultBinding:
+    """Supply the source mesh and snapshot when dataclasses.replace copies an InitVar."""
+
+    def __get__(self, result, owner):
+        if result is None:
+            return None
+        return result.mesh, getattr(result, "_result_geometry", None)
+
+
+class _IndexedResult:
+    def __post_init__(self, _binding):
+        # A copy with the same mesh must not silently adopt edits. Explicitly
+        # replacing the mesh with a different object constructs a new result.
+        if _binding is not None and _binding[0] is self.mesh:
+            self._result_geometry = _binding[1]
+            return
+        # Keep the original domain even if another model later revalidates
+        # this same mutable Mesh. Preserve validation at point of use for
+        # manually constructed results with malformed meshes.
+        self._result_geometry = None
+        if isinstance(self.mesh, Mesh):
+            try:
+                self._result_geometry = self.mesh._geometry_for_model()
+            except (ModelError, AttributeError):
+                pass
+
+    def _require_geometry(self, error=OutputError):
+        try:
+            valid = (self._result_geometry is not None and isinstance(self.mesh, Mesh)
+                     and self.mesh._matches_geometry(self._result_geometry))
+        except AttributeError:
+            valid = False
+        if not valid:
+            raise error("result mesh changed or invalid, recompute on the intended domain")
+
+
 @dataclass
-class MechanicalResult:
+class MechanicalResult(_IndexedResult):
     """Indexed like the mesh. Vectors have 2 (plane) or 3 (solid) components."""
 
     mesh: Mesh
@@ -478,6 +516,7 @@ class MechanicalResult:
     stress_zz: list = field(default_factory=list)  # Pa per cell in plane strain
     hypothesis: Optional[str] = None  # plane_stress or plane_strain for plane
     elastic_energy: Optional[float] = None  # J in plane strain
+    _binding: InitVar[tuple] = _ResultBinding()
 
     @property
     def fractions(self):
@@ -554,6 +593,7 @@ class MechanicalResult:
         Pass the cell_groups mapping returned by read_gmsh for this mesh.
         Overlapping groups are preserved as separate group_<name> arrays.
         """
+        self._require_geometry()
         n, m = _mesh_counts(self.mesh)
         dim = self.mesh.dim
         width = 3 if dim == 2 else 6
@@ -620,7 +660,8 @@ class MechanicalResult:
             if self.kappa:
                 cell_data.append(("kappa", [(v,) for v in self.kappa], None))
         cell_data.append(("von_mises_Pa", [(v,) for v in self.von_mises], None))
-        _write_vtu(path, self.mesh, point_data, cell_data, cell_groups=cell_groups)
+        _write_vtu(path, self.mesh, point_data, cell_data, cell_groups=cell_groups,
+                   geometry=self._result_geometry)
 
 @dataclass(frozen=True)
 class ConvectionResult:
@@ -649,7 +690,7 @@ class ThermalStepResult:
 
 
 @dataclass
-class ThermalTransientResult:
+class ThermalTransientResult(_IndexedResult):
     """Step-by-step history of a transient thermal conduction solve."""
 
     mesh: Mesh
@@ -658,6 +699,7 @@ class ThermalTransientResult:
     dt_s: float
     steps: tuple  # tuple[ThermalStepResult, ...]
     method: str
+    _binding: InitVar[tuple] = _ResultBinding()
 
     @property
     def temperature(self):
@@ -679,9 +721,71 @@ class ThermalTransientResult:
     def convection(self):
         return self.steps[-1].convection
 
+    def write_pvd(self, directory, *, cell_groups=None):
+        """Create a new directory of VTU frames and return its series.pvd path.
+
+        Times are in seconds. Only solved steps are included, starting at dt_s.
+        Move the whole directory together to preserve the relative frame paths.
+        """
+        if (self.scheme != "backward_euler" or not _finite(self.dt_s)
+                or self.dt_s <= 0 or not 1 <= _length(self.steps) <= 100000):
+            raise OutputError("invalid transient history")
+        self._require_geometry()
+        folder = Path(directory)
+        index = folder / "series.pvd"
+        series = ET.Element("VTKFile", type="Collection", version="0.1",
+                            byte_order="LittleEndian")
+        collection = ET.SubElement(series, "Collection")
+        previous = 0.0
+        expected_facets = None
+        prepared = (list(_connectivity(self.mesh)),
+                    list(_group_masks(self.mesh, cell_groups, self._result_geometry)))
+        # Validate even the last step before creating any output. Retain only
+        # scalar metadata per frame, never a series of serialized grids.
+        metadata = []
+        for i, step in enumerate(self.steps, 1):
+            if (not isinstance(step, ThermalStepResult)
+                    or type(step.step) is not int or step.step != i
+                    or not _finite(step.time_s) or step.time_s <= previous
+                    or not math.isclose(step.time_s, i * float(self.dt_s),
+                                        rel_tol=1e-12, abs_tol=0.0)):
+                raise OutputError(f"invalid transient step or time at {i}")
+            previous = step.time_s
+            metadata.append(_transient_fields(step))
+            facets = None if step.convection is None else step.convection.facets
+            if i == 1:
+                expected_facets = facets
+            elif facets != expected_facets:
+                raise OutputError(f"inconsistent convection at step {i}")
+            _validate_thermal_grid(self.mesh, self.temperature_unit, step)
+        self._require_geometry()
+        created = []
+        folder.mkdir()
+        try:
+            for i, (step, fields) in enumerate(zip(self.steps, metadata), 1):
+                frame = folder / f"step_{i:06d}.vtu"
+                with frame.open("xb") as out:
+                    created.append(frame)
+                    _write_thermal_grid(out, self.mesh, self.temperature_unit, step,
+                                        field_data=fields, prepared=prepared,
+                                        geometry=self._result_geometry)
+                ET.SubElement(collection, "DataSet", timestep=repr(float(step.time_s)),
+                              group="", part="0", file=frame.name)
+            with index.open("xb") as out:
+                created.append(index)
+                ET.ElementTree(series).write(out, encoding="utf-8", xml_declaration=True)
+        except BaseException:
+            for path in reversed(created):
+                with suppress(OSError):
+                    path.unlink()
+            with suppress(OSError):
+                folder.rmdir()
+            raise
+        return index
+
 
 @dataclass
-class ThermalResult:
+class ThermalResult(_IndexedResult):
     """Indexed like the mesh."""
 
     mesh: Mesh
@@ -695,6 +799,7 @@ class ThermalResult:
     method: str  # "cg" or "ldlt"
     factor_bytes: int  # largest LDLt factor among the systems solved, 0 with "cg"
     convection: Optional[ConvectionResult] = None
+    _binding: InitVar[tuple] = _ResultBinding()
 
     def write_vtu(self, path, *, cell_groups=None):
         """VTK XML grid, optionally with one UInt8 mask per named cell group.
@@ -702,16 +807,47 @@ class ThermalResult:
         Pass the cell_groups mapping returned by read_gmsh for this mesh.
         Overlapping groups are preserved as separate group_<name> arrays.
         """
-        n, m = _mesh_counts(self.mesh)
-        if self.temperature_unit not in ("K", "degC"):
-            raise OutputError("temperature_unit must be K or degC")
-        _scalars("temperature", self.temperature, n)
-        _scalars("reaction", self.reaction, n)
-        _rows("flux", self.flux, m, self.mesh.dim)
-        _write_vtu(path, self.mesh,
-                   [(f"temperature_{self.temperature_unit}", [(t,) for t in self.temperature], None),
-                    ("reaction_W", [(r,) for r in self.reaction], None)],
-                   [("heat_flux_W_m2", _pad(self.flux), "XYZ")], cell_groups=cell_groups)
+        self._require_geometry()
+        _validate_thermal_grid(self.mesh, self.temperature_unit, self)
+        _write_thermal_grid(path, self.mesh, self.temperature_unit, self,
+                            cell_groups=cell_groups, geometry=self._result_geometry)
+
+
+def _transient_fields(step):
+    fields = {"TimeValue": float(step.time_s)}
+    for key in _TRANSIENT_ENERGY:
+        if not isinstance(step.energy, Mapping) or not _finite(step.energy.get(key)):
+            raise OutputError(f"missing or invalid transient balance: {key}")
+        fields["balance_" + key] = step.energy[key]
+    film = step.convection
+    if film is not None:
+        if (not isinstance(film, ConvectionResult) or not _finite(film.heat_W)
+                or not _finite(film.neumann_flux_W)
+                or type(film.facets) is not int or film.facets <= 0):
+            raise OutputError("invalid convection diagnostic")
+        fields["convection_W"] = film.heat_W
+        fields["neumann_flux_W"] = film.neumann_flux_W
+    _check_transient_energy(step.energy, step.convection)
+    return fields
+
+
+def _validate_thermal_grid(mesh, unit, state):
+    n, m = _mesh_counts(mesh)
+    if unit not in ("K", "degC"):
+        raise OutputError("temperature_unit must be K or degC")
+    _scalars("temperature", state.temperature, n)
+    _scalars("reaction", state.reaction, n)
+    _rows("flux", state.flux, m, mesh.dim)
+
+
+def _write_thermal_grid(path, mesh, unit, state, *, geometry, cell_groups=None,
+                        field_data=None, prepared=None):
+    _write_vtu(path, mesh,
+               [(f"temperature_{unit}", [(t,) for t in state.temperature], None),
+                ("reaction_W", [(r,) for r in state.reaction], None)],
+               [("heat_flux_W_m2", _pad(state.flux), "XYZ")],
+               cell_groups=cell_groups, field_data=field_data, prepared=prepared,
+               geometry=geometry)
 
 
 _ITERATION_RE = re.compile(
@@ -3013,14 +3149,18 @@ def _array(parent, kind, name, rows, components=None):
     element.text = "\n" + "\n".join(" ".join(map(repr, row)) for row in rows) + "\n"
 
 
-def _group_masks(mesh, groups):
+def _valid_array_name(name):
+    return (isinstance(name, str) and name.strip()
+            and not re.search(r"[\x00-\x1f\x7f\ud800-\udfff\ufffe\uffff]", name))
+
+
+def _group_masks(mesh, groups, geometry=None):
     if groups is None:
         return
     if not isinstance(groups, Mapping):
         raise OutputError("cell_groups must map names to CellGroup instances")
     for name in groups:
-        if (not isinstance(name, str) or not name.strip()
-                or re.search(r"[\x00-\x1f\x7f\ud800-\udfff\ufffe\uffff]", name)):
+        if not _valid_array_name(name):
             raise OutputError("invalid cell group name")
     count = len(mesh.cells)
     for name in sorted(groups):
@@ -3028,22 +3168,40 @@ def _group_masks(mesh, groups):
         if not isinstance(group, CellGroup) or group.mesh is not mesh:
             raise OutputError(f"{name}: expected a CellGroup from this mesh")
         rows = [(0,)] * count
-        for index in group:
+        for index in group._indices_for(geometry, error=OutputError):
             if not 0 <= index < count:
                 raise OutputError(f"{name}: cell index {index} outside mesh")
             rows[index] = (1,)
         yield "group_" + name, rows
 
 
-def _write_vtu(path, mesh, point_data, cell_data, *, cell_groups=None):
-    connectivity = list(_connectivity(mesh))
+def _write_vtu(path, mesh, point_data, cell_data, *, cell_groups=None, field_data=None,
+               prepared=None, geometry=None):
+    if prepared is None:
+        connectivity = list(_connectivity(mesh))
+        masks = _group_masks(mesh, cell_groups, geometry)
+    else:
+        connectivity, masks = prepared
     root = ET.Element("VTKFile", type="UnstructuredGrid", version="0.1", byte_order="LittleEndian")
-    piece = ET.SubElement(ET.SubElement(root, "UnstructuredGrid"), "Piece",
-                          NumberOfPoints=str(len(mesh.points)), NumberOfCells=str(len(mesh.cells)))
+    grid = ET.SubElement(root, "UnstructuredGrid")
+    if field_data is not None and not isinstance(field_data, Mapping):
+        raise OutputError("field_data must map names to finite scalars")
+    if field_data:
+        fields = ET.SubElement(grid, "FieldData")
+        for name, value in field_data.items():
+            if not _valid_array_name(name) or not _finite(value):
+                raise OutputError(f"invalid FieldData array: {name!r}")
+            array = ET.SubElement(fields, "DataArray", type="Float64", Name=name,
+                                  NumberOfTuples="1", format="ascii")
+            array.text = repr(float(value))
+    # All frames use the same immutable points as the prepared connectivity.
+    dim, points, cells = geometry if geometry is not None else (mesh.dim, mesh.points, mesh.cells)
+    piece = ET.SubElement(grid, "Piece",
+                          NumberOfPoints=str(len(points)), NumberOfCells=str(len(cells)))
     for tag, arrays in (("PointData", point_data), ("CellData", cell_data)):
         parent = ET.SubElement(piece, tag)
         names = set()
-        count = len(mesh.points) if tag == "PointData" else len(mesh.cells)
+        count = len(points) if tag == "PointData" else len(cells)
         for name, rows, components in arrays:
             if not isinstance(name, str) or not name or name in names:
                 raise OutputError(f"invalid or duplicate {tag} array name: {name!r}")
@@ -3056,16 +3214,18 @@ def _write_vtu(path, mesh, point_data, cell_data, *, cell_groups=None):
                 raise OutputError(f"{name}: invalid component names")
             _array(parent, "Float64", name, rows, components)
         if tag == "CellData":
-            for name, mask in _group_masks(mesh, cell_groups):
+            for name, mask in masks:
                 if name in names:
                     raise OutputError(f"duplicate CellData name: {name!r}")
                 names.add(name)
                 _array(parent, "UInt8", name, mask)
-    _array(ET.SubElement(piece, "Points"), "Float64", "points", _pad(mesh.points))
-    cells = ET.SubElement(piece, "Cells")
-    size = mesh.dim + 1
-    _array(cells, "Int64", "connectivity", connectivity)
-    _array(cells, "Int64", "offsets", [(size * (i + 1),) for i in range(len(mesh.cells))])
-    vtk_type = 5 if mesh.dim == 2 else 10  # VTK_TRIANGLE, VTK_TETRA
-    _array(cells, "UInt8", "types", [(vtk_type,)] * len(mesh.cells))
+    if prepared is None and geometry is not None and not mesh._matches_geometry(geometry):
+        raise OutputError("result mesh changed during export")
+    _array(ET.SubElement(piece, "Points"), "Float64", "points", _pad(points))
+    cell_arrays = ET.SubElement(piece, "Cells")
+    size = dim + 1
+    _array(cell_arrays, "Int64", "connectivity", connectivity)
+    _array(cell_arrays, "Int64", "offsets", [(size * (i + 1),) for i in range(len(cells))])
+    vtk_type = 5 if dim == 2 else 10  # VTK_TRIANGLE, VTK_TETRA
+    _array(cell_arrays, "UInt8", "types", [(vtk_type,)] * len(cells))
     ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)

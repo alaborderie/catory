@@ -36,7 +36,11 @@ def compare(preload_m=4.7e-4, output=None):
     if drift > 1e-10 * held.stored_energy_j:
         raise ArithmeticError("energy mismatch between static and dynamic branches")
     if output is not None:
-        from contact_bar import write_vtu
+        import runpy
+        from pathlib import Path
+
+        helper = Path(__file__).resolve().with_name("contact_bar.py")
+        write_vtu = runpy.run_path(str(helper))["write_vtu"]
         write_vtu(output, closed)
     return force, closed.contact_forces_n[0], held.stored_energy_j, drift
 

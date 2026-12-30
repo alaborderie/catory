@@ -56,3 +56,39 @@ For saved [solver output](../thermal/README.md#transient-conduction), use
 `catory.results.read_thermal_transient(mesh, output, temperature_unit, method="cg")`
 with the full text and method `"cg"` or `"ldlt"`. Optional `expected_steps`,
 `expected_dt` and `expected_convection_facets` check the run against the model.
+
+## ParaView time series
+
+After solving the wall above, export the history. The method returns a
+`pathlib.Path` to `series.pvd`. Open that file in ParaView and use the time
+controls to step through the solution.
+
+```python
+index = result.write_pvd("wall_history", cell_groups={"left": left})
+print(index)  # wall_history/series.pvd
+```
+
+`result.write_pvd(directory, cell_groups=...)` creates a **new** directory.
+Its parent must already exist (`FileNotFoundError` otherwise). An existing
+file or directory raises `FileExistsError` and is left untouched. Invalid
+histories, fields or cell groups raise `OutputError`. If writing fails, the
+exporter tries to remove the files and directory it created.
+
+Each solved step has one VTU file, from `dt_s` through `N * dt_s` seconds
+for N steps. There is no frame at time zero. Each frame repeats the mesh,
+so disk usage grows with the number of steps times the mesh size.
+The collection `series.pvd` is written last and uses relative paths.
+Move the whole directory together.
+
+- **PointData** contains `temperature_K` or `temperature_degC` and nodal
+  reactions `reaction_W` in watts.
+- **CellData** contains `heat_flux_W_m2` in W/m² (XYZ, with z = 0 in 2D).
+  Each optional cell group from this mesh adds a separate `UInt8` mask
+  `group_<name>` (1 inside, 0 outside). Groups may overlap.
+- **FieldData** contains `TimeValue` in seconds and five powers in watts,
+  `balance_source_W`, `balance_boundary_flux_W`, `balance_reaction_W`,
+  `balance_storage_W` and `balance_imbalance_W`. Only runs with convection
+  include `convection_W` and `neumann_flux_W`, both in watts.
+
+Use this export for visualization. Keep the original text output for solver
+diagnostics.

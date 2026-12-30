@@ -64,7 +64,43 @@ partition_bar = _pilot.partition_bar
 format_model = _pilot.format_model
 format_bar_model = _pilot.format_bar_model
 format_mesh_bar_model = _pilot.format_mesh_bar_model
-format_coupled_model = _pilot.format_coupled_model
+
+def format_coupled_model(model, loads, *, sparse_elastic_direct=False):
+    """Only add a solver directive for an explicit elastic sparse request."""
+    if not isinstance(sparse_elastic_direct, bool):
+        raise ValueError("sparse_elastic_direct must be a boolean")
+    if not sparse_elastic_direct:
+        return _pilot.format_coupled_model(model, loads)
+    return _sparse_request(model, loads)[0]
+
+
+def _sparse_request(model, loads):
+    if (not isinstance(model, CoupledTieModel) or model.experimental_line_search
+            or not isinstance(model.concrete, ElasticConcrete)):
+        raise ValueError("elastic concrete without line search required")
+    if isinstance(loads, (str, bytes)):
+        raise ValueError("load sequence required")
+    try:
+        values = tuple(_pilot._finite(x, "load") for x in loads)
+    except TypeError as exc:
+        raise ValueError("load sequence required") from exc
+    if not any(values):
+        raise ValueError("sparse tangent verification needs a nonzero load")
+    dense = _pilot.format_coupled_model(model, values)
+    prefix, marker, rest = dense.partition("\nnodes ")
+    if not marker or "\nsolver " in dense:
+        raise ValueError("incompatible coupled model format")
+    _, _, segments, total = _pilot._mesh_segments_for(
+        model.steel, model.nodes, model.triangles, model.rebar)
+    try:
+        areas, thickness = _pilot._coupled_element_thicknesses(model, segments)
+        if any(not 0. < a*t < math.inf for a,t in zip(areas, thickness)):
+            raise ValueError("net concrete volume is not positive and finite")
+    except (_pilot.PilotError, ArithmeticError) as exc:
+        raise ValueError(str(exc)) from exc
+    text = prefix + "\nsolver sparse_elastic_direct" + marker + rest
+    return text, segments, total, (areas, thickness)
+
 
 __all__ = [
     "MAZARS_LOADING_REL",
@@ -384,10 +420,24 @@ def solve_bar_mesh(
     )
 
 
+
+def _check_prescribed(model, record, target):
+    """A rigid translation can preserve forces, energy and all strains."""
+    for constraints, value in ((model.fixed, 0.0), (model.driven, target)):
+        for n, axis in constraints:
+            node = record.nodes[n]
+            displacement = node.uy if axis else node.ux
+            if not math.isclose(displacement, value, rel_tol=1e-14, abs_tol=0.0):
+                raise OutputError(
+                    f"prescribed displacement mismatch at node {n}, axis {axis}"
+                )
+
+
 def solve_coupled_tie(
     model: CoupledTieModel,
     loads,
     *,
+    sparse_elastic_direct: bool = False,
     binary: str | Path | None = None,
     workdir: str | Path | None = None,
     timeout: float = 30.0,
@@ -403,19 +453,27 @@ def solve_coupled_tie(
         raise ValueError("loads must be a sequence of u_bar values") from exc
     if not load_tuple:
         raise ValueError("at least one load step is required")
-    text = format_coupled_model(model, load_tuple)
-    node_list, tri_list, segments, total = _pilot._mesh_segments_for(
-        model.steel, model.nodes, model.triangles, model.rebar,
-    )
+    if sparse_elastic_direct is True:
+        from . import _sparse_tie
+        text, segments, total, sections = _sparse_request(model, load_tuple)
+    else:
+        text = format_coupled_model(
+            model, load_tuple, sparse_elastic_direct=sparse_elastic_direct)
+        _, _, segments, total = _pilot._mesh_segments_for(
+            model.steel, model.nodes, model.triangles, model.rebar)
     stdout = _run_reinforced(
         text, binary=binary, workdir=workdir, timeout=timeout,
     )
     try:
-        records = _pilot._parse_coupled_output(
-            stdout, model, load_tuple, segments,
-        )
-    except (_pilot.PilotError, ValueError) as exc:
+        if sparse_elastic_direct:
+            records = _sparse_tie.parse(stdout, model, load_tuple, segments, sections)
+        else:
+            records = _pilot._parse_coupled_output(
+                stdout, model, load_tuple, segments)
+    except (_pilot.PilotError, ValueError, ArithmeticError) as exc:
         raise OutputError(str(exc)) from exc
+    for record, target in zip(records, load_tuple):
+        _check_prescribed(model, record, target)
     return CoupledResult(
         model=model, loads=load_tuple, segments=segments, length=total,
         steps=records,

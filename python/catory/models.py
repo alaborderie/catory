@@ -6,7 +6,7 @@ Python indices are 0-based; the text files and solver messages count from 1.
 import math
 import operator
 import sys
-from collections.abc import Mapping, Set
+from collections.abc import ItemsView, Mapping, Set
 
 from . import _check, _linear_balance, _transient_balance, engine, results
 from ._thermal_balance import verify_steady_thermal
@@ -15,26 +15,44 @@ from .material import Material
 from .mesh import CellGroup, Mesh
 
 
-def _assign_material(mesh, table, group, material, required, label, check=None):
+def _batch_entries(values, name):
+    """Materializes a mapping or ordered iterable of batch entries."""
+    if isinstance(values, Mapping):
+        return list(values.items()), True
+    if isinstance(values, ItemsView):
+        return list(values), False
+    if isinstance(values, (str, bytes, bytearray, Set)):
+        raise ModelError(f"{name} must be a mapping or an ordered iterable of entries")
+    try:
+        iterator = iter(values)
+    except TypeError:
+        raise ModelError(
+            f"{name} must be a mapping or an ordered iterable of entries, got {values!r}") from None
+    return list(iterator), False
+
+
+def _assign_material(model, table, group, material, required, label, check=None):
     """Validates a group/material assignment, then records it all at once."""
     if not isinstance(group, CellGroup):
         raise ModelError("group must be a catory.CellGroup")
     if not isinstance(material, Material):
         raise ModelError("material must be a catory.Material")
-    if group.mesh is not mesh:
+    if group.mesh is not model.mesh:
         raise ModelError("cell group belongs to another mesh (same Mesh object required)")
     missing = [name for name in required if getattr(material, name) is None]
     if missing:
         raise ModelError(f"{label} material lacks " + ", ".join(missing))
     if check is not None:
         check(material)
-    for cell in group.cells:
+    model._require_geometry()
+    indices = group._indices_for(model._bound_geometry)
+    for cell in indices:
         old = table.get(cell)
         if old is not None and old != material:
             raise ModelError(
                 f"conflicting material for cell {cell} (solver element {cell + 1}): "
                 f"{old!r} and {material!r}")
-    for cell in group.cells:
+    for cell in indices:
         table[cell] = material
 
 
@@ -161,9 +179,10 @@ class _Model:
     def __init__(self, mesh, dim):
         if not isinstance(mesh, Mesh):
             raise ModelError("mesh must be a catory.Mesh")
-        if mesh.dim not in dim:
+        if type(mesh.dim) is not int or mesh.dim not in dim:
             raise ModelError(f"{type(self).__name__} needs a {dim[0]}D mesh, got {mesh.dim}D")
         self.mesh = mesh
+        self._bound_geometry = mesh._geometry_for_model()
 
     def _prescribe(self, table, entries):
         """Records (key, value, name) entries, all or none. Repeating a value is
@@ -173,6 +192,7 @@ class _Model:
             old = table[key] if key in table else added.setdefault(key, value)
             if old != value:
                 raise ModelError(f"conflicting {name}: {old!r} and {value!r}")
+        self._require_geometry()
         table.update(added)
 
     def _mesh_lines(self):
@@ -181,8 +201,15 @@ class _Model:
         for i, cell in enumerate(self.mesh.cells, 1):
             yield f"element {i} " + " ".join(str(n + 1) for n in cell)
 
+    def _require_geometry(self):
+        if (not isinstance(self.mesh, Mesh)
+                or not self.mesh._matches_geometry(self._bound_geometry)):
+            raise ModelError("target mesh changed after model creation (geometry or connectivity), "
+                             "rebuild the model and reapply loads and materials")
+
     def to_text(self):
         """The model file read by the solver."""
+        self._require_geometry()
         return "\n".join(self._lines()) + "\n"
 
     def solve(self, binary=None, workdir=None, timeout=None, direct=False,
@@ -201,7 +228,11 @@ class _Model:
         output, stderr = engine.run_captured(
             self._solver, text, binary, workdir, timeout, options,
             pass_fds=pass_fds)
-        return self._read(output, "ldlt" if options else "cg", stderr=stderr)
+        self._require_geometry()
+        result = self._read(output, "ldlt" if options else "cg", stderr=stderr)
+        if hasattr(result, "_result_geometry") and result.mesh is self.mesh:
+            result._result_geometry = self._bound_geometry
+        return result
 
 
 class _Mechanical(_Model):
@@ -213,6 +244,13 @@ class _Mechanical(_Model):
         # ("force", node, axis, N) and ("traction", group, facets, [(axis, Pa)]),
         # in call order.
         self._loads = []
+
+    def _check_thermal_mesh(self, result):
+        result._require_geometry(ModelError)
+        self._require_geometry()
+        if not result.mesh._matches_geometry(self._bound_geometry):
+            raise ModelError("thermal result mesh does not match the model mesh "
+                             "(same points and cells in order are required)")
 
     def _components(self, values, prefix):
         """[(axis, value)] of the given components; refuses z in 2D."""
@@ -232,6 +270,7 @@ class _Mechanical(_Model):
 
     def fix(self, where, ux=None, uy=None, uz=None):
         """Prescribes displacement components (m) on a group or nodes."""
+        self._require_geometry()
         values = self._components((ux, uy, uz), "u")
         nodes = self.mesh.nodes(where)
         self._check_fix(nodes, [axis for axis, _ in values])
@@ -241,14 +280,94 @@ class _Mechanical(_Model):
 
     def clamp(self, where):
         """Sets every displacement component to zero."""
-        self.fix(where, 0.0, 0.0, 0.0 if self.mesh.dim == 3 else None)
+        self.fix(where, 0.0, 0.0, 0.0 if self._bound_geometry[0] == 3 else None)
 
     def force(self, node, fx=None, fy=None, fz=None):
         """Adds a force (N) on one node. Forces on the same node add up."""
+        self._require_geometry()
         node = _check.index(node, len(self.mesh.points), "node")
         components = self._components((fx, fy, fz), "f")
         self._check_load([(node, axis, value) for axis, value in components])
         self._loads += [("force", node, a, v) for a, v in components]
+
+    def force_many(self, loads):
+        """Adds nodal forces (N) for a batch of 0-based nodes atomically.
+
+        `loads` is a mapping `{node: (fx, fy)}` (plane) or `{node: (fx, fy, fz)}`
+        (solid), or an ordered iterable of `(node, fx, fy)` / `(node, (fx, fy))`
+        entries in 2D and `(node, fx, fy, fz)` / `(node, (fx, fy, fz))` entries
+        in 3D. Use `None` to omit a component; at least one component per entry
+        must be given. Forces on the same node add up in the exact order given.
+        On any error the model is left unchanged.
+        """
+        dim = self._bound_geometry[0]
+        node_count = len(self._bound_geometry[1])
+        expected = "(fx, fy)" if dim == 2 else "(fx, fy, fz)"
+        entry_desc = (
+            "(node, fx, fy) or (node, (fx, fy))" if dim == 2
+            else "(node, fx, fy, fz) or (node, (fx, fy, fz))")
+        raw_entries, from_mapping = _batch_entries(loads, "loads")
+        staged_entries = []
+        staged_loads = []
+        for entry in raw_entries:
+            if from_mapping:
+                raw_node, spec = entry
+                if isinstance(spec, (str, bytes, bytearray, Set, Mapping)):
+                    raise ModelError(
+                        f"force_many components must be {expected}, got {spec!r}")
+                try:
+                    raw_values = tuple(spec)
+                except TypeError:
+                    raise ModelError(
+                        f"force_many components must be {expected}, got {spec!r}") from None
+                if dim == 2 and len(raw_values) == 3 and raw_values[2] is not None:
+                    raise ModelError("fz does not exist in a plane model")
+                if len(raw_values) != dim:
+                    raise ModelError(
+                        f"force_many components must be {expected}, got {spec!r}")
+            else:
+                if isinstance(entry, (str, bytes, bytearray, Set, Mapping)):
+                    raise ModelError(
+                        f"force_many entries must be {entry_desc}, got {entry!r}")
+                try:
+                    items = tuple(entry)
+                except TypeError:
+                    raise ModelError(
+                        f"force_many entries must be {entry_desc}, got {entry!r}") from None
+                if len(items) == 2:
+                    raw_node, spec = items
+                    if isinstance(spec, (str, bytes, bytearray, Set, Mapping)):
+                        raise ModelError(
+                            f"force_many components must be {expected}, got {spec!r}")
+                    try:
+                        raw_values = tuple(spec)
+                    except TypeError:
+                        raise ModelError(
+                            f"force_many components must be {expected}, got {spec!r}") from None
+                    if dim == 2 and len(raw_values) == 3 and raw_values[2] is not None:
+                        raise ModelError("fz does not exist in a plane model")
+                    if len(raw_values) != dim:
+                        raise ModelError(
+                            f"force_many components must be {expected}, got {spec!r}")
+                elif len(items) == dim + 1:
+                    raw_node = items[0]
+                    raw_values = items[1:]
+                elif dim == 2 and len(items) == 4 and items[3] is not None:
+                    raise ModelError("fz does not exist in a plane model")
+                else:
+                    raise ModelError(
+                        f"force_many entries must be {entry_desc}, got {entry!r}")
+            node = int(_check.index(raw_node, node_count, "node"))
+            components = [(axis, _check.number(val, "f" + "xyz"[axis]))
+                          for axis, val in enumerate(raw_values) if val is not None]
+            if not components:
+                raise ModelError("give at least one of fx, fy, fz")
+            for axis, value in components:
+                staged_entries.append((node, axis, value))
+                staged_loads.append(("force", node, axis, value))
+        self._check_load(staged_entries)
+        self._require_geometry()
+        self._loads.extend(staged_loads)
 
     def traction(self, group, tx=None, ty=None, tz=None):
         """Uniform traction (Pa, global axes) on a boundary group.
@@ -257,15 +376,10 @@ class _Mechanical(_Model):
         an equal share of traction x length x thickness (plane) or x area (solid).
         The conversion uses the thickness the model has when it is written.
         """
+        self._require_geometry()
         values = self._components((tx, ty, tz), "t")
-        facets = self.mesh.group(group)
-        if not facets:
-            raise ModelError(f"boundary group {group!r} is empty")
-        exterior = self.mesh.exterior_facets()
-        for facet in facets:
-            if tuple(sorted(facet)) not in exterior:
-                raise ModelError(f"group {group!r}: facet {facet} is not on the boundary")
-        load = ("traction", group, tuple(facets), values)
+        facets = self.mesh._checked_facets(group, exterior=True)
+        load = ("traction", group, facets, values)
         entries = self._nodal_forces(load)  # refuses a force that is not finite
         self._check_load(entries)
         self._loads.append(load)
@@ -444,6 +558,7 @@ class PlaneModel(_Mechanical):
 
     @plastic.setter
     def plastic(self, value):
+        self._require_geometry()
         if value is None:
             if self._plastic_elements:
                 raise ModelError("cannot remove the plastic law while plastic_element overrides exist")
@@ -586,17 +701,19 @@ class PlaneModel(_Mechanical):
 
     @at2_cracks.setter
     def at2_cracks(self, where):
+        self._require_geometry()
         if where is None:
             self._at2_cracks = set()
             return
         nodes = self._parse_at2_selection(where, "at2_cracks")
         if self._at2 is None:
             raise ModelError("at2_crack requires at2")
+        self._require_geometry()
         self._at2_cracks = set(nodes)
 
     def _parse_at2_selection(self, where, name):
         """Validates a group name, node index or iterable for at2_crack."""
-        if isinstance(where, (bytes, bool)):
+        if isinstance(where, (bytes, bool, CellGroup)):
             raise ModelError(
                 f"{name} must be a group name, node index or iterable of nodes")
         try:
@@ -640,7 +757,9 @@ class PlaneModel(_Mechanical):
         """
         if self._at2 is None:
             raise ModelError("at2_crack requires at2")
+        self._require_geometry()
         nodes = self._parse_at2_selection(where, "at2_crack")
+        self._require_geometry()
         self._at2_cracks.update(nodes)
 
     add_at2_crack = at2_crack
@@ -667,6 +786,7 @@ class PlaneModel(_Mechanical):
         """
         if self._at2 is None or not self._at2_spectral:
             raise ModelError("at2_platen requires at2_spectral")
+        self._require_geometry()
         node = _check.index(node, len(self.mesh.points), "node")
         value = _check.number(uy, "uy")
         if node in self._at2_platens:
@@ -775,6 +895,7 @@ class PlaneModel(_Mechanical):
         if len(merged) > 128:
             raise ModelError(
                 f"at most 128 friction nodes are accepted, got {len(merged)}")
+        self._require_geometry()
         self._frictions = merged
 
     def _check_fix(self, nodes, axes):
@@ -806,6 +927,7 @@ class PlaneModel(_Mechanical):
             gap = gap_m
         if gap is None or mu is None:
             raise ModelError("friction needs both a gap (m) and a coefficient mu")
+        self._require_geometry()
         pair = _friction_spec((gap, mu), f"friction for {where!r}")
         additions = {node: pair for node in self.mesh.nodes(where)}
         self._add_friction_batch(additions)
@@ -857,6 +979,7 @@ class PlaneModel(_Mechanical):
             raise ModelError("'plastic' cannot be combined with 'at2'")
         if self._plastic is None:
             raise ModelError("plastic_element requires a global plastic law")
+        self._require_geometry()
         index = _check.index(cell, len(self.mesh.cells), "cell")
         law = _plastic_law(plastic, f"plastic_element for cell {index}")
         old = self._plastic_elements.get(index)
@@ -884,13 +1007,15 @@ class PlaneModel(_Mechanical):
         if group.mesh is not self.mesh:
             raise ModelError("cell group belongs to another mesh (same Mesh object required)")
         law = _plastic_law(plastic, "plastic_element")
-        for cell in group.cells:
+        self._require_geometry()
+        indices = group._indices_for(self._bound_geometry)
+        for cell in indices:
             old = self._plastic_elements.get(cell)
             if old is not None and old != law:
                 raise ModelError(
                     f"conflicting plastic law for cell {cell} (solver element {cell + 1}): "
                     f"{old!r} and {law!r}")
-        for cell in group.cells:
+        for cell in indices:
             self._plastic_elements[cell] = law
 
     def assign_material(self, group, material):
@@ -903,7 +1028,7 @@ class PlaneModel(_Mechanical):
         ModelError and leaves the model unchanged.
         """
         _assign_material(
-            self.mesh, self._materials, group, material,
+            self, self._materials, group, material,
             ("young", "poisson"), "plane",
             check=self._check_at2_spectral_material
             if self._at2_spectral else None)
@@ -933,11 +1058,7 @@ class PlaneModel(_Mechanical):
             raise ModelError("unit must be 'K' or 'degC'")
         if getattr(result, "temperature_unit", None) not in ("K", "degC"):
             raise ModelError("thermal result has an unknown temperature unit")
-        mesh = result.mesh
-        if (not isinstance(mesh, Mesh) or mesh.dim != self.mesh.dim
-                or mesh.points != self.mesh.points or mesh.cells != self.mesh.cells):
-            raise ModelError("thermal result mesh does not match the model mesh "
-                             "(same points and cells in order are required)")
+        self._check_thermal_mesh(result)
         values = result.temperature
         if not isinstance(values, (list, tuple)) or len(values) != len(self.mesh.points):
             raise ModelError("thermal result does not have one temperature per mesh node")
@@ -961,6 +1082,7 @@ class PlaneModel(_Mechanical):
             elif result.temperature_unit == "degC" and unit == "K":
                 temperature = temperature + 273.15
             field.append(_check.number(temperature, "converted temperature"))
+        self._check_thermal_mesh(result)
         self._thermal = (default_alpha, reference, tuple(field))
 
     def _read(self, output, method, stderr=""):
@@ -1299,6 +1421,7 @@ class SolidModel(_Mechanical):
 
     @plastic.setter
     def plastic(self, value):
+        self._require_geometry()
         if value is None:
             if self._plastic_elements:
                 raise ModelError(
@@ -1361,6 +1484,7 @@ class SolidModel(_Mechanical):
             raise ModelError("'friction' cannot be combined with 'plastic'")
         if self._plastic is None:
             raise ModelError("plastic_element requires a global plastic law")
+        self._require_geometry()
         index = _check.index(cell, len(self.mesh.cells), "cell")
         law = _plastic_law(plastic, f"plastic_element for cell {index}")
         old = self._plastic_elements.get(index)
@@ -1385,13 +1509,15 @@ class SolidModel(_Mechanical):
         if group.mesh is not self.mesh:
             raise ModelError("cell group belongs to another mesh (same Mesh object required)")
         law = _plastic_law(plastic, "plastic_element")
-        for cell in group.cells:
+        self._require_geometry()
+        indices = group._indices_for(self._bound_geometry)
+        for cell in indices:
             old = self._plastic_elements.get(cell)
             if old is not None and old != law:
                 raise ModelError(
                     f"conflicting plastic law for cell {cell} (solver element {cell + 1}): "
                     f"{old!r} and {law!r}")
-        for cell in group.cells:
+        for cell in indices:
             self._plastic_elements[cell] = law
 
     @property
@@ -1477,6 +1603,7 @@ class SolidModel(_Mechanical):
         if len(merged) > 128:
             raise ModelError(
                 f"at most 128 friction nodes are accepted, got {len(merged)}")
+        self._require_geometry()
         self._frictions = merged
 
     def _check_fix(self, nodes, axes):
@@ -1503,6 +1630,7 @@ class SolidModel(_Mechanical):
             gap = gap_m
         if gap is None or mu is None:
             raise ModelError("friction needs both a gap (m) and a coefficient mu")
+        self._require_geometry()
         pair = _friction_spec((gap, mu), f"friction for {where!r}")
         additions = {node: pair for node in self.mesh.nodes(where)}
         self._add_friction_batch(additions)
@@ -1542,7 +1670,7 @@ class SolidModel(_Mechanical):
                 if target.mesh is not self.mesh:
                     raise ModelError(
                         "cell group belongs to another mesh (same Mesh object required)")
-                cells = target.cells
+                cells = target._indices_for(self._bound_geometry)
                 value = _check.number(raw_alpha, "element_alpha")
             else:
                 index = _check.index(target, len(self.mesh.cells), "cell")
@@ -1583,11 +1711,7 @@ class SolidModel(_Mechanical):
             raise ModelError("unit must be 'K' or 'degC'")
         if getattr(result, "temperature_unit", None) not in ("K", "degC"):
             raise ModelError("thermal result has an unknown temperature unit")
-        mesh = result.mesh
-        if (not isinstance(mesh, Mesh) or mesh.dim != self.mesh.dim
-                or mesh.points != self.mesh.points or mesh.cells != self.mesh.cells):
-            raise ModelError("thermal result mesh does not match the model mesh "
-                             "(same points and cells in order are required)")
+        self._check_thermal_mesh(result)
         values = result.temperature
         if not isinstance(values, (list, tuple)) or len(values) != len(self.mesh.points):
             raise ModelError("thermal result does not have one temperature per mesh node")
@@ -1611,6 +1735,7 @@ class SolidModel(_Mechanical):
             elif result.temperature_unit == "degC" and unit == "K":
                 temperature = temperature + 273.15
             field.append(_check.number(temperature, "converted temperature"))
+        self._check_thermal_mesh(result)
         self._thermal = (default_alpha, reference, tuple(field), overrides)
 
     def expansion_element(self, cell, alpha):
@@ -1622,6 +1747,7 @@ class SolidModel(_Mechanical):
         """
         if self._thermal is None:
             raise ModelError("expansion_element requires thermal_expansion()")
+        self._require_geometry()
         index = _check.index(cell, len(self.mesh.cells), "cell")
         value = _check.number(alpha, f"expansion_element for cell {index}")
         overrides = self._thermal[3]
@@ -1642,13 +1768,15 @@ class SolidModel(_Mechanical):
             raise ModelError("cell group belongs to another mesh (same Mesh object required)")
         value = _check.number(alpha, "expansion_element")
         overrides = self._thermal[3]
-        for cell in group.cells:
+        self._require_geometry()
+        indices = group._indices_for(self._bound_geometry)
+        for cell in indices:
             old = overrides.get(cell)
             if old is not None and old != value:
                 raise ModelError(
                     f"conflicting expansion_element for cell {cell} "
                     f"(solver element {cell + 1}): {old!r} and {value!r}")
-        for cell in group.cells:
+        for cell in indices:
             overrides[cell] = value
 
     def _lines(self):
@@ -1916,21 +2044,53 @@ class ThermalModel(_Model):
         a different material on an already assigned cell raises ModelError and
         leaves the model unchanged.
         """
-        _assign_material(self.mesh, self._materials, group, material,
+        _assign_material(self, self._materials, group, material,
                          ("conductivity",), "thermal")
 
     def temperature(self, where, value):
         """Prescribes a temperature on a group or nodes."""
+        self._require_geometry()
         value = _check.number(value, "temperature")
         self._prescribe(self._temperatures, [
             (node, value, f"temperature at node {node}") for node in self.mesh.nodes(where)])
 
+    def temperature_many(self, values):
+        """Prescribes temperatures (in `temperature_unit`) on 0-based nodes atomically.
+
+        `values` is a mapping `{node: T}` or an ordered iterable of `(node, T)`
+        pairs. Repeating the same value on a node is allowed; assigning a
+        different value to the same node (in the batch or against an existing
+        prescription) raises ModelError and leaves the model unchanged.
+        """
+        node_count = len(self._bound_geometry[1])
+        raw_entries, from_mapping = _batch_entries(values, "temperatures")
+        staged = []
+        for entry in raw_entries:
+            if from_mapping:
+                raw_node, raw_value = entry
+            else:
+                if isinstance(entry, (str, bytes, bytearray, Set, Mapping)):
+                    raise ModelError(
+                        f"temperature_many entries must be (node, T) pairs, got {entry!r}")
+                try:
+                    items = tuple(entry)
+                except TypeError:
+                    raise ModelError(
+                        f"temperature_many entries must be (node, T) pairs, got {entry!r}") from None
+                if len(items) != 2:
+                    raise ModelError(
+                        f"temperature_many entries must be (node, T) pairs, got {entry!r}")
+                raw_node, raw_value = items
+            node = int(_check.index(raw_node, node_count, "node"))
+            value = _check.number(raw_value, "temperature")
+            staged.append((node, value, f"temperature at node {node}"))
+        self._prescribe(self._temperatures, staged)
+
     def flux(self, group, q):
         """Adds a heat flux density (W/m2), positive INTO the body, on a boundary group."""
+        self._require_geometry()
         q = _check.number(q, "flux")
-        facets = self.mesh.group(group)
-        if not facets:
-            raise ModelError(f"boundary group {group!r} is empty")
+        facets = self.mesh._checked_facets(group)
         self._heat += [f"flux {' '.join(str(n + 1) for n in f)} {q!r}" for f in facets]
 
     def convection(self, group, h, ambient):
@@ -1943,6 +2103,7 @@ class ThermalModel(_Model):
         """
         if not isinstance(group, str):
             raise ModelError(f"boundary group name must be a string, got {group!r}")
+        self._require_geometry()
         h = _check.number(h, "convection coefficient")
         if h != 0.0 and abs(h) < sys.float_info.min:
             raise ModelError(f"convection coefficient must not be subnormal, got {h!r}")
@@ -1951,17 +2112,11 @@ class ThermalModel(_Model):
         ambient = _check.number(ambient, "ambient temperature")
         if ambient != 0.0 and abs(ambient) < sys.float_info.min:
             raise ModelError(f"ambient temperature must not be subnormal, got {ambient!r}")
-        facets = self.mesh.group(group)
-        if not facets:
-            raise ModelError(f"boundary group {group!r} is empty")
-        exterior = self.mesh.exterior_facets()
+        facets = self.mesh._checked_facets(group, exterior=True)
         canonical = []
         lines = []
         for f in facets:
             key = tuple(sorted(f))
-            if len(set(key)) != self.mesh.dim or key not in exterior:
-                raise ModelError(
-                    f"facet {f!r} in boundary group {group!r} is not an exterior boundary facet")
             canonical.append(key)
             lines.append(f"convection {' '.join(str(n + 1) for n in f)} {h!r} {ambient!r}")
         self._heat.extend(lines)
@@ -1970,9 +2125,54 @@ class ThermalModel(_Model):
     def source(self, q, cells=None):
         """Adds volume heat generation (W/m3) on the given cells (default: all)."""
         q = _check.number(q, "source")
-        count = len(self.mesh.cells)
-        chosen = range(count) if cells is None else [_check.index(c, count, "cell") for c in cells]
+        count = len(self._bound_geometry[2])
+        if cells is None:
+            chosen = range(count)
+        elif isinstance(cells, CellGroup):
+            if cells.mesh is not self.mesh:
+                raise ModelError("cell group belongs to another mesh (same Mesh object required)")
+            chosen = cells._indices_for(self._bound_geometry)
+        else:
+            try:
+                if isinstance(cells, (str, bytes, bytearray)):
+                    raise TypeError
+                chosen = [_check.index(c, count, "cell") for c in cells]
+            except TypeError:
+                raise ModelError("cells must be an iterable of cell indices") from None
+        self._require_geometry()
         self._heat += [f"source {c + 1} {q!r}" for c in chosen]
+
+    def source_many(self, values):
+        """Adds volume heat generation (W/m3) on 0-based cells atomically.
+
+        `values` is a mapping `{cell: q}` or an ordered iterable of `(cell, q)`
+        pairs. Multiple entries for the same cell add up in the exact order
+        given. On any error the model is left unchanged.
+        """
+        cell_count = len(self._bound_geometry[2])
+        raw_entries, from_mapping = _batch_entries(values, "sources")
+        lines = []
+        for entry in raw_entries:
+            if from_mapping:
+                raw_cell, raw_q = entry
+            else:
+                if isinstance(entry, (str, bytes, bytearray, Set, Mapping)):
+                    raise ModelError(
+                        f"source_many entries must be (cell, q) pairs, got {entry!r}")
+                try:
+                    items = tuple(entry)
+                except TypeError:
+                    raise ModelError(
+                        f"source_many entries must be (cell, q) pairs, got {entry!r}") from None
+                if len(items) != 2:
+                    raise ModelError(
+                        f"source_many entries must be (cell, q) pairs, got {entry!r}")
+                raw_cell, raw_q = items
+            cell = int(_check.index(raw_cell, cell_count, "cell"))
+            q = _check.number(raw_q, "source")
+            lines.append(f"source {cell + 1} {q!r}")
+        self._require_geometry()
+        self._heat.extend(lines)
 
     def heat_capacity(self, cv, group=None):
         """Sets volumetric heat capacity rho*c_p in J/(m3 K) (> 0, finite, non-subnormal).
@@ -1980,6 +2180,7 @@ class ThermalModel(_Model):
         When `group` is None, sets the global default `capacity`. When `group` is
         a `CellGroup` on this mesh, assigns `capacity_element` overrides atomically.
         """
+        self._require_geometry()
         cv = _check.number(cv, "heat capacity")
         if cv != 0.0 and abs(cv) < sys.float_info.min:
             raise ModelError(f"heat capacity must not be subnormal, got {cv!r}")
@@ -1992,13 +2193,14 @@ class ThermalModel(_Model):
             raise ModelError("group must be a catory.CellGroup")
         if group.mesh is not self.mesh:
             raise ModelError("cell group belongs to another mesh (same Mesh object required)")
-        for cell in group.cells:
+        indices = group._indices_for(self._bound_geometry)
+        for cell in indices:
             old = self._cell_capacity.get(cell)
             if old is not None and old != cv:
                 raise ModelError(
                     f"conflicting heat capacity for cell {cell} (solver element {cell + 1}): "
                     f"{old!r} and {cv!r}")
-        for cell in group.cells:
+        for cell in indices:
             self._cell_capacity[cell] = cv
 
     def initial_temperature(self, where, value=_UNSET):
@@ -2009,6 +2211,7 @@ class ThermalModel(_Model):
         applies `T0` to the nodes selected by `where`. Conflicting values on the
         same node raise ModelError and leave the model unchanged.
         """
+        self._require_geometry()
         if value is _UNSET:
             t0 = _check.number(where, "initial temperature")
             if t0 != 0.0 and abs(t0) < sys.float_info.min:

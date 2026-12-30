@@ -240,7 +240,8 @@ def find_binary(binary: Optional[PathLike] = None) -> Path:
     else:
         origin = "source tree"
         parents = Path(__file__).resolve().parents
-        if len(parents) <= 2 or not (parents[2] / "src" / "main.blood").is_file():
+        if (len(parents) <= 2 or parents[1].name != "python"
+                or not (parents[2] / "src" / "main.blood").is_file()):
             raise BinaryNotFoundError(
                 "bar solver not found (installed outside a Catory source tree). "
                 "Build it with 'make bar' in the Catory repository, then pass binary=... "

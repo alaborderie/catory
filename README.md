@@ -12,6 +12,12 @@ The [scientific article in French](article/catory.html) presents the
 equations, validation results and limitations. Download the HTML and open it locally
 to view its figures and tables offline.
 
+The reinforced tie example includes a [crossed-grid study](reinforced/validation/tie2d_cross/README.md),
+[analytical bounds](reinforced/validation/tie2d_reference/linear_bounds/README.md) and a
+[shared-edge witness](reinforced/validation/tie2d_reference/shared_edge/README.md).
+Both reported 36 × 27 reactions exceed the linear upper bound by over 11%.
+These checks address numerical accuracy for a perfectly bonded elastic model.
+
 ## Development status
 
 This repository publishes tested snapshots. There is no tagged release.

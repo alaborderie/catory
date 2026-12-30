@@ -64,7 +64,11 @@ print("The finite bar copied only reference lengths, areas and material E; "
       "it replays the same displacement history as plastic_bar.py.")
 
 if len(sys.argv) > 1:
-    from contact_bar import write_line_grid
+    import runpy
+    from pathlib import Path
+
+    helper = Path(__file__).resolve().with_name("contact_bar.py")
+    write_line_grid = runpy.run_path(str(helper))["write_line_grid"]
 
     final = finite_history.final_step
     write_line_grid(sys.argv[1], final, [

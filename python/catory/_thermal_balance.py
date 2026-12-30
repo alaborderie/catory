@@ -75,35 +75,54 @@ def _facet(points, nodes):
     return math.hypot(*_cross(*edges)) / 2, size, size
 
 
+def _exact_gradient_grid(points, nodes, det):
+    # Sufficient, not necessary. Normalized coordinates on the 2^-10 grid
+    # yield 2x2 minors with at most 22 bits, and determinants with at most
+    # 34 bits. Division by a power of two preserves exactness. Even summing
+    # three gradients at the origin leaves <= 24 bits per numerator, so
+    # all products and their sum fit binary64, also for a fused multiply-add.
+    if math.frexp(det)[0] != 0.5:
+        return False
+    _, edges = _edges(points, nodes)
+    return all((x * 1024).is_integer() for edge in edges for x in edge)
+
+
 def _couplings(model, geometry, thickness):
     terms = defaultdict(list)
     scales = defaultdict(list)
-    nonzero_axis = set()
+    possible_edges = set()
     for e, nodes in enumerate(model.mesh.cells):
-        size, measure, gradients, _ = geometry[e]
+        size, measure, gradients, det = geometry[e]
         k = model._materials.get(e, model).conductivity
         factors = (k, thickness, measure) + (size,) * (model.mesh.dim - 2)
         norms = [math.hypot(*g) for g in gradients]
+        exact_grid = None
         for a, b in combinations(range(len(nodes)), 2):
             i, j = nodes[a], nodes[b]
             edge = min(i, j), max(i, j)
             products = [x * y for x, y in zip(gradients[a], gradients[b])]
-            if any(products):
-                nonzero_axis.add(edge)
             dot = math.fsum(products)
+            if dot:
+                possible_edges.add(edge)
+            elif any(products):
+                if exact_grid is None:
+                    exact_grid = _exact_gradient_grid(model.mesh.points, nodes, det)
+                if not exact_grid:
+                    possible_edges.add(edge)
             terms[edge].append(_product(*factors, dot))
             scales[edge].append(_product(*factors, norms[a] * norms[b]))
 
     # Keep all mesh edges for part-level noise bounds; keep edges with any
-    # nonzero axis product for CG merged-component bounds (isolating exact
-    # axis-wise zeros while preserving tiny rotated or cancelled couplings);
-    # keep only assembled nonzero entries for free-row coupling and RHS.
+    # possibly nonzero element dot product for CG merged-component bounds
+    # (isolating proven zeros while preserving uncertain or inter-element
+    # cancellations); keep only assembled nonzero entries for free-row coupling
+    # and RHS.
     coupled = {}
     for edge, values in terms.items():
         entry = _exact_sum(values)
         if abs(entry) > 1e-14 * math.fsum(scales[edge]):
             coupled[edge] = entry
-    return list(terms), nonzero_axis, coupled
+    return list(terms), possible_edges, coupled
 
 
 def _references(count, edges, films, fixed, *, cross_fixed):
@@ -121,7 +140,7 @@ def _references(count, edges, films, fixed, *, cross_fixed):
 
     component = [None] * count
     reference = [0.0] * count
-    span = [0.0] * count
+    span = [(0.0, 0)] * count
     for root in range(count):
         if component[root] is not None or (not cross_fixed and root in fixed):
             continue
@@ -143,6 +162,9 @@ def _references(count, edges, films, fixed, *, cross_fixed):
             # Symmetric bounds can cancel in the shift but still cause roundoff.
             ref = max(map(abs, bounds)) if cross_fixed else 0.5 * low + 0.5 * high
             width = high - low
+            # Keep an exponent if subtraction overflows. Do not halve
+            # ordinary widths, which can include subnormals.
+            width = (width, 0) if math.isfinite(width) else (high * 0.5 - low * 0.5, 1)
             for i in members:
                 reference[i] = ref
                 span[i] = width
@@ -184,11 +206,8 @@ class _Rows:
             count, couplings, films, self.fixed, cross_fixed=False)
         # Blood can retain tiny or cancelled couplings discarded by _couplings
         # and shift the merged free component by a single midpoint. Exclude
-        # exact axis-wise zeros (where every element product gi[a]*gj[a] == 0)
-        # so genuinely uncoupled axes stay isolated while rotated/cancelled
-        # edges and Robin films remain bounded. Note: inter-axis cancellations
-        # (e.g. a right simplex rotated 45 deg where +1/4 and -1/4 cancel)
-        # stay in maybe_coupled so rotated Blood couplings are never split.
+        # only proven zeros; ambiguous cancellations stay connected and film
+        # edges are added independently by _references.
         self.merged_component, _, self.merged_span = _references(
             count, maybe_coupled, films, self.fixed, cross_fixed=False)
         _, self.noise_reference, _ = _references(
@@ -214,9 +233,13 @@ class _Rows:
             _check(f"reaction at node {i}", reaction[i], weak, floor)
             if i not in self.fixed:
                 node_rhs = _exact_sum(self.rhs[i])
-                shift_rhs = (self.merged_span[i] * math.fsum(self.fixed_coupling[i])
-                             if self.fixed_coupling[i] else 0.0)
-                merged_terms[self.merged_component[i]].append(abs(node_rhs) + shift_rhs)
+                # Scale before multiplying or taking norms: a finite tolerance
+                # does not require the unscaled product to fit binary64.
+                width, power = self.merged_span[i]
+                shift_rhs = math.fsum(_product(_SOLVER_ACCEPT, width, value, exponent=power)
+                                      for value in self.fixed_coupling[i])
+                merged_terms[self.merged_component[i]].append(
+                    _SOLVER_ACCEPT * abs(node_rhs) + shift_rhs)
                 components[self.component[i]].append((
                     node_rhs, max(0.0, abs(weak) - floor),
                     max(0.0, abs(reaction[i]) - floor), floor))
@@ -225,8 +248,10 @@ class _Rows:
         unbounded = False
         for root, rows in components.items():
             rhs, weak, reported, floor_norm = (math.hypot(*column) for column in zip(*rows))
-            solver_allowance = _SOLVER_ACCEPT * merged_rhs[self.merged_component[root]]
-            limit = _ACCEPT * rhs + solver_allowance
+            solver_allowance = merged_rhs[self.merged_component[root]]
+            local = _ACCEPT * rhs if math.isfinite(rhs) else math.hypot(
+                *(_ACCEPT * row[0] for row in rows))
+            limit = local + solver_allowance
             if not math.isfinite(limit) or max(weak, reported) > limit:
                 raise OutputError(f"excessive thermal free residual in component of node {root}")
             # A ratio of two rounding errors need not be small, even for

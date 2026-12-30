@@ -887,5 +887,94 @@ class RealSolverParityAndPhysicsTests(unittest.TestCase):
         self.assertEqual(ctx.exception.returncode, 2)
 
 
+def _support_model(p):
+    return p.CoupledTieModel(p.ElasticConcrete(1000,0),p.Steel(2000,500,10),1.2,
+        "uniform_smeared_net",[(0,0),(1,0),(0,1)],[(0,1,2)],p.Rebar(.1,0,0,1,0),
+        [(0,0),(0,1),(2,0)],[(1,0)])
+
+
+def _support_text(p, loads):
+    lines=['# reinforced coupled T3 concrete + embedded rebar tie: small strain, perfect bond',
+           '# concrete elastic Ec_Pa 1000 nu 0','# steel Es_Pa 2000 fy_Pa 500 H_Pa 10',
+           '# model thickness_m 1.2 formulation uniform_smeared_net nodes 3 elements 1 segments 1 bar_As_m2 0.1 bar_length_m 1',
+           '# node_coord 0 0 0','# node_coord 1 1 0','# node_coord 2 0 1',
+           '# element 0 0 1 2','# segment 0 0 1 2 0 0 1 0 0 1 0 0 1 0 1 -1 0 1 0 0 0']
+    for name in ['concrete','steel','node','global']:
+        lines.append('# '+name+'_columns '+' '.join(getattr(p,'_COUPLED_'+name.upper()+'_COLUMNS')))
+    for k,t in enumerate(loads):
+        lines.extend([f'concrete {k} 0 .5 1 .5 {t} 0 0 {1000*t} 0 0 0 0 1000 1000 {500*t*t} {250*t*t}',
+                      f'steel {k} 0 1 {t} {2000*t} 500 0 0 2000 0 0 {1000*t*t} elastic {200*t} {100*t*t} 0'])
+        for i,j in enumerate([-1,1,0]):
+            lines.append(f'node {k} {i} {(t if i==1 else 0)} 0 {j*500*t} 0 {j*200*t} 0 {j*700*t} 0')
+        lines.append(f'global {k} {t} 2 1 0 0 0 0 700 {250*t*t} {100*t*t} {350*t*t} 0 0 0 0 0 0 {-700*t} {700*t} 0 0 .5 .1')
+    return '\n'.join(lines)+'\n'
+
+
+class PrescribedDisplacementTests(unittest.TestCase):
+    """Affine manufactured solution, axial stiffness 500 + 200 N/m."""
+    loads = (0., .01, -.02, 0.)
+
+    def setUp(self):
+        self.model = _support_model(packaged_pilot)
+        self.text = _support_text(packaged_pilot, self.loads)
+
+    def read(self, text):
+        with mock.patch.object(reinforced, "_run_reinforced", return_value=text):
+            return reinforced.solve_coupled_tie(self.model, iter(self.loads))
+
+    def test_signed_cycle(self):
+        result = self.read(self.text)
+        self.assertEqual(tuple(s.nodes[1].ux for s in result.steps), self.loads)
+
+    def test_translations(self):
+        for step in range(len(self.loads)):
+            for axis in (0, 1):
+                lines = []
+                for row in self.text.splitlines():
+                    if row.startswith(f"node {step} "):
+                        fields = row.split()
+                        fields[3 + axis] = str(float(fields[3 + axis]) + .125)
+                        row = " ".join(fields)
+                    lines.append(row)
+                with self.subTest(step=step, axis=axis):
+                    with self.assertRaisesRegex(reinforced.OutputError, "prescribed"):
+                        self.read("\n".join(lines) + "\n")
+
+    def test_fixed_only_and_nonfinite(self):
+        step = self.read(self.text).steps[1]
+        for n, axis in self.model.fixed + self.model.driven:
+            values = [math.nan, math.inf, -math.inf]
+            if (n, axis) in self.model.fixed:
+                values.append(1e-30)
+            for value in values:
+                nodes = list(step.nodes)
+                field = "uy" if axis else "ux"
+                nodes[n] = dataclasses.replace(nodes[n], **{field: value})
+                record = dataclasses.replace(step, nodes=tuple(nodes))
+                with self.subTest(node=n, axis=axis, value=value):
+                    with self.assertRaisesRegex(
+                        reinforced.OutputError, f"node {n}, axis {axis}"
+                    ):
+                        reinforced._check_prescribed(
+                            self.model, record, self.loads[1]
+                        )
+
+    def test_driven_only(self):
+        result = self.read(self.text)
+        for k, step in enumerate(result.steps):
+            target = self.loads[k]
+            nodes = list(step.nodes)
+            for value, accepted in ((math.nextafter(target, math.inf) if target else -0., True),
+                                    (target * (1 + 1e-12) if target else 1e-30, False)):
+                nodes[1] = dataclasses.replace(nodes[1], ux=value)
+                record = dataclasses.replace(step, nodes=tuple(nodes))
+                with self.subTest(step=k, displacement=value):
+                    if accepted:
+                        reinforced._check_prescribed(self.model, record, target)
+                    else:
+                        with self.assertRaisesRegex(reinforced.OutputError, "node 1, axis 0"):
+                            reinforced._check_prescribed(self.model, record, target)
+
+
 if __name__ == "__main__":
     unittest.main()

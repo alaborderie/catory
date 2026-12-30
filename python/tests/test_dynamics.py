@@ -23,6 +23,61 @@ import catory  # noqa: E402
 REL = 1e-9
 
 
+class HarmonicTimeConvergence(unittest.TestCase):
+    """Fixed spatial model of dynamic_bar.py, continuous in time."""
+
+    @staticmethod
+    def reference(t):
+        # Tip flexibility in Laplace space: (a s² + k+h)/det(M s²+K).
+        # Invert the two partial fractions for a sinusoid from rest.
+        k, h = 21e6, 14e6/1.2
+        a, b, c = .476, .108, .216
+        determinant = a*c-b*b
+        trace = ((k+h)*c+h*(a+2*b))/determinant
+        gap = math.sqrt(trace**2-4*k*h/determinant)
+        low, high = (trace-gap)/2, (trace+gap)/2
+        omega = 2000*math.pi
+        disp = vel = acc = 0.
+        for value, other in ((low, high), (high, low)):
+            w = math.sqrt(value)
+            residue = (k+h-a*value)/(determinant*(other-value))
+            factor = 500*residue/(value-omega**2)
+            disp += factor*(math.sin(omega*t)-omega/w*math.sin(w*t))
+            vel += factor*omega*(math.cos(omega*t)-math.cos(w*t))
+            acc += factor*omega*(w*math.sin(w*t)-omega*math.sin(omega*t))
+        return disp, vel, acc
+
+    def test_harmonic_time_convergence(self):
+        bar = catory.DynamicBar([(1., 1e-4, 210e9, 7800.), (1.2, 2e-4, 70e9, 2700.)])
+        exact = list(zip(*(self.reference(i*5e-5) for i in range(41))))
+        fields = ("displacement_m", "velocity_m_s", "acceleration_m_s2")
+        previous = None
+        for refinement in (1, 2, 4, 8):
+            n = 40*refinement
+            forces = [500*math.sin(4*math.pi*i/n) for i in range(n+1)]
+            history = bar.history(forces, .002/n)
+            self.assertEqual(len(history), n+1)
+            for i, step in enumerate(history):
+                self.assertAlmostEqual(step.time_s, .002*i/n, delta=1e-14)
+                self.assertAlmostEqual(step.kinetic_energy_j+step.elastic_energy_j,
+                                       step.external_work_j, delta=1e-10)
+            errors = []
+            for j, field in enumerate(fields):
+                # Compare the same physical times, normalized by field peak.
+                error = max(abs(getattr(history[i*refinement].nodes[-1], field)-target)
+                            for i, target in enumerate(exact[j]))/max(map(abs, exact[j]))
+                errors.append(error)
+                with self.subTest(field=field, refinement=refinement):
+                    self.assertGreater(error, 0.)
+                    if refinement >= 4:
+                        order = math.log2(previous[j]/error)
+                        self.assertGreater(order, 1.9)
+                        self.assertLess(order, 2.1)
+                    if refinement == 8:
+                        self.assertLess(error, .005)
+            previous = errors
+
+
 class ReturnToRest(unittest.TestCase):
     def test_work_cancellation(self):
         bar = catory.DynamicBar([(2., 1e-4, 2e11, 8000.)])

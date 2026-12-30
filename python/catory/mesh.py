@@ -72,6 +72,7 @@ class Mesh:
             raise ModelError("all points must have the same dimension")
         self.points = [tuple(_check.number(v, "coordinate") for v in p) for p in points]
         self.cells = []
+        positive = bytearray()
         seen = set()
         for item in _items(cells, "cells"):
             cell = self._nodes(item, self.dim + 1, "cell")
@@ -79,16 +80,36 @@ class Mesh:
             if key in seen:
                 raise ModelError(f"duplicate cell {cell}")
             seen.add(key)
-            self._check_cell_geometry(cell)
+            num, _ = self._check_cell_geometry(key)
+            positive.append(num > 0)
             self.cells.append(cell)
         if not self.cells:
             raise ModelError("the mesh has no cell")
         del seen
-        counts = self._facet_counts()
-        for facet, count in counts.items():
-            if count > 2:
-                raise ModelError(f"non-manifold facet {facet} belongs to {count} cells")
+        # combinations omits the last vertex first, then moves backwards.
+        # Moving the omitted vertex to the end therefore alternates the
+        # exact determinant sign relative to each sorted facet.
+        sides = {}
+        folded = None
+        for cell, sign in zip(self.cells, positive):
+            for facet in combinations(sorted(cell), self.dim):
+                previous = sides.get(facet)
+                if previous is None:
+                    sides[facet] = sign
+                elif previous == 2:
+                    raise ModelError(f"non-manifold facet {facet} belongs to more than two cells")
+                else:
+                    # Defer folds so a third owner takes precedence.
+                    if previous == sign and folded is None:
+                        folded = facet
+                    sides[facet] = 2
+                sign ^= 1
+        if folded is not None:
+            raise ModelError(f"cells lie on the same side of shared facet {folded}")
 
+        # Only retain references to the immutable, normalized rows. Models
+        # on this mesh share them even if their loads and materials differ.
+        self._geometry = (self.dim, tuple(self.points), tuple(self.cells))
         self.boundaries = {}
         if boundaries is None:
             return
@@ -104,34 +125,97 @@ class Mesh:
                 key = tuple(sorted(facet))
                 if key in seen:
                     raise ModelError(f"duplicate facet {facet} in group {name!r}")
-                if key not in counts:
+                if key not in sides:
                     raise ModelError(f"boundary facet {facet} does not match any cell facet")
                 seen.add(key)
                 group.append(facet)
             self.boundaries[name] = group
 
+    def _matches_geometry(self, geometry):
+        dim, points, cells = geometry
+        if type(self.dim) is not int or self.dim != dim:
+            return False
+        for current, original in ((self.points, points), (self.cells, cells)):
+            if type(current) not in (list, tuple) or len(current) != len(original):
+                return False
+            if all(map(operator.is_, current, original)):
+                continue
+            for row, expected in zip(current, original):
+                if row is expected:
+                    continue
+                if type(row) is not tuple or len(row) != len(expected):
+                    return False
+                for a, b in zip(row, expected):
+                    if type(a) is not type(b) or a != b:
+                        return False
+                    # The solver input uses repr, which preserves signed zero.
+                    if type(a) is float and a == 0 and math.copysign(1, a) != math.copysign(1, b):
+                        return False
+        return True
+
+    def _geometry_for_model(self):
+        geometry = getattr(self, "_geometry", None)
+        if geometry is None or not self._matches_geometry(geometry):
+            # A caller may have changed the winding before binding the model.
+            # Recheck the edited domain including any boundary groups.
+            if type(self.points) not in (list, tuple) or type(self.cells) not in (list, tuple):
+                raise ModelError("invalid mesh storage, rebuild the Mesh")
+            checked = Mesh(self.points, self.cells, self.boundaries)
+            if not self._matches_geometry(checked._geometry):
+                raise ModelError("noncanonical mesh rows, rebuild the Mesh")
+            # Keep the actual immutable rows for subsequent identity checks.
+            self._geometry = (self.dim, tuple(self.points), tuple(self.cells))
+        return self._geometry
+
     def _nodes(self, items, size, name):
         items = tuple(_items(items, name))
         if len(items) != size:
             raise ModelError(f"a {name} needs {size} nodes, got {len(items)}")
-        nodes = tuple(_check.index(n, len(self.points), "node") for n in items)
+        # On Python 3.9 operator.index can still return an int subclass.
+        nodes = tuple(int(_check.index(n, len(self.points), "node")) for n in items)
         if len(set(nodes)) != size:
             raise ModelError(f"duplicate node in {name} {nodes}")
         return nodes
 
     def group(self, name):
         """Facets of a boundary group."""
+        if not isinstance(name, str) or not isinstance(self.boundaries, Mapping):
+            raise ModelError("expected a boundary group name and a mapping of groups")
         if name not in self.boundaries:
-            known = ", ".join(sorted(self.boundaries)) or "none"
+            known = ", ".join(sorted(map(str, self.boundaries))) or "none"
             raise ModelError(f"unknown boundary group {name!r} (groups: {known})")
         return self.boundaries[name]
 
+    def _checked_facets(self, name, *, exterior=False):
+        """Validate mutable boundary data at selection and freeze the selected rows."""
+        facets = tuple(self._nodes(row, self.dim, "facet")
+                       for row in _items(self.group(name), "boundary facets"))
+        if not facets:
+            raise ModelError(f"boundary group {name!r} is empty")
+        counts = {}
+        for facet in facets:
+            key = tuple(sorted(facet))
+            if key in counts:
+                raise ModelError(f"duplicate facet {facet} in group {name!r}")
+            counts[key] = 0
+        # Count only requested facets, even for a very small boundary on a large mesh.
+        for cell in self.cells:
+            for key in combinations(sorted(cell), self.dim):
+                if key in counts:
+                    counts[key] += 1
+        for key, owners in counts.items():
+            if not owners:
+                raise ModelError(f"boundary facet {key} does not match any cell facet")
+            if exterior and owners != 1:
+                raise ModelError(f"group {name!r}: facet {key} is not on the boundary")
+        return facets
+
     def nodes(self, where):
         """Sorted node indices of a group name, one node index or an iterable of indices."""
-        if isinstance(where, (bytes, bytearray, bool)):
+        if isinstance(where, (bytes, bytearray, bool, CellGroup)):
             raise ModelError("expected a group name, node index or iterable of indices")
         if isinstance(where, str):
-            found = {n for facet in self.group(where) for n in facet}
+            found = {n for facet in self._checked_facets(where) for n in facet}
         else:
             items = where if hasattr(where, "__iter__") else [where]
             found = {_check.index(n, len(self.points), "node") for n in items}
@@ -193,12 +277,14 @@ class CellGroup:
     raise ModelError. Cells are kept sorted for deterministic model files.
     """
 
-    __slots__ = ("_mesh", "_cells")
+    __slots__ = ("_mesh", "_cells", "_members")
 
     def __init__(self, mesh, cells):
         if not isinstance(mesh, Mesh):
             raise ModelError("cell group needs a catory.Mesh")
-        if isinstance(cells, (str, bytes)):
+        if isinstance(cells, CellGroup) and cells.mesh is not mesh:
+            raise ModelError("cell group belongs to another mesh")
+        if isinstance(cells, (str, bytes, bytearray)):
             raise ModelError("cell indices must be an iterable of integers, not text")
         try:
             items = list(cells)
@@ -206,16 +292,52 @@ class CellGroup:
             raise ModelError("cell indices must be an iterable of integers") from None
         if not items:
             raise ModelError("cell group is empty")
-        chosen = []
+        geometry = getattr(mesh, "_geometry", None)
+        if (type(mesh.dim) is not int or geometry is None or mesh.dim != geometry[0]
+                or type(mesh.cells) not in (list, tuple)
+                or type(mesh.points) not in (list, tuple)):
+            raise ModelError("invalid cell group connectivity or dimension")
         seen = set()
-        for value in items:
-            index = _check.index(value, len(mesh.cells), "cell")
+        for position, value in enumerate(items):
+            index = int(_check.index(value, len(mesh.cells), "cell"))
             if index in seen:
                 raise ModelError(f"duplicate cell index {index} in cell group")
             seen.add(index)
-            chosen.append(index)
+            items[position] = index
+        del seen
+        items.sort()
+        members = tuple(mesh.cells[i] for i in items)
+        if any(type(row) is not tuple or len(row) != mesh.dim + 1
+               or any(type(n) is not int or not 0 <= n < len(mesh.points) for n in row)
+               or len(set(row)) != len(row) for row in members):
+            raise ModelError("invalid cell group connectivity")
         object.__setattr__(self, "_mesh", mesh)
-        object.__setattr__(self, "_cells", tuple(sorted(chosen)))
+        object.__setattr__(self, "_cells", tuple(items))
+        object.__setattr__(self, "_members", members)
+
+    @staticmethod
+    def _same_nodes(row, expected):
+        return (row is expected or
+                (type(row) is tuple and len(row) == len(expected)
+                 and all(type(n) is int for n in row)
+                 and sorted(row) == sorted(expected)))
+
+    def _indices_for(self, geometry=None, error=ModelError):
+        # Check only the selected cells. A model may refer to a different
+        # revision of this very same mesh than the current mutable lists.
+        dim = len(self._members[0]) - 1
+        mesh = self._mesh
+        current = (mesh.dim, mesh.points, mesh.cells)
+        domains = (current,) if geometry is None else (current, geometry)
+        for dimension, points, rows in domains:
+            if (type(dimension) is not int or dimension != dim
+                    or type(rows) not in (list, tuple) or type(points) not in (list, tuple)):
+                raise error("cell group connectivity or dimension changed, rebuild the group")
+            for i, member in zip(self._cells, self._members):
+                if (i >= len(rows) or max(member) >= len(points)
+                        or not self._same_nodes(rows[i], member)):
+                    raise error(f"cell group connectivity changed at cell {i}, rebuild the group")
+        return self._cells
 
     @property
     def mesh(self):
@@ -223,17 +345,19 @@ class CellGroup:
 
     @property
     def cells(self):
-        return self._cells
+        return self._indices_for()
 
     def __len__(self):
         return len(self._cells)
 
     def __iter__(self):
-        return iter(self._cells)
+        return iter(self._indices_for())
 
     def __eq__(self, other):
         return (isinstance(other, CellGroup) and self._mesh is other._mesh
-                and self._cells == other._cells)
+                and self._cells == other._cells
+                and all(self._same_nodes(a, b)
+                        for a, b in zip(self._members, other._members)))
 
     def __hash__(self):
         return hash((id(self._mesh), self._cells))
@@ -242,6 +366,9 @@ class CellGroup:
         return f"CellGroup(cells={list(self._cells)})"
 
     def __setattr__(self, name, value):
+        raise AttributeError("CellGroup is immutable")
+
+    def __delattr__(self, name):
         raise AttributeError("CellGroup is immutable")
 
 

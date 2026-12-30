@@ -560,3 +560,83 @@ class SteadyBalance(unittest.TestCase):
                          flux_big, support=0.0, imbalance=0.0)
         with self.assertRaises(catory.OutputError):
             model_big._read(bad_big, "cg")
+
+    def test_large_finite_shift_does_not_disable_equilibrium(self):
+        for scale in (1.0, 1e300, 4e307, 8e307):
+            mesh = catory.Mesh([(0, 0), (1, 0), (0, 1), (1, 1)], [(0, 1, 2), (1, 3, 2)])
+            model = catory.ThermalModel(mesh, 2, thickness=1)
+            model.temperature(0, -scale)
+            model.temperature(3, scale)
+
+            def field(delta):
+                a = scale * delta
+                q = (-2 * (scale + a), -2 * (scale - a))
+                return output(model, [-scale, a, -a, scale],
+                              [-2 * scale, 2 * a, -2 * a, 2 * scale], [q, q])
+
+            model._read(field(0.0), "cg")
+            for delta in (0.001, -0.001, 0.1, -0.1):
+                with self.subTest(scale=scale, delta=delta):
+                    with self.assertRaisesRegex(catory.OutputError, "free residual"):
+                        model._read(field(delta), "cg")
+
+    def test_temperature_span_outside_binary64(self):
+        # The temperature span exceeds binary64 but its conductance-weighted
+        # contribution and all fluxes and reactions remain representable.
+        mesh = catory.Mesh([(0, 0), (1, 0), (0, 1), (1, 1)], [(0, 1, 2), (1, 3, 2)])
+        model = catory.ThermalModel(mesh, 0.5, thickness=1)
+        scale = 1e308
+        model.temperature(0, -scale)
+        model.temperature(3, scale)
+
+        def field(a):
+            q = (-0.5 * (scale + a), -0.5 * (scale - a))
+            return output(model, [-scale, a, -a, scale],
+                          [-0.5 * scale, 0.5 * a, -0.5 * a, 0.5 * scale], [q, q])
+
+        model._read(field(0.0), "cg")
+        with self.assertRaisesRegex(catory.OutputError, "free residual"):
+            model._read(field(1e306), "cg")
+
+    def test_rotated_orthogonal_legs(self):
+        points = [(0, 0), (1, 1), (-1, 1)]
+        for cell in permutations(range(3)):
+            mesh = catory.Mesh(points, [cell], {"a": [(0, 1)], "b": [(0, 2)]})
+            model = catory.ThermalModel(mesh, 2, thickness=1)
+            model.temperature(0, 0.0)
+            model.flux("a", 4e6 / math.sqrt(2))
+            model.flux("b", 2 / math.sqrt(2))
+
+            def field(delta):
+                x, y = 2e6 - delta, 1 + delta
+                return output(model, [0.0, x, y], [-4000002.0, -delta, delta],
+                              [(y - x, -x - y)], boundary=4000002.0, support=-4000002.0)
+
+            model._read(field(0.0), "cg")
+            for delta in (0.01, -0.01):
+                with self.subTest(cell=cell, delta=delta):
+                    with self.assertRaisesRegex(catory.OutputError, "free residual"):
+                        model._read(field(delta), "cg")
+
+    def test_rotated_orthogonal_legs_t4(self):
+        points = [(0, 0, 0), (1, 1, 0), (-1, 1, 0), (0, 0, 1)]
+        for cell in permutations(range(4)):
+            mesh = catory.Mesh(points, [cell], {"a": [(0, 1, 3)], "b": [(0, 2, 3)]})
+            model = catory.ThermalModel(mesh, 6)
+            model.temperature(0, 0.0)
+            model.temperature(3, 0.0)
+            model.flux("a", 12e6 / math.sqrt(2))
+            model.flux("b", 6 / math.sqrt(2))
+
+            def field(delta):
+                x, y = 2e6 - delta, 1 + delta
+                return output(model, [0.0, x, y, 0.0],
+                              [-4000002.0, -delta, delta, -2000001.0],
+                              [(3 * (y - x), -3 * (x + y), 0.0)],
+                              boundary=6000003.0, support=-6000003.0)
+
+            model._read(field(0.0), "cg")
+            for delta in (0.01, -0.01):
+                with self.subTest(cell=cell, delta=delta):
+                    with self.assertRaisesRegex(catory.OutputError, "free residual"):
+                        model._read(field(delta), "cg")

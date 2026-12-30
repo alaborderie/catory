@@ -185,3 +185,29 @@ test SHA-256 contre toute divergence.
   glissement acier-béton ni longueur de transfert), une seule barre droite par
   modèle, sans flexion ni effort tranchant de la barre, sans couplage thermique
   ou dynamique, sans validation expérimentale.
+
+## Contrôle des déplacements imposés
+
+Le lecteur Python de `solve_coupled_tie` refuse désormais avec `OutputError`
+une sortie qui déplace un appui ou ne respecte pas le déplacement prescrit
+à chaque pas. Pour une consigne nulle, la composante doit être exactement
+nulle. Sinon la tolérance relative est de 1e-14, sans marge absolue.
+Une translation rigide peut conserver les efforts et les déformations
+tout en violant ces conditions. Le pilote historique reste inchangé.
+
+## Option creuse élastique du tirant 2D
+
+Les fonctions `format_coupled_model` et `solve_coupled_tie` acceptent
+`sparse_elastic_direct=True` pour le modèle `CoupledTieModel` existant.
+Le mode dense reste le défaut. La géométrie et la partition restent celles
+du pilote historique, dont le coût peut être quadratique. Le solveur creux
+ne prend que du béton élastique sans recherche linéaire et de l'acier qui
+reste élastique. La limite de stockage du facteur est de 64 Mio.
+La vérification de la raideur par le travail exige au moins une consigne
+non nulle. Un retour à zéro est permis. Aucun repli automatique en dense.
+
+La lecture creuse vérifie la provenance, la cinématique, les efforts locaux
+et globaux, le travail et les énergies sans reconstruire de matrice dense.
+Le résidu déclaré est comparé à 1e-12 fois le maximum de 1 N et des valeurs
+absolues des forces nodales sur les composantes imposées, reconstruites
+à partir des déplacements. Les arrondis peuvent changer le verdict au seuil.

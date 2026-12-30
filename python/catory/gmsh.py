@@ -70,7 +70,7 @@ def read_gmsh(path):
         node_index, coordinates = _parse_nodes_v22(sections["Nodes"])
         raw_elements = _parse_elements_v22(sections["Elements"], node_index)
     else:
-        node_index, coordinates = _parse_nodes_v41(sections["Nodes"])
+        node_index, coordinates = _parse_nodes_v41(sections["Nodes"], entities)
         raw_elements = _parse_elements_v41(sections["Elements"], node_index, entities)
     if not coordinates:
         raise ModelError("invalid Gmsh file: $Nodes contains no node")
@@ -398,7 +398,7 @@ def _parse_nodes_v22(lines):
     return node_index, coordinates
 
 
-def _parse_nodes_v41(lines):
+def _parse_nodes_v41(lines, entities):
     entries = _nonempty(lines)
     if not entries:
         raise ModelError("invalid Gmsh file: empty $Nodes section")
@@ -427,10 +427,14 @@ def _parse_nodes_v41(lines):
             raise ModelError(
                 f"invalid Gmsh file: malformed node block header {node_lines[position - 1]!r}")
         entity_dim = _integer(fields[0], "node entity dimension")
-        _integer(fields[1], "node entity tag")
+        entity_tag = _integer(fields[1], "node entity tag")
         if entity_dim not in (0, 1, 2, 3):
             raise ModelError(
                 f"invalid Gmsh file: invalid node entity dimension {entity_dim}")
+        if (entity_dim, entity_tag) not in entities:
+            raise ModelError(
+                "invalid Gmsh file: node block references undeclared entity "
+                f"(dimension {entity_dim}, tag {entity_tag})")
         parametric = _integer(fields[2], "parametric flag")
         count = _integer(fields[3], "node block count")
         if parametric != 0:

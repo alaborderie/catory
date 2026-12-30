@@ -11,7 +11,8 @@ from .errors import BinaryNotFoundError, InputRejected, SolveFailed, SolverError
 
 
 def find_binary(name, binary=None):
-    """Path of the `plane`, `solid`, `thermal`, `plastic`, `dynamics`, `contact`, `finite_strain` or `damage` executable.
+    """Locate the executable for `plane`, `solid`, `thermal`, `plastic`,
+    `dynamics`, `contact`, `finite_strain`, `damage` or `reinforced`.
 
     First match of: `binary`, $CATORY_<NAME>, $CATORY_HOME/<name>/build/<name>,
     <repository>/<name>/build/<name> when the package is used from the sources.
@@ -27,13 +28,25 @@ def find_binary(name, binary=None):
         origin, path = "CATORY_HOME", Path(os.environ["CATORY_HOME"]) / name / "build" / name
     else:
         origin = "source tree"
-        path = Path(__file__).resolve().parents[2] / name / "build" / name
-    path = path.expanduser().absolute()
+        parents = Path(__file__).resolve().parents
+        if (len(parents) <= 2 or parents[1].name != "python"
+                or not (parents[2] / name / "src" / "main.blood").is_file()):
+            raise BinaryNotFoundError(
+                f"{name} solver not found outside a Catory source tree. "
+                f"Build it with 'make -C {name} {name}' in the Catory repository, then "
+                f"pass binary=... or set {variable} or CATORY_HOME.")
+        path = parents[2] / name / "build" / name
+    try:
+        path = path.expanduser().absolute()
+    except (RuntimeError, OSError) as error:
+        raise BinaryNotFoundError(
+            f"{name} solver path from {origin} could not be resolved: {error}"
+        ) from None
     if not (path.is_file() and os.access(path, os.X_OK)):
         raise BinaryNotFoundError(
             f"{name} solver not found or not executable at {path} (from {origin}). "
-            f"Build it with 'make -C {name} {name}' in the Catory repository, then set "
-            f"CATORY_HOME to the repository or {variable} to the executable.")
+            f"Build it with 'make -C {name} {name}' in the Catory repository, then "
+            f"pass binary=... or set {variable} or CATORY_HOME.")
     return path
 
 

@@ -14,8 +14,11 @@ TRAVEL = 1e-5
 
 def probe(geometry, h, width, *, binary=None, direct=True, spectral=False,
           travel=TRAVEL, fractions=FRACTIONS, at2=AT2, fields=False, timeout=30,
-          unilateral=False, align_pad=False):
+          unilateral=False, align_pad=False, pass_fds=()):
     """Solve a complete increasing path. Keep fields only for visualization."""
+    pass_fds = tuple(pass_fds)
+    if any(isinstance(fd, bool) or not isinstance(fd, int) or fd < 3 for fd in pass_fds):
+        raise ValueError("pass_fds must contain dedicated file descriptors >= 3")
     fractions = tuple(fractions)
     if not math.isfinite(travel) or travel <= 0:
         raise ValueError("travel must be finite and positive")
@@ -39,7 +42,7 @@ def probe(geometry, h, width, *, binary=None, direct=True, spectral=False,
             model.at2_platen(i, uy=-travel)
         else:
             model.fix(i, uy=-travel)
-    result = model.solve(binary=binary, direct=direct, timeout=timeout)
+    result = model.solve(binary=binary, direct=direct, timeout=timeout, pass_fds=pass_fds)
     history = []
     work = last_force = last_travel = 0.
     for step in result.fraction_history:

@@ -123,10 +123,52 @@ for level in h-0.020 h-0.015 h-0.0125; do
 done
 ```
 
-Each heavy solve is run by the script under `flock /tmp/catory-heavy.lock`.
-Do not wrap it in a second lock command unless using an inherited lock; the
-script detects an inherited lock on the same file to avoid nested deadlock.
-Use a work directory outside the repository.
+Each heavy solve uses `flock /tmp/catory-heavy.lock` unless Linux procfs
+confirms a whole-file exclusive flock on an open descriptor for the same
+device and inode, acquired by this process or a live ancestor.
+`mesh_refinement.py` passes that descriptor to `bending_path.py` via
+`pass_fds`. Otherwise the `flock` wrapper acquires the lock and passes
+its descriptor to the same script. Both routes set `--require-study-lock`.
+Before calling `extract`, `bending_path.py` checks the exclusive lock again.
+It refuses a missing lock, an unlocked file, a shared lock, a different
+inode or a lock held only on standard descriptors 0–2, which can be
+redirected. `mesh_refinement.py` enforces the same refusal for descriptors
+0–2 during inspection, including `run --dry-run`. No production CLI option
+changes the lock path.
+
+`simulate` passes the dedicated descriptor through `footprint.probe` to
+`model.solve(pass_fds=...)`. The engine forwards it through `engine._run_in`
+and `subprocess.run` across `exec` into the solver process. Historical
+calls to `bending_path.py` without the flag and standalone calls to
+`footprint.py` still require no lock and pass no extra descriptors.
+
+The synthetic Python helper tests cover descriptor inheritance across
+`exec`. They cannot establish whether Blood's `plane` keeps the descriptor
+open during startup. Retain process-group containment and resource limits
+for the entire solve.
+
+Keep the lock file in place. The pattern
+`exec 9>>LOCK; flock -x 9; python3 …` is refused whether or not the
+study inherits the descriptor. The acquiring `flock` process has exited,
+but the shell can still hold the lock. Without the descriptor, the script
+refuses to wait if it cannot verify that the acquirer listed in
+`/proc/locks` is alive.
+
+An unlocked descriptor alone still requires `flock`. Before wrapping,
+the script checks `/proc/locks` for a shared or exclusive flock held by
+itself or an ancestor without a matching inherited lock (for example,
+`flock -o`). It refuses this nested wait to avoid deadlock. An independent
+owner can still finish while the new `flock` waits. An inherited shared
+lock, ambiguous records, unreadable procfs, a broken symlink or an
+unsupported platform also stop the launch. `run --dry-run` performs the
+same checks and refuses ambiguous states before printing the command.
+
+Use a filesystem where `st_dev` matches the superblock device reported
+by procfs. On some Btrfs subvolumes these can differ, so identity checks
+can reject an inherited lock or miss an ancestor's lock in `/proc/locks`.
+An isolated PID namespace can also hide locks held outside that namespace
+from `/proc/locks`. Run with visibility of all relevant lock owners and
+use a work directory outside the repository.
 
 Summarize preserved simulation JSON files (baseline plus selected levels):
 
@@ -233,6 +275,16 @@ solver changed between runs. The peak difference alone establishes neither
 spatial convergence nor experimental validation.
 
 ## Tests
+
+Lock tests require Linux procfs, `flock` and Python support for
+`os.pidfd_open` and `signal.pidfd_send_signal`. They use private temporary
+locks and a synthetic Python executable in place of `plane`. Both the
+inherited and wrapper routes check exclusion after all other holders
+exit or close their descriptors, then release on helper exit. A negative
+control omits the final descriptor and checks that a competitor can lock
+immediately while the helper still runs. Other cases check refusal of
+ambiguous locks before archive extraction. The tests never acquire or
+release the shared study lock.
 
 The light tests use real generated meshes, synthetic histories, protocol
 and coherence mutations, a coherent strongly negative gap mutation, and the

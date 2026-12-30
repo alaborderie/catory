@@ -1,0 +1,413 @@
+{
+  "binary": "reinforced/build/reinforced",
+  "binary_sha256": "e1b8d784180af538cc2ea570533b75bba30a09fd761baeecd3eb14d7008f94c2",
+  "passed": true,
+  "runs": [
+    {
+      "case": "full_flip0_forward_dense",
+      "exit_code": 0,
+      "stderr_bytes": 0,
+      "stdout_sha256": "7ddc6e1d2b36f68d2c3c514dcc3be08b4d8d916ce2bf785d57e2c5d57b3a9abb",
+      "stdout_file": "full_flip0_forward_dense.stdout",
+      "R": 25200.000000000004,
+      "energy_total": 0.5039999999999999,
+      "bar_um": [
+        20.0,
+        20.0
+      ],
+      "right_N": [
+        1837.5000000000005,
+        3675.000000000001,
+        3675.0000000000005,
+        6825.000000000001,
+        3675.000000000001,
+        3675.0,
+        1837.5
+      ],
+      "max_free_residual": 2.0539400150294818e-11,
+      "passed": true
+    },
+    {
+      "case": "full_flip0_forward_sparse",
+      "exit_code": 0,
+      "stderr_bytes": 0,
+      "stdout_sha256": "12db4aa6fc2de5fdf95a577811525eb9d75de2b0781aacbf02fda361481dbcf4",
+      "stdout_file": "full_flip0_forward_sparse.stdout",
+      "R": 25200.00000000004,
+      "energy_total": 0.504,
+      "bar_um": [
+        19.99999999999998,
+        20.000000000000025
+      ],
+      "right_N": [
+        1837.5000000000025,
+        3675.000000000006,
+        3675.0000000000055,
+        6825.000000000009,
+        3675.0000000000055,
+        3675.0000000000055,
+        1837.5000000000027
+      ],
+      "max_free_residual": 1.224167372424487e-10,
+      "passed": true
+    },
+    {
+      "case": "full_flip0_reversed_dense",
+      "exit_code": 0,
+      "stderr_bytes": 0,
+      "stdout_sha256": "613883aa8d82b37284b9e4885a09b1533d4acb4d78069207b91406b761c3d241",
+      "stdout_file": "full_flip0_reversed_dense.stdout",
+      "R": 25200.000000000004,
+      "energy_total": 0.5040000000000002,
+      "bar_um": [
+        20.0,
+        20.0
+      ],
+      "right_N": [
+        1837.5000000000005,
+        3675.000000000001,
+        3675.0000000000005,
+        6825.000000000001,
+        3675.000000000001,
+        3675.0,
+        1837.5
+      ],
+      "max_free_residual": 2.0463630789890885e-11,
+      "passed": true
+    },
+    {
+      "case": "full_flip0_reversed_sparse",
+      "exit_code": 0,
+      "stderr_bytes": 0,
+      "stdout_sha256": "121abe3edd2205b407a3a9372b1913b9902979a407f040d6c8e2944d6e956425",
+      "stdout_file": "full_flip0_reversed_sparse.stdout",
+      "R": 25199.999999999978,
+      "energy_total": 0.504,
+      "bar_um": [
+        20.00000000000002,
+        19.999999999999982
+      ],
+      "right_N": [
+        1837.4999999999447,
+        3675.000000000049,
+        3674.9999999999964,
+        6824.999999999993,
+        3674.999999999998,
+        3674.999999999998,
+        1837.4999999999995
+      ],
+      "max_free_residual": 8.890310709830374e-11,
+      "passed": true
+    },
+    {
+      "case": "full_flip1_forward_dense",
+      "exit_code": 0,
+      "stderr_bytes": 0,
+      "stdout_sha256": "f4698647576a22c296b3c22a6eed4073f43ac0c5ec540ba55575ca18f185925a",
+      "stdout_file": "full_flip1_forward_dense.stdout",
+      "R": 25200.000000000004,
+      "energy_total": 0.5039999999999999,
+      "bar_um": [
+        20.0,
+        20.0
+      ],
+      "right_N": [
+        1837.5000000000016,
+        3675.0000000000014,
+        3675.0000000000005,
+        6825.000000000001,
+        3675.000000000001,
+        3675.0000000000005,
+        1837.4999999999989
+      ],
+      "max_free_residual": 4.728850563677447e-12,
+      "passed": true
+    },
+    {
+      "case": "full_flip1_forward_sparse",
+      "exit_code": 0,
+      "stderr_bytes": 0,
+      "stdout_sha256": "1c6031cba63c5b19457844a0f880e15cfeb49b8dcee49521e0cb2eec44fa8067",
+      "stdout_file": "full_flip1_forward_sparse.stdout",
+      "R": 25200.00000000015,
+      "energy_total": 0.504,
+      "bar_um": [
+        19.999999999999883,
+        20.00000000000012
+      ],
+      "right_N": [
+        1837.5000000000393,
+        3675.0000000000246,
+        3675.0000000000236,
+        6825.000000000041,
+        3675.0000000000223,
+        3675.000000000021,
+        1837.4999999999777
+      ],
+      "max_free_residual": 1.318767317570746e-10,
+      "passed": true
+    },
+    {
+      "case": "full_flip1_reversed_dense",
+      "exit_code": 0,
+      "stderr_bytes": 0,
+      "stdout_sha256": "e038729a96b26ef6dc056d86bb2b03825a4971e18b5870a7d235fad8a5d20f1d",
+      "stdout_file": "full_flip1_reversed_dense.stdout",
+      "R": 25200.000000000004,
+      "energy_total": 0.5040000000000002,
+      "bar_um": [
+        20.0,
+        20.0
+      ],
+      "right_N": [
+        1837.5000000000007,
+        3675.000000000001,
+        3675.0000000000005,
+        6825.000000000001,
+        3675.000000000001,
+        3675.0,
+        1837.4999999999998
+      ],
+      "max_free_residual": 6.897101691443094e-12,
+      "passed": true
+    },
+    {
+      "case": "full_flip1_reversed_sparse",
+      "exit_code": 0,
+      "stderr_bytes": 0,
+      "stdout_sha256": "67c19e0fc2b3e44a2990d2b9f869baf9b9808ce927c0efa25298ce061e393374",
+      "stdout_file": "full_flip1_reversed_sparse.stdout",
+      "R": 25200.000000000073,
+      "energy_total": 0.504,
+      "bar_um": [
+        19.999999999999947,
+        20.000000000000057
+      ],
+      "right_N": [
+        1837.500000000016,
+        3675.000000000012,
+        3675.000000000011,
+        6825.00000000002,
+        3675.000000000012,
+        3675.000000000011,
+        1837.4999999999927
+      ],
+      "max_free_residual": 1.0163603292312473e-10,
+      "passed": true
+    },
+    {
+      "case": "partial_flip0_forward_dense",
+      "exit_code": 0,
+      "stderr_bytes": 0,
+      "stdout_sha256": "ade5de023a723edeef1c0d570046facb5ce8ff61edc80f05fe7009af6c7af70d",
+      "stdout_file": "partial_flip0_forward_dense.stdout",
+      "R": 23741.0578665934,
+      "energy_total": 0.4748211573318679,
+      "bar_um": [
+        18.872531122355344,
+        18.9070756263365
+      ],
+      "right_N": [
+        25499.267141836106,
+        3678.169718141705,
+        -5436.378993384411
+      ],
+      "max_free_residual": 1.333333443653828e-10,
+      "passed": true
+    },
+    {
+      "case": "partial_flip0_forward_sparse",
+      "exit_code": 0,
+      "stderr_bytes": 0,
+      "stdout_sha256": "3c9026646a71a54c08ef3a72d8f5d5261b80465195f59270fa895347da16ddf9",
+      "stdout_file": "partial_flip0_forward_sparse.stdout",
+      "R": 23741.05786659357,
+      "energy_total": 0.4748211573318679,
+      "bar_um": [
+        18.872531122355273,
+        18.90707562633653
+      ],
+      "right_N": [
+        25499.267141836594,
+        3678.1697181416566,
+        -5436.378993384677
+      ],
+      "max_free_residual": 1.8189894035458565e-10,
+      "passed": true
+    },
+    {
+      "case": "partial_flip0_reversed_dense",
+      "exit_code": 0,
+      "stderr_bytes": 0,
+      "stdout_sha256": "9b65451729d59913123eaa1f769ac9934786797b0fa728b9efddd87377af1905",
+      "stdout_file": "partial_flip0_reversed_dense.stdout",
+      "R": 23741.0578665934,
+      "energy_total": 0.4748211573318679,
+      "bar_um": [
+        18.872531122355344,
+        18.9070756263365
+      ],
+      "right_N": [
+        25499.267141836106,
+        3678.169718141705,
+        -5436.378993384411
+      ],
+      "max_free_residual": 1.4981083040765952e-10,
+      "passed": true
+    },
+    {
+      "case": "partial_flip0_reversed_sparse",
+      "exit_code": 0,
+      "stderr_bytes": 0,
+      "stdout_sha256": "8e8a280ff5bd6d8d574a42e4222c49faeb9e97d569a10b75d6a87d8fc7815fad",
+      "stdout_file": "partial_flip0_reversed_sparse.stdout",
+      "R": 23741.057866593495,
+      "energy_total": 0.4748211573318679,
+      "bar_um": [
+        18.872531122355348,
+        18.90707562633646
+      ],
+      "right_N": [
+        25499.267141836426,
+        3678.169718141752,
+        -5436.378993384682
+      ],
+      "max_free_residual": 1.7780621419660747e-10,
+      "passed": true
+    },
+    {
+      "case": "partial_flip1_forward_dense",
+      "exit_code": 0,
+      "stderr_bytes": 0,
+      "stdout_sha256": "fd4915274ba5fca72fd9bbbb96960e986649db7c68d5bcb268e9a6fabb379047",
+      "stdout_file": "partial_flip1_forward_dense.stdout",
+      "R": 23743.13872000602,
+      "energy_total": 0.4748627744001208,
+      "bar_um": [
+        18.84359716247392,
+        18.937455259142048
+      ],
+      "right_N": [
+        25494.602030551592,
+        3686.811047159914,
+        -5438.274357705487
+      ],
+      "max_free_residual": 1.6916601452976465e-10,
+      "passed": true
+    },
+    {
+      "case": "partial_flip1_forward_sparse",
+      "exit_code": 0,
+      "stderr_bytes": 0,
+      "stdout_sha256": "e928b13c23b7fccd35498007890612a941146c2ef180330fe352e69ec3d2c553",
+      "stdout_file": "partial_flip1_forward_sparse.stdout",
+      "R": 23743.13872000621,
+      "energy_total": 0.4748627744001208,
+      "bar_um": [
+        18.843597162473802,
+        18.937455259141988
+      ],
+      "right_N": [
+        25494.602030553284,
+        3686.81104715989,
+        -5438.274357706962
+      ],
+      "max_free_residual": 1.864464138634503e-10,
+      "passed": true
+    },
+    {
+      "case": "partial_flip1_reversed_dense",
+      "exit_code": 0,
+      "stderr_bytes": 0,
+      "stdout_sha256": "9b7ff57ad6073bacdccfe2ca804a6e32e5ac259346e154bb56dbcbb39db42d7c",
+      "stdout_file": "partial_flip1_reversed_dense.stdout",
+      "R": 23743.138720006024,
+      "energy_total": 0.4748627744001208,
+      "bar_um": [
+        18.84359716247392,
+        18.937455259142048
+      ],
+      "right_N": [
+        25494.602030551596,
+        3686.811047159915,
+        -5438.274357705487
+      ],
+      "max_free_residual": 9.023892744153272e-11,
+      "passed": true
+    },
+    {
+      "case": "partial_flip1_reversed_sparse",
+      "exit_code": 0,
+      "stderr_bytes": 0,
+      "stdout_sha256": "28c515fb461a90adf1d5a6bb7087838038dab0e38b0849e661c241869ec8b576",
+      "stdout_file": "partial_flip1_reversed_sparse.stdout",
+      "R": 23743.13872000613,
+      "energy_total": 0.47486277440012087,
+      "bar_um": [
+        18.843597162473863,
+        18.937455259141935
+      ],
+      "right_N": [
+        25494.602030553222,
+        3686.8110471598766,
+        -5438.27435770697
+      ],
+      "max_free_residual": 2.2964741219766438e-10,
+      "passed": true
+    },
+    {
+      "case": "omission_gap_dense",
+      "exit_code": 2,
+      "stderr_bytes": 94,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdout_file": "omission_gap_dense.stdout",
+      "stderr": "reinforced: coupled geometry: rebar mesh segment: last segment does not end at bar endpoint Q",
+      "passed": true
+    },
+    {
+      "case": "double_count_shared_edge_dense",
+      "exit_code": 2,
+      "stderr_bytes": 88,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdout_file": "double_count_shared_edge_dense.stdout",
+      "stderr": "reinforced: coupled geometry: rebar mesh segment: segment 1 overlaps a previous segment",
+      "passed": true
+    },
+    {
+      "case": "undeclared_owner_dense",
+      "exit_code": 2,
+      "stderr_bytes": 75,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdout_file": "undeclared_owner_dense.stdout",
+      "stderr": "reinforced: coupled geometry: segment 0 triangle is not a declared element",
+      "passed": true
+    },
+    {
+      "case": "omission_gap_sparse",
+      "exit_code": 2,
+      "stderr_bytes": 94,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdout_file": "omission_gap_sparse.stdout",
+      "stderr": "reinforced: coupled geometry: rebar mesh segment: last segment does not end at bar endpoint Q",
+      "passed": true
+    },
+    {
+      "case": "double_count_shared_edge_sparse",
+      "exit_code": 2,
+      "stderr_bytes": 88,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdout_file": "double_count_shared_edge_sparse.stdout",
+      "stderr": "reinforced: coupled geometry: rebar mesh segment: segment 1 overlaps a previous segment",
+      "passed": true
+    },
+    {
+      "case": "undeclared_owner_sparse",
+      "exit_code": 2,
+      "stderr_bytes": 75,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdout_file": "undeclared_owner_sparse.stdout",
+      "stderr": "reinforced: coupled geometry: segment 0 triangle is not a declared element",
+      "passed": true
+    }
+  ]
+}

@@ -16,14 +16,19 @@ which varies the load-step grid on the single h = 10 mm mesh.
 """
 
 import argparse
+import errno
 import hashlib
 import json
 import math
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
+from enum import Enum, auto
 from pathlib import Path
+from typing import List, Optional, Set, Tuple
 
 HERE = Path(__file__).resolve().parent
 STUDY_DIR = HERE.parent
@@ -760,27 +765,177 @@ def _run_command(archive, binary, output, comparison, *, h, timeout):
         "--steps", str(STEPS), "--h", repr(h),
         "--timeout", repr(float(timeout)),
         "--binary", str(binary),
+        "--require-study-lock",
     ]
 
 
-def _lock_held_by_ancestor():
+DEFAULT_LOCK_PATH = Path("/tmp/catory-heavy.lock")
+
+
+class _LockState(Enum):
+    NO_MATCH = auto()
+    OPEN_UNLOCKED = auto()
+    EXCLUSIVE = auto()
+
+
+def _live_parent_pid(pid: int) -> int:
+    """Return the parent PID after verifying that pid is live."""
+    # comm can contain spaces, closing parentheses and non-UTF-8 bytes.
+    record = Path(f"/proc/{pid}/stat").read_bytes()
+    _, separator, tail = record.rpartition(b") ")
+    fields = tail.split()
+    if (not record.startswith(f"{pid} (".encode()) or not separator
+            or len(fields) < 2 or not fields[1].isdigit()
+            or len(fields[0]) != 1 or fields[0] not in b"RSDTtWPIK"):
+        raise ValueError(f"invalid or dead process {pid}")
+    return int(fields[1])
+
+
+def _live_ancestors() -> Set[int]:
+    pid = os.getpid()
+    seen = set()
+    while pid > 0 and pid not in seen:
+        seen.add(pid)
+        try:
+            pid = _live_parent_pid(pid)
+        except ValueError as exc:
+            raise RuntimeError(f"cannot verify live ancestor {pid}") from exc
+    return seen
+
+
+def _check_lock_owner(owner: int) -> None:
+    if owner not in _live_ancestors():
+        raise RuntimeError(f"flock owner {owner} is not self or a live ancestor")
+
+
+def _check_proc_locks(records: str, target: os.stat_result, lock_path: Path) -> None:
+    identity = os.major(target.st_dev), os.minor(target.st_dev), target.st_ino
+    ancestors = None
+    for line in records.splitlines():
+        fields = line.split()
+        # Waiters have '->' in place of the lock type.
+        if len(fields) < 6 or fields[1] != "FLOCK":
+            continue
+        major, minor, inode = fields[5].split(":")
+        if (int(major, 16), int(minor, 16), int(inode)) != identity:
+            continue
+        if ancestors is None:
+            ancestors = _live_ancestors()
+        owner = int(fields[4])
+        if owner in ancestors:
+            raise RuntimeError(
+                f"self or ancestor {owner} holds a {fields[3].lower()} flock on "
+                f"{lock_path} without an inherited descriptor; "
+                "wrapping with flock would deadlock")
+        # An ancestor may still hold the open file after the acquirer exits.
+        try:
+            _live_parent_pid(owner)
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(
+                f"ambiguous flock on {lock_path}: cannot verify that acquirer "
+                f"pid {owner} is live; cannot rule out ancestor deadlock") from exc
+
+
+def _inspect_fdinfo(info: str, target: os.stat_result) -> _LockState:
+    state = _LockState.OPEN_UNLOCKED
+    for line in info.splitlines():
+        if not line.lstrip().startswith("lock:"):
+            continue
+        match = re.fullmatch(
+            r"lock:\s+[0-9]+:\s+FLOCK\s+ADVISORY\s+(READ|WRITE)\s+"
+            r"([0-9]+)\s+([0-9a-fA-F]+):([0-9a-fA-F]+):([0-9]+)\s+0\s+EOF",
+            line.rstrip())
+        if not match or state is _LockState.EXCLUSIVE:
+            raise RuntimeError(f"ambiguous lock record: {line}")
+        mode, owner, major, minor, inode = match.groups()
+        if (int(major, 16), int(minor, 16), int(inode, 10)) != (
+                os.major(target.st_dev), os.minor(target.st_dev), target.st_ino):
+            raise RuntimeError(f"lock identity mismatch: {line}")
+        if mode == "READ":
+            raise RuntimeError("shared flock cannot protect a heavy calculation")
+        _check_lock_owner(int(owner))
+        state = _LockState.EXCLUSIVE
+    return state
+
+
+def _inspect_lock(lock_path: Path) -> Tuple[_LockState, Optional[int]]:
+    if sys.platform != "linux":
+        raise RuntimeError("heavy calculations require Linux procfs lock inspection")
+    fdinfo = Path("/proc/self/fdinfo")
+    # Check both directories even when the lock file has not been created.
+    os.listdir(fdinfo)
+    entries = os.listdir("/proc/self/fd")
+    locks = Path("/proc/locks")
     try:
-        for entry in Path("/proc/self/fd").iterdir():
-            try:
-                if Path(os.readlink(entry)).resolve() == Path(
-                        "/tmp/catory-heavy.lock").resolve():
-                    return True
-            except OSError:
+        target = os.stat(lock_path)
+    except FileNotFoundError:
+        if lock_path.is_symlink():
+            raise RuntimeError(f"broken lock symlink: {lock_path}")
+        locks.read_text(encoding="ascii")
+        return _LockState.NO_MATCH, None
+    if not stat.S_ISREG(target.st_mode):
+        raise RuntimeError(f"lock path is not a regular file: {lock_path}")
+
+    state = _LockState.NO_MATCH
+    exclusive_fd = None
+    for entry in entries:
+        fd = int(entry)
+        try:
+            opened = os.fstat(fd)
+        except OSError as exc:
+            if exc.errno == errno.EBADF:  # listdir's own descriptor has closed
                 continue
-    except OSError:
-        return False
-    return False
+            raise
+        if not os.path.samestat(opened, target):
+            continue
+        try:
+            info = (fdinfo / entry).read_text(encoding="ascii")
+        except FileNotFoundError:
+            try:
+                os.fstat(fd)
+            except OSError as exc:
+                if exc.errno == errno.EBADF:
+                    continue
+                raise
+            raise
+        current = _inspect_fdinfo(info, target)
+        if state is not _LockState.EXCLUSIVE:
+            state = current
+        if current is _LockState.EXCLUSIVE and (exclusive_fd is None or exclusive_fd < 3):
+            exclusive_fd = fd
+    if exclusive_fd is None:
+        _check_proc_locks(locks.read_text(encoding="ascii"), target, lock_path)
+    elif exclusive_fd < 3:
+        raise RuntimeError("inherited exclusive flock on standard descriptor (0-2) is not supported")
+    if not os.path.samestat(target, os.stat(lock_path)):
+        raise RuntimeError(f"lock file changed during inspection: {lock_path}")
+    return state, exclusive_fd
 
 
-def _locked_command(command):
-    if _lock_held_by_ancestor():
-        return list(command)
-    return ["flock", "/tmp/catory-heavy.lock", *command]
+def _checked_lock(lock_path: Path) -> Tuple[_LockState, Optional[int]]:
+    try:
+        return _inspect_lock(lock_path)
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"cannot inspect Linux procfs or lock {lock_path}: {exc}") from exc
+
+
+def _lock_held_by_ancestor(lock_path: Path = DEFAULT_LOCK_PATH) -> bool:
+    return _checked_lock(lock_path)[0] is _LockState.EXCLUSIVE
+
+
+def _locked_launch(
+        command, lock_path: Path = DEFAULT_LOCK_PATH,
+) -> Tuple[List[str], Tuple[int, ...]]:
+    state, fd = _checked_lock(lock_path)
+    if state is _LockState.EXCLUSIVE:
+        if fd is None or fd < 3:
+            raise RuntimeError("exclusive flock requires a dedicated descriptor (>= 3)")
+        return list(command), (fd,)
+    return ["flock", str(lock_path), *command], ()
+
+
+def _locked_command(command, lock_path: Path = DEFAULT_LOCK_PATH) -> List[str]:
+    return _locked_launch(command, lock_path)[0]
 
 
 def _check_work_dir(path):
@@ -821,7 +976,7 @@ def preflight(archive, binary, work_dir, baseline=None, levels=None):
         archive_sha256=record.get("archive_sha256"),
         binary=str(binary), binary_sha256=binary_sha,
         work_dir=str(work),
-        lock="/tmp/catory-heavy.lock",
+        lock=str(DEFAULT_LOCK_PATH),
         baseline_validated=baseline_info is not None,
         selected_levels=selected,
         meshes={name: {k: v for k, v in item.items() if k != "file"}
@@ -849,12 +1004,14 @@ def run_cases(archive, binary, work_dir, levels, *, timeout=None,
                          if timeout is None else timeout)
         output = work / f"{name}.json"
         comparison = work / f"{name}-cmp.json"
-        command = _locked_command(_run_command(
+        command, pass_fds = _locked_launch(_run_command(
             archive, binary, output, comparison, h=h, timeout=level_timeout))
         if dry_run:
             print(" ".join(command))
             continue
-        completed = subprocess.run(command, env=env, check=False)
+        # After exec, bending_path.py --require-study-lock rechecks the exclusive
+        # lock and forwards its fd via footprint.probe to model.solve(pass_fds=...).
+        completed = subprocess.run(command, env=env, check=False, pass_fds=pass_fds)
         if completed.returncode != 0 or not output.exists():
             raise SystemExit(
                 f"{name} failed with status {completed.returncode}; "

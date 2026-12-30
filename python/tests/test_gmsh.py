@@ -255,6 +255,34 @@ class EndToEnd3D(Case):
                 self.assertLessEqual(abs(result.equilibrium["sum_fx_N"]), REL * force)
 
 
+class SharedFacetTests(Case):
+    def test_reversed_and_folded_neighbors(self):
+        # Reverse only the first cell, then move node 2 across a shared
+        # facet. The folded meshes have positive signed measures throughout.
+        cases = (
+            ("rectangle_2x1_v22.msh", "7 2 2 0 1 1 2 5", "7 2 2 0 1 1 5 2",
+             (0, 4, 1), "2 0.5 0.0 0.0", "2 -0.25 0.0 0.0"),
+            ("series_2d_v41.msh", "11 1 2 7", "11 1 7 2",
+             (0, 6, 1), "0.5 0.0 0.0", "-0.25 0.0 0.0"),
+            ("tetra_v22.msh", "11 4 2 10 0 1 2 4 8", "11 4 2 10 0 1 4 2 8",
+             (0, 3, 1, 7), "2 1.0 0.0 0.0", "2 0.5 0.75 0.25"),
+            ("tetra_v41.msh", "11 1 2 4 8", "11 1 4 2 8",
+             (0, 3, 1, 7), "1.0 0.0 0.0", "0.5 0.75 0.25"),
+        )
+        for fixture, original, reversed_cell, expected, node, moved in cases:
+            reverse = ("\n" + original + "\n", "\n" + reversed_cell + "\n")
+            move = ("\n" + node + "\n", "\n" + moved + "\n")
+            with self.subTest(fixture=fixture, folded=False):
+                mesh, _ = catory.read_gmsh(self.mutated(fixture, [reverse]))
+                self.assertIsInstance(mesh, catory.Mesh)
+                self.assertEqual(mesh.cells[0], expected)
+                self.assertLess(mesh.signed_measure(0), 0)
+            with self.subTest(fixture=fixture, folded=True):
+                path = self.mutated(fixture, [reverse, move])
+                with self.assertRaisesRegex(catory.ModelError, "same side of shared facet"):
+                    catory.read_gmsh(path)
+
+
 class Negative(Case):
     def assertBad(self, path, pattern):
         with self.assertRaisesRegex(catory.ModelError, pattern):
@@ -360,6 +388,23 @@ class Negative(Case):
                 path = Path(folder.name) / "noentities.msh"
                 path.write_text(text)
                 self.assertBad(path, "requires an \\$Entities section")
+
+    def test_undeclared_node_block_entity(self):
+        cases = (
+            ("series_2d_v41.msh", "2 1 0 10", 2, 99),
+            ("tetra_v41.msh", "3 1 0 8", 3, 99),
+            ("multiblock_v41.msh", "1 7 0 2", 1, 99),
+            ("multiblock_v41.msh", "1 7 0 2", 2, 7),
+            ("series_2d_v41.msh", "2 1 0 10", 0, 1),
+        )
+        for fixture, header, dim, tag in cases:
+            with self.subTest(fixture=fixture, dim=dim, tag=tag):
+                replacement = f"{dim} {tag} 0 {header.split()[-1]}"
+                path = self.mutated(fixture, [(f"\n{header}\n", f"\n{replacement}\n")])
+                self.assertBad(path, r"^invalid Gmsh file: node block references undeclared entity "
+                                     rf"\(dimension {dim}, tag {tag}\)$")
+        bad_dim = self.mutated("series_2d_v41.msh", [("\n2 1 0 10\n", "\n4 1 0 10\n")])
+        self.assertBad(bad_dim, r"invalid node entity dimension 4")
 
     def test_unknown_entity_reference_rejected(self):
         path = self.mutated("series_2d_v41.msh",

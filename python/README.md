@@ -28,11 +28,31 @@ export CATORY_HOME="$PWD"
 .venv/bin/python python/examples/thermal_plate.py plate.vtu
 ```
 
-The wheel contains no binary. Each binary is looked up as: the `binary=` argument
-of `solve`, `PlasticMaterial.history`, `PlasticChain.history`, `ContactBar.history`, `FiniteStrainBar.history`, `CohesiveBar.history` or `DynamicBar.history`, then
-`$CATORY_BAR` / `$CATORY_REINFORCED` / `$CATORY_PLANE` / `$CATORY_SOLID` / `$CATORY_THERMAL` / `$CATORY_PLASTIC` / `$CATORY_DYNAMICS` / `$CATORY_CONTACT` / `$CATORY_FINITE_STRAIN` / `$CATORY_DAMAGE`, then
-`$CATORY_HOME/<name>/build/<name>` (except `$CATORY_HOME/build/bar` for `bar`), then the source tree (editable install, or
-`PYTHONPATH=python`). `PATH` and the current directory are not searched.
+The wheel contains no solver executables. The commands above build all ten,
+but you only need to build the solvers your example uses. Catory checks
+these settings in order and uses the first one provided.
+
+1. Pass the executable path with `binary=`.
+2. Set the solver's environment variable to the executable path.
+   The variables are `CATORY_BAR`, `CATORY_REINFORCED`, `CATORY_PLANE`,
+   `CATORY_SOLID`, `CATORY_THERMAL`, `CATORY_PLASTIC`, `CATORY_DYNAMICS`,
+   `CATORY_CONTACT`, `CATORY_FINITE_STRAIN` and `CATORY_DAMAGE`.
+3. Set `CATORY_HOME` to the repository root. Catory uses
+   `$CATORY_HOME/<name>/build/<name>` for each solver except `bar`,
+   which uses `$CATORY_HOME/build/bar`.
+4. With no explicit setting, Catory uses the same paths relative to the
+   checkout root only when imported from `python/catory` (for example,
+   via an editable install or `PYTHONPATH=python`) and the solver source
+   exists at `<name>/src/main.blood` or, for `bar`, `src/main.blood`.
+
+A missing or non-executable file raises `BinaryNotFoundError` without
+trying lower-priority settings. Catory also raises this error if it cannot
+identify a source checkout during step 4. It never searches `PATH` or the
+current directory.
+
+Use `from catory import bar, reinforced` to import the two bar interfaces.
+See the [elastic bar](BAR.md), [reinforced concrete](REINFORCED.md) and
+[transient heat conduction](TRANSIENT.md) guides for examples.
 
 ## Use
 
@@ -63,8 +83,27 @@ messages count from 1.
 | `catory.polygon.polygon_with_holes(outer, holes=(), *, outer_boundaries=None, hole_boundaries=None, refine=0, max_vertices=4096, max_cells=200_000)` | T3 2D polygon with holes ([perforated plate](examples/polygon_perforated_plate.py)) | `outer_boundaries` + `hole_boundaries` |
 | `Mesh(points, cells, boundaries=None)` | your own | your own |
 
-Generated meshes are conforming and positively oriented. Wherever a method takes
-`where`, give a group name, a node index or an iterable of node indices, e.g.
+Generated meshes are conforming and positively oriented. `Mesh` also rejects
+T3/T4 cells folded on the same side of a shared facet (exact determinant sign,
+preserving input connectivity and orientation) and retains references to the
+immutable, normalized point and cell rows. `PlaneModel`, `SolidModel`,
+`ThermalModel` and their result objects bind to that validated geometry at
+construction: editing `mesh.points` or `mesh.cells` before creating a model
+revalidates the edited domain (including `boundaries`, while requiring
+canonical tuple/float/int rows), whereas mutating a mesh after model or result
+creation raises `ModelError` (on geometry-dependent assignments and selections,
+`to_text`, `solve`—before invoking the solver and before returning results—and
+`thermal_expansion`) or `OutputError` (on `write_vtu` and `write_pvd`)
+atomically before mutating state or creating/overwriting output files. Pure
+model-option setters (`mazars`, `at2`, `hyperelastic`, `fractions`,
+`plane_strain`, `transient`) are checked at `to_text`/`solve`. Building a
+second model after editing a `Mesh` binds only the new model without altering
+earlier models or results; restoring the exact original geometry restores
+serialization and export. This is a Python-API guard (no general
+self-intersection test, no concurrent-mutation guarantee, and not enforced by
+standalone Blood CLI inputs). Wherever a method takes `where`, give a boundary
+group name (validated against the mesh facets), a node index or an iterable of
+node indices (never a `CellGroup`), e.g.
 `[i for i, (x, y) in enumerate(mesh.points) if x == 0]`.
 
 ### Gmsh import
@@ -105,8 +144,9 @@ rejected explicitly); linear elements only (type 1 lines, type 2 triangles and
 type 4 tetrahedra; other element types raise an explicit unsupported-type
 error); no parametric nodes or periodic entities. The supported versions are
 2.2 and 4.1; any other version is rejected with the version found. Format 4.1
-requires an `$Entities` section, and every element block must reference a
-declared entity: physical groups are never dropped silently. Node and element
+requires an `$Entities` section, and every node block and element block must
+reference a declared `(dimension, tag)` entity (existence check only, without
+certifying coordinate membership): physical groups are never dropped silently. Node and element
 ids must be unique and positive, the declared 4.1 tag bounds and section counts
 are cross-checked against the parsed data, and `$Entities` bounding lists must
 carry exactly the tags they declare. A 2D mesh must be planar (constant z);
@@ -118,14 +158,32 @@ one dimension is refused instead of silently merging the groups.
 
 | Model | Methods |
 | --- | --- |
-| `PlaneModel(mesh, young, poisson, thickness, plastic=None, plastic_elements=None, fractions=None, hyperelastic=False, frictions=None, mazars=None, at2=None, at2_cracks=None, *, at2_spectral=False, at2_platens=None, plane_strain=False)` (plane **stress** by default; `plane_strain=True` for linear isotropic plane strain) | `fix(where, ux=, uy=)`, `clamp(where)`, `force(node, fx=, fy=)`, `traction(group, tx=, ty=)`, `assign_material(group, material)`, `thermal_expansion(result, *, alpha=None, reference, unit="K")`, `plastic_element(cell, (sy, H))`, `assign_plastic(group, (sy, H))`, `friction(where, gap_m=, mu=)`, `mazars` property, `at2_crack(where)` |
-| `SolidModel(mesh, young, poisson, fractions=None, hyperelastic=False, frictions=None, plastic=None, plastic_elements=None)` | `fix`, `clamp`, `force`, `traction` with `uz=`, `fz=`, `tz=`, `friction(where, gap_m=, mu=)`, `plastic_element(cell, (sy, H))`, `assign_plastic(group, (sy, H))`, `thermal_expansion(result, *, alpha, reference, unit="K", element_alpha=None)` ([guide](THERMOELASTIC_SOLID.md)) |
-| `ThermalModel(mesh, conductivity, thickness=None, temperature_unit="K")` | `temperature(where, T)`, `flux(group, q)`, `convection(group, h, ambient)` ([guide](ROBIN.md)), `source(q, cells=None)`, `assign_material(group, material)`, `transient(...)` ([guide](TRANSIENT.md)) |
+| `PlaneModel(mesh, young, poisson, thickness, plastic=None, plastic_elements=None, fractions=None, hyperelastic=False, frictions=None, mazars=None, at2=None, at2_cracks=None, *, at2_spectral=False, at2_platens=None, plane_strain=False)` (plane **stress** by default; `plane_strain=True` for linear isotropic plane strain) | `fix(where, ux=, uy=)`, `clamp(where)`, `force(node, fx=, fy=)`, `force_many(loads)`, `traction(group, tx=, ty=)`, `assign_material(group, material)`, `thermal_expansion(result, *, alpha=None, reference, unit="K")`, `plastic_element(cell, (sy, H))`, `assign_plastic(group, (sy, H))`, `friction(where, gap_m=, mu=)`, `mazars` property, `at2_crack(where)` |
+| `SolidModel(mesh, young, poisson, fractions=None, hyperelastic=False, frictions=None, plastic=None, plastic_elements=None)` | `fix`, `clamp`, `force`, `force_many`, `traction` with `uz=`, `fz=`, `tz=`, `friction(where, gap_m=, mu=)`, `plastic_element(cell, (sy, H))`, `assign_plastic(group, (sy, H))`, `thermal_expansion(result, *, alpha, reference, unit="K", element_alpha=None)` ([guide](THERMOELASTIC_SOLID.md)) |
+| `ThermalModel(mesh, conductivity, thickness=None, temperature_unit="K")` | `temperature(where, T)`, `temperature_many(values)`, `flux(group, q)`, `convection(group, h, ambient)` ([guide](ROBIN.md)), `source(q, cells=None)`, `source_many(values)`, `assign_material(group, material)`, `transient(...)` ([guide](TRANSIENT.md)) |
 | `catory.bar` ([guide](BAR.md)) / `catory.reinforced` ([guide](REINFORCED.md)) | Dedicated 1D elastic bar and reinforced-concrete tie wrappers |
 
-- `force` is in N on one node; `traction` is in Pa on boundary facets and is
-  turned into equivalent nodal forces. There is no pressure or body force.
+- `force` is in N on one node; `force_many(loads)` applies many distinct nodal
+  forces (N) on 0-based node indices atomically with a single geometry check
+  after consuming `loads`. Pass a mapping `{node: (fx, fy)}` (plane) or
+  `{node: (fx, fy, fz)}` (solid), or an ordered iterable of `(node, fx, fy)` /
+  `(node, (fx, fy))` in 2D and `(node, fx, fy, fz)` / `(node, (fx, fy, fz))` in
+  3D (`None` omits a component; at least one component per entry is required;
+  unordered sets are refused). Forces add up in the exact order given and
+  produce the same model text as individual `force` calls, including AT2 platen
+  restrictions. `traction` is in Pa on boundary facets and is turned into
+  equivalent nodal forces. There is no pressure or body force.
 - `flux` is in W/m2 and **positive into the body**. `source` is in W/m3.
+  `temperature_many(values)` prescribes distinct nodal temperatures (in the
+  model's `temperature_unit`, `"K"` or `"degC"`) on 0-based node indices
+  atomically from a mapping `{node: T}` or an ordered iterable of `(node, T)`
+  pairs (repeating the same value is allowed; conflicting values raise
+  `ModelError`). `source_many(values)` adds distinct volumetric heat sources
+  (W/m3) on 0-based cell indices atomically from a mapping `{cell: q}` or an
+  ordered iterable of `(cell, q)` pairs (multiple entries on the same cell add
+  up in the exact order given). Both refuse unordered sets, perform a single
+  geometry check after consuming the input, and produce the same model text as
+  individual calls.
   A boundary without condition is adiabatic.
 - `thickness` is required for a 2D thermal model and refused in 3D.
 - A traction is converted with the thickness the model has when it is written,
@@ -218,7 +276,17 @@ A `CellGroup` is an immutable set of 0-based cell indices tied to one mesh
 (`mesh.cell_group(cells)` or `CellGroup(mesh, cells)`). Empty groups, duplicate
 indices and out-of-range indices raise `ModelError`. Cells are kept sorted.
 The same group and material objects can be reused by several models on the same
-`Mesh` object.
+`Mesh` object. Each `CellGroup` also records the connectivity of its selected
+cells at construction and checks those members against both the current `Mesh`
+and the model's or result's bound geometry when reading `group.cells`,
+iterating the group, assigning on a model, or exporting (`O(K)` in
+the group size `K`). Local vertex permutation of a member cell and reordering
+of unrelated cells remain allowed; reordering or replacing a member cell raises
+`ModelError` (on `group.cells`, iteration, model assignments or `source`) or
+`OutputError` (on VTU/PVD exports) atomically. `CellGroup` checks connectivity, not spatial coordinates:
+moving node coordinates does not redefine a coordinate-based selection, so
+rebuild spatial groups after moving nodes. Equality compares member
+connectivities while `hash` remains stable.
 
 `model.assign_material(group, material)` assigns the material to every cell of
 the group. The model's global conductivity or material stays mandatory and
@@ -292,8 +360,16 @@ see [perf/pcg/README.md](../perf/pcg/README.md)).
 | `flux` (cell), `q = -k grad T` | W/m2 | `heat_flux_W_m2` |
 
 Results also carry `iterations`, `residual`, `method`, `factor_bytes`, `hypothesis` (`"plane_stress"` or `"plane_strain"` for `plane`), `elastic_energy_J` (plane strain and AT2), and `equilibrium` (mechanics) or
-`energy` (thermal). `write_vtu(path)` writes an ASCII `.vtu`. To see the deformed
-shape in ParaView, apply *Warp By Vector* on `displacement_m`.
+`energy` (thermal). `write_vtu(path)` writes an ASCII `.vtu` and
+`ThermalTransientResult.write_pvd(directory)` writes a PVD series; both verify
+the bound mesh geometry and any `cell_groups` before modifying an existing VTU
+file or creating the PVD directory, raising `OutputError` on mismatch.
+`dataclasses.replace` on the same `Mesh` preserves the original geometry
+binding, whereas explicitly constructing a new result on a modified or
+different `Mesh` binds to that domain; manually constructed results with
+malformed meshes remain constructible with validation deferred to use. Result
+dataclasses are not intended for subclassing. To see the deformed shape in
+ParaView, apply *Warp By Vector* on `displacement_m`.
 
 ### Plane nonlinear plasticity results
 
@@ -859,7 +935,10 @@ plane.thermal_expansion(field, alpha=12e-6, reference=293.15, unit="K")
 response = plane.solve()
 ```
 
-The two models must have identical ordered points and cells. Supply the
+The two models must have identical ordered points and cells, and both the
+source thermal result and the target mechanical model must still match their
+bound mesh geometry (otherwise `ModelError` is raised atomically before
+modifying the mechanical model). Supply the
 same plate thickness to both models and set the mechanical supports explicitly.
 The reference is the stress-free temperature in K (default) or degC. The
 transfer converts the field to that unit and copies its values. A later
@@ -1022,12 +1101,12 @@ All derive from `catory.CatoryError`.
 
 | Exception | Cause |
 | --- | --- |
-| `ModelError` | invalid argument, found before any solver run |
+| `ModelError` | invalid argument or mesh/group geometry mutation on a model or transfer (found before mutating model state, before invoking the solver, or before returning solver results if the mesh changed mid-call) |
 | `BinaryNotFoundError` | solver missing or not executable |
 | `InputRejected` | solver exit 2: material, degenerate element, mechanism, no temperature reference, ... |
 | `SolveFailed` | solver exit 1: no convergence, values outside the f64 range, ... |
 | `SolverError` | base of the two above; also timeout (`returncode` None) or signal |
-| `OutputError` | exit 0 but incomplete or inconsistent output: wrong step count or order, non-finite or unexpected values, mismatched echo, invalid regime, equilibrium or energy identities |
+| `OutputError` | exit 0 with incomplete or inconsistent output (wrong step count or order, non-finite or unexpected values, mismatched echo, invalid regime, equilibrium or energy identities), or mesh/group mismatch detected before VTU/PVD export |
 
 Solver errors keep `returncode`, `stderr` and, when the message names a line of
 the model file, `input_line`. `PlasticMaterial` and `PlasticChain` raise the same
@@ -1045,8 +1124,20 @@ total strain only and it does not feed a nonlinear structural solver. The bar
 chain is 1D small strain with linear isotropic hardening only, displacement
 control at the right end, no distributed loads or interior nodal forces and at
 most 100000 elements. In particular, first-order elements are stiff in bending
-and there is no error estimate: refine and compare. Meshes and results are held
-in Python lists and passed as text, which suits small and medium models.
+and there is no error estimate: refine and compare. Meshes and results are held in Python lists and passed as text, which suits
+small and medium models. The mesh-binding guard retains shared references to
+immutable point and cell rows (`~8 * (N + C)` bytes on 64-bit Python, `O(N + C)`
+per full geometry check with a C-level identity fast path, `O(K)` per
+`CellGroup` check, and `O(C + F)` when validating a boundary group of `F`
+facets). Frequent individual per-node or per-cell calls on a large model
+therefore incur linear geometry checks per call; use `force_many`,
+`temperature_many` and `source_many` to apply many distinct nodal or cell
+values atomically with a single full geometry check per batch. Result field lists remain mutable,
+`CellGroup` tracks connectivity rather than spatial coordinates, explicit
+construction of a new result on a modified or different `Mesh` rebinds to the
+supplied domain, result dataclasses are not intended for subclassing, and no
+guarantee is provided against concurrent in-place mutations from another
+thread.
 
 ## Longitudinal dynamics
 
