@@ -26,7 +26,19 @@ les cas non affines et la comparaison analytique du béton élastique avec acier
 élastoplastique. La validation expérimentale reste ouverte.
 
 Après une nouvelle mesure, relancer les trois commandes. Une phrase qui n'est plus soutenue
-par les chiffres arrête la construction (`claim`). Les cas et les niveaux attendus sont listés
+par les chiffres arrête la construction (`claim`).
+
+### Reproductibilité sans écrasement des références
+
+La section `Sources des chiffres` de `catory.html` classe chaque source en trois statuts :
+
+- **rejeu sur copie vierge (fichier distinct)** : les commandes écrivent dans un fichier séparé (`*.new.json`, `*-replay.json`, `integrated.json`, `fit.json`, `NEW.json` ou `/tmp/cohesive.json`) ou exécutent une vérification sans écraser le fichier de référence versionné (`results.json`, etc.), y compris pour les scripts à chemin par défaut (`comparisons/run.py --json ...`, `benchmarks/bench.py --output ...`).
+- **commande historique figée** : commande rattachée à une révision, une campagne antérieure ou des sorties externes (`bar`, `s3d`, `m2d`, `m2dv`, `t256`, `thr`, `direct`, `c3m`, `refine`, `spatial`, `uncertainty`), avec sortie redirigée vers un fichier distinct ; les campagnes gelées ne sont pas suggérées au rejeu. Pour `c3m`, `comparisons/cast3m.py verify` compare Catory aux sorties Cast3M fournies sans écrire `comparisons/cast3m_results.json` (seule la sous-commande `compare` écrit ce fichier).
+- **archive non rejouable** : archives historiques (`*_old`, `*_pre_*`, `s3dh`, `ny1024`, `par512`, `spatial_h8`), manifestes et preuves compactes hors ligne (`h8_bisect*`, `tie2d_*`, `exploratory_*`) conservés sans relance.
+
+Les commandes historiques attestées à l'intérieur des rapports JSON (`PLASTIC_COMMANDS`, `CHAIN_COMMANDS`) restent inchangées. Lorsque des tests `unittest` sont affichés après une mesure vers `.new.json` (`bilayer`, `plastic`, `chain`), ils relisent le fichier de référence `results.json` (et non `.new.json`), tandis que `contact`, `finite_strain` et `cohesive` recalculent en mémoire sans lire le fichier écrit. Le générateur (`check_source_commands`) contrôle dans `SOURCES` et dans les blocs `<pre>` les options `--json`/`--output`/`--out`, les redirections `>`/`>>`/`>|`, les continuations `\`, les variables shell simples et `cd`, les chemins par défaut de `comparisons/run.py` et `benchmarks/bench.py`, ainsi que l'absence d'appel à `comparisons/cast3m.py compare`.
+
+Les cas et les niveaux attendus sont listés
 dans `CMP_LEVELS` et `C3M_LEVELS`. La mesure de flexion 2D sur le moteur intégré (`m2di`)
 vérifie aussi l'empreinte des sources publiées `workspace.blood`, `fem/*.blood` et
 `plane/src/*.blood` ; les sections LE1, bicouche et thermoélastique vérifient de même les

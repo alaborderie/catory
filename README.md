@@ -16,6 +16,13 @@ The reinforced tie example includes a [crossed-grid study](reinforced/validation
 [analytical bounds](reinforced/validation/tie2d_reference/linear_bounds/README.md) and a
 [shared-edge witness](reinforced/validation/tie2d_reference/shared_edge/README.md).
 Both reported 36 × 27 reactions exceed the linear upper bound by over 11%.
+Under the same partial displacement, the [fan mesh](reinforced/validation/tie2d_reference/fan/README.md)
+and its [nested refinement](reinforced/validation/tie2d_reference/fan_refined/README.md)
+gave reactions of 14,701.74 N and 14,659.37 N. Both satisfy the 1% criterion
+against the analytical bounds. Two meshes do not establish a convergence order.
+The archived reports include the numerical checks. Offline tests can run
+without the original solver output, but the raw displacements used for the
+reported enclosures are not distributed.
 These checks address numerical accuracy for a perfectly bonded elastic model.
 
 ## Development status

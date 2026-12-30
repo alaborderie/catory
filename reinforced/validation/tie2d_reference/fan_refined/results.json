@@ -1,0 +1,203 @@
+{
+  "status": "complete",
+  "mode": "solve",
+  "fan_sha256": "15d0296dc4e5eb85533cafc257c609f579e03d3b034063ea61ce1932029ba7d8",
+  "refined_mesh_sha256": "bd8c493ba5e125b7b1f8cf5ca5510bd2774a5ec49f1d7556a27e24e3a445a3fe",
+  "provenance": {
+    "lot4_results_sha256": "4dae42385aaf92c68b3fdb4f2dcec5b41feb0ab1af0eac7a915a7311e88ec38e",
+    "lot6_results_sha256": "bafb81fdc50eaf87f6c9934a3f0b2acb1ca8280c5bf9d119e4a404348c9c1a33",
+    "lot6_stdout_sha256": "867398978527185a533c0727c3d308e6ede43f0799e64cc9670c03e1c5d3a086",
+    "lot6_blood_reaction_N": 14701.740163002782,
+    "lot6_enclosure_outward_N": [
+      "14701.740163",
+      "14701.740164"
+    ]
+  },
+  "geometry": {
+    "nodes": 9032,
+    "elements": 17676,
+    "bar_segments": 142,
+    "free_dofs": 17993,
+    "fixed_x": 25,
+    "fixed_y": 1,
+    "driven_x": 45,
+    "min_edge_m": 1.7263349150062195e-05,
+    "min_det": 2,
+    "total_area_m2": 0.12,
+    "nested_from_coarse": true,
+    "within_sparse_node_cap": true,
+    "sparse_node_cap": 100000,
+    "factor_limit_mib": 64
+  },
+  "path_weights": {
+    "start_triangle": 14,
+    "free_dofs": 17993,
+    "max_weight_micro": 159697,
+    "sum_weight_micro": 1639375491
+  },
+  "model_lines": 26929,
+  "model_bytes": 757605,
+  "model_sha256": "6e0d4885440bbf4d33fe59751d5d3ce58669fa64207b97918dd0f0f09bc38f86",
+  "caveats": "Single global 1-to-4 red refinement of the fixed linear-elastic Lot 6 fan mesh. Nested pair only; no asymptotic convergence order claim, no experimental validation, no continuum plasticity or Mazars damage claim.",
+  "pre_solve_energy_witness": {
+    "lot6_raw_stdout_sha256": "867398978527185a533c0727c3d308e6ede43f0799e64cc9670c03e1c5d3a086",
+    "prolonged_Q_N": 14701.740163057457,
+    "witness_upper_N": 14668.460956802423,
+    "witness_upper_outward_N": "14668.460957",
+    "gain_vs_lot6_lo_N": 33.27920619757776,
+    "gain_vs_lot6_lo_outward_N": "33.279206",
+    "orthogonal_legs_exact_match": true,
+    "matches_target_14668_460957": true
+  },
+  "binary": "reinforced/build/reinforced",
+  "binary_sha256": "e1b8d784180af538cc2ea570533b75bba30a09fd761baeecd3eb14d7008f94c2",
+  "refusals": [
+    {
+      "case": "refusal_dense_cap",
+      "model_sha256": "edfa9f882a7ea287e582f251506eac994b1933536984270a4b972de51e14d85c",
+      "exit_code": 2,
+      "wall_seconds": 0.012664456851780415,
+      "peak_rss_kib": 6184,
+      "rss_source": "GNU time",
+      "stdout_bytes": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_bytes": 59,
+      "stdout_file": "refusal_dense_cap.stdout",
+      "expected_exit_code": 2,
+      "stderr": "reinforced: coupled geometry: node count is outside 1..256"
+    },
+    {
+      "case": "refusal_factor_limit_1kib",
+      "model_sha256": "dd2b9bf10e5b804ef58f15285f83496dad35176ddc98392e07ecc18a952e82fc",
+      "exit_code": 1,
+      "wall_seconds": 0.09630932984873652,
+      "peak_rss_kib": 12968,
+      "rss_source": "GNU time",
+      "stdout_bytes": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_bytes": 99,
+      "stdout_file": "refusal_factor_limit_1kib.stdout",
+      "expected_exit_code": 1,
+      "stderr": "reinforced: step 0: sparse elastic LDLt factor requires 14965832 bytes, exceeding limit 1024 bytes",
+      "reported_factor_bytes": 14965832,
+      "within_default_64mib_limit": true
+    },
+    {
+      "case": "refusal_omission_gap",
+      "model_sha256": "d3cefdc25e494ad4338e7eeae9ef1511d0ff338e0b947eafcf0af57fca99d226",
+      "exit_code": 2,
+      "wall_seconds": 0.08049431606195867,
+      "peak_rss_kib": 10344,
+      "rss_source": "GNU time",
+      "stdout_bytes": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_bytes": 94,
+      "stdout_file": "refusal_omission_gap.stdout",
+      "expected_exit_code": 2,
+      "stderr": "reinforced: coupled geometry: rebar mesh segment: last segment does not end at bar endpoint Q"
+    },
+    {
+      "case": "refusal_double_count",
+      "model_sha256": "e76acb98f52af1419766fba72875d7d29bcc90d75034f3e354890f68c66490ed",
+      "exit_code": 2,
+      "wall_seconds": 0.08051208592951298,
+      "peak_rss_kib": 10284,
+      "rss_source": "GNU time",
+      "stdout_bytes": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_bytes": 88,
+      "stdout_file": "refusal_double_count.stdout",
+      "expected_exit_code": 2,
+      "stderr": "reinforced: coupled geometry: rebar mesh segment: segment 1 overlaps a previous segment"
+    }
+  ],
+  "initial_mem_available_gib": 19.093421936035156,
+  "solve_meta": {
+    "case": "fan_refined_sparse_elastic_direct",
+    "model_sha256": "6e0d4885440bbf4d33fe59751d5d3ce58669fa64207b97918dd0f0f09bc38f86",
+    "exit_code": 0,
+    "wall_seconds": 0.1948315401095897,
+    "peak_rss_kib": 29872,
+    "rss_source": "GNU time",
+    "stdout_bytes": 7178598,
+    "stdout_sha256": "ec15881bd1259a063db60e2fa2dc6fc5d07782b397842bd88f78c3f7ac035f09",
+    "stderr_bytes": 0,
+    "stdout_file": "fan_refined_sparse_elastic_direct.stdout"
+  },
+  "audit": {
+    "blood": {
+      "reaction_driven_x_N": 14659.366088524195,
+      "reaction_fixed_x_N": -14659.366088524257,
+      "reaction_fixed_y_N": -2.8621549574836536e-13,
+      "nodal_driven_fx_sum_N": 14659.366088524195,
+      "nodal_fixed_fx_sum_N": -14659.366088524257,
+      "nodal_fixed_fy_sum_N": -2.8621549574836536e-13,
+      "driven_nodal_diff_N": 0.0,
+      "fixed_x_nodal_diff_N": 0.0,
+      "fixed_y_nodal_diff_N": 0.0,
+      "support_balance_x_N": 6.184563972055912e-11,
+      "free_dofs": 17993,
+      "iterations": 2,
+      "reported_residual_N": 3.666826842163573e-10,
+      "printed_free_residual_N": 3.666826842163573e-10,
+      "relative_free_residual": 2.50135430142103e-14,
+      "energy_concrete_J": 0.27205941302357317,
+      "energy_steel_J": 0.02112790874691268,
+      "energy_total_J": 0.29318732177048584,
+      "half_ut_f_J": 0.2931873217704851,
+      "work_mismatch_J": 7.216449660063518e-16,
+      "tangent_condensed_N_per_m": 366484152.21295166,
+      "sum_fx_N": 2.6410873488202924e-11,
+      "sum_fy_N": -7.916254457507321e-13,
+      "sum_mz_Nm": -4.01348867334894e-12,
+      "max_steel_stress_MPa": 7.032576815790927,
+      "steel_total_length_m": 0.8
+    },
+    "exact_enclosure": {
+      "Q_N": 14659.366088524219,
+      "Q_exact": "2931873217704843893751769576399919949281235733/200000000000000000000000000000000000000000",
+      "B_N": 5.197698487785291e-10,
+      "lo_N": 14659.3660885237,
+      "hi_N": 14659.366088524219,
+      "lo_outward_N": "14659.366088",
+      "hi_outward_N": "14659.366089",
+      "driven_x_ideal_N": 14659.366088531271,
+      "energy_ideal_J": 0.2931873217704844,
+      "max_free_residual_ideal_N": 3.0986375e-09,
+      "max_abs_steel_stress_MPa": 7.032576815790826,
+      "steel_elastic": true,
+      "drive_adjusted": false,
+      "blood_minus_Q_N": -2.4468758847882e-11,
+      "blood_compatibility_tol_N": 0.001,
+      "blood_compatible_within_tol": true
+    },
+    "nested_gain": {
+      "lot6_enclosure_outward_N": [
+        "14701.740163",
+        "14701.740164"
+      ],
+      "gain_min_N": 42.37407447578053,
+      "gain_max_N": 42.3740754763003,
+      "strict_decrease_verified": true,
+      "witness_upper_outward_N": "14668.460957",
+      "below_or_equal_witness_upper": true,
+      "extra_gain_below_witness_N": 9.094868278202773
+    },
+    "lot4_comparison": {
+      "continuum_bracket_N": [
+        "14605.65",
+        "14665.05"
+      ],
+      "enclosure_decision": {
+        "conformity": "pass",
+        "accuracy": "pass",
+        "verdict": "conditional_pass"
+      },
+      "blood_reported_decision": {
+        "conformity": "pass",
+        "accuracy": "pass",
+        "verdict": "conditional_pass"
+      }
+    }
+  }
+}

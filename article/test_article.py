@@ -2355,5 +2355,117 @@ class ExploratoryOnly(unittest.TestCase):
         self.refused(hist3)
 
 
+class SourceCommands(unittest.TestCase):
+    """Contrôle que les commandes publiées n'écrasent aucune référence et distinguent les statuts."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = build.render()
+
+    def test_all_85_sources_are_classified_and_safe(self):
+        items = re.findall(
+            r'<li id="src-([^"]+)" data-kind="([^"]+)">', self.text)
+        self.assertEqual(len(items), 85)
+        kinds = {k: kind for k, kind in items}
+        self.assertEqual(set(kinds.values()), {"replay", "historical", "archive"})
+        for label in build.KIND_LABELS.values():
+            self.assertIn(label, self.text)
+        self.assertEqual(kinds["s3dh"], "archive")
+        self.assertEqual(kinds["c3m"], "historical")
+        self.assertEqual(kinds["bar"], "historical")
+        self.assertEqual(kinds["cmp"], "replay")
+        self.assertEqual(kinds["dynamic"], "replay")
+        self.assertEqual(kinds["contact"], "replay")
+        self.assertEqual(kinds["plastic"], "replay")
+        self.assertEqual(kinds["chain"], "replay")
+        self.assertEqual(kinds["finite"], "replay")
+        self.assertEqual(kinds["refine"], "historical")
+        self.assertEqual(kinds["spatial"], "historical")
+        self.assertEqual(kinds["uncertainty"], "historical")
+
+    def test_c3m_and_chained_tests_clarifications_are_rendered(self):
+        self.assertIn("sans écrire <code>comparisons/cast3m_results.json</code>", self.text)
+        self.assertIn("sans écrire comparisons/cast3m_results.json", self.text)
+        self.assertNotIn("comparisons/cast3m.py compare", self.text)
+        self.assertIn("comparisons/run.py --repeat 5 --json comparisons/results.new.json", self.text)
+        self.assertIn("benchmarks/bench.py --output benchmarks/results/bar.new.json", self.text)
+        self.assertIn("plane/validation/bilayer/results.json</code>\net non le fichier <code>.new.json</code>",
+                      self.text)
+        self.assertIn("plastic/validation/results.json</code> (dont la commande historique attestée",
+                      self.text)
+        self.assertIn("plastic/chain_validation/results.json</code> (dont la commande historique attestée",
+                      self.text)
+        self.assertIn("sans relire <code>/tmp/cohesive.json</code>", self.text)
+        # Les commandes historiques attestées dans les JSON restent inchangées.
+        self.assertIn("plastic/validation/results.json", build.PLASTIC_COMMANDS[1])
+        self.assertIn("plastic/chain_validation/results.json", build.CHAIN_COMMANDS[1])
+
+    def test_command_mutations_that_overwrite_proofs_are_refused(self):
+        used = re.findall(r'<li id="src-([^"]+)"', self.text)
+        mutations = (
+            ("dynamic", "make -C dynamics dynamics && python3 -I dynamics/validation/measure.py "
+                        "--json dynamics/validation/results.json"),
+            ("contact", "make -C contact contact && python3 -I contact/validation/measure.py "
+                        "--json contact/validation/results.json"),
+            ("plastic", "make -C plastic plastic && python3 -I plastic/validation/measure.py "
+                        "--json plastic/validation/results.json"),
+            ("chain", "make -C plastic plastic && python3 -I plastic/chain_validation/measure.py "
+                      "--json plastic/chain_validation/results.json"),
+            ("finite", "make -C finite_strain finite_strain && python3 -I finite_strain/validation/work.py "
+                       "--json finite_strain/validation/results.json"),
+            ("refine", "python3 -I python/studies/notched_beam/refinement/step_refinement.py summarize "
+                       "--case baseline=WORK/baseline.json --output python/studies/notched_beam/refinement/results.json"),
+            ("spatial", "PYTHONPATH=python python3 -I python/studies/notched_beam/mesh_refinement/mesh_refinement.py "
+                        "summarize --case baseline=WORK/baseline.json "
+                        "--output python/studies/notched_beam/mesh_refinement/results.json"),
+            ("uncertainty", 'study=python/studies/notched_beam; python3 -I "$study/uncertainty/confrontation.py" '
+                            '--output "$study/uncertainty/results.json"'),
+            ("uncertainty", 'study=python/studies/notched_beam; python3 -I "$study/uncertainty/confrontation.py" '
+                            '--output "$study"/uncertainty/results.json'),
+            ("plastic", "make -C plastic plastic && python3 -I plastic/validation/measure.py "
+                        "--json plastic/../plastic/validation/results.json"),
+            ("plastic", "cd plastic && python3 -I validation/measure.py "
+                        "--json ../plastic/validation/results.json"),
+            ("plastic", "python3 -I plastic/validation/measure.py >| plastic/validation/results.json"),
+            ("cmp", "/usr/bin/python3 -B comparisons/run.py --repeat 5"),
+            ("cmp", "/usr/bin/python3 -B comparisons/run.py --repeat 5 --json comparisons/results.json"),
+            ("bar", "make bar && python3 benchmarks/bench.py"),
+            ("bar", "make bar && python3 benchmarks/bench.py --output benchmarks/results/linux-x86_64-318f9fc.json"),
+            ("c3m", "CAST3M=/path/to/launcher /usr/bin/python3 -B comparisons/cast3m.py run && "
+                    "/usr/bin/python3 -B comparisons/cast3m.py compare"),
+            ("c3m", "CAST3M=/path/to/launcher /usr/bin/python3 -B comparisons/cast3m.py --data D compare && "
+                    "/usr/bin/python3 -B comparisons/cast3m.py verify # sans écrire comparisons/cast3m_results.json"),
+            ("c3m", "CAST3M=/path/to/launcher /usr/bin/python3 -B comparisons/cast3m.py run && "
+                    "/usr/bin/python3 -B comparisons/cast3m.py verify"),
+            ("s3dh", "make -C solid solid && python3 -I solid/validation/scale3d/bench.py --out OUT.json"),
+        )
+        for key, bad_cmd in mutations:
+            with self.subTest(key=key, cmd=bad_cmd):
+                original = build.SOURCES[key]
+                build.SOURCES[key] = (original[0], bad_cmd)
+                try:
+                    with self.assertRaises(SystemExit):
+                        build.check_source_commands(used, self.text)
+                finally:
+                    build.SOURCES[key] = original
+
+    def test_pre_block_mutation_overwriting_proof_is_refused(self):
+        used = re.findall(r'<li id="src-([^"]+)"', self.text)
+        for bad_pre in (
+            "<pre>python3 -I plastic/validation/measure.py --json plastic/validation/results.json</pre>",
+            "<pre>python3 -I plastic/validation/measure.py --json \\\n  plastic/validation/results.json</pre>",
+            "<pre>python3 -I contact/validation/measure.py --json contact/validation/results.json</pre>",
+            "<pre>/usr/bin/python3 -B comparisons/run.py --repeat 5</pre>",
+            "<pre>cd comparisons\n/usr/bin/python3 -B run.py --repeat 5</pre>",
+            "<pre>make bar && python3 benchmarks/bench.py</pre>",
+            "<pre>/usr/bin/python3 -B comparisons/cast3m.py compare</pre>",
+            "<pre>/usr/bin/python3 -B comparisons/cast3m.py --data D compare</pre>",
+            "<pre>study=python/studies/notched_beam\npython3 -I \"$study/uncertainty/confrontation.py\" --output \"$study/uncertainty/results.json\"</pre>",
+        ):
+            with self.subTest(bad_pre=bad_pre):
+                with self.assertRaises(SystemExit):
+                    build.check_source_commands(used, self.text + bad_pre)
+
+
 if __name__ == "__main__":
     unittest.main()

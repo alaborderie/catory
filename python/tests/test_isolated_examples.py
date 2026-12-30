@@ -41,6 +41,39 @@ def probe(stem, output, mode):
     sys.path.insert(0, str(SOURCE))
     import catory
 
+    import math
+
+    def _modal_release(preload=4.7e-4):
+        a, b = 210e9 * 1.2e-4 / .8, 70e9 * 2.5e-4 / 1.1
+        m, n = 7800. * 1.2e-4 * .8, 2700. * 2.5e-4 * 1.1
+        A, B, D = (m + n) / 3., n / 6., n / 3.
+        c2 = A * D - B * B
+        c1 = (a + b) * D + b * A + 2. * b * B
+        high = (c1 + math.sqrt(c1 * c1 - 4. * c2 * a * b)) / (2. * c2)
+        low = a * b / (high * c2)
+        r, s = ((a + b - w * A) / (b + w * B) for w in (low, high))
+        x = preload * b / (a + b)
+        y = (preload - s * x) / (r - s)
+        w, z = math.sqrt(low), math.sqrt(high)
+        theta, phi = 2. * math.atan(w * 1e-5), 2. * math.atan(z * 1e-5)
+        steps = []
+        for i in range(101):
+            p, q = y * math.cos(i * theta), (x - y) * math.cos(i * phi)
+            v, t = -w * y * math.sin(i * theta), -z * (x - y) * math.sin(i * phi)
+            u_vec = (0., p + q, r * p + s * q)
+            v_vec = (0., v + t, r * v + s * t)
+            a_vec = (0., -low * p - high * q, -r * low * p - s * high * q)
+            step_nodes = [Row(x_m=pos, displacement_m=u_val)
+                          for pos, u_val in zip((0., .8, 1.9), u_vec)]
+            steps.append(Row(
+                time_s=i * 2e-5, nodes=step_nodes,
+                node_displacements_m=u_vec,
+                node_velocities_m_s=v_vec,
+                node_accelerations_m_s2=a_vec,
+                kinetic_energy_j=0., elastic_energy_j=.125,
+            ))
+        return History(steps)
+
     nodes = [Row(x_m=x, displacement_m=u)
              for x, u in [(0., 0.), (.8, .0002), (1.9, .000705)]]
     finite = Row(
@@ -48,8 +81,8 @@ def probe(stem, output, mode):
         stored_energy_j=.125, trapezoid_work_j=.125, nodes=nodes,
         elements=[Row(stretch=1.001, nominal_stress_pa=2e6, energy_j=.05),
                   Row(stretch=1.002, nominal_stress_pa=3e6, energy_j=.075)])
-    held = Row(nodes=nodes[:2] + [Row(displacement_m=.00047)], stored_energy_j=.125)
-    release = History([Row(nodes=held.nodes, kinetic_energy_j=0., elastic_energy_j=.125)])
+    release = _modal_release()
+    held = Row(nodes=release.initial_step.nodes, stored_energy_j=.125)
     closed = Row(
         nodes=nodes, stops=[Row(node=2, contact_force_n=5.)], contact_forces_n=[5.],
         elements=[Row(strain=.003, stress_pa=4e6, force_n=15., stored_energy_j=.1),
@@ -58,7 +91,7 @@ def probe(stem, output, mode):
 
     with patch.object(catory.FiniteStrainBar, "history", return_value=History([finite])), \
             patch.object(catory.PlasticChain, "history", return_value=History([Row(force_n=10.)])), \
-            patch.object(catory.DynamicBar, "history_from_preload", return_value=release), \
+            patch.object(catory.DynamicBar, "history_from_preload", return_value=release) as dyn_mock, \
             patch.object(catory.ContactBar, "history_from_preload",
                          return_value=[held, closed, unloaded]):
         sys.argv = [str(script), output]
@@ -69,6 +102,8 @@ def probe(stem, output, mode):
             assert result == (10., 5., .125, 0.), result
         else:
             runpy.run_path(str(script), run_name="__main__")
+        if stem == "preload_branches":
+            assert dyn_mock.call_count == 1, dyn_mock.call_count
     assert loaded == [helper], loaded
 
 

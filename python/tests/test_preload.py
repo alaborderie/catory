@@ -394,5 +394,156 @@ class Inputs(Case):
                 binary="/nonexistent/dynamics")
 
 
+class PreloadBranchesMotionTests(unittest.TestCase):
+    """Pure-Python checks of preload_branches.check_release (no Blood binaries)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import runpy
+        cls.api = runpy.run_path(str(PACKAGE / "examples" / "preload_branches.py"))
+
+    @staticmethod
+    def _wrap_rows(rows):
+        from types import SimpleNamespace as Row
+
+        class _History(list):
+            initial_step = property(lambda self: self[0])
+            final_step = property(lambda self: self[-1])
+
+        return _History(
+            Row(
+                time_s=row[0],
+                nodes=[Row(displacement_m=0.0), Row(displacement_m=row[1]),
+                       Row(displacement_m=row[2])],
+                node_displacements_m=(0.0, row[1], row[2]),
+                node_velocities_m_s=(0.0, row[3], row[4]),
+                node_accelerations_m_s2=(0.0, row[5], row[6]),
+                kinetic_energy_j=0.0,
+                elastic_energy_j=0.125,
+            )
+            for row in rows
+        )
+
+    def test_expected_release_satisfies_equilibrium_energy_and_newmark_identities(self):
+        rows = list(self.api["expected_release"]())
+        self.assertEqual(len(rows), 101)
+        self.api["check_release"](self._wrap_rows(rows))
+        a, b = 31500000.0, 175000000.0 / 11.0
+
+        def energy(row):
+            _, x, y, u, v, _, _ = row
+            return (a * x * x + b * (x - y) ** 2 + 0.4971 * u * u
+                    + 0.2475 * u * v + 0.2475 * v * v) / 2.0
+
+        initial = energy(rows[0])
+        self.assertTrue(math.isclose(rows[0][2], 4.7e-4))
+        self.assertTrue(math.isclose(a * rows[0][1], b * (rows[0][2] - rows[0][1])))
+        for i, row in enumerate(rows):
+            _, x, y, _, _, ax, ay = row
+            self.assertLess(abs(0.4971 * ax + 0.12375 * ay + a * x + b * (x - y)), 1e-9)
+            self.assertLess(abs(0.12375 * ax + 0.2475 * ay + b * (y - x)), 1e-9)
+            self.assertLess(abs(energy(row) - initial), 1e-12)
+            if i:
+                prev = rows[i - 1]
+                for j in (1, 2, 3, 4):
+                    self.assertLess(abs(row[j] - prev[j] - 1e-5 * (row[j + 2] + prev[j + 2])), 1e-13)
+
+    def test_rejects_707_single_mutations_energy_preserving_frauds_and_wrong_counts(self):
+        rows = list(self.api["expected_release"]())
+        check = self.api["check_release"]
+        a, b = 31500000.0, 175000000.0 / 11.0
+
+        def energy(row):
+            _, x, y, u, v, _, _ = row
+            return (a * x * x + b * (x - y) ** 2 + 0.4971 * u * u
+                    + 0.2475 * u * v + 0.2475 * v * v) / 2.0
+
+        initial = energy(rows[0])
+        deltas = (1e-10, 1e-9, 1e-9, 1e-6, 1e-6, 0.01, 0.01)
+        for i, row in enumerate(rows):
+            for j in range(7):
+                bad = list(row)
+                bad[j] += deltas[j]
+                with self.assertRaises(ArithmeticError):
+                    check(self._wrap_rows(rows[:i] + [tuple(bad)] + rows[i + 1:]))
+
+        # Three energy-preserving fraudulent histories: frozen, reversed, half-rate.
+        for label, mapper in (("frozen", lambda i: 0),
+                              ("reversed", lambda i: 100 - i),
+                              ("half_rate", lambda i: i // 2)):
+            bad = [(row[0], *rows[mapper(i)][1:]) for i, row in enumerate(rows)]
+            self.assertTrue(all(abs(energy(r) - initial) < 1e-12 for r in bad), label)
+            with self.subTest(fraud=label), self.assertRaises(ArithmeticError):
+                check(self._wrap_rows(bad))
+
+        # Wrong step counts, fixed node 0 perturbations, and non-finite values.
+        with self.assertRaises(ArithmeticError):
+            check(self._wrap_rows(rows[:-1]))
+        with self.assertRaises(ArithmeticError):
+            check(self._wrap_rows(rows + rows[-1:]))
+        for attr, val in (("node_displacements_m", (1e-9, rows[0][1], rows[0][2])),
+                          ("node_velocities_m_s", (1e-6, rows[0][3], rows[0][4])),
+                          ("node_accelerations_m_s2", (0.01, rows[0][5], rows[0][6])),
+                          ("node_displacements_m", (0.0, math.nan, rows[0][2]))):
+            wrapped = self._wrap_rows(rows)
+            setattr(wrapped[0], attr, val)
+            with self.subTest(attr=attr), self.assertRaises(ArithmeticError):
+                check(wrapped)
+
+    def test_compare_checks_computed_release_without_second_solve(self):
+        from types import SimpleNamespace as Row
+        from unittest.mock import patch
+
+        rows = list(self.api["expected_release"]())
+        frozen_rows = [(row[0], *rows[0][1:]) for row in rows]
+        frozen_release = self._wrap_rows(frozen_rows)
+        held = Row(nodes=frozen_release.initial_step.nodes, stored_energy_j=0.125)
+        closed = Row(
+            nodes=[Row(displacement_m=0.0), Row(displacement_m=0.0002),
+                   Row(displacement_m=0.000705)],
+            contact_forces_n=[5.0],
+        )
+        unloaded = Row(stop_statuses=("open",), stored_energy_j=0.0)
+        chain_hist = self._wrap_rows([rows[0]])
+        chain_hist[0].force_n = 10.0
+
+        with patch.object(catory.PlasticChain, "history", return_value=chain_hist), \
+                patch.object(catory.DynamicBar, "history_from_preload",
+                             return_value=frozen_release) as dyn_mock, \
+                patch.object(catory.ContactBar, "history_from_preload",
+                             return_value=[held, closed, unloaded]):
+            with self.assertRaises(ArithmeticError):
+                self.api["compare"](output=None)
+            self.assertEqual(dyn_mock.call_count, 1)
+
+
+class PreloadBranchesRealExampleTests(Case):
+    """Real end-to-end execution of preload_branches.compare() on Blood binaries."""
+
+    def test_preload_branches_compare_real_motion_single_solve(self):
+        import runpy
+        from unittest.mock import patch
+
+        api = runpy.run_path(str(PACKAGE / "examples" / "preload_branches.py"))
+        original = catory.DynamicBar.history_from_preload
+        calls = []
+
+        def spy(self_bar, *args, **kwargs):
+            calls.append((args, kwargs))
+            return original(self_bar, *args, **kwargs)
+
+        with patch.object(catory.DynamicBar, "history_from_preload", spy):
+            force, stop, energy, drift = api["compare"](output=None)
+
+        self.assertEqual(len(calls), 1)
+        compliance = 0.8 / (1.2e-4 * 210e9) + 1.1 / (2.5e-4 * 70e9)
+        expected_force = 4.7e-4 / compliance
+        expected_energy = 0.5 * expected_force * 4.7e-4
+        self.assertClose(force, expected_force, expected_force, "preload force")
+        self.assertClose(stop, expected_force / 2.0, expected_force, "stop force")
+        self.assertClose(energy, expected_energy, expected_energy, "initial energy")
+        self.assertLessEqual(drift, 1e-10 * energy)
+
+
 if __name__ == "__main__":
     unittest.main()

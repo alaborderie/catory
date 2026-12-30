@@ -1,0 +1,154 @@
+{
+  "status": "complete",
+  "mode": "solve",
+  "fan_sha256": "15d0296dc4e5eb85533cafc257c609f579e03d3b034063ea61ce1932029ba7d8",
+  "geometry": {
+    "nodes": 2307,
+    "elements": 4419,
+    "bar_segments": 71,
+    "free_dofs": 4577,
+    "fixed_x": 13,
+    "fixed_y": 1,
+    "driven_x": 23,
+    "min_edge_m": 3.452669830012439e-05,
+    "total_area_m2": 0.12
+  },
+  "path_weights": {
+    "start_triangle": 3,
+    "free_dofs": 4577,
+    "max_weight_micro": 61481,
+    "sum_weight_micro": 160233940
+  },
+  "model_lines": 6842,
+  "model_bytes": 180859,
+  "model_sha256": "0e304142765579286690437279ea45e05617a3ffae8054956827af12ba126b35",
+  "caveats": "Single fixed linear-elastic fan mesh only. No asymptotic convergence claim, no experimental validation, no continuum plasticity claim.",
+  "binary": "reinforced/build/reinforced",
+  "binary_sha256": "e1b8d784180af538cc2ea570533b75bba30a09fd761baeecd3eb14d7008f94c2",
+  "refusals": [
+    {
+      "case": "refusal_dense_cap",
+      "model_sha256": "7a2edb8294917bec221b8dc840c82be4e5283ceb01250c28d3951e26ca1852f3",
+      "exit_code": 2,
+      "wall_seconds": 0.004930847091600299,
+      "peak_rss_kib": 3048,
+      "rss_source": "GNU time",
+      "stdout_bytes": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_bytes": 59,
+      "stdout_file": "refusal_dense_cap.stdout",
+      "expected_exit_code": 2,
+      "stderr": "reinforced: coupled geometry: node count is outside 1..256"
+    },
+    {
+      "case": "refusal_factor_limit_1kib",
+      "model_sha256": "382c32a840c8e375318c1875e7320dbe7fb60e4631836b16c829500aea9041fe",
+      "exit_code": 1,
+      "wall_seconds": 0.0192829598672688,
+      "peak_rss_kib": 4648,
+      "rss_source": "GNU time",
+      "stdout_bytes": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_bytes": 98,
+      "stdout_file": "refusal_factor_limit_1kib.stdout",
+      "expected_exit_code": 1,
+      "stderr": "reinforced: step 0: sparse elastic LDLt factor requires 1904832 bytes, exceeding limit 1024 bytes"
+    },
+    {
+      "case": "refusal_omission_gap",
+      "model_sha256": "131f3081cd7d617be8b8cc7200c3163b0da3fe83edd11e3771d307693ccd78de",
+      "exit_code": 2,
+      "wall_seconds": 0.015815204940736294,
+      "peak_rss_kib": 4072,
+      "rss_source": "GNU time",
+      "stdout_bytes": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_bytes": 94,
+      "stdout_file": "refusal_omission_gap.stdout",
+      "expected_exit_code": 2,
+      "stderr": "reinforced: coupled geometry: rebar mesh segment: last segment does not end at bar endpoint Q"
+    },
+    {
+      "case": "refusal_double_count",
+      "model_sha256": "ea5877ed1c31926ffdc5cfb25179c3859c65c644fdd625530a4ec21cf415b586",
+      "exit_code": 2,
+      "wall_seconds": 0.015483668074011803,
+      "peak_rss_kib": 4060,
+      "rss_source": "GNU time",
+      "stdout_bytes": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_bytes": 88,
+      "stdout_file": "refusal_double_count.stdout",
+      "expected_exit_code": 2,
+      "stderr": "reinforced: coupled geometry: rebar mesh segment: segment 1 overlaps a previous segment"
+    }
+  ],
+  "initial_mem_available_gib": 19.022430419921875,
+  "solve_meta": {
+    "case": "fan_sparse_elastic_direct",
+    "model_sha256": "0e304142765579286690437279ea45e05617a3ffae8054956827af12ba126b35",
+    "exit_code": 0,
+    "wall_seconds": 0.03478727908805013,
+    "peak_rss_kib": 9000,
+    "rss_source": "GNU time",
+    "stdout_bytes": 1809769,
+    "stdout_sha256": "867398978527185a533c0727c3d308e6ede43f0799e64cc9670c03e1c5d3a086",
+    "stderr_bytes": 0,
+    "stdout_file": "fan_sparse_elastic_direct.stdout"
+  },
+  "audit": {
+    "blood": {
+      "reaction_driven_x_N": 14701.740163002782,
+      "reaction_fixed_x_N": -14701.740163002556,
+      "reaction_fixed_y_N": 1.3771132678641607e-08,
+      "support_balance_x_N": 2.255546860396862e-10,
+      "free_dofs": 4577,
+      "iterations": 1,
+      "reported_residual_N": 1.2522081149768383e-09,
+      "printed_free_residual_N": 1.2522081149768383e-09,
+      "relative_free_residual": 8.5174142726862e-14,
+      "energy_concrete_J": 0.2727802532667593,
+      "energy_steel_J": 0.021254549994389714,
+      "energy_total_J": 0.294034803261149,
+      "half_ut_f_J": 0.29403480326114967,
+      "work_mismatch_J": 6.661338147750939e-16,
+      "tangent_condensed_N_per_m": 367543504.0753784,
+      "sum_fx_N": 2.637534635141492e-11,
+      "sum_fy_N": -1.8870460749553786e-12,
+      "sum_mz_Nm": -5.968558980384842e-13,
+      "max_steel_stress_MPa": 7.046471611440249
+    },
+    "exact_enclosure": {
+      "Q_N": 14701.740163057457,
+      "Q_exact": "4704556852178386453901732749836892989218877/320000000000000000000000000000000000000",
+      "B_N": 1.6643243229285992e-11,
+      "lo_N": 14701.74016305744,
+      "hi_N": 14701.740163057457,
+      "lo_outward_N": "14701.740163",
+      "hi_outward_N": "14701.740164",
+      "driven_x_ideal_N": 14701.740163007002,
+      "energy_ideal_J": 0.29403480326114917,
+      "max_free_residual_ideal_N": 2.3072875e-09,
+      "max_abs_steel_stress_MPa": 7.046471611440307,
+      "steel_elastic": true,
+      "drive_adjusted": false,
+      "blood_compatible_with_enclosure": true
+    },
+    "lot4_comparison": {
+      "continuum_bracket_N": [
+        "14605.65",
+        "14665.05"
+      ],
+      "enclosure_decision": {
+        "conformity": "pass",
+        "accuracy": "pass",
+        "verdict": "conditional_pass"
+      },
+      "blood_reported_decision": {
+        "conformity": "pass",
+        "accuracy": "pass",
+        "verdict": "conditional_pass"
+      }
+    }
+  }
+}

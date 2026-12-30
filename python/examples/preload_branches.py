@@ -6,6 +6,66 @@ import sys
 import catory
 
 
+def expected_release(preload_m=4.7e-4):
+    """Exact two-mode discrete Newmark (average acceleration) release trajectory.
+
+    Returns 101 tuples (time_s, u1_m, u2_m, v1_m_s, v2_m_s, a1_m_s2, a2_m_s2)
+    for the two-section bar released from static preload at dt = 2e-5 s.
+    """
+    a, b = 210e9 * 1.2e-4 / .8, 70e9 * 2.5e-4 / 1.1
+    m, n = 7800. * 1.2e-4 * .8, 2700. * 2.5e-4 * 1.1
+    A, B, D = (m + n) / 3., n / 6., n / 3.
+    c2 = A * D - B * B
+    c1 = (a + b) * D + b * A + 2. * b * B
+    high = (c1 + math.sqrt(c1 * c1 - 4. * c2 * a * b)) / (2. * c2)
+    low = a * b / (high * c2)
+    r, s = ((a + b - w * A) / (b + w * B) for w in (low, high))
+    x = preload_m * b / (a + b)
+    y = (preload_m - s * x) / (r - s)
+    w, z = math.sqrt(low), math.sqrt(high)
+    theta, phi = 2. * math.atan(w * 1e-5), 2. * math.atan(z * 1e-5)
+    for i in range(101):
+        p, q = y * math.cos(i * theta), (x - y) * math.cos(i * phi)
+        v, t = -w * y * math.sin(i * theta), -z * (x - y) * math.sin(i * phi)
+        yield (
+            i * 2e-5,
+            p + q, r * p + s * q,
+            v + t, r * v + s * t,
+            -low * p - high * q, -r * low * p - s * high * q,
+        )
+
+
+def check_release(release, preload_m=4.7e-4):
+    """Verify all 101 release steps against the two discrete Newmark modes.
+
+    Absolute tolerances (1e-14 s, 1e-12 m, 1e-8 m/s, 1e-4 m/s^2 at default
+    preload_m = 4.7e-4 m) match ~2e-9 relative precision on displacement,
+    velocity and acceleration (~5e-12 on time). Python 3.9 compatible.
+    """
+    steps = list(release)
+    refs = list(expected_release(preload_m))
+    if len(steps) != len(refs):
+        raise ArithmeticError(
+            f"expected {len(refs)} dynamic release steps, got {len(steps)}"
+        )
+    scale = max(1.0, abs(preload_m) / 4.7e-4)
+    u_tol, v_tol, a_tol = 1e-12 * scale, 1e-8 * scale, 1e-4 * scale
+    tols = (1e-14, u_tol, u_tol, v_tol, v_tol, a_tol, a_tol)
+    for i, (step, ref) in enumerate(zip(steps, refs)):
+        u = step.node_displacements_m
+        v = step.node_velocities_m_s
+        acc = step.node_accelerations_m_s2
+        if len(u) != 3 or len(v) != 3 or len(acc) != 3:
+            raise ArithmeticError(f"release step {i}: expected 3 nodal values")
+        for label, got, tol in (("u0", u[0], u_tol), ("v0", v[0], v_tol), ("a0", acc[0], a_tol)):
+            if not math.isclose(got, 0.0, rel_tol=0.0, abs_tol=tol):
+                raise ArithmeticError(f"release step {i} fixed node {label}: {got} vs 0.0")
+        actual = (step.time_s, u[1], u[2], v[1], v[2], acc[1], acc[2])
+        for j, (val, target, tol) in enumerate(zip(actual, ref, tols)):
+            if not math.isclose(val, target, rel_tol=0.0, abs_tol=tol):
+                raise ArithmeticError(f"release step {i}, column {j}: {val} vs {target}")
+
+
 def compare(preload_m=4.7e-4, output=None):
     chain = catory.PlasticChain([
         catory.ChainElement(.8, 1.2e-4, catory.PlasticMaterial(210e9, 250e6, 2e9)),
@@ -35,6 +95,7 @@ def compare(preload_m=4.7e-4, output=None):
                 for step in release)
     if drift > 1e-10 * held.stored_energy_j:
         raise ArithmeticError("energy mismatch between static and dynamic branches")
+    check_release(release, preload_m)
     if output is not None:
         import runpy
         from pathlib import Path

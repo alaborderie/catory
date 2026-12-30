@@ -15,6 +15,7 @@ import hashlib
 import html
 import json
 import math
+import posixpath
 import re
 import sys
 from pathlib import Path
@@ -43,10 +44,10 @@ SOURCES = {
                      "python3 -m unittest discover -s plane/validation/bilayer -v"),
     "dynamic": ("dynamics/validation/results.json",
                 "make -C dynamics dynamics && python3 -I dynamics/validation/measure.py "
-                "--json dynamics/validation/results.json"),
+                "--json dynamics/validation/results.new.json"),
     "contact": ("contact/validation/results.json",
                 "make -C contact contact && "
-                "python3 -I contact/validation/measure.py --json contact/validation/results.json && "
+                "python3 -I contact/validation/measure.py --json contact/validation/results.new.json && "
                 "python3 -I -m unittest discover -s contact/validation"),
     "contact_note": ("contact/validation/README.md",
                      "python3 -I -m unittest discover -s contact/validation"),
@@ -63,11 +64,11 @@ SOURCES = {
     "refine": ("python/studies/notched_beam/refinement/results.json",
                "python3 -I python/studies/notched_beam/refinement/step_refinement.py summarize "
                "--case baseline=WORK/baseline.json --case refined-0.01=WORK/refined-0.01.json "
-               "--output python/studies/notched_beam/refinement/results.json"),
+               "--output python/studies/notched_beam/refinement/results.new.json"),
     "finite": ("finite_strain/validation/results.json",
                "make -C finite_strain finite_strain && "
                "python3 -I finite_strain/validation/work.py "
-               "--json finite_strain/validation/results.json && "
+               "--json finite_strain/validation/results.new.json && "
                "python3 -I -m unittest discover -s finite_strain/validation"),
     "finite_note": ("finite_strain/validation/README.md",
                     "python3 -I -m unittest discover -s finite_strain/validation"),
@@ -79,21 +80,21 @@ SOURCES = {
     "damage_note": ("damage/README.md", "make -C damage check test"),
     "plastic": ("plastic/validation/results.json",
                 "make -C plastic plastic && "
-                "python3 -I plastic/validation/measure.py --json plastic/validation/results.json"),
+                "python3 -I plastic/validation/measure.py --json plastic/validation/results.new.json"),
     "chain": ("plastic/chain_validation/results.json",
               "make -C plastic plastic && python3 -I plastic/chain_validation/measure.py "
-              "--json plastic/chain_validation/results.json && "
-              "python3 -m unittest discover -s plastic/chain_validation -v"),
-    "cmp": ("comparisons/results.json", "/usr/bin/python3 -B comparisons/run.py --repeat 5"),
+              "--json plastic/chain_validation/results.new.json"),
+    "cmp": ("comparisons/results.json",
+            "/usr/bin/python3 -B comparisons/run.py --repeat 5 --json comparisons/results.new.json"),
     "c3m": ("comparisons/cast3m_results.json",
             "CAST3M=/path/to/launcher /usr/bin/python3 -B comparisons/cast3m.py run && "
-            "/usr/bin/python3 -B comparisons/cast3m.py verify"),
+            "/usr/bin/python3 -B comparisons/cast3m.py verify "
+            "# compare Catory aux sorties Cast3M sans écrire comparisons/cast3m_results.json"),
     "s3d": ("solid/validation/scale3d/results/ladder-797eff4.json",
             "make -C solid solid && python3 -I solid/validation/scale3d/bench.py --cells 8 16 24 32 48 69 "
             "--threads 8 --compare 48 69 --out OUT.json"),
     "s3dh": ("solid/validation/scale3d/results/ladder.json",
-             "make -C solid solid && python3 -I solid/validation/scale3d/bench.py --cells 8 16 24 32 48 69 "
-             "--threads 8 --compare 48 69 --out OUT.json"),
+             "archive historique de la première campagne 3D (antérieure à 3faf77e), non rejouée"),
     "m2d": ("perf/pcg/results/ny512.json",
             "python3 -I perf/pcg/bench.py --ny 512 --threads 1 8 --rounds 1 --witness $W --out new-ny512.json"),
     "m2dv": ("perf/pcg/results/bending-ny512-t8.json",
@@ -147,7 +148,7 @@ SOURCES = {
                 "mesh_refinement.py summarize --case baseline=WORK/baseline.json "
                 "--case h-0.020=WORK/h-0.020.json --case h-0.015=WORK/h-0.015.json "
                 "--case h-0.0125=WORK/h-0.0125.json "
-                "--output python/studies/notched_beam/mesh_refinement/results.json"),
+                "--output python/studies/notched_beam/mesh_refinement/results.new.json"),
     "spatial_note": ("python/studies/notched_beam/mesh_refinement/README.md",
                      "PYTHONPATH=python python3 -m unittest discover -s "
                      "python/studies/notched_beam/mesh_refinement -p \"test_*.py\" -v"),
@@ -164,7 +165,7 @@ SOURCES = {
                     "--case Ep121-h8-direct=\"$study/mesh_refinement/h8_direct.json\" "
                     "--case Ep121-h10-refined28-direct=\"$EP121_REFINED28\" "
                     "--provenance \"$study/uncertainty/provenance.json\" "
-                    "--output \"$study/uncertainty/results.json\""),
+                    "--output \"$study/uncertainty/results.new.json\""),
     "uncertainty_note": ("python/studies/notched_beam/uncertainty/README.md",
                          "python3 -I -m unittest discover -s python/studies/notched_beam/uncertainty "
                          "-p \"test_*.py\" -v"),
@@ -224,7 +225,7 @@ SOURCES = {
     "pause": ("perf/phase5/scale/results/ny1024-pause.json",
               "cd perf/phase5/scale && python3 -I pause_gate.py --candidate "
               "results/ny1024-trial-traced.json --baseline results/ny768-trial-traced.json "
-              "--out NEW.json (code 1 attendu ; comparer à results/ny1024-pause.json)"),
+              "--out NEW.json # code 1 attendu ; comparer à results/ny1024-pause.json"),
     "pause_gate": ("perf/phase5/scale/pause_gate.py",
                    "python3 -m unittest discover -s perf/phase5/scale -v"),
     "scale_note": ("perf/phase5/scale/README.md",
@@ -250,11 +251,232 @@ SOURCES = {
             "--out new-threshold.json"),
     "port": ("portability/results/linux-x86_64-integrated.json",
              "python3 -I portability/run.py --repeat 2 --out integrated.json"),
-    "bar": ("benchmarks/results/linux-x86_64-318f9fc.json", "make bar && python3 benchmarks/bench.py"),
+    "bar": ("benchmarks/results/linux-x86_64-318f9fc.json",
+            "make bar && python3 benchmarks/bench.py --output benchmarks/results/bar.new.json "
+            "# mesure historique séquentielle sur 318f9fc ; sortie redirigée vers un fichier distinct"),
     "direct": ("fem/DIRECT.md", "make -C fem bench"),
     "cmpmd": ("comparisons/README.md", "/usr/bin/python3 -B comparisons/run.py --bending 12 16 20"),
     "cases": (CASES, "saisie manuelle depuis les publications citées"),
 }
+
+SOURCE_KIND = {
+    # Rejeu sur copie vierge vers un fichier distinct (ou tests/vérifications sans écrasement)
+    "bend": "replay",
+    "thermo": "replay",
+    "bilayer": "replay",
+    "bilayer_note": "replay",
+    "dynamic": "replay",
+    "contact": "replay",
+    "contact_note": "replay",
+    "scenarios": "replay",
+    "external": "replay",
+    "study": "replay",
+    "finite": "replay",
+    "finite_note": "replay",
+    "cohesive": "replay",
+    "cohesive_ref": "replay",
+    "damage_note": "replay",
+    "plastic": "replay",
+    "chain": "replay",
+    "cmp": "replay",
+    "cmpmd": "replay",
+    "m2di": "replay",
+    "ny384": "replay",
+    "ny512": "replay",
+    "ny768": "replay",
+    "pause": "replay",
+    "pause_gate": "replay",
+    "scale_note": "replay",
+    "par128": "replay",
+    "par256": "replay",
+    "par_note": "replay",
+    "reinforced_note": "replay",
+    "port": "replay",
+    "spatial_note": "replay",
+    "uncertainty_note": "replay",
+    "uncertainty_replay_note": "replay",
+    "uncertainty_replay": "replay",
+    # Commandes historiques figées (révision, campagne ou sorties externes antérieures)
+    "c3m": "historical",
+    "s3d": "historical",
+    "m2d": "historical",
+    "m2dv": "historical",
+    "t256": "historical",
+    "thr": "historical",
+    "bar": "historical",
+    "direct": "historical",
+    "refine": "historical",
+    "spatial": "historical",
+    "uncertainty": "historical",
+    # Archives, manifestes et preuves compactes non rejouables
+    "s3dh": "archive",
+    "m2di_pre_ranking": "archive",
+    "bend_pre_ranking": "archive",
+    "le1_pre_ranking": "archive",
+    "bilayer_pre_ranking": "archive",
+    "thermo_pre_ranking": "archive",
+    "m2di_pre_triples": "archive",
+    "bend_pre_triples": "archive",
+    "le1_pre_triples": "archive",
+    "bilayer_pre_triples": "archive",
+    "thermo_pre_triples": "archive",
+    "m2di_pre_spectral": "archive",
+    "bend_pre_spectral": "archive",
+    "le1_pre_spectral": "archive",
+    "bilayer_pre_spectral": "archive",
+    "thermo_pre_spectral": "archive",
+    "m2di_old": "archive",
+    "bend_old": "archive",
+    "le1_old": "archive",
+    "bilayer_old": "archive",
+    "thermo_old": "archive",
+    "spatial_h8": "archive",
+    "uncertainty_provenance": "archive",
+    "uncertainty_replay_minimal": "archive",
+    "h8_bisect1": "archive",
+    "h8_bisect2": "archive",
+    "h8_bisect3": "archive",
+    "h8_refinement_readme": "archive",
+    "h8_bisect2_note": "archive",
+    "h8_bisect3_note": "archive",
+    "tie2d_proof": "archive",
+    "tie2d_results": "archive",
+    "tie2d_readme": "archive",
+    "wu_public_source": "archive",
+    "exploratory_aggregates": "archive",
+    "exploratory_notice": "archive",
+    "ny1024": "archive",
+    "par512": "archive",
+    "cases": "archive",
+}
+
+KIND_LABELS = {
+    "replay": "rejeu sur copie vierge (fichier distinct)",
+    "historical": "commande historique figée",
+    "archive": "archive non rejouable",
+}
+
+
+def source_kind(key):
+    if key.startswith("public"):
+        return "replay"
+    claim(key in SOURCE_KIND, f"la source {key} est classée dans SOURCE_KIND")
+    return SOURCE_KIND[key]
+
+
+def _join_continuations(text):
+    """Joint les continuations shell `\\` en fin de ligne."""
+    return re.sub(r"\\\r?\n\s*", " ", text)
+
+
+def _strip_shell_comments(text):
+    """Retire les commentaires `# ...` en fin de ligne hors guillemets."""
+    lines = []
+    for line in text.splitlines():
+        in_single = in_double = False
+        cut = len(line)
+        for i, ch in enumerate(line):
+            if ch == "'" and not in_double:
+                in_single = not in_single
+            elif ch == '"' and not in_single:
+                in_double = not in_double
+            elif ch == "#" and not in_single and not in_double and (i == 0 or line[i - 1].isspace()):
+                cut = i
+                break
+        lines.append(line[:cut])
+    return "\n".join(lines)
+
+
+def _expand_shell_vars(command, env=None):
+    """Développe les affectations shell simples `var=valeur` dans une commande ou un bloc."""
+    variables = dict(env or {})
+    for match in re.finditer(
+            r"(?:^|[;&\s])([A-Za-z_][A-Za-z0-9_]*)=([^\s;&\"']+|\"[^\"]*\"|'[^']*')", command):
+        name, raw = match.group(1), match.group(2)
+        variables[name] = raw.strip("\"'")
+    expanded = command
+    for name, value in variables.items():
+        expanded = expanded.replace(f"${{{name}}}", value).replace(f"${name}", value)
+    return expanded, variables
+
+
+def _unquote_token(token):
+    return token.replace('"', "").replace("'", "")
+
+
+def _command_output_targets(command, cwd="", env=None):
+    """Retourne les chemins normalisés ciblés par --json/--output/--out ou redirection >/>|/>>."""
+    cleaned = _strip_shell_comments(_join_continuations(command))
+    expanded, variables = _expand_shell_vars(cleaned, env)
+    cur_cwd = cwd
+    targets = []
+    for segment in re.split(r"(?:&&|\|\||[;\n])", expanded):
+        cd_match = re.search(r"(?:^|\s)cd\s+([^\s;&]+)", segment)
+        if cd_match:
+            dest = _unquote_token(cd_match.group(1))
+            cur_cwd = posixpath.normpath(posixpath.join(cur_cwd, dest)) if cur_cwd else posixpath.normpath(dest)
+        for match in re.finditer(
+                r"(?:--(?:json|output|out)(?:=|\s+)|>>?\s*\|?\s*)((?:\"[^\"]*\"|'[^']*'|[^\s;&|)]+)+)",
+                segment):
+            raw = _unquote_token(match.group(1))
+            if not raw or raw.startswith("$"):
+                continue
+            joined = posixpath.join(cur_cwd, raw) if cur_cwd and not raw.startswith("/") else raw
+            targets.append(posixpath.normpath(joined))
+    return targets, cur_cwd, variables
+
+
+def _check_executable_block(text, label, proof_paths, norm_path=None):
+    cleaned = _strip_shell_comments(_join_continuations(text))
+    targets, _, _ = _command_output_targets(cleaned)
+    if norm_path is not None:
+        claim(norm_path not in targets,
+              f"la commande de {label} n'écrit pas directement dans le fichier de preuve {norm_path}")
+    for target in targets:
+        claim(target not in proof_paths,
+              f"la commande de {label} n'écrase pas le fichier de preuve {target}")
+    expanded, _ = _expand_shell_vars(cleaned)
+    cur_cwd = ""
+    for segment in re.split(r"(?:&&|\|\||[;\n])", expanded):
+        cd_match = re.search(r"(?:^|\s)cd\s+([^\s;&]+)", segment)
+        if cd_match:
+            dest = _unquote_token(cd_match.group(1))
+            cur_cwd = posixpath.normpath(posixpath.join(cur_cwd, dest)) if cur_cwd else posixpath.normpath(dest)
+        is_cmp_run = ("comparisons/run.py" in segment
+                      or (cur_cwd == "comparisons" and re.search(r"\brun\.py\b", segment)))
+        if is_cmp_run and not any(flag in segment for flag in ("--bending", "--export", "--external")):
+            claim("--json" in segment and "comparisons/results.json" not in targets,
+                  f"comparisons/run.py ({label}) précise --json vers un fichier distinct")
+        is_bar_bench = ("benchmarks/bench.py" in segment
+                        or (cur_cwd == "benchmarks" and re.search(r"\bbench\.py\b", segment)))
+        if is_bar_bench:
+            claim("--output" in segment and "benchmarks/results/linux-x86_64-318f9fc.json" not in targets,
+                  f"benchmarks/bench.py ({label}) précise --output vers un fichier distinct")
+        is_cast3m = ("comparisons/cast3m.py" in segment
+                     or (cur_cwd == "comparisons" and re.search(r"\bcast3m\.py\b", segment)))
+        if is_cast3m:
+            claim(not re.search(r"\bcast3m\.py\b[^;&\n]*\bcompare\b", segment),
+                  f"cast3m.py ({label}) n'invoque pas compare qui écrase cast3m_results.json")
+
+
+def check_source_commands(used_keys, page_html):
+    """Vérifie qu'aucune commande affichée (SOURCES ou <pre>) n'écrase un fichier de preuve."""
+    proof_paths = {posixpath.normpath(v[0]) for v in SOURCES.values()}
+    for key in used_keys:
+        path, cmd = SOURCES[key]
+        norm_path = posixpath.normpath(path)
+        kind = source_kind(key)
+        claim(kind in KIND_LABELS, f"catégorie de source connue pour {key}")
+        if kind == "archive":
+            claim(not re.search(r"\b(?:python3|make)\b|bench\.py|measure\.py|work\.py|run\.py|replay\.py", cmd),
+                  f"l'archive non rejouable {key} ne suggère aucune commande d'exécution")
+            continue
+        _check_executable_block(cmd, key, proof_paths, norm_path=norm_path)
+        if "comparisons/cast3m.py" in cmd:
+            claim("verify" in cmd and "sans écrire comparisons/cast3m_results.json" in cmd,
+                  f"cast3m.py ({key}) précise que verify n'écrit pas comparisons/cast3m_results.json")
+    for pre in re.findall(r"<pre[^>]*>(.*?)</pre>", page_html, re.S):
+        _check_executable_block(html.unescape(pre), "<pre>", proof_paths)
 
 CASE_NAMES = {
     "bar_tension": "barre en traction (T3 distordus)",
@@ -1599,6 +1821,10 @@ figurent dans la section des constructions et la commande reproductible est :</p
 python3 -I -B plane/validation/bilayer/measure.py --json plane/validation/bilayer/results.new.json
 python3 -m unittest discover -s plane/validation/bilayer -v
 PYTHONPATH=python python3 python/examples/bilayer.py bilayer.vtu</pre>
+<p>La commande <code>measure.py</code> écrit dans un fichier distinct
+(<code>plane/validation/bilayer/results.new.json</code>) sans écraser la référence ; la suite
+<code>unittest</code> relit le fichier de référence <code>plane/validation/bilayer/results.json</code>
+et non le fichier <code>.new.json</code>.</p>
 <p><strong>Hypothèses et limites.</strong> Contraintes planes T3, petites déformations, élasticité
 linéaire isotrope par couche, conduction stationnaire et couplage unidirectionnel sans retour
 thermique. Les maillages sont rectangulaires structurés et conformes, avec l'interface portée par
@@ -2643,9 +2869,13 @@ Blood : {d.s(key, "provenance/blood_version")} ; Python :
 {d.s(key, "provenance/python_version")}. Les empreintes des sources et du binaire sont dans
 la section des constructions. Reproduction depuis la racine du dépôt :</p>
 <pre>make -C plastic plastic
-python3 -I plastic/validation/measure.py --json plastic/validation/results.json
+python3 -I plastic/validation/measure.py --json plastic/validation/results.new.json
 python3 -m unittest discover -s plastic/validation -v
 PYTHONPATH=python python3 python/examples/plastic_cycle.py cycle.vtu</pre>
+<p>La mesure écrit dans un fichier distinct (<code>plastic/validation/results.new.json</code>) sans
+écraser la référence ; la suite <code>unittest</code> relit et recontrôle le fichier de référence
+<code>plastic/validation/results.json</code> (dont la commande historique attestée reste conservée dans
+le rapport), pas le fichier <code>.new.json</code>.</p>
 </section>"""
 
 
@@ -3656,8 +3886,9 @@ cette comparaison : mêmes nœuds, éléments, matériau, valeurs imposées et f
 implémentation du CEA n'a été lue. Les opérateurs de chargement de Cast3M ne sont donc
 <strong>pas</strong> testés. Cast3M tournait dans un invité macOS arm64 émulé par QEMU, sans réseau :
 ce n'est <strong>pas</strong> une mesure native sur Mac et aucun temps n'en est tiré. Seule la synthèse
-publique des écarts est utilisée ici : la commande <code>verify</code> la recontrôle sans réécrire,
-mais demande des sorties Cast3M produites par le lecteur, qui ne sont pas publiées.</p>
+publique des écarts est utilisée ici : la commande <code>verify</code> compare Catory aux sorties Cast3M
+fournies par le lecteur (non publiées) sans écrire <code>comparisons/cast3m_results.json</code> ; seule
+la sous-commande <code>compare</code> réécrit ce fichier.</p>
 {table("Catory face à Cast3M (écarts relatifs, Cast3M en référence) et erreurs de Cast3M face à la solution exacte",
        ["cas", "éléments", "écart nœuds", "écart éléments", "écart réactions", "erreur Cast3M nœuds",
         "erreur Cast3M éléments"], rows, d.ref("c3m"))}
@@ -6941,14 +7172,28 @@ python3 -m unittest discover -s article -v</pre>"""
             + table("Empreinte (début) de la construction mesurée", ["fichier", "nature", "SHA"], rows)
             + table("Environnement de l'échelle 3D", ["élément", "version"], env, d.ref("s3d")) + refresh
             + "</section>")
-    items = "".join(f'<li id="src-{k}"><span class="ref">[{i}]</span> <code>{esc(SOURCES[k][0])}</code><br>commande : '
-                    f"<code>{esc(SOURCES[k][1])}</code></li>" for i, k in enumerate(d.used, 1))
+    items = "".join(
+        f'<li id="src-{k}" data-kind="{kind}"><span class="ref">[{i}]</span> '
+        f'<code>{esc(SOURCES[k][0])}</code><br>{KIND_LABELS[kind]} : '
+        f"<code>{esc(SOURCES[k][1])}</code></li>"
+        for i, k in enumerate(d.used, 1)
+        for kind in (source_kind(k),)
+    )
     return head + f"""<section id="sources"><h2>Sources des chiffres</h2>
-<p>Chemins relatifs à la racine du dépôt Catory. <code>$W</code> désigne le binaire témoin, construit
-comme décrit dans <code>perf/pcg/README.md</code>. Pour reproduire la seconde campagne du cube,
-utiliser la révision publique <code>3faf77e</code> indiquée dans
-<code>solid/validation/scale3d/README.md</code>. Sur une version plus récente, la même commande
-mesure le moteur installé.</p><ul class="sources">{items}</ul></section>"""
+<p>Chemins relatifs à la racine du dépôt Catory. Chaque entrée distingue trois statuts : le
+<strong>rejeu sur copie vierge (fichier distinct)</strong> écrit dans un chemin séparé
+(<code>*.new.json</code>, <code>*-replay.json</code>, <code>integrated.json</code>,
+<code>fit.json</code>, <code>NEW.json</code> ou <code>/tmp/cohesive.json</code>) ou exécute une
+vérification sans écraser les fichiers de référence du dépôt (et les suites <code>unittest</code> qui
+vérifient un rapport relisent la référence versionnée, jamais le fichier <code>.new.json</code>) ; la
+<strong>commande historique figée</strong> documente une révision, une campagne antérieure ou des
+sorties externes (sortie redirigée vers un fichier distinct pour éviter tout écrasement, sans inviter à
+rejouer les campagnes gelées) ; l'<strong>archive non rejouable</strong> regroupe les rapports
+historiques, manifestes et preuves compactes conservés sans relance.
+<code>$W</code> désigne le binaire témoin, construit comme décrit dans
+<code>perf/pcg/README.md</code>. Pour la seconde campagne du cube, la révision publique de référence
+est <code>3faf77e</code> (indiquée dans <code>solid/validation/scale3d/README.md</code>) ; sur une
+version plus récente, la même commande mesure le moteur installé dans un fichier distinct.</p><ul class="sources">{items}</ul></section>"""
 
 
 STYLE = """
@@ -8235,8 +8480,12 @@ moteur ; Cast3M, machine virtuelle et lancement différé ne sont pas utilisés.
 Blood : {d.s(key, "provenance/blood_version")} ; Python :
 {d.s(key, "provenance/python_version")}. Reproduction depuis la racine du dépôt :</p>
 <pre>make -C plastic plastic
-python3 -I plastic/chain_validation/measure.py --json plastic/chain_validation/results.json
+python3 -I plastic/chain_validation/measure.py --json plastic/chain_validation/results.new.json
 python3 -m unittest discover -s plastic/chain_validation -v</pre>
+<p>La mesure écrit dans un fichier distinct (<code>plastic/chain_validation/results.new.json</code>) sans
+écraser la référence ; la suite <code>unittest</code> relit et recontrôle le fichier de référence
+<code>plastic/chain_validation/results.json</code> (dont la commande historique attestée reste conservée
+dans le rapport), pas le fichier <code>.new.json</code>.</p>
 </section>"""
 
 
@@ -8615,11 +8864,14 @@ de la libération dynamique au champ statique maintenu et vérifie la conservati
 l'énergie en vibration. Un pas de précharge plastique est refusé, même après décharge
 élastique {d.ref("scenarios")}.</p>
 <pre>make -C contact contact
-python3 -I contact/validation/measure.py --json contact/validation/results.json
+python3 -I contact/validation/measure.py --json contact/validation/results.new.json
 python3 -I -m unittest discover -s contact/validation
 make -C plastic plastic &amp;&amp; make -C contact contact &amp;&amp; make -C dynamics dynamics
 PYTHONPATH=python python3 python/examples/preload_branches.py butee.vtu
 PYTHONPATH=python python3 -m unittest discover -s python/tests -q</pre>
+<p>La mesure écrit dans un fichier distinct (<code>contact/validation/results.new.json</code>) sans
+écraser <code>contact/validation/results.json</code> ; la suite <code>unittest</code> exécute les
+contrôles en mémoire sans relire ce fichier.</p>
 <h3>Limites</h3>
 <ul>
 <li>Élasticité linéaire unidimensionnelle en petites déformations, butées rigides unilatérales sans frottement, uniquement du côté positif ; ni plasticité, ni dynamique, ni grandes déformations, ni pénalité.</li>
@@ -8847,8 +9099,11 @@ convergence spatiale. Les états extrêmes sont des essais numériques de la loi
 unidimensionnelle, sans prétention de représenter le domaine élastique réel d’un métal.</p>
 <h3>Reproduction</h3>
 <pre>make -C finite_strain finite_strain
-python3 -I finite_strain/validation/work.py --json finite_strain/validation/results.json
+python3 -I finite_strain/validation/work.py --json finite_strain/validation/results.new.json
 python3 -I -m unittest discover -s finite_strain/validation</pre>
+<p>La mesure écrit dans un fichier distinct (<code>finite_strain/validation/results.new.json</code>) sans
+écraser <code>finite_strain/validation/results.json</code> ; la suite <code>unittest</code> exécute les
+contrôles en mémoire sans relire ce fichier.</p>
 <h3>Limites</h3>
 <ul>
 <li>Barre unidimensionnelle hyperélastique réversible en série, sans plasticité, endommagement, thermique, dynamique ni contact ; les rampes sont imposées par déplacement.</li>
@@ -9242,8 +9497,9 @@ python3 -I benchmarks/cohesive/measure.py --json /tmp/cohesive.json
 python3 -I -m unittest discover -s benchmarks/cohesive
 python3 -I -m unittest discover -s benchmarks/cohesive -p test_reference.py</pre>
 <p>Le test de référence vérifie les identités analytiques sans binaire ; la seconde commande
-rejoue les trajets sur le moteur Blood. Le rapport est écrit dans
-<code>benchmarks/cohesive/results.json</code> par la mesure complète.</p>
+rejoue les trajets sur le moteur Blood et écrit dans un fichier distinct (<code>/tmp/cohesive.json</code>)
+sans écraser le rapport de référence <code>benchmarks/cohesive/results.json</code>. La suite
+<code>unittest</code> exécute les contrôles en mémoire sans relire <code>/tmp/cohesive.json</code>.</p>
 <h3>Limites</h3>
 <ul>
 <li>Barre unidimensionnelle en petites déformations, sections linéairement élastiques, interface
@@ -9271,7 +9527,7 @@ def render(root=ROOT):
     toc = "".join(f'<li><a href="#{i}">{t}</a></li>' for i, t in
                   re.findall(r'<section id="([^"]+)"><h2>(.*?)</h2>', "".join(sections), re.S)
                   for t in [re.sub(r"<[^>]+>", "", t)])
-    return f"""<!DOCTYPE html>
+    page = f"""<!DOCTYPE html>
 <html lang="fr">
 <head>
 <meta charset="utf-8">
@@ -9289,6 +9545,8 @@ def render(root=ROOT):
 </body>
 </html>
 """
+    check_source_commands(d.used, page)
+    return page
 
 
 def main(argv=None):
