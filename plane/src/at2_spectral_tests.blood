@@ -1932,3 +1932,239 @@ test "at2 spectral polish pair direction uses residual sign before budget cutoff
         for i in 0..dofs { assert u[i] == before[i] }
     }
 }
+
+
+test "at2 spectral relative strain preserves representable rigid translations" {
+    provide { std.tasks.PoolTasks } {
+        let text = "thickness 0.1\nmaterial 30e9 0\nat2_spectral 996.09375 0.1 0.00390625\nnode 1 0 0\nnode 2 1 0\nnode 3 2 0\nnode 4 0 0.2\nnode 5 1 0.2\nnode 6 2 0.2\nelement 1 1 2 5\nelement 2 1 5 4\nelement 3 2 3 6\nelement 4 2 6 5\nfix 1 x 0\nfix 1 y 0\nfix 4 x 0\nfix 3 x 0.0005\nfix 6 x 0.0005\n"
+        let model = parse(text)?
+        let triangles = at2sp_triangles(model)?
+        let mean_g: Vec<f64> = Vec.new()
+        for _ in 0..4 { mean_g.push(1.0) }
+        let base = fem.zeros(12)
+        base[2] = 0.00025
+        base[3] = 1e-12
+        base[4] = 0.0005
+        base[5] = -2e-12
+        base[8] = 0.00025
+        base[9] = -1e-12
+        base[10] = 0.0005
+        base[11] = 2e-12
+        let shifted_x = base.clone()
+        for i in 0..12u64 {
+            if i % 2 == 0u64 { shifted_x[i] = 1.0 + shifted_x[i] }
+        }
+        let shifted_y = base.clone()
+        for i in 0..12u64 {
+            if i % 2 == 1u64 { shifted_y[i] = 1.0 + shifted_y[i] }
+        }
+        for e in 0..4u64 {
+            let base_strain = at2_spectral_strain(model, e, base.view_of())?
+            let x_strain = at2_spectral_strain(model, e, shifted_x.view_of())?
+            let y_strain = at2_spectral_strain(model, e, shifted_y.view_of())?
+            for component in 0..3u64 {
+                assert std.f64.abs(x_strain[component] - base_strain[component]) <= 1e-15
+                assert std.f64.abs(y_strain[component] - base_strain[component]) <= 1e-15
+            }
+        }
+        let zero = fem.zeros(12)
+        let base_eval = at2_spectral_evaluate(
+            model, triangles.view_of(), mean_g.view_of(), base.view_of(),
+            zero.view_of(), model.fixed.view_of(),
+        )?
+        let x_eval = at2_spectral_evaluate(
+            model, triangles.view_of(), mean_g.view_of(), shifted_x.view_of(),
+            zero.view_of(), model.fixed.view_of(),
+        )?
+        let y_eval = at2_spectral_evaluate(
+            model, triangles.view_of(), mean_g.view_of(), shifted_y.view_of(),
+            zero.view_of(), model.fixed.view_of(),
+        )?
+        assert std.f64.abs(x_eval.force_residual - base_eval.force_residual) <= 1e-12
+        assert std.f64.abs(y_eval.force_residual - base_eval.force_residual) <= 1e-12
+    }
+}
+
+test "at2 spectral weak transverse load freezes axial dofs and corrects active dofs" {
+    provide { std.tasks.PoolTasks } {
+        let text = "thickness 0.1\nmaterial 30e9 0\nat2_spectral 996.09375 0.1 0.00390625\nnode 1 0 0\nnode 2 1 0\nnode 3 2 0\nnode 4 0 0.2\nnode 5 1 0.2\nnode 6 2 0.2\nelement 1 1 2 5\nelement 2 1 5 4\nelement 3 2 3 6\nelement 4 2 6 5\nfix 1 x 0\nfix 1 y 0\nfix 4 x 0\nfix 3 x 0.0005\nfix 6 x 0.0005\nforce 2 y 1e-11\n"
+        let model = parse(text)?
+        let triangles = at2sp_triangles(model)?
+        let mean_g: Vec<f64> = Vec.new()
+        for _ in 0..4 { mean_g.push(1.0) }
+        let initial_u = fem.zeros(12)
+        initial_u[2] = 0.00025
+        initial_u[8] = 0.00025
+        let factor = fem.wide(model.reference_young).times(fem.wide(model.thickness))
+        let result = at2_spectral_mechanics(
+            model, triangles.view_of(), mean_g.view_of(), model.force.view_of(),
+            model.prescribed.view_of(), fem.Method.Direct { limit: 1 << 20 },
+            fem.sequential(), initial_u.view_of(), factor, 0.25, 1u64,
+            model.fixed.view_of(),
+        )?
+        assert result.eval.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
+        assert result.eval.worst <= AT2_SPECTRAL_MECHANICAL_TOL
+        assert !result.eval.unresolved_load
+        // The axial equilibrium corrections are below half an axial ulp, so
+        // both axial free coordinates stay at their exact binary64 values.
+        assert result.u[2] == initial_u[2]
+        assert result.u[8] == initial_u[8]
+        let axial_ulp = at2_spectral_next_up(initial_u[2]) - initial_u[2]
+        assert axial_ulp > 0.0
+        assert axial_ulp > 5e-20
+        // The reduced active solve compensates the axial quantization with
+        // sub-ulp vertical shifts and resolves the applied transverse force.
+        for dof in [3u64, 5u64, 7u64, 9u64, 11u64] {
+            assert std.f64.abs(result.u[dof]) <= axial_ulp
+        }
+        assert std.f64.abs(result.u[3]) > 0.0
+        assert std.f64.abs(result.eval.residual[3]) <= 1e-20
+        assert std.f64.abs(result.u[3]) <= 4e-20
+    }
+}
+
+test "at2 spectral compensated strain keeps small strain under rotation on every connectivity" {
+    provide { std.tasks.PoolTasks } {
+        let expected = 8.131516293641283e-10
+        let zero = fem.zeros(6)
+        let u = fem.zeros(6)
+        u[0] = 9.765625e-4
+        u[1] = 0.0
+        u[2] = 0.0
+        u[3] = 0.0
+        u[4] = 2.710505431213761e-20
+        u[5] = 0.0 - 9.765625e-4
+        let mean_g: Vec<f64> = Vec.new()
+        mean_g.push(1.0)
+        let translated = fem.zeros(6)
+        for i in 0..6u64 { translated[i] = 1.0 }
+        let any_energy: f64 = -1.0
+        for conn in ["1 2 3", "2 3 1", "3 1 2"] {
+            let text = "thickness 1\nmaterial 30e9 0\nat2_spectral 1 0.1 0.001\nnode 1 0 1\nnode 2 0 0\nnode 3 1 0\nelement 1 ${conn}\n"
+            let model = parse(text)?
+            let triangles = at2sp_triangles(model)?
+            let strain = at2_spectral_strain(model, 0u64, u.view_of())?
+            assert at2sp_close(strain[0], 2.710505431213761e-20, 2.710505431213761e-20, 1e-12)
+            let eval = at2_spectral_evaluate(
+                model, triangles.view_of(), mean_g.view_of(), u.view_of(),
+                zero.view_of(), model.fixed.view_of(),
+            )?
+            assert at2sp_close(eval.stresses[0].xx, expected, expected, 1e-12)
+            assert eval.elastic_energy > 0.0
+            if any_energy < 0.0 {
+                any_energy = eval.elastic_energy
+            } else {
+                assert at2sp_close(eval.elastic_energy, any_energy, any_energy, 1e-12)
+            }
+            let translation_strain = at2_spectral_strain(model, 0u64, translated.view_of())?
+            assert translation_strain[0] == 0.0
+            assert translation_strain[1] == 0.0
+            assert translation_strain[2] == 0.0
+        }
+    }
+}
+
+test "at2 spectral line search refuses identical trial at large displacement" {
+    provide { std.tasks.PoolTasks } {
+        let text = "thickness 0.1\nmaterial 30e9 0\nat2_spectral 996.09375 0.1 0.00390625\nnode 1 0 0\nnode 2 1 0\nnode 3 2 0\nnode 4 0 0.2\nnode 5 1 0.2\nnode 6 2 0.2\nelement 1 1 2 5\nelement 2 1 5 4\nelement 3 2 3 6\nelement 4 2 6 5\n"
+        let model = parse(text)?
+        let triangles = at2sp_triangles(model)?
+        let mean_g: Vec<f64> = Vec.new()
+        for _ in 0..4 { mean_g.push(1.0) }
+        let dofs = 12u64
+        let fixed: Vec<bool> = Vec.with_capacity(dofs)
+        let prescribed = fem.zeros(dofs)
+        let translation = 1073741824.0
+        for i in 0..dofs { fixed.push(true) }
+        fixed[2] = false
+        for node in 0..6u64 {
+            let x = DIM * node
+            prescribed[x] = translation
+            prescribed[x + 1] = 0.0
+        }
+        let initial_u = fem.zeros(dofs)
+        for i in 0..dofs {
+            if fixed[i] { initial_u[i] = prescribed[i] }
+        }
+        initial_u[2] = translation
+        let external = fem.zeros(dofs)
+        external[2] = 1.0
+        let factor = fem.wide(model.reference_young).times(fem.wide(model.thickness))
+        let failed = try {
+            let _ = at2_spectral_mechanics(
+                model, triangles.view_of(), mean_g.view_of(), external.view_of(),
+                prescribed.view_of(), fem.Method.Direct { limit: 1 << 20 },
+                fem.sequential(), initial_u.view_of(), factor, 1.0, 1u64,
+                fixed.view_of(),
+            )?
+            false
+        } catch {
+            At2SpectralError.Mechanical { newton, .. } => {
+                assert newton == 1
+                true
+            },
+            err => fail err,
+        }
+        assert failed
+        assert initial_u[2] == translation
+    }
+}
+
+test "at2 spectral reduced direction refuses unattainable frozen force cleanly" {
+    provide { std.tasks.PoolTasks } {
+        let text = "thickness 0.1\nmaterial 30e9 0\nat2_spectral 996.09375 0.1 0.00390625\nnode 1 0 0\nnode 2 1 0\nnode 3 2 0\nnode 4 0 0.2\nnode 5 1 0.2\nnode 6 2 0.2\nelement 1 1 2 5\nelement 2 1 5 4\nelement 3 2 3 6\nelement 4 2 6 5\n"
+        let model = parse(text)?
+        let triangles = at2sp_triangles(model)?
+        let mean_g: Vec<f64> = Vec.new()
+        for _ in 0..4 { mean_g.push(1.0) }
+        let dofs = 12u64
+        let fixed: Vec<bool> = Vec.with_capacity(dofs)
+        let prescribed = fem.zeros(dofs)
+        let translation = 1073741824.0
+        let strain = 4.8828125e-4
+        for node in 0..6u64 {
+            let x = DIM * node
+            if node == 1u64 || node == 4u64 {
+                fixed.push(false)
+                fixed.push(false)
+            } else {
+                fixed.push(true)
+                fixed.push(true)
+                prescribed[x] = translation + strain * model.coords[x]
+                prescribed[x + 1] = 0.0
+            }
+        }
+        let initial_u = fem.zeros(dofs)
+        for i in 0..dofs {
+            if fixed[i] { initial_u[i] = prescribed[i] }
+        }
+        for node in 0..6u64 {
+            initial_u[DIM * node] = translation + strain * model.coords[DIM * node]
+        }
+        let external = fem.zeros(dofs)
+        external[2] = 1.0
+        let factor = fem.wide(model.reference_young).times(fem.wide(model.thickness))
+        let failed = try {
+            let _ = at2_spectral_mechanics(
+                model, triangles.view_of(), mean_g.view_of(), external.view_of(),
+                prescribed.view_of(), fem.Method.Direct { limit: 1 << 20 },
+                fem.sequential(), initial_u.view_of(), factor, 1.0, 1u64,
+                fixed.view_of(),
+            )?
+            false
+        } catch {
+            At2SpectralError.Mechanical { newton, .. } => {
+                assert newton == 1
+                true
+            },
+            err => fail err,
+        }
+        assert failed
+        for node in 0..6u64 {
+            let x = DIM * node
+            let expected = translation + strain * model.coords[x]
+            assert initial_u[x] == expected
+            if fixed[x] { assert prescribed[x] == expected }
+        }
+    }
+}

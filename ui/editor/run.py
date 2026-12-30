@@ -7,6 +7,8 @@ Usage depuis la racine du dépôt :
         --thickness M --model MODEL.json [--plane MODEL.txt] [--hypothesis plane_stress|plane_strain]
     python3 ui/editor/run.py export MODEL.json MODEL.txt
     python3 ui/editor/run.py validate MODEL.json [--check-conformity] [--svg OUT.svg]
+    python3 ui/editor/run.py quality MODEL.json [--json] [--min-angle ...] \
+        [--max-angle ...] [--max-aspect ...] [--min-mean-ratio ...]
     python3 ui/editor/run.py edit MODEL.json --ops OPS.json --out OUT.json [--plane OUT.txt]
     python3 ui/editor/run.py solve MODEL.json FACTOR RESULT.txt \
         [--bundle BUNDLE.json --role A|B|single]
@@ -23,6 +25,7 @@ diagnostic français sur stderr et code non nul en erreur, écriture atomique
 sans fichier partiel ni modification de la cible existante en cas d'échec.
 """
 
+import json
 import os
 from pathlib import Path
 import sys
@@ -33,8 +36,9 @@ if str(REPO_ROOT) not in sys.path:
 
 from ui.editor import (  # noqa: E402
     DEFAULT_HYPOTHESIS,
-    EditorError, EditorModel, OutputError, edit_command, import_gmsh, length_scale,
-    require_interface_conformity, write_conformity_svg,
+    EditorError, EditorModel, OutputError, check_mesh_quality, edit_command,
+    import_gmsh, length_scale, require_interface_conformity,
+    write_conformity_svg,
 )
 from ui.editor.model import (  # noqa: E402
     _atomic_write_many, _number_text,
@@ -145,10 +149,68 @@ def _options(args, required, optional=(), flags=()):
     return options
 
 
+def _quality_text(report):
+    lines = [
+        f"Qualité géométrique T3 : {report.triangle_count} triangles",
+        f"aires : min {report.min_area_m2:.6g} m², "
+        f"max {report.max_area_m2:.6g} m², "
+        f"rapport {report.area_ratio:.6g}",
+        f"angles : min {report.min_angle_deg:.6g}°, "
+        f"max {report.max_angle_deg:.6g}°",
+        f"aspect ratio max : {report.max_aspect_ratio:.6g}",
+        f"mean ratio : min {report.min_mean_ratio:.6g}, "
+        f"médiane {report.median_mean_ratio:.6g}",
+        f"triangles signalés : {len(report.flagged_triangles)}",
+    ]
+    for triangle in report.flagged_triangles:
+        lines.append(
+            f"  triangle {triangle.triangle_id} : "
+            f"aire {triangle.area_m2:.6g} m², "
+            f"arêtes {triangle.min_edge_m:.6g}..{triangle.max_edge_m:.6g} m, "
+            f"angles {triangle.min_angle_deg:.6g}.."
+            f"{triangle.max_angle_deg:.6g}°, "
+            f"aspect {triangle.aspect_ratio:.6g}, "
+            f"mean ratio {triangle.mean_ratio:.6g}")
+    return "\n".join(lines)
+
+
+def _quality_command(args):
+    if not args or not args[0] or args[0].startswith("--"):
+        raise UsageError(
+            "usage attendu : quality MODEL.json [--json] [--min-angle ...] "
+            "[--max-angle ...] [--max-aspect ...] [--min-mean-ratio ...]")
+    model_path = args[0]
+    opts = _options(
+        args[1:], (),
+        ("--min-angle", "--max-angle", "--max-aspect", "--min-mean-ratio"),
+        flags=("--json",))
+    thresholds = {}
+    if "--min-angle" in opts:
+        thresholds["min_angle_deg"] = _parse_number(
+            opts["--min-angle"], "--min-angle")
+    if "--max-angle" in opts:
+        thresholds["max_angle_deg"] = _parse_number(
+            opts["--max-angle"], "--max-angle")
+    if "--max-aspect" in opts:
+        thresholds["max_aspect_ratio"] = _parse_number(
+            opts["--max-aspect"], "--max-aspect")
+    if "--min-mean-ratio" in opts:
+        thresholds["min_mean_ratio"] = _parse_number(
+            opts["--min-mean-ratio"], "--min-mean-ratio")
+    model = EditorModel.load(model_path)
+    report = check_mesh_quality(model, **thresholds)
+    if opts.get("--json"):
+        print(json.dumps(
+            report.to_dict(), ensure_ascii=False, allow_nan=False, indent=2,
+            sort_keys=True))
+    else:
+        print(_quality_text(report))
+
+
 def run(argv):
     if not argv:
-        raise UsageError("commande manquante (import, export, validate, edit, solve, "
-                         "verify-bundle ou verify-ab)")
+        raise UsageError("commande manquante (import, export, validate, quality, "
+                         "edit, solve, verify-bundle ou verify-ab)")
     command = argv[0]
     if command == "import":
         parsed = _parse_import(argv[1:])
@@ -200,6 +262,9 @@ def run(argv):
             from ui.editor.conformity import _raise_if_issues
             _raise_if_issues(issues)
         return
+    if command == "quality":
+        _quality_command(argv[1:])
+        return
     if command == "edit":
         if len(argv) < 2 or not argv[1] or argv[1].startswith("--"):
             raise UsageError(
@@ -250,7 +315,8 @@ def run(argv):
         return
     raise UsageError(
         f"commande inconnue : {command!r} "
-        "(attendu : import, export, validate, edit, solve, verify-bundle ou verify-ab)")
+        "(attendu : import, export, validate, quality, edit, solve, "
+        "verify-bundle ou verify-ab)")
 
 
 def _report(error):

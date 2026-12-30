@@ -397,8 +397,11 @@ fn at2_spectral_mean_g(
     out
 }
 
-// Strain of one element from compensated determinants. `area2` and every
-// numerator share the same node ordering, so either orientation cancels.
+// Strain of one element from compensated determinants on raw displacements.
+// `area2` and every numerator share the same node ordering, so either
+// orientation cancels. The exact expansion in `at2_determinants` removes any
+// representable rigid translation and rotation without a prior f64
+// subtraction that could erase a small strain or overflow.
 fn at2_spectral_strain(model: Model, e: u64, u: [f64]) -> [f64; 3] fails { At2SpectralError } {
     let x = [0.0f64; 3]
     let y = [0.0f64; 3]
@@ -1550,6 +1553,46 @@ fn at2_spectral_mechanics(
         }
         linear_iterations = linear_iterations + solution.iterations
         factor_bytes = solution.factor_bytes
+        // A full coupled Newton step can lose a subset of free coordinates
+        // to binary64 addition rounding (u + du == u while du != 0) while
+        // the remaining free coordinates still move. Hold the frozen
+        // coordinates at their exact binary64 values and solve the reduced
+        // system on the active coordinates only, so the active equilibrium
+        // compensates the representability quantization instead of chasing
+        // an unattainable update on the frozen rows.
+        let frozen_count = 0u64
+        let active_count = 0u64
+        let reduced_fixed: Vec<bool> = Vec.with_capacity(dofs)
+        for i in 0..dofs {
+            let is_frozen = !fixed[i] && solution.u[i] != 0.0
+                && u[i] + solution.u[i] == u[i]
+            reduced_fixed.push(fixed[i] || is_frozen)
+            if is_frozen {
+                frozen_count = frozen_count + 1
+            } else if !fixed[i] {
+                active_count = active_count + 1
+            }
+        }
+        if frozen_count > 0u64 && active_count > 0u64 {
+            let reduced_prescribed = fem.zeros(dofs)
+            let reduced = try {
+                fem.solve_planned(
+                    k, reduced_fixed.view_of(), reduced_prescribed.view_of(),
+                    eval.residual.view_of(), stiffness_factor, method, plan,
+                )?
+            } catch {
+                err => fail At2SpectralError.Linear {
+                    fraction,
+                    iteration: outer_iteration,
+                    reason: "Newton ${newton + 1} representability-constrained solve: ${fem.describe_solve(err)}",
+                },
+            }
+            linear_iterations = linear_iterations + reduced.iterations
+            if reduced.factor_bytes > factor_bytes {
+                factor_bytes = reduced.factor_bytes
+            }
+            solution = reduced
+        }
         // The diagonal probe can excite a stiff shear mode absent from
         // a collective correction. Test the actual coupled increment
         // before declaring a displacement-limited equilibrium.
@@ -1670,7 +1713,15 @@ fn at2_spectral_mechanics(
                     }
                 }
             }
+            let trial_moved = false
             if finite {
+                for i in 0..dofs {
+                    if !fixed[i] && trial[i] != u[i] {
+                        trial_moved = true
+                    }
+                }
+            }
+            if finite && trial_moved {
                 let attempt: Option<At2SpectralEvaluation> = try {
                     .Some(at2_spectral_evaluate(
                         model, triangles, mean_g, trial.view_of(), external, fixed,
@@ -1721,7 +1772,9 @@ fn at2_spectral_mechanics(
                             let part = fem.wide(trial_eval.residual[i]).times(fem.wide(solution.u[i]))
                             work = wide_add(work, part)
                         }
-                        if limited && rounded && work.mantissa <= 0.0 && trial_eval.worst >= eval.worst {
+                        if limited && rounded && work.mantissa <= 0.0 && trial_eval.worst >= eval.worst
+                            && eval.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
+                            && !eval.unresolved_load {
                             return At2SpectralMechanics {
                                 u, eval, linear_iterations, factor_bytes,
                             }
@@ -1729,7 +1782,9 @@ fn at2_spectral_mechanics(
                         // Normalization changes with the stress state. A
                         // full step can remove nearly all force imbalance
                         // while a vanishing denominator hides the gain.
-                        let improves = work.mantissa > 0.0 || trial_eval.worst <= AT2_SPECTRAL_NEWTON_TOL
+                        let improves = work.mantissa > 0.0
+                            || (trial_eval.worst <= AT2_SPECTRAL_NEWTON_TOL
+                                && trial_eval.worst < current_worst)
                             || (tries == 0 && trial_peak < 0.1 * peak_force)
                             || trial_eval.worst
                                 <= current_worst * (1.0 - 1e-4 * alpha)
@@ -1753,7 +1808,9 @@ fn at2_spectral_mechanics(
             }
         }
         if !accepted {
-            if eval.worst <= AT2_SPECTRAL_MECHANICAL_TOL {
+            if eval.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
+                && eval.worst <= AT2_SPECTRAL_MECHANICAL_TOL
+                && !eval.unresolved_load {
                 return At2SpectralMechanics {
                     u, eval, linear_iterations, factor_bytes,
                 }

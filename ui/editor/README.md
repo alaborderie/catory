@@ -198,6 +198,37 @@ ou lève `ConformityError` (sous-classe de `ModelError`) avec le tuple
 explicite, `validate()`, `validate_ready_for_solve()` et `solve` conservent
 leurs règles actuelles pour les contacts d'aire nulle.
 
+### Diagnostic facultatif de qualité géométrique T3
+
+```sh
+python3 ui/editor/run.py quality MODEL.json [--json] \
+  [--min-angle 15.0] [--max-angle 150.0] [--max-aspect 5.0] \
+  [--min-mean-ratio 0.3]
+```
+
+Le diagnostic est strictement en lecture seule : aucune modification ni
+remaillage automatique du modèle. Il calcule pour chaque triangle T3 son aire,
+ses arêtes, ses angles, son aspect ratio (`R_circ / (2 r_in)`, égal à 1 pour
+un triangle équilatéral) et son mean ratio (`4√3 A / (a² + b² + c²)`, dans
+`(0, 1]`), en arithmétique rationnelle exacte puis normalisation par la plus
+grande arête avant conversion en flottant, pour éviter débordement, sous-flux et
+dépendance à l'ordre cyclique des sommets. Un triangle d'aire nulle ou dont
+l'aire physique s'arrondit à zéro est refusé proprement, de même qu'un rapport
+d'aires non fini. Les seuils par défaut signalent `min_angle < 15°`,
+`max_angle > 150°`, `aspect_ratio > 5` ou `mean_ratio < 0.3` ; les triangles
+signalés sont ordonnés du pire au meilleur (mean ratio croissant, aspect ratio
+décroissant, angle minimal croissant, identifiant croissant). Le mode texte
+affiche un résumé français sur stdout ; `--json` produit un JSON strict
+(`allow_nan=False`). Le code de sortie reste 0 même si des triangles sont
+signalés ; seuls des seuils invalides ou un modèle invalide donnent un code
+non nul.
+
+En Python : `ui.editor.check_mesh_quality(model, *, min_angle_deg=15.0,
+max_angle_deg=150.0, max_aspect_ratio=5.0, min_mean_ratio=0.3)` renvoie un
+`QualityReport` immuable (`to_dict()` JSON-sérialisable strict) contenant
+`TriangleQuality` (`triangle_id`, `area_m2`, `min_edge_m`, `max_edge_m`,
+`min_angle_deg`, `max_angle_deg`, `aspect_ratio`, `mean_ratio`).
+
 ### Parcours CLI reproductible sans écrire de Python (`series_bimaterial.msh`)
 
 Les fichiers autonomes `ui/editor/examples/series_bimaterial.msh`,

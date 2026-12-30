@@ -39,10 +39,14 @@ La section `Sources des chiffres` de `catory.html` classe chaque source en trois
 Les commandes historiques attestées à l'intérieur des rapports JSON (`PLASTIC_COMMANDS`, `CHAIN_COMMANDS`) restent inchangées. Lorsque des tests `unittest` sont affichés après une mesure vers `.new.json` (`bilayer`, `plastic`, `chain`), ils relisent le fichier de référence `results.json` (et non `.new.json`), tandis que `contact`, `finite_strain` et `cohesive` recalculent en mémoire sans lire le fichier écrit. Le générateur (`check_source_commands`) contrôle dans `SOURCES` et dans les blocs `<pre>` les options `--json`/`--output`/`--out`, les redirections `>`/`>>`/`>|`, les continuations `\`, les variables shell simples et `cd`, les chemins par défaut de `comparisons/run.py` et `benchmarks/bench.py`, ainsi que l'absence d'appel à `comparisons/cast3m.py compare`.
 
 Les cas et les niveaux attendus sont listés
-dans `CMP_LEVELS` et `C3M_LEVELS`. La mesure de flexion 2D sur le moteur intégré (`m2di`)
-vérifie aussi l'empreinte des sources publiées `workspace.blood`, `fem/*.blood` et
-`plane/src/*.blood` ; les sections LE1, bicouche et thermoélastique vérifient de même les
-empreintes courantes de leurs sources. Les dossiers `plane/validation/history/` et
+dans `CMP_LEVELS` et `C3M_LEVELS`. La flexion 2D sur le moteur intégré (`m2di`), la flexion, LE1, le bicouche et le
+thermoélastique vérifient l'empreinte des sources `workspace.blood`, `fem/*.blood` et
+`plane/src/*.blood` enregistrée dans leurs rapports. Pour ces mesures historiques, cette
+empreinte est figée exactement sur celle mesurée avant l'évolution de `plane/src/at2_spectral.blood`
+(correction d'itéré AT2 spectral), sans rejeu de ces campagnes depuis. Pour le bicouche et le
+thermoélastique, l'empreinte des sources thermiques est également figée sur celle mesurée en
+publication quarante (`thermal/src/*.blood` a évolué depuis en publications quarante-quatre et
+quarante-cinq, sans rejeu de ces deux mesures). Les dossiers `plane/validation/history/` et
 `perf/pcg/results/history/` conservent notamment les mesures effectuées avant chacune
 des quatre modifications du solveur que décrit l’article (correctif J2, correction
 mécanique spectrale, recherche par triplets et classement mécanique des corrections d’arrondi). La section cohésive vérifie les
