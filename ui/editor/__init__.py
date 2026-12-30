@@ -12,12 +12,20 @@ from .model import (
     Triangle, UNITS, UnitError, ModelError, length_scale,
 )
 
+from .conformity import (
+    ConformityError, InterfaceIssue,
+    check_interface_conformity, require_interface_conformity,
+)
+from .conformity_svg import MAX_SVG_BYTES, render_conformity_svg, write_conformity_svg
 from .edit import (
     EDITS_FORMAT_NAME, EDITS_FORMAT_VERSION, EditError, apply_operations,
     edit_command, load_operations,
 )
 
 __all__ = [
+    "ConformityError", "InterfaceIssue",
+    "check_interface_conformity", "require_interface_conformity",
+    "MAX_SVG_BYTES", "render_conformity_svg", "write_conformity_svg",
     "DEFAULT_HYPOTHESIS", "HYPOTHESES", "HYPOTHESIS_FORMAT_VERSION",
     "EDITS_FORMAT_NAME", "EDITS_FORMAT_VERSION", "EditError",
     "apply_operations", "edit_command", "load_operations",

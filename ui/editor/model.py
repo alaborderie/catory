@@ -1403,14 +1403,31 @@ class EditorModel:
         self.forces = kept
         return removed
 
-    def validate_ready_for_solve(self):
-        """Vérifie les deux translations et la rotation de chaque composante.
+    def check_interface_conformity(self):
+        """Signale les contacts T3 sans liaison, sans modifier le modèle."""
+        from .conformity import check_interface_conformity
 
+        return check_interface_conformity(self)
+
+    def write_conformity_svg(self, path, *, title=None):
+        """Écrit le diagnostic graphique et renvoie les écarts détectés."""
+        from .conformity_svg import write_conformity_svg
+
+        return write_conformity_svg(self, path, title=title)
+
+    def validate_ready_for_solve(self):
+        """Vérifie les appuis, les articulations et les superpositions de T3.
+
+        Vérifie les deux translations et la rotation de chaque composante.
         Détecte aussi par calcul rationnel exact les mécanismes certains des
         sous-assemblages reliés par un seul nœud, en chaîne ou en arbre.
         Supposer les blocs biconnexes rigides évite tout faux refus mais
         laisse à `plane` les mécanismes internes aux blocs cycliques (tel un
         quadrilatère articulé autour d'un trou) et le conditionnement numérique.
+
+        Enfin, refuse toute intersection d'aire positive entre triangles par
+        calcul rationnel exact sur les coordonnées SI stockées. Les contacts
+        d'aire nulle restent admis par ce contrôle.
         """
         self.validate()
         blocked = {(item.node, item.axis) for item in self.constraints}
@@ -1431,6 +1448,7 @@ class EditorModel:
                 f"{details} ; un mode rigide reste libre")
         _check_component_supports(self.nodes, self.triangles, self.constraints)
         _check_articulation_mechanisms(self.nodes, self.triangles, self.constraints)
+        _check_triangle_overlaps(self.nodes, self.triangles)
         return self
 
     def to_dict(self):
@@ -2127,6 +2145,86 @@ def _block_cut_tree(blocks):
                 order.append(v)
     cut_ids = dict(enumerate(cuts, start=len(blocks)))
     return cut_ids, parent, children, order
+
+
+def _orient2d_exact(p0, p1, p2):
+    """Déterminant orienté de trois points à coordonnées Fraction."""
+    ux, uy = p0
+    vx, vy = p1
+    qx, qy = p2
+    return (vx - ux) * (qy - uy) - (vy - uy) * (qx - ux)
+
+
+def _check_triangle_overlaps(nodes, triangles):
+    """Refuse les T3 exactement colinéaires puis les superpositions d'aire positive."""
+    if not triangles:
+        return
+
+    by_id = {node.id: node for node in nodes}
+    exact = {}
+
+    def point(node_id):
+        value = exact.get(node_id)
+        if value is None:
+            node = by_id[node_id]
+            value = (Fraction(node.x_m), Fraction(node.y_m))
+            exact[node_id] = value
+        return value
+
+    def orient2d(u, v, q):
+        return _orient2d_exact(point(u), point(v), point(q))
+
+    oriented = {}
+    for triangle in triangles:
+        a, b, c = triangle.nodes
+        det = orient2d(a, b, c)
+        if det == 0:
+            raise ModelError(
+                f"modèle non prêt pour le calcul : triangle {triangle.id} "
+                "exactement dégénéré (sommets colinéaires)")
+        if det < 0:
+            b, c = c, b
+        oriented[triangle.id] = (a, b, c)
+
+    if len(triangles) < 2:
+        return
+
+    boxes = []
+    for triangle in triangles:
+        points = [by_id[key] for key in triangle.nodes]
+        xs = [point.x_m for point in points]
+        ys = [point.y_m for point in points]
+        boxes.append((min(xs), max(xs), min(ys), max(ys), triangle.id))
+
+    span_x = max(box[1] for box in boxes) - min(box[0] for box in boxes)
+    span_y = max(box[3] for box in boxes) - min(box[2] for box in boxes)
+    if math.isfinite(span_x) and math.isfinite(span_y) and span_y > span_x:
+        boxes = [(y0, y1, x0, x1, key) for x0, x1, y0, y1, key in boxes]
+    boxes.sort()
+
+    def has_separating_edge(corners, other):
+        # En sens direct, l'intérieur est strictement à gauche de chaque
+        # arête. Une séparation avec égalité autorise donc le contact.
+        a, b, c = corners
+        for u, v in ((a, b), (b, c), (c, a)):
+            if all(q == u or q == v or orient2d(u, v, q) <= 0 for q in other):
+                return True
+        return False
+
+    for i, (_, end, low, high, left_id) in enumerate(boxes):
+        for j in range(i + 1, len(boxes)):
+            start, _, other_low, other_high, right_id = boxes[j]
+            if start >= end:
+                break
+            if high <= other_low or other_high <= low:
+                continue
+            left, right = oriented[left_id], oriented[right_id]
+            if has_separating_edge(left, right) or has_separating_edge(right, left):
+                continue
+            first_id, second_id = sorted((left_id, right_id))
+            raise ModelError(
+                f"modèle non prêt pour le calcul : superposition d'aire positive "
+                f"entre les triangles {first_id} et {second_id}")
 
 
 def _articulation_error(pivot_id, member_id):

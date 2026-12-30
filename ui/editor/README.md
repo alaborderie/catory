@@ -77,6 +77,15 @@ modifié. L'import, l'édition et l'export ne lancent aucun calcul.
       internes aux blocs cycliques, comme un quadrilatère articulé autour d'un
       trou. Ces mécanismes et le conditionnement numérique restent du ressort
       de `plane`.
+      Avant le calcul, `validate_ready_for_solve()` et donc `solve` refusent
+      aussi toute superposition d'aire positive entre triangles T3. Après
+      filtrage par boîtes englobantes, des prédicats rationnels exacts sur
+      les coordonnées SI stockées détectent les croisements sans sommet
+      intérieur, les inclusions, les arêtes colinéaires avec les deux triangles
+      du même côté et les doublons géométriques d'identifiants distincts.
+      Ce diagnostic accepte les contacts d'aire nulle, y compris les interfaces
+      conformes, les sommets communs, les contours de trous et les contacts
+      non conformes avec des nœuds pendants.
   - `model.save(path)` / `EditorModel.load(path)` : JSON versionné
     (`format: "catory-editor-model"`, version 1, 2, 3 ou 4), unités SI explicites,
     écriture atomique, relecture stricte.
@@ -91,7 +100,7 @@ python3 ui/editor/run.py import MSH --unit m|mm --E PA --nu NU --thickness M \
   --model MODEL.json [--plane MODEL.txt]
 python3 ui/editor/run.py edit MODEL.json --ops OPS.json --out OUT.json [--plane OUT.txt]
 python3 ui/editor/run.py export MODEL.json MODEL.txt
-python3 ui/editor/run.py validate MODEL.json
+python3 ui/editor/run.py validate MODEL.json [--check-conformity] [--svg OUT.svg]
 ```
 
 La commande `edit` applique atomiquement un lot fermé d'opérations JSON SI
@@ -127,6 +136,67 @@ Python, même tardif (mêmes limites que `import` en cas d'arrêt brutal `SIGKIL
 ```sh
 CATORY_EDITOR_REAL_TESTS=0 python3 -m unittest discover -s ui/editor/tests -v
 ```
+
+### Vérifier les interfaces T3 hors solveur
+
+```sh
+python3 ui/editor/run.py validate MODEL.json --check-conformity
+```
+
+La commande reste silencieuse si le modèle est conforme (code 0). Elle décrit
+les écarts sur stderr (code 1). Une erreur d'usage donne le code 2.
+
+Pour localiser les écarts, ajouter `--svg OUT.svg`. Les deux options sont
+indépendantes et acceptées dans les deux ordres. Avec `--svg` seul, un modèle
+valide avec des écarts donne le code 0 si l’écriture réussit. Avec les deux
+options, le SVG est écrit avant le signalement des écarts (code 1). La sortie
+doit être distincte du JSON source.
+
+```python
+from ui.editor import render_conformity_svg, write_conformity_svg
+
+svg = render_conformity_svg(model, title="Interfaces de la poutre")
+issues = write_conformity_svg(model, "interfaces.svg")
+```
+
+Le rendu renvoie une chaîne SVG 1.1 autonome, sans script ni ressource
+externe. L’écriture atomique, également disponible avec
+`model.write_conformity_svg(path, title=None)`, renvoie le tuple complet des
+écarts. La limite `MAX_SVG_BYTES` est de 16 Mio en UTF-8.
+
+Les axes SI en mètres ont la même échelle (proportions 1:1), avec Y vers
+le haut. Les formes restent lisibles sans couleur. Un losange à point central
+signale les nœuds coïncidents, une cible en croix repère le nœud pendant sur
+son arête pointillée et un segment tiret-point borné par deux traits indique
+le recouvrement colinéaire. Le panneau précise les identifiants N et T et
+les coordonnées du point repéré (milieu du recouvrement pour un segment).
+Les 24 premiers écarts sont numérotés, les suivants restent dessinés et
+leur nombre est indiqué. Aucune soudure ni correction automatique.
+
+`ui.editor.check_interface_conformity(model)` ou
+`model.check_interface_conformity()` valide d'abord le modèle puis renvoie un
+tuple déterministe de `InterfaceIssue` immuables. Chaque écart indique sa
+famille (`kind`), les identifiants de nœuds (`nodes`) et de triangles incidents
+(`cells`), les coordonnées en mètres (`coordinates_m`) et un message en français
+(`message`). Le contrôle utilise les coordonnées stockées sans tolérance.
+
+- `coincident_nodes` regroupe les identifiants distincts au même point.
+- `hanging_node` signale un nœud strictement intérieur à une arête, suivi
+  dans `nodes` des deux extrémités de cette arête.
+- `collinear_edges` indique deux paires d'extrémités d'arêtes distinctes
+  qui se recouvrent sur une longueur positive.
+
+Une arête commune avec les mêmes identifiants est conforme. Un trou sans
+contact ne produit aucun écart. Deux arêtes qui se touchent seulement par
+un sommet commun ne se recouvrent pas. Si ce contact ponctuel utilise deux
+identifiants distincts, le diagnostic signale la coïncidence. Une fissure
+volontaire peut donc produire plusieurs écarts à examiner.
+
+`ui.editor.require_interface_conformity(model)` renvoie le modèle inchangé
+ou lève `ConformityError` (sous-classe de `ModelError`) avec le tuple
+`issues`. Aucune soudure ni modification automatique n'a lieu. Sans demande
+explicite, `validate()`, `validate_ready_for_solve()` et `solve` conservent
+leurs règles actuelles pour les contacts d'aire nulle.
 
 ### Parcours CLI reproductible sans écrire de Python (`series_bimaterial.msh`)
 
@@ -306,10 +376,12 @@ manquantes, lignes mal formées, en-têtes ou compteurs incohérents.
   de triangle dégénéré au sens `plane`
   (`|produit vectoriel| <= 1e-10 * plus_grande_arête²`) ; coordonnées et aires
   finies. Un groupe d'arêtes référence une arête réelle de triangle.
-  La validation refuse les arêtes partagées par plus de deux triangles et
+  `validate()` refuse les arêtes partagées par plus de deux triangles et
   les replis où deux triangles occupent le même côté d'une arête commune.
   Une arête intérieure avec un triangle de chaque côté reste licite, y compris
-  dans un groupe, et les recouvrements sans arête commune ne sont pas détectés.
+  dans un groupe. Le contrôle général des superpositions d'aire positive,
+  même sans arête commune, intervient dans `validate_ready_for_solve()`.
+  Un modèle qui passe `validate()` reste lisible, modifiable et exportable.
 - Unités explicites : `unit="m"` conserve les coordonnées, `unit="mm"`
   multiplie par `1e-3`. Toute autre valeur ou absence d'unité est refusée.
   La conversion refuse un non-zéro qui devient sous-normal ou nul (sous-flux)
@@ -424,8 +496,13 @@ puis écrit les variantes A (acier `E = 210 GPa`) et B (aluminium
   JSON profonde, les erreurs d'écriture et les codes de sortie CLI. Ils
   couvrent aussi `force_group` (`per_node`, `total_uniform`, `edge_traction`
   sur bord non uniforme et refus atomiques), les suppressions et le CRUD des
-  groupes, `validate_ready_for_solve`, ainsi que le cas `cantilever_2d`
+  groupes, `validate_ready_for_solve`, les superpositions géométriques T3
+  (`test_overlap.py` et `RealOverlapTests`), la conformité facultative des
+  interfaces (`test_conformity.py`) et son export (`test_conformity_svg.py`),
+  ainsi que le cas `cantilever_2d`
   (import, équilibre, aller-retour JSON et variantes A/B).
+  Les assertions XML seules ne vérifient pas le rendu. Pour contrôler la
+  lisibilité des repères, ouvrir le SVG et l’inspecter aussi en niveaux de gris.
 
 ## Refus et limites
 

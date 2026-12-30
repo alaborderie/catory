@@ -6,7 +6,7 @@ Usage depuis la racine du dépôt :
     python3 ui/editor/run.py import MSH --unit m|mm --E PA --nu NU \
         --thickness M --model MODEL.json [--plane MODEL.txt] [--hypothesis plane_stress|plane_strain]
     python3 ui/editor/run.py export MODEL.json MODEL.txt
-    python3 ui/editor/run.py validate MODEL.json
+    python3 ui/editor/run.py validate MODEL.json [--check-conformity] [--svg OUT.svg]
     python3 ui/editor/run.py edit MODEL.json --ops OPS.json --out OUT.json [--plane OUT.txt]
     python3 ui/editor/run.py solve MODEL.json FACTOR RESULT.txt \
         [--bundle BUNDLE.json --role A|B|single]
@@ -34,6 +34,7 @@ if str(REPO_ROOT) not in sys.path:
 from ui.editor import (  # noqa: E402
     DEFAULT_HYPOTHESIS,
     EditorError, EditorModel, OutputError, edit_command, import_gmsh, length_scale,
+    require_interface_conformity, write_conformity_svg,
 )
 from ui.editor.model import (  # noqa: E402
     _atomic_write_many, _number_text,
@@ -179,9 +180,25 @@ def run(argv):
         model.write_plane(argv[2])
         return
     if command == "validate":
-        if len(argv) != 2:
-            raise UsageError("usage attendu : validate MODEL.json")
-        EditorModel.load(argv[1])
+        if "--svg" not in argv[1:]:
+            if (len(argv) not in (2, 3) or not argv[1] or argv[1].startswith("--")
+                    or (len(argv) == 3 and argv[2] != "--check-conformity")):
+                raise UsageError("usage attendu : validate MODEL.json [--check-conformity]")
+            model = EditorModel.load(argv[1])
+            if len(argv) == 3:
+                require_interface_conformity(model)
+            return
+        if len(argv) < 2 or not argv[1] or argv[1].startswith("--"):
+            raise UsageError(
+                "usage attendu : validate MODEL.json [--check-conformity] [--svg OUT.svg]")
+        opts = _options(argv[2:], (), ("--svg",), flags=("--check-conformity",))
+        svg_path = opts["--svg"]
+        _refuse_collisions([("modèle source", argv[1]), ("sortie SVG", svg_path)])
+        model = EditorModel.load(argv[1])
+        issues = write_conformity_svg(model, svg_path)
+        if opts.get("--check-conformity"):
+            from ui.editor.conformity import _raise_if_issues
+            _raise_if_issues(issues)
         return
     if command == "edit":
         if len(argv) < 2 or not argv[1] or argv[1].startswith("--"):

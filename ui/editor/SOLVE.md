@@ -43,7 +43,10 @@ Dans `verify-bundle`, le rôle attendu est facultatif. Dans `verify-ab`,
 les rôles A et B sont imposés et les paquets doivent être deux fichiers
 distincts. Le modèle et le facteur attendus sont obligatoires pour chaque
 cas. Les options de résultat et d'extraction sont indépendantes et facultatives.
-La vérification ne lance aucun calcul. Elle compare les octets du résultat
+La vérification ne lance aucun calcul. Elle revalide le modèle attendu et le
+modèle embarqué via `validate_ready_for_solve()` (un ancien paquet dont le
+maillage présenterait une superposition d'aire positive ou un triangle
+exactement dégénéré est donc refusé), compare les octets du résultat
 externe si fourni et extrait le résultat embarqué après tous les contrôles.
 Les cibles doivent être distinctes des entrées, du verrou et l'une de l'autre.
 Les extractions et le CSV sont préparés ensemble avant toute écriture.
@@ -205,6 +208,17 @@ Le résultat V1 et le paquet de provenance v1 conservent leurs formats.
   les faux refus. Les mécanismes internes aux blocs cycliques (par exemple un
   quadrilatère articulé autour d'un trou) et le conditionnement numérique
   restent du ressort de `plane`.
+  Après ces vérifications, `solve` refuse toute superposition d'aire positive
+  entre triangles T3 et signale les deux identifiants par ordre croissant.
+  Ce diagnostic complète les contrôles de `validate()` sur les replis le long
+  d'une arête commune et les arêtes partagées par plus de deux triangles.
+  Un balayage des boîtes englobantes limite les paires à examiner. Pour chaque
+  paire candidate, le test des six arêtes utilise les coordonnées SI stockées
+  en arithmétique rationnelle exacte. Il détecte les croisements sans sommet
+  intérieur, les inclusions, les arêtes colinéaires avec les triangles du même
+  côté et les doublons géométriques d'identifiants distincts. Les contacts
+  d'aire nulle, même non conformes (nœuds pendants), les interfaces conformes,
+  les sommets communs et les contours de trous passent ce contrôle.
   Le modèle doit être un fichier régulier UTF-8
   lisible, de taille au plus 64 Mio, avec au plus 20 000 nœuds et
   4 000 triangles (borne prudente du calcul interactif, alignée sur
@@ -299,6 +313,49 @@ Il normalise les quatre contraintes par leur maximum absolu avant de calculer
 l'échelle en Pa. Si toutes les composantes sont nulles, le résultat attendu
 est nul.
 
+## Contrôle facultatif des interfaces T3 avant calcul
+
+```sh
+python3 ui/editor/run.py validate MODEL.json [--check-conformity] [--svg OUT.svg]
+```
+
+Avec `--check-conformity`, ce contrôle hors solveur termine en silence avec le code 0 en cas de succès.
+Le code 1 accompagne le détail des écarts sur stderr et le code 2 indique
+une erreur d'usage. La conformité seule ne garantit pas l'aptitude au calcul.
+
+`--svg OUT.svg` seul produit un diagnostic même si des interfaces sont
+non conformes (code 0 si la validation et l’écriture réussissent). Avec les
+deux options, dans un ordre quelconque, l’écriture précède le contrôle strict.
+Choisir un fichier distinct du modèle. Sans option, la validation habituelle
+reste inchangée.
+
+Dans `ui.editor`, `render_conformity_svg(model, title=None)` renvoie le SVG
+autonome en mémoire. `write_conformity_svg(model, path, title=None)` ou
+`model.write_conformity_svg(path, title=None)` écrit atomiquement le fichier
+(16 Mio maximum) et renvoie tous les écarts. Aucun script, aucune ressource
+externe, aucune soudure automatique. Les axes SI en mètres conservent les
+proportions 1:1. Même sans couleur, le losange distingue les nœuds coïncidents,
+la cible en croix indique un nœud pendant sur une arête pointillée et le
+segment tiret-point délimite le recouvrement des arêtes colinéaires.
+
+Depuis `ui.editor`, `check_interface_conformity(model)` (ou la méthode
+`model.check_interface_conformity()`) valide le modèle puis renvoie un tuple
+de `InterfaceIssue` avec les nœuds, triangles incidents et coordonnées SI.
+Les trois familles sont les nœuds distincts au même point
+(`coincident_nodes`), les nœuds strictement intérieurs à une arête
+(`hanging_node`) et les arêtes colinéaires distinctes qui se recouvrent
+sur une longueur positive (`collinear_edges`).
+
+Le partage d'une arête par les mêmes identifiants est conforme. Un trou
+sans contact ou un contact ponctuel par un sommet commun ne déclenche
+aucun écart. Des identifiants distincts au même point peuvent signaler un
+défaut de liaison, un contact ponctuel voulu ou une fissure volontaire.
+Pour exiger la conformité, `require_interface_conformity(model)` renvoie
+le modèle inchangé ou lève `ConformityError` avec les écarts dans `.issues`.
+Il n'y a aucune soudure automatique. Par défaut, `validate()`,
+`validate_ready_for_solve()` et `solve` continuent d'accepter les contacts
+d'aire nulle sous réserve des autres contrôles habituels.
+
 ## Tests
 
 Tests légers simulés, sans solveur, build, rendu ni mesure réelle
@@ -307,8 +364,15 @@ Tests légers simulés, sans solveur, build, rendu ni mesure réelle
 ```sh
 CATORY_EDITOR_REAL_TESTS=0 python3 -m unittest -v \
   ui.editor.tests.test_solve ui.editor.tests.test_provenance \
-  ui.editor.tests.test_edit ui.editor.tests.test_plane_strain
+  ui.editor.tests.test_edit ui.editor.tests.test_plane_strain \
+  ui.editor.tests.test_overlap ui.editor.tests.test_conformity \
+  ui.editor.tests.test_conformity_svg
 ```
+
+`test_conformity.py` couvre le diagnostic facultatif hors solveur.
+`test_conformity_svg.py` couvre l’export SVG. Les contrôles XML seuls
+ne permettent pas de juger la lisibilité du rendu. Inspecter visuellement
+le fichier ouvert dans un lecteur SVG, notamment les repères rapprochés.
 
 Ils couvrent le format texte exact, les unités/indexation 0-based, le facteur
 et ses sous-flux/débordements, les nombres Unicode, les collisions et liens,
@@ -316,11 +380,12 @@ les bornes interactives, le verrou unique et occupé, sa transmission au
 solveur enfant et sa tenue après mort brutale du pont, le préflight hôte et
 tous ancêtres cgroup avec swap exclu, les entrées malformées, les échecs
 solveur, les résultats invalides, la provenance/comparaison A/B, la commande
-`edit`, les déformations planes et l'écriture atomique. Par défaut, `RealSolveTests`,
-`RealProvenanceTests`, `RealEditWorkflowTests` et `RealPlaneStrainTests` sont sautées : aucun calcul
-Blood n'est lancé.
+`edit`, les déformations planes, les superpositions de triangles T3 et
+l'écriture atomique. Par défaut, les cinq classes d'essais réels ci-dessous
+sont ignorées et aucun calcul Blood n'est lancé.
 
-Essais réels (`RealSolveTests`, `RealProvenanceTests`, `RealEditWorkflowTests` et `RealPlaneStrainTests`),
+Essais réels (`RealSolveTests`, `RealProvenanceTests`, `RealEditWorkflowTests`,
+`RealPlaneStrainTests` et `RealOverlapTests`),
 à exécuter séparément **sous réservation du verrou partagé**. Chaque appel
 lance le pont une seule fois : un refus de verrou occupé échoue immédiatement,
 sans boucle, attente ni relance ; les épreuves en contraintes planes produisent
@@ -340,6 +405,9 @@ CATORY_EDITOR_REAL_TESTS=1 python3 -m unittest -v -f \
 
 CATORY_EDITOR_REAL_TESTS=1 python3 -m unittest -v -f \
   ui.editor.tests.test_plane_strain.RealPlaneStrainTests
+
+CATORY_EDITOR_REAL_TESTS=1 python3 -m unittest -v -f \
+  ui.editor.tests.test_overlap.RealOverlapTests
 ```
 
 Le préflight réel de 4 Gio, le verrou partagé et le solveur Blood `plane`
