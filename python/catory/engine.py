@@ -38,30 +38,33 @@ def find_binary(name, binary=None):
 
 
 def run(name, text, binary=None, workdir=None, timeout=None, options=(),
-        subcommand=None):
+        subcommand=None, pass_fds=()):
     """Writes `text` to a model file, runs the solver on it and returns its stdout.
 
     `subcommand` is inserted before `options` and the model path, as in
-    `plastic chain MODEL_FILE`.
+    `plastic chain MODEL_FILE`. `pass_fds` lists file descriptors inherited by
+    the solver process and kept open for its whole lifetime.
     """
     return run_captured(name, text, binary=binary, workdir=workdir,
                         timeout=timeout, options=options,
-                        subcommand=subcommand)[0]
+                        subcommand=subcommand, pass_fds=pass_fds)[0]
 
 
 def run_captured(name, text, binary=None, workdir=None, timeout=None, options=(),
-                 subcommand=None):
+                 subcommand=None, pass_fds=()):
     """Same as `run`, returning `(stdout, stderr)` as text."""
     executable = find_binary(name, binary)
     if workdir is None:
         with tempfile.TemporaryDirectory(prefix="catory-") as folder:
-            return _run_in(Path(folder), name, executable, text, timeout, options, subcommand)
+            return _run_in(Path(folder), name, executable, text, timeout, options,
+                           subcommand, pass_fds)
     folder = Path(workdir).absolute()
     folder.mkdir(parents=True, exist_ok=True)
-    return _run_in(folder, name, executable, text, timeout, options, subcommand)
+    return _run_in(folder, name, executable, text, timeout, options, subcommand,
+                   pass_fds)
 
 
-def _run_in(folder, name, executable, text, timeout, options, subcommand):
+def _run_in(folder, name, executable, text, timeout, options, subcommand, pass_fds):
     model, results = folder / "model.txt", folder / "results.txt"
     model.write_text(text, encoding="utf-8")
     args = [str(executable)]
@@ -72,7 +75,8 @@ def _run_in(folder, name, executable, text, timeout, options, subcommand):
     try:
         with results.open("wb") as out:
             done = subprocess.run(args, stdout=out,
-                                  stderr=subprocess.PIPE, timeout=timeout)
+                                  stderr=subprocess.PIPE, timeout=timeout,
+                                  pass_fds=tuple(pass_fds))
     except subprocess.TimeoutExpired:
         raise SolverError(f"{name} solver exceeded the timeout of {timeout} s") from None
     except OSError as error:

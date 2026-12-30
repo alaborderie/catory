@@ -1,0 +1,587 @@
+namespace thermal;
+
+/// Assembled transient matrices over all nodes, all sharing the same CSR
+/// sparsity pattern and physical conductance scale `factor` (W/K):
+/// `a_total = m_dt + k_cond + k_robin`, where `m_dt = M / dt`.
+pub struct TransientAssembly {
+    a_total: fem.Csr,
+    k_cond: fem.Csr,
+    m_dt: fem.Csr,
+    factor: fem.Wide,
+}
+
+@derive(Copy)
+pub enum TransientError {
+    Range,
+    Solve { error: fem.SolveError },
+    Energy { error: EnergyError },
+}
+
+pub struct StepResult {
+    step: u64,
+    time_s: f64,
+    temperature: Vec<f64>,
+    reaction: Vec<f64>,
+    flux: Vec<f64>,
+    iterations: u64,
+    residual: f64,
+    factor_bytes: u64,
+    boundary_flux: f64,
+    convection_heat: f64,
+    held: f64,
+    storage: f64,
+    imbalance: f64,
+}
+
+pub struct TransientResults {
+    parts: u64,
+    free: u64,
+    steps: Vec<StepResult>,
+}
+
+fn element_volume(model: Model, s: Simplex) -> fem.Wide {
+    let size_w = fem.wide(s.size)
+    let base = fem.wide(s.measure).times(size_w).times(size_w)
+    if model.dim == 2 { base.times(fem.wide(model.thickness)) } else { base.times(size_w) }
+}
+
+/// Assembles `k_cond`, `m_dt = M / dt`, and `a_total = m_dt + k_cond + k_robin`,
+/// scaled by a single power-of-two/wide conductance `factor` (W/K).
+pub fn assemble_transient(model: Model, simplices: Vec<Simplex>) -> TransientAssembly fails { ElementError } {
+    let dim = model.dim
+    let corners = model.corners()
+    let elements = model.elements()
+    let largest = 0.0
+    let k_ref = 0.0
+    let cv_ref = 0.0
+    for e in 0..elements {
+        largest = std.num.max(largest, simplices[e].size)
+        k_ref = std.num.max(k_ref, model.element_conductivity[e])
+        cv_ref = std.num.max(cv_ref, model.element_capacity[e])
+    }
+    let length = f64.from_bits(largest.to_bits() & 0x7ff0_0000_0000_0000)
+    let k_length = if dim == 2 { model.thickness } else { length }
+    let k_scale = fem.wide(k_ref).times(fem.wide(k_length))
+    let len_w = fem.wide(length)
+    let vol_scale = if dim == 2 {
+        fem.wide(model.thickness).times(len_w).times(len_w)
+    } else {
+        len_w.times(len_w).times(len_w)
+    }
+    let dt_w = fem.wide(model.dt)
+    let m_scale = fem.wide(cv_ref).times(vol_scale).over(dt_w)
+    let factor = if m_scale.exponent > k_scale.exponent { m_scale } else { k_scale }
+
+    let k_cond = fem.pattern(model.nodes(), model.conn.view_of(), corners, 1)
+    let m_dt = fem.pattern(model.nodes(), model.conn.view_of(), corners, 1)
+    let a_total = fem.pattern(model.nodes(), model.conn.view_of(), corners, 1)
+    let mass_denom = fem.wide((corners * (corners + 1)).to_f64())
+
+    for e in 0..elements {
+        let ratio = if dim == 2 { 1.0 } else { simplices[e].size / length }
+        if !(ratio > MIN_SIZE_RATIO) { fail ElementError.TooSmall { element: e } }
+
+        let k_ratio = fem.wide(model.element_conductivity[e]).over(fem.wide(k_ref)).value()
+        if !std.f64.is_finite(k_ratio) || !(k_ratio >= std.f64.MIN_POSITIVE) {
+            fail ElementError.ConductivityRange { element: e }
+        }
+        let cv_ratio = fem.wide(model.element_capacity[e]).over(fem.wide(cv_ref)).value()
+        if !std.f64.is_finite(cv_ratio) || !(cv_ratio >= std.f64.MIN_POSITIVE) {
+            fail ElementError.CapacityRange { element: e }
+        }
+
+        let e_k_scale = fem.wide(model.element_conductivity[e])
+            .times(fem.wide(if dim == 2 { model.thickness } else { simplices[e].size }))
+            .over(factor)
+        for i in 0..corners {
+            let gi = simplices[e].g[i]
+            for j in 0..corners {
+                let gj = simplices[e].g[j]
+                let raw = (gi[0] * gj[0] + gi[1] * gj[1] + gi[2] * gj[2]) * simplices[e].measure
+                let entry = if raw == 0.0 { 0.0 } else {
+                    let out = fem.wide(raw).times(e_k_scale).value()
+                    if !std.f64.is_finite(out) { fail ElementError.ConductivityRange { element: e } }
+                    out
+                }
+                let ni = model.conn[corners * e + i]
+                let nj = model.conn[corners * e + j]
+                k_cond.add(ni, nj, entry)
+                a_total.add(ni, nj, entry)
+            }
+        }
+
+        let vol_w = element_volume(model, simplices[e])
+        let m_elem = fem.wide(model.element_capacity[e]).times(vol_w).over(dt_w).over(factor)
+        let off_w = m_elem.over(mass_denom)
+        let diag_w = off_w.times(fem.wide(2.0))
+        let off = off_w.value()
+        let diag = diag_w.value()
+        if !std.f64.is_finite(off) || !std.f64.is_finite(diag)
+            || (m_scale.exponent >= k_scale.exponent
+                && (std.f64.abs(off) < std.f64.MIN_POSITIVE || std.f64.abs(diag) < std.f64.MIN_POSITIVE))
+        {
+            fail ElementError.CapacityRange { element: e }
+        }
+        for i in 0..corners {
+            let ni = model.conn[corners * e + i]
+            for j in 0..corners {
+                let nj = model.conn[corners * e + j]
+                let entry = if i == j { diag } else { off }
+                m_dt.add(ni, nj, entry)
+                a_total.add(ni, nj, entry)
+            }
+        }
+    }
+
+    if !model.convections.is_empty() {
+        let thickness = fem.wide(model.thickness)
+        let denom = fem.wide((dim * (dim + 1)).to_f64())
+        let conv_keys: Vec<u64> = Vec.new()
+        for c in model.convections {
+            conv_keys.push(facet_key(c.nodes, dim, model.nodes()))
+        }
+        let faces = chains(conv_keys)
+        for i in 0..model.convections.len() {
+            if !faces.head[i] { continue }
+            let nodes = model.convections[i].nodes
+            let h_sum = exact()
+            let at = i
+            for _ in 0..model.convections.len() {
+                h_sum.add(model.convections[at].h)
+                at = faces.next[at]
+                if at == model.convections.len() { break }
+            }
+            let h_total = h_sum.value()
+            if !std.f64.is_finite(h_total) || !(h_total > 0.0) {
+                fail ElementError.ConvectionRange
+            }
+            let area = facet_measure(model, nodes)
+            let total_cond = fem.wide(h_total).times(thickness).times(area)
+            let off_w = total_cond.over(factor).over(denom)
+            let diag_w = off_w.times(fem.wide(2.0))
+            let off = off_w.value()
+            let diag = diag_w.value()
+            if !std.f64.is_finite(off) || !std.f64.is_finite(diag) {
+                fail ElementError.ConvectionRange
+            }
+            for a in 0..dim {
+                for b in 0..dim {
+                    a_total.add(nodes[a], nodes[b], if a == b { diag } else { off })
+                }
+            }
+        }
+    }
+
+    TransientAssembly { a_total, k_cond, m_dt, factor }
+}
+
+/// Runs `model.steps` Backward Euler time steps with consistent heat capacity.
+pub fn solve_transient(
+    model: Model, simplices: Vec<Simplex>, ta: TransientAssembly, method: fem.Method, parts: u64,
+) -> TransientResults fails { TransientError } {
+    let nodes = model.nodes()
+    let dim = model.dim
+    let corners = model.corners()
+    let has_conv = !model.convections.is_empty()
+    let comps = fem.components(ta.a_total, model.fixed.view_of())
+
+    let start: Vec<u64> = Vec.new()
+    for _ in 0..comps.count + 1 { start.push(0) }
+    let free = 0u64
+    for node in 0..nodes {
+        if model.fixed[node] { continue }
+        start[comps.of_dof[node] + 1] = start[comps.of_dof[node] + 1] + 1
+        free = free + 1
+    }
+    for c in 0..comps.count { start[c + 1] = start[c + 1] + start[c] }
+    let members: Vec<u64> = Vec.new()
+    for _ in 0..free { members.push(0) }
+    let filled: Vec<u64> = Vec.new()
+    for c in 0..comps.count { filled.push(start[c]) }
+    for node in 0..nodes {
+        if model.fixed[node] { continue }
+        let c = comps.of_dof[node]
+        members[filled[c]] = node
+        filled[c] = filled[c] + 1
+    }
+
+    let comp_conv: Vec<Vec<u64>> = Vec.new()
+    let node_conv: Vec<Vec<u64>> = Vec.new()
+    let fixed_conv: Vec<Vec<u64>> = Vec.new()
+    if has_conv {
+        for _ in 0..comps.count { comp_conv.push(Vec.new()) }
+        for _ in 0..nodes {
+            node_conv.push(Vec.new())
+            fixed_conv.push(Vec.new())
+        }
+        for idx in 0..model.convections.len() {
+            let conv = model.convections[idx]
+            for a in 0..dim {
+                let node = conv.nodes[a]
+                if model.fixed[node] {
+                    fixed_conv[node].push(idx)
+                } else {
+                    node_conv[node].push(idx)
+                    let comp = comps.of_dof[node]
+                    let seen = false
+                    for prev in 0..a {
+                        let other = conv.nodes[prev]
+                        if !model.fixed[other] && comps.of_dof[other] == comp { seen = true }
+                    }
+                    if !seen { comp_conv[comp].push(idx) }
+                }
+            }
+        }
+    }
+
+    let prev_base: Vec<f64> = Vec.new()
+    let prev_offset = fem.zeros(nodes)
+    for node in 0..nodes { prev_base.push(model.initial_temperature[node]) }
+    let local: Vec<u64> = Vec.new()
+    for _ in 0..nodes { local.push(nodes) }
+
+    let dim_w = fem.wide(dim.to_f64())
+    let denom = fem.wide((dim * (dim + 1)).to_f64())
+    let half_denom = fem.wide((dim * (dim + 1) / 2).to_f64())
+    let dt_w = fem.wide(model.dt)
+    let corners_w = fem.wide(corners.to_f64())
+    let history: Vec<StepResult> = Vec.new()
+
+    for step in 1..model.steps + 1 {
+        let time_s = step.to_f64() * model.dt
+        if !std.f64.is_finite(time_s) { fail TransientError.Range }
+
+        let field = Field {
+            base: Vec.new(), offset: fem.zeros(nodes), residual_w: fem.zeros(nodes),
+            free, iterations: 0, residual: 0.0, factor_bytes: 0,
+        }
+        let delta = fem.zeros(nodes)
+        for node in 0..nodes {
+            if model.fixed[node] {
+                delta[node] = (model.temperature[node] - prev_base[node]) - prev_offset[node]
+                if !std.f64.is_finite(delta[node]) { fail TransientError.Range }
+                field.base.push(model.temperature[node])
+            } else {
+                field.base.push(prev_base[node])
+                field.offset[node] = prev_offset[node]
+            }
+        }
+
+        // Incremental Backward Euler: solve (M/dt + K_cond + K_R) dT =
+        // F_src+flux - K_cond T^{k-1} + K_R (T_amb - T^{k-1}) per component.
+        // The RHS is purely physical heat imbalance (independent of M/dt and
+        // invariant to large common temperature offsets), so CG accuracy stays
+        // tight even when (M/dt) >> K.
+        for c in 0..comps.count {
+            let used: Vec<u64> = Vec.new()
+            for m in start[c]..start[c + 1] {
+                let row = members[m]
+                local[row] = 0
+                used.push(row)
+            }
+            for m in start[c]..start[c + 1] {
+                let row = members[m]
+                for at in ta.a_total.start[row]..ta.a_total.start[row + 1] {
+                    let col = ta.a_total.col[at]
+                    if !model.fixed[col] || ta.a_total.val[at] == 0.0 || local[col] != nodes { continue }
+                    local[col] = 0
+                    used.push(col)
+                }
+            }
+            if has_conv {
+                for idx in comp_conv[c] {
+                    let conv = model.convections[idx]
+                    for a in 0..dim {
+                        let col = conv.nodes[a]
+                        if !model.fixed[col] || local[col] != nodes { continue }
+                        local[col] = 0
+                        used.push(col)
+                    }
+                }
+            }
+            used.sort()
+            for i in 0..used.len() { local[used[i]] = i }
+
+            let sub = fem.Csr { start: Vec.new(), col: Vec.new(), val: Vec.new() }
+            sub.start.push(0)
+            let fixed: Vec<bool> = Vec.new()
+            let relative = fem.zeros(used.len())
+            let load = fem.zeros(used.len())
+            for i in 0..used.len() {
+                let row = used[i]
+                fixed.push(model.fixed[row])
+                if model.fixed[row] {
+                    relative[i] = delta[row]
+                } else {
+                    let rhs = exact()
+                    rhs.add(model.load[row])
+                    // - (K_cond T^{k-1})_row = sum_{col != row} K_cond[row, col] * (T^{k-1}_row - T^{k-1}_col)
+                    for at in ta.k_cond.start[row]..ta.k_cond.start[row + 1] {
+                        let col = ta.k_cond.col[at]
+                        let kval = ta.k_cond.val[at]
+                        if col == row || kval == 0.0 { continue }
+                        let dt_c = (prev_base[row] - prev_base[col]) + (prev_offset[row] - prev_offset[col])
+                        if !std.f64.is_finite(dt_c) { fail TransientError.Range }
+                        let term = fem.wide(kval).times(ta.factor).times(fem.wide(dt_c)).value()
+                        if !std.f64.is_finite(term) { fail TransientError.Range }
+                        rhs.add(term)
+                    }
+                    // + (K_R (T_amb - T^{k-1}))_row
+                    if has_conv {
+                        for idx in node_conv[row] {
+                            let conv = model.convections[idx]
+                            for b in 0..dim {
+                                let nb = conv.nodes[b]
+                                let dt_r = (conv.ambient - prev_base[nb]) - prev_offset[nb]
+                                if !std.f64.is_finite(dt_r) { fail TransientError.Range }
+                                let coeff_w = conv.conductance.over(if nb == row { half_denom } else { denom })
+                                let term = coeff_w.times(fem.wide(dt_r)).value()
+                                if !std.f64.is_finite(term) { fail TransientError.Range }
+                                rhs.add(term)
+                            }
+                        }
+                    }
+                    let total_rhs = rhs.value()
+                    if !std.f64.is_finite(total_rhs) { fail TransientError.Range }
+                    load[i] = total_rhs
+                    for at in ta.a_total.start[row]..ta.a_total.start[row + 1] {
+                        if ta.a_total.val[at] == 0.0 { continue }
+                        sub.col.push(local[ta.a_total.col[at]])
+                        sub.val.push(ta.a_total.val[at])
+                    }
+                }
+                sub.start.push(sub.col.len())
+            }
+            let solution = try {
+                fem.solve_with(sub, fixed.view_of(), relative.view_of(), load.view_of(), ta.factor, method)?
+            } catch {
+                error => {
+                    let global = match error {
+                        .Singular { dof } => fem.SolveError.Singular { dof: used[dof] },
+                        _ => error,
+                    }
+                    fail TransientError.Solve { error: global }
+                },
+            }
+            for i in 0..used.len() {
+                let node = used[i]
+                local[node] = nodes
+                if fixed[i] { continue }
+                delta[node] = solution.u[i]
+                field.offset[node] = prev_offset[node] + solution.u[i]
+                if !std.f64.is_finite(field.offset[node]) { fail TransientError.Range }
+                field.residual_w[node] = solution.reaction[i]
+            }
+            field.iterations = field.iterations + solution.iterations
+            field.residual = std.num.max(field.residual, solution.residual)
+            field.factor_bytes = std.num.max(field.factor_bytes, solution.factor_bytes)
+        }
+
+        let temperature = fem.zeros(nodes)
+        for i in 0..nodes {
+            temperature[i] = field.temperature(i)
+            if !std.f64.is_finite(temperature[i]) { fail TransientError.Range }
+        }
+        let flux: Vec<f64> = Vec.new()
+        for e in 0..model.elements() {
+            let Some(q) = heat_flux(model, simplices[e], e, field) else { fail TransientError.Range }
+            for a in 0..dim { flux.push(q[a]) }
+        }
+
+        // Exact step energy balance and nodal reactions (including thermal storage).
+        let reaction = fem.zeros(nodes)
+        let held = exact()
+        for node in 0..nodes {
+            if !model.fixed[node] {
+                reaction[node] = field.residual_w[node]
+                continue
+            }
+            let own = exact()
+            let terms = std.f64.abs(model.load[node])
+            let lost = false
+            for at in ta.k_cond.start[node]..ta.k_cond.start[node + 1] {
+                let other = ta.k_cond.col[at]
+                if other == node || ta.k_cond.val[at] == 0.0 { continue }
+                let dt_c = field.difference(node, other)
+                if !std.f64.is_finite(dt_c) { fail TransientError.Energy { error: EnergyError.Range } }
+                let exactly = fem.wide(ta.k_cond.val[at]).times(ta.factor).times(fem.wide(dt_c))
+                let term = exactly.value()
+                if !std.f64.is_finite(term) { fail TransientError.Energy { error: EnergyError.Range } }
+                if exactly.mantissa != 0.0 && std.f64.abs(term) < std.f64.MIN_POSITIVE { lost = true }
+                terms = terms + std.f64.abs(term)
+                own.add(term)
+                held.add(term)
+            }
+            for at in ta.m_dt.start[node]..ta.m_dt.start[node + 1] {
+                let col = ta.m_dt.col[at]
+                if ta.m_dt.val[at] == 0.0 { continue }
+                let d_t = delta[col]
+                if !std.f64.is_finite(d_t) { fail TransientError.Energy { error: EnergyError.Range } }
+                let exactly = fem.wide(ta.m_dt.val[at]).times(ta.factor).times(fem.wide(d_t))
+                let term = exactly.value()
+                if !std.f64.is_finite(term) { fail TransientError.Energy { error: EnergyError.Range } }
+                if exactly.mantissa != 0.0 && std.f64.abs(term) < std.f64.MIN_POSITIVE { lost = true }
+                terms = terms + std.f64.abs(term)
+                own.add(term)
+                held.add(term)
+            }
+            if has_conv {
+                for idx in fixed_conv[node] {
+                    let conv = model.convections[idx]
+                    for b in 0..dim {
+                        let nb = conv.nodes[b]
+                        let dt_r = field.difference_to(nb, conv.ambient)
+                        if !std.f64.is_finite(dt_r) { fail TransientError.Energy { error: EnergyError.Range } }
+                        let coeff_w = conv.conductance.over(if nb == node { half_denom } else { denom })
+                        let exactly = coeff_w.times(fem.wide(dt_r))
+                        let term = exactly.value()
+                        if !std.f64.is_finite(term) { fail TransientError.Energy { error: EnergyError.Range } }
+                        if exactly.mantissa != 0.0 && std.f64.abs(term) < std.f64.MIN_POSITIVE { lost = true }
+                        terms = terms + std.f64.abs(term)
+                        own.add(term)
+                        held.add(term)
+                    }
+                }
+            }
+            own.add(0.0 - model.load[node])
+            if lost && terms < RESOLVED { fail TransientError.Energy { error: EnergyError.Underflow } }
+            let value = own.value()
+            if !std.f64.is_finite(value) { fail TransientError.Energy { error: EnergyError.Range } }
+            reaction[node] = value
+        }
+        held.merge(model.on_supports, -1)
+
+        let storage = exact()
+        for e in 0..model.elements() {
+            let vol_w = element_volume(model, simplices[e])
+            let share_w = fem.wide(model.element_capacity[e]).times(vol_w).over(dt_w).over(corners_w)
+            for k in 0..corners {
+                let node = model.conn[corners * e + k]
+                let d_t = delta[node]
+                if !std.f64.is_finite(d_t) { fail TransientError.Energy { error: EnergyError.Range } }
+                let term = share_w.times(fem.wide(d_t)).value()
+                if !std.f64.is_finite(term) { fail TransientError.Energy { error: EnergyError.Range } }
+                storage.add(term)
+            }
+        }
+
+        let conv_heat = exact()
+        if has_conv {
+            for conv in model.convections {
+                let share_w = conv.conductance.over(dim_w)
+                for b in 0..dim {
+                    let dt_in = 0.0 - field.difference_to(conv.nodes[b], conv.ambient)
+                    if !std.f64.is_finite(dt_in) { fail TransientError.Energy { error: EnergyError.Range } }
+                    let term = share_w.times(fem.wide(dt_in)).value()
+                    if !std.f64.is_finite(term) { fail TransientError.Energy { error: EnergyError.Range } }
+                    conv_heat.add(term)
+                }
+            }
+        }
+
+        let total_boundary = exact()
+        total_boundary.merge(model.boundary_exact, 1)
+        if has_conv { total_boundary.merge(conv_heat, 1) }
+
+        let imbalance = exact()
+        imbalance.merge(held, 1)
+        imbalance.merge(model.supplied, 1)
+        if has_conv { imbalance.merge(conv_heat, 1) }
+        imbalance.merge(storage, -1)
+
+        let held_val = held.value()
+        let boundary_val = if has_conv { total_boundary.value() } else { model.boundary }
+        let conv_val = if has_conv { conv_heat.value() } else { 0.0 }
+        let storage_val = storage.value()
+        let imbalance_val = imbalance.value()
+        for total in [held_val, boundary_val, conv_val, storage_val, imbalance_val, model.source] {
+            if !std.f64.is_finite(total) { fail TransientError.Energy { error: EnergyError.Range } }
+        }
+        let gap = exact()
+        for total in [model.source, boundary_val, held_val, 0.0 - storage_val, 0.0 - imbalance_val] {
+            gap.add(total)
+        }
+        let size = std.f64.abs(model.source) + std.f64.abs(boundary_val) + std.f64.abs(held_val)
+            + std.f64.abs(storage_val) + std.f64.abs(imbalance_val)
+        if std.f64.abs(gap.value()) > CLOSURE * size { fail TransientError.Energy { error: EnergyError.Open } }
+
+        history.push(StepResult {
+            step,
+            time_s,
+            temperature,
+            reaction,
+            flux,
+            iterations: field.iterations,
+            residual: field.residual,
+            factor_bytes: field.factor_bytes,
+            boundary_flux: boundary_val,
+            convection_heat: conv_val,
+            held: held_val,
+            storage: storage_val,
+            imbalance: imbalance_val,
+        })
+        prev_base = field.base
+        prev_offset = field.offset
+    }
+
+    TransientResults { parts, free, steps: history }
+}
+
+pub fn write_transient(model: Model, method: fem.Method, tr: TransientResults) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    let dim = model.dim
+    let nodes = model.nodes()
+    let elements = model.elements()
+    let parts = tr.parts
+    let free = tr.free
+    let dt = model.dt
+    let steps = model.steps
+    let source = model.source
+    let neumann = model.boundary
+    let conv_facets = model.convection_facets
+    let has_conv = !model.convections.is_empty()
+
+    out.push_str("# catory thermal: dimension $dim nodes $nodes elements $elements parts $parts\n")
+    out.push_str("# dofs total $nodes free $free\n")
+    out.push_str("# transient scheme backward_euler dt $dt steps $steps\n")
+    for s in tr.steps {
+        let step_id = s.step
+        let time_s = s.time_s
+        let boundary = s.boundary_flux
+        let held = s.held
+        let storage = s.storage
+        let imbalance = s.imbalance
+        out.push_str("# step $step_id time_s $time_s\n")
+        out.push_str(fem.solver_line(method, s.iterations, s.residual, s.factor_bytes))
+        out.push_str("# energy source_W $source boundary_flux_W $boundary reaction_W $held storage_W $storage imbalance_W $imbalance\n")
+        if has_conv {
+            let conv_heat = s.convection_heat
+            out.push_str("# convection heat_W $conv_heat neumann_flux_W $neumann facets $conv_facets\n")
+        }
+        out.push_str(if dim == 2 { "# node id x_m y_m T reaction_W\n" } else { "# node id x_m y_m z_m T reaction_W\n" })
+        for i in 0..nodes {
+            let id = i + 1
+            out.push_str("node $id")
+            for a in 0..dim {
+                let x = model.coords[dim * i + a]
+                out.push_str(" $x")
+            }
+            let t = s.temperature[i]
+            let r = s.reaction[i]
+            out.push_str(" $t $r\n")
+            fem.flush(mut out, false)?
+        }
+        out.push_str(if dim == 2 { "# element id qx_W_m2 qy_W_m2\n" } else { "# element id qx_W_m2 qy_W_m2 qz_W_m2\n" })
+        for e in 0..elements {
+            let id = e + 1
+            out.push_str("element $id")
+            for a in 0..dim {
+                let q = s.flux[dim * e + a]
+                out.push_str(" $q")
+            }
+            out.push_str("\n")
+            fem.flush(mut out, false)?
+        }
+    }
+    fem.flush(mut out, true)?
+}

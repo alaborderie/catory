@@ -46,6 +46,12 @@ pub struct Model {
     on_supports: Exact,
     convections: Vec<Convection>,
     convection_facets: u64,
+    is_transient: bool,
+    dt: f64,
+    steps: u64,
+    capacity: f64,
+    element_capacity: Vec<f64>,
+    initial_temperature: Vec<f64>,
 }
 
 pub fn Model.nodes(m: Model) -> u64 { m.coords.len() / m.dim }

@@ -410,7 +410,7 @@ class PlaneModelApi(unittest.TestCase):
         model.fix("xmax", ux=0.001)
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
-            model.solve(workdir=folder)
+            real = model.solve(workdir=folder)
             reply = (folder / "results.txt").read_text(encoding="utf-8")
             (folder / "reply").write_text(reply, encoding="utf-8")
             fake = folder / "fake-plane"
@@ -420,17 +420,18 @@ class PlaneModelApi(unittest.TestCase):
             fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
             diag = folder / "diag"
 
+            r0, r1 = real.fraction_history
             good = (
-                "# fraction 0.5: newton iterations 0 accepted_residual_norm 1e-12 "
-                "sum_rx_N 10.0 sum_fy_N 0.0\n"
-                "# fraction 1.0: newton iterations 0 accepted_residual_norm 1e-12 "
-                "sum_rx_N 20.0 sum_fy_N 0.0\n"
+                f"# fraction 0.5: newton iterations 0 accepted_residual_norm {r0.accepted_residual_norm!r} "
+                f"sum_rx_N {r0.sum_rx_N!r} sum_fy_N {r0.sum_fy_N!r}\n"
+                f"# fraction 1.0: newton iterations 0 accepted_residual_norm {real.residual!r} "
+                f"sum_rx_N {r1.sum_rx_N!r} sum_fy_N {r1.sum_fy_N!r}\n"
                 "timing tasks=1 parse_ns=1 assembly_ns=2 supports_ns=3 "
                 "solve_ns=4 total_ns=5\n")
             diag.write_text(good, encoding="utf-8")
             result = model.solve(binary=fake)
             self.assertEqual([r.sum_rx_N for r in result.fraction_history],
-                             [10.0, 20.0])
+                             [r0.sum_rx_N, r1.sum_rx_N])
 
             node = next(line for line in reply.splitlines() if line.startswith("node 1 "))
             for token in ("1_2", "1e-999"):
@@ -440,8 +441,13 @@ class PlaneModelApi(unittest.TestCase):
                 with self.subTest(token=token), self.assertRaises(catory.OutputError):
                     model.solve(binary=fake)
             (folder / "reply").write_text(reply)
-            diag.write_text(good.replace("10.0", "0e-999").replace("20.0", "5e-324"))
-            history = model.solve(binary=fake).fraction_history
+            tiny_diag = (
+                "# fraction 0.5: newton iterations 0 accepted_residual_norm 1e-12 "
+                "sum_rx_N 0e-999 sum_fy_N 0.0\n"
+                "# fraction 1.0: newton iterations 0 accepted_residual_norm 1e-12 "
+                "sum_rx_N 5e-324 sum_fy_N 0.0\n")
+            history = catory.results.parse_fraction_history(
+                tiny_diag, (0.5, 1.0), plastic=False)
             self.assertEqual([r.sum_rx_N for r in history], [0.0, 5e-324])
             diag.write_text(good)
             # The same summary-only reply must never stand in for Newton,
@@ -461,11 +467,15 @@ class PlaneModelApi(unittest.TestCase):
                 "old format": (
                     "# fraction 0.5: newton iterations 0 accepted_residual_norm 1e-12\n"
                     "# fraction 1.0: newton iterations 0 accepted_residual_norm 1e-12\n"),
-                "underflow": good.replace("10.0", "1e-999"),
-                "numeric separator": good.replace("10.0", "1_2"),
-                "unexpected linear trace": start.replace("norm 1.0", "norm 1e-12") + good,
-                "non-finite sum": good.replace("10.0", "nan"),
-                "wrong fraction": good.replace("fraction 0.5", "fraction 0.25"),
+                "underflow": good.replace(f"sum_rx_N {r0.sum_rx_N!r}",
+                                          "sum_rx_N 1e-999", 1),
+                "numeric separator": good.replace(f"sum_rx_N {r0.sum_rx_N!r}",
+                                                  "sum_rx_N 1_2", 1),
+                "unexpected linear trace": start.replace(
+                    "norm 1.0", f"norm {r0.accepted_residual_norm!r}") + good,
+                "non-finite sum": good.replace(f"sum_rx_N {r0.sum_rx_N!r}",
+                                               "sum_rx_N nan", 1),
+                "wrong fraction": good.replace("fraction 0.5", "fraction 0.25", 1),
                 "extra summary": good
                 + "# fraction 1.0: newton iterations 0 accepted_residual_norm 1e-12 "
                   "sum_rx_N 30.0 sum_fy_N 0.0\n",
@@ -473,11 +483,13 @@ class PlaneModelApi(unittest.TestCase):
                 "blank": good + "\n",
                 "trailing iteration": good
                 + "# fraction 1.0: iteration 1 residual_norm 1e-13\n",
-                "non-finite residual": good.replace("accepted_residual_norm 1e-12",
-                                                    "accepted_residual_norm inf", 1),
+                "non-finite residual": good.replace(
+                    f"accepted_residual_norm {r0.accepted_residual_norm!r}",
+                    "accepted_residual_norm inf", 1),
             }
             for name, text in bad.items():
                 with self.subTest(name=name):
+                    self.assertNotEqual(text, good, name)
                     diag.write_text(text, encoding="utf-8")
                     with self.assertRaises(catory.OutputError):
                         model.solve(binary=fake)

@@ -121,6 +121,8 @@ pub fn parse(text: str) -> Input fails { InputError } {
     let formulation = 0u8
     let has_solver = false
     let experimental_line_search = false
+    let sparse_elastic_direct = false
+    let sparse_factor_limit_bytes = 0u64
     let node_drafts: Vec<CoupledNodeDraft> = Vec.new()
     let element_drafts: Vec<CoupledElementDraft> = Vec.new()
     let boundary_drafts: Vec<CoupledBoundaryDraft> = Vec.new()
@@ -242,11 +244,36 @@ pub fn parse(text: str) -> Input fails { InputError } {
             }
             has_net_volume = true
         } else if f[0] == "solver" {
-            expect(line, f, 2, "solver experimental_line_search")?
-            if has_solver { fail InputError.Line { line, reason: "solver option is given twice" } }
-            if f[1] == "experimental_line_search" {
+            if f.len() == 2 && f[1] == "experimental_line_search" {
+                if has_solver { fail InputError.Line { line, reason: "solver option is given twice" } }
                 experimental_line_search = true
+            } else if f.len() >= 2 && f[1] == "sparse_elastic_direct" {
+                if has_solver { fail InputError.Line { line, reason: "solver option is given twice" } }
+                if f.len() > 3 {
+                    fail InputError.Line { line, reason: "expected: solver sparse_elastic_direct [MiB|nKiB]" }
+                }
+                sparse_elastic_direct = true
+                sparse_factor_limit_bytes = 64u64 * 1048576
+                if f.len() == 3 {
+                    let token = f[2].clone()
+                    if token.ends_with("KiB") {
+                        if token.len() == 3 { fail InputError.Line { line, reason: "missing integer before KiB" } }
+                        let kib = index_number(line, token[0..token.len() - 3])?
+                        if kib == 0 || kib > 4194304 {
+                            fail InputError.Line { line, reason: "factor limit must be in 1..4194304 KiB" }
+                        }
+                        sparse_factor_limit_bytes = kib * 1024
+                    } else {
+                        let mib = index_number(line, token)?
+                        if mib == 0 || mib > 4096 {
+                            fail InputError.Line { line, reason: "factor limit must be in 1..4096 MiB" }
+                        }
+                        sparse_factor_limit_bytes = mib * 1048576
+                    }
+                }
             } else {
+                expect(line, f, 2, "solver experimental_line_search")?
+                if has_solver { fail InputError.Line { line, reason: "solver option is given twice" } }
                 fail InputError.Line { line, reason: "unknown solver option '${f[1]}'" }
             }
             has_solver = true
@@ -338,8 +365,16 @@ pub fn parse(text: str) -> Input fails { InputError } {
         if !has_bar { fail InputError.Model { reason: "missing 'bar' line" } }
         if drafts.is_empty() { fail InputError.Model { reason: "no 'segment' line" } }
         if coupled_loads.is_empty() { fail InputError.Model { reason: "no 'load' step" } }
+        if sparse_elastic_direct {
+            if node_count == 0 || node_count > COUPLED_SPARSE_MAX_NODES {
+                fail InputError.Model { reason: "coupled geometry: node count is outside 1..$COUPLED_SPARSE_MAX_NODES" }
+            }
+        }
         if node_drafts.len() != node_count {
             fail InputError.Model { reason: "expected $node_count 'node' lines, got ${node_drafts.len()}" }
+        }
+        if !sparse_elastic_direct && node_count > COUPLED_MAX_NODES {
+            fail InputError.Model { reason: "coupled geometry: node count is outside 1..$COUPLED_MAX_NODES" }
         }
         let coords: Vec<f64> = Vec.new()
         for _ in 0..2 * node_count { coords.push(0.0) }
@@ -377,7 +412,7 @@ pub fn parse(text: str) -> Input fails { InputError } {
         let steel = try { steel_material(es, fy, hs)? } catch {
             e => fail InputError.Model { reason: describe_steel(e) },
         }
-        let solver = CoupledSolver { experimental_line_search }
+        let solver = CoupledSolver { experimental_line_search, sparse_elastic_direct, sparse_factor_limit_bytes }
         let model = try { coupled_model(
             coupled_ec, coupled_nu, coupled_mazars, coupled_k0, coupled_at, coupled_bt,
             steel, thickness, formulation,

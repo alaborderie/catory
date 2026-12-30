@@ -31,7 +31,8 @@ from .results import (At2ElementRecord, At2FractionRecord, At2NodeRecord,
                       MazarsElementRecord, MazarsFractionRecord,
                       MechanicalResult, SolidFractionRecord,
                       SolidFrictionFractionRecord, SolidFrictionNodeRecord,
-                      SolidHyperelasticFractionRecord, ThermalResult)
+                      SolidHyperelasticFractionRecord, ThermalResult,
+                      ThermalStepResult, ThermalTransientResult)
 
 __all__ = [
     "At2ElementRecord", "At2FractionRecord", "At2NodeRecord",
@@ -53,6 +54,7 @@ __all__ = [
     "PlasticChain", "PlasticHistory", "PlasticMaterial", "PlasticState", "PlasticStep",
     "SolidFractionRecord", "SolidFrictionFractionRecord",
     "SolidFrictionNodeRecord", "SolidHyperelasticFractionRecord", "SolidModel",
-    "SolveFailed", "SolverError", "ThermalModel", "ThermalResult", "box",
+    "SolveFailed", "SolverError", "ThermalModel", "ThermalResult",
+    "ThermalStepResult", "ThermalTransientResult", "box",
     "read_gmsh", "rectangle",
 ]

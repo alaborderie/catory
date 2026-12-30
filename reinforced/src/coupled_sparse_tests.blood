@@ -1,0 +1,131 @@
+namespace reinforced;
+
+const SPARSE_TEST_BODY: str = "concrete_elastic 3e10 0.2\nsteel 2e11 5e8 1e9\nthickness 0.1\nnet_volume local_net_volume\nnodes 3\nnode 0 0 0\nnode 1 1 0\nnode 2 0 1\nelement 0 0 1 2\nbar 0.0001 0.125 0.25 0.625 0.25\nsegment 0 1 2 0 0 1 0 0 1 0.125 0.25 0.625 0.25\nfix 0 x\nfix 0 y\nfix 1 y\ndrive 1 x\nload 0.0001\nload -0.00005\n"
+const SPARSE_TEST_OPTION: str = "solver sparse_elastic_direct"
+
+fn sparse_fixture(option: str, body: str) -> CoupledInput fails { InputError } {
+    let input = parse("$option\n$body")?
+    match input {
+        .Coupled(value) => value,
+        _ => fail InputError.Model { reason: "expected coupled fixture" },
+    }
+}
+
+fn sparse_parse_error(option: str, body: str) -> str {
+    let _input = try { sparse_fixture(option, body)? } catch {
+        e => return describe_input(e),
+    }
+    ""
+}
+
+fn sparse_solve_error(input: CoupledInput) -> str {
+    let _steps = try { coupled_run(input.model, input.loads)? } catch {
+        e => return describe_coupled(e),
+    }
+    ""
+}
+
+fn sparse_test_close(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) <= 1e-9 * std.num.max(1.0, std.num.max(std.f64.abs(a), std.f64.abs(b)))
+}
+
+test "sparse direct agrees with dense elastic steps including reversal" {
+    let dense = sparse_fixture("", SPARSE_TEST_BODY)?
+    let sparse = sparse_fixture(SPARSE_TEST_OPTION, SPARSE_TEST_BODY)?
+    assert !dense.model.solver.sparse_elastic_direct
+    assert sparse.model.solver.sparse_elastic_direct
+    assert sparse.model.solver.sparse_factor_limit_bytes == 67108864u64
+    let a = coupled_run(dense.model, dense.loads)?
+    let b = coupled_run(sparse.model, sparse.loads)?
+    assert a.len() == 2 && b.len() == a.len()
+    for i in 0..a.len() {
+        assert !b[i].predictor_used
+        assert b[i].iterations >= 1 && b[i].iterations <= 5
+        assert b[i].diss_total_cum == 0.0 && b[i].diss_total_step == 0.0
+        assert sparse_test_close(a[i].energy_concrete, b[i].energy_concrete)
+        assert sparse_test_close(a[i].energy_steel, b[i].energy_steel)
+        assert sparse_test_close(a[i].energy_total, b[i].energy_total)
+        assert sparse_test_close(a[i].reaction_fixed_x, b[i].reaction_fixed_x)
+        assert sparse_test_close(a[i].reaction_fixed_y, b[i].reaction_fixed_y)
+        assert sparse_test_close(a[i].reaction_driven_x, b[i].reaction_driven_x)
+        assert sparse_test_close(a[i].reaction_driven_y, b[i].reaction_driven_y)
+        assert sparse_test_close(a[i].tangent_condensed, b[i].tangent_condensed)
+        assert a[i].nodes.len() == b[i].nodes.len()
+        for n in 0..a[i].nodes.len() {
+            let p = a[i].nodes[n]
+            let q = b[i].nodes[n]
+            assert std.f64.abs(p.ux - q.ux) < 1e-14
+            assert std.f64.abs(p.uy - q.uy) < 1e-14
+            assert sparse_test_close(p.fxc, q.fxc)
+            assert sparse_test_close(p.fyc, q.fyc)
+            assert sparse_test_close(p.fxs, q.fxs)
+            assert sparse_test_close(p.fys, q.fys)
+        }
+    }
+}
+
+test "sparse direct rejects Mazars concrete" {
+    let body = SPARSE_TEST_BODY.replace("concrete_elastic 3e10 0.2", "concrete_mazars 3e10 0.2 1e-4 0.8 1e4")
+    assert sparse_parse_error(SPARSE_TEST_OPTION, body).contains("Mazars damage is not covered")
+}
+
+test "sparse direct rejects steel yielding on a later step" {
+    let body = SPARSE_TEST_BODY.replace("load -0.00005", "load 0.005")
+    let input = sparse_fixture(SPARSE_TEST_OPTION, body)?
+    assert sparse_solve_error(input).contains("step 1: sparse elastic solver: steel segment 0 yielded")
+}
+
+test "sparse direct refuses a free vertical translation" {
+    let body = SPARSE_TEST_BODY.replace("fix 0 y\nfix 1 y\n", "")
+    let input = sparse_fixture(SPARSE_TEST_OPTION, body)?
+    assert sparse_solve_error(input).contains("singular or non-SPD pivot")
+}
+
+test "sparse direct checks skyline storage before allocation" {
+    let input = sparse_fixture(SPARSE_TEST_OPTION, SPARSE_TEST_BODY)?
+    input.model.solver.sparse_factor_limit_bytes = 1u64
+    assert sparse_solve_error(input).contains("bytes, exceeding limit 1 bytes")
+}
+
+test "dense solver keeps its 256 node cap" {
+    let body = SPARSE_TEST_BODY.replace("nodes 3", "nodes 257")
+    assert sparse_parse_error("", body) == "expected 257 'node' lines, got 3"
+    for i in 3..257u64 { body = "$body\nnode $i $i 0" }
+    assert sparse_parse_error("", body) == "coupled geometry: node count is outside 1..256"
+    assert sparse_parse_error("solver experimental_line_search", body) == "coupled geometry: node count is outside 1..256"
+}
+
+test "dense solver checks syntax before duplicate options" {
+    let option = "solver experimental_line_search"
+    assert sparse_parse_error("$option\n$option extra", SPARSE_TEST_BODY) == "line 2: expected: solver experimental_line_search"
+    assert sparse_parse_error("$option\nsolver other", SPARSE_TEST_BODY) == "line 2: solver option is given twice"
+    assert sparse_parse_error("solver other", SPARSE_TEST_BODY) == "line 1: unknown solver option 'other'"
+}
+
+test "sparse factor limits accept MiB or KiB and reject malformed input" {
+    let kib = sparse_fixture("solver sparse_elastic_direct 64KiB", SPARSE_TEST_BODY)?
+    let mib = sparse_fixture("solver sparse_elastic_direct 4096", SPARSE_TEST_BODY)?
+    assert kib.model.solver.sparse_factor_limit_bytes == 65536u64
+    assert mib.model.solver.sparse_factor_limit_bytes == 4294967296u64
+    let invalid = ["0", "4097", "0KiB", "4194305KiB", "KiB", "1.5", "1 2"]
+    for bad in invalid {
+        assert sparse_parse_error("solver sparse_elastic_direct $bad", SPARSE_TEST_BODY).starts_with("line 1:")
+    }
+    assert sparse_parse_error("solver sparse_elastic_direct\nsolver experimental_line_search", SPARSE_TEST_BODY).contains("solver option is given twice")
+    let huge = SPARSE_TEST_BODY.replace("nodes 3", "nodes 100000000")
+    assert sparse_parse_error(SPARSE_TEST_OPTION, huge).contains("node count is outside 1..100000")
+}
+
+test "sparse mesh rejects repeated triplets and nonincident nodes within barycentric tolerance" {
+    let repeated = SPARSE_TEST_BODY.replace("element 0 0 1 2", "element 0 0 1 2\nelement 1 2 0 1")
+    assert sparse_parse_error(SPARSE_TEST_OPTION, repeated).contains("duplicate triangle")
+    let touching = SPARSE_TEST_BODY.replace("nodes 3", "nodes 4\nnode 3 0.5 -5e-10")
+    assert sparse_parse_error(SPARSE_TEST_OPTION, touching).contains("on or inside triangle")
+    let duplicate = SPARSE_TEST_BODY.replace("nodes 3", "nodes 4\nnode 3 1e-13 0")
+    assert sparse_parse_error(SPARSE_TEST_OPTION, duplicate).contains("duplicate node coordinates")
+}
+
+test "sparse mesh rejects crossing triangles with no enclosed vertex" {
+    let body = SPARSE_TEST_BODY.replace("nodes 3", "nodes 6\nnode 3 -0.125 0.25\nnode 4 1.125 0.25\nnode 5 0.5 -0.125\nelement 1 3 4 5")
+    assert sparse_parse_error(SPARSE_TEST_OPTION, body).contains("cross or touch")
+}

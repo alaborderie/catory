@@ -1,6 +1,6 @@
 # Catory thermal
 
-Steady-state isotropic heat conduction, `div(k grad T) + Q = 0`, with 3-node
+Steady and transient isotropic heat conduction with 3-node
 triangles (T3, 2D) and 4-node tetrahedra (T4, 3D), written in Blood.
 Sparse matrix, solver and number handling come from `../fem`, shared with
 `../plane` and `../solid`.
@@ -52,7 +52,7 @@ different ambient temperature. On a given facet, statement order and node order
 do not matter. A prescribed `flux` adds to this exchange. Prescribed nodal
 temperatures remain fixed and their reactions include convection.
 
-Each connected part needs a prescribed temperature or at least one convection
+In steady state each connected part needs a prescribed temperature or at least one convection
 facet. Pure Robin problems therefore need no `temperature` lines. The solver
 rejects nonpositive `h`, unknown or repeated nodes, nonexistent or interior
 facets, and convection conductances outside the f64 range (status 2).
@@ -60,7 +60,51 @@ facets, and convection conductances outside the f64 range (status 2).
 Numbers must be finite; non-zero values below about 2.23e-308 are rejected.
 Limits: 1,000,000 nodes and 2,000,000 elements.
 
-## Output
+## Transient conduction
+
+Add these statements to a T3 or T4 model to solve
+`cv ∂T/∂t = div(k grad T) + Q`. For example, on a single triangle initially
+at 20 °C, the following records request four steps of 15 s each.
+
+```text
+capacity 2400000
+initial_temperature 1 20
+initial_temperature 2 20
+initial_temperature 3 20
+transient 15 4
+```
+
+- `capacity cv` is required once. Use positive volumetric heat capacity
+  `ρ cp` in J/(m³ K). Optional `capacity_element id cv` replaces it once per
+  existing element. The global value remains required even with overrides.
+- Supply `initial_temperature node T0` exactly once per node, including
+  prescribed nodes. A fully adiabatic body needs no temperature reference.
+- Supply `transient dt_s steps` once with a positive time step in seconds
+  and 1 to 100000 integer steps. Capacity and initial data without this
+  statement are rejected. Loads and boundary conditions stay constant.
+
+Backward Euler solves `M (T_n - T_previous) / dt + K T_n = F` with the
+consistent capacity matrix. On a simplex of dimension d and volume V
+(area times thickness in 2D), each off-diagonal entry of M is
+`cv V / ((d+1)(d+2))` and each diagonal entry is twice that value.
+Time accuracy is first order. Refine the time step to check the error.
+
+After the mesh and DOF summaries, the output starts with
+`# transient scheme backward_euler dt DT steps S`. Each step from 1 to S
+starts with `# step n time_s t` at `t = n DT`, followed by solver diagnostics,
+the energy line below, optional convection diagnostics, nodes and elements.
+
+```text
+# energy source_W a boundary_flux_W b reaction_W c storage_W s imbalance_W r
+```
+
+Storage is the integral of `cv (T_n - T_previous) / dt` in watts. Reactions
+include the capacity term. Positive storage means warming in the aggregate.
+At each step `a + b + c - s = r ≈ 0`. An insulated body without sources
+conserves internal energy while its temperature can redistribute.
+See the [Python example](../python/TRANSIENT.md) for a layered wall.
+
+## Steady-state output
 
 Text on stdout, one record per line. `#` lines carry diagnostics and column names.
 
@@ -178,7 +222,7 @@ status 1. This check cannot detect every local flux error that cancels globally.
   assembled entry must be representable; an unrepresentable contrast or entry is
   refused (status 2), and an unrepresentable solve result is refused (status 1).
   The global `conductivity` is still required even when every element is overridden.
-- Single thread (`CATORY_THREADS` is not read). No transient, anisotropy,
+- Single thread (`CATORY_THREADS` is not read). No anisotropy,
   temperature dependent properties, radiation, nodal point sources or
   mesh import.
 - No coupling with the mechanical solvers: temperatures do not produce thermal

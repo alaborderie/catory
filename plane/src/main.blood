@@ -13,11 +13,50 @@ fn describe_support(error: SupportError) -> str {
     }
 }
 
+struct StrainOutput { zz: Vec<f64>, energy: f64 }
+
+fn linear_stresses(
+    model: Model, triangles: [Triangle], solution: fem.Solution, need_energy: bool,
+) -> Option<(Vec<Stress>, Option<StrainOutput>)> {
+    let stresses: Vec<Stress> = Vec.new()
+    if model.plane_strain {
+        let zz: Vec<f64> = Vec.new()
+        let energies: Vec<fem.Wide> = Vec.new()
+        for e in 0..model.elements() {
+            let found = if model.has_expansion {
+                stress_expanded_plane_strain(model, triangles[e], e, solution.v.view_of(), solution.unit, thermal_strain(model, e))
+            } else {
+                stress_plane_strain(model, triangles[e], e, solution.v.view_of(), solution.unit)
+            }
+            let (s, axial, energy) = found?
+            stresses.push(s)
+            if need_energy {
+                zz.push(axial)
+                energies.push(energy)
+            }
+        }
+        if !need_energy { return .Some((stresses, .None)) }
+        let energy = sum_energy(energies.view_of())?
+        return .Some((stresses, .Some(StrainOutput { zz, energy })))
+    }
+    for e in 0..model.elements() {
+        let found = if model.has_expansion {
+            stress_expanded(model, triangles[e], e, solution.v.view_of(), solution.unit, thermal_strain(model, e))
+        } else {
+            stress(model, triangles[e], e, solution.v.view_of(), solution.unit)
+        }
+        let s = found?
+        stresses.push(s)
+    }
+    .Some((stresses, .None))
+}
+
 /// Stresses and equilibrium are computed by the caller so that nothing is
 /// written on failure.
 fn write_state(
     model: Model, method: fem.Method, u: [f64], iterations: u64, residual: f64,
     factor_bytes: u64, stresses: Vec<Stress>, reactions: Vec<f64>, balance: Balance,
+    strain: Option<StrainOutput>,
 ) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
     let out = std.bytes.Bytes.new()
     let nodes = model.nodes()
@@ -34,6 +73,10 @@ fn write_state(
     out.push_str("# dofs total $entries free $free\n")
     out.push_str(fem.solver_line(method, iterations, residual, factor_bytes))
     out.push_str("# equilibrium sum_fx_N $fx sum_fy_N $fy sum_mz_Nm $mz\n")
+    if strain is .Some(data) {
+        out.push_str("# hypothesis plane_strain\n")
+        out.push_str("# energy elastic_J ${data.energy}\n")
+    }
     out.push_str("# node id x_m y_m ux_m uy_m rx_N ry_N\n")
     for i in 0..nodes {
         let id = i + 1
@@ -46,7 +89,11 @@ fn write_state(
         out.push_str("node $id $x $y $ux $uy $rx $ry\n")
         fem.flush(mut out, false)?
     }
-    out.push_str("# element id sxx_Pa syy_Pa sxy_Pa von_mises_Pa\n")
+    if model.plane_strain {
+        out.push_str("# element id sxx_Pa syy_Pa szz_Pa sxy_Pa von_mises_Pa\n")
+    } else {
+        out.push_str("# element id sxx_Pa syy_Pa sxy_Pa von_mises_Pa\n")
+    }
     for e in 0..elements {
         let id = e + 1
         let s = stresses[e]
@@ -54,7 +101,12 @@ fn write_state(
         let syy = s.yy
         let sxy = s.xy
         let vm = s.von_mises
-        out.push_str("element $id $sxx $syy $sxy $vm\n")
+        if strain is .Some(data) {
+            let szz = data.zz[e]
+            out.push_str("element $id $sxx $syy $szz $sxy $vm\n")
+        } else {
+            out.push_str("element $id $sxx $syy $sxy $vm\n")
+        }
         fem.flush(mut out, false)?
     }
     fem.flush(mut out, true)?
@@ -177,7 +229,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         try {
             write_state(
                 model, method, result.u.view_of(), result.iterations, result.residual,
-                result.factor_bytes, result.stresses, result.reactions, result.balance,
+                result.factor_bytes, result.stresses, result.reactions, result.balance, .None,
             )?
         } catch {
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot write results"); return 1 },
@@ -194,7 +246,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         try {
             write_state(
                 model, method, result.u.view_of(), result.iterations, result.residual,
-                result.factor_bytes, result.stresses, result.reactions, result.balance,
+                result.factor_bytes, result.stresses, result.reactions, result.balance, .None,
             )?
         } catch {
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot write results"); return 1 },
@@ -215,7 +267,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             write_at2_history(result.steps.view_of())?
             write_state(
                 model, method, result.u.view_of(), result.steps[result.steps.len() - 1].linear_iterations,
-                result.residual, result.factor_bytes, result.stresses, result.reactions, result.balance,
+                result.residual, result.factor_bytes, result.stresses, result.reactions, result.balance, .None,
             )?
         } catch {
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot write results"); return 1 },
@@ -236,7 +288,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             write_at2_history(result.steps.view_of())?
             write_state(
                 model, method, result.u.view_of(), result.steps[result.steps.len() - 1].linear_iterations,
-                result.residual, result.factor_bytes, result.stresses, result.reactions, result.balance,
+                result.residual, result.factor_bytes, result.stresses, result.reactions, result.balance, .None,
             )?
         } catch {
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot write results"); return 1 },
@@ -253,7 +305,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         try {
             write_state(
                 model, method, result.u.view_of(), result.iterations, result.residual,
-                result.factor_bytes, result.stresses, result.reactions, result.balance,
+                result.factor_bytes, result.stresses, result.reactions, result.balance, .None,
             )?
         } catch {
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot write results"); return 1 },
@@ -270,7 +322,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         try {
             write_state(
                 model, method, result.u.view_of(), result.iterations, result.residual,
-                result.factor_bytes, result.stresses, result.reactions, result.balance,
+                result.factor_bytes, result.stresses, result.reactions, result.balance, .None,
             )?
         } catch {
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot write results"); return 1 },
@@ -291,18 +343,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             e => { std.sys.Stdio.eprintln("plane: ${fem.describe_solve(e)}"); return 1 },
         }
         solved = std.perf.now_ns()
-        let stresses: Vec<Stress> = Vec.new()
-        for e in 0..model.elements() {
-            let found = if model.has_expansion {
-                stress_expanded(model, triangles[e], e, solution.v.view_of(), solution.unit, thermal_strain(model, e))
+        let Some((stresses, strain)) = linear_stresses(model, triangles.view_of(), solution, true) else {
+            if model.plane_strain {
+                std.sys.Stdio.eprintln("plane: stresses or elastic energy leave the f64 range")
             } else {
-                stress(model, triangles[e], e, solution.v.view_of(), solution.unit)
-            }
-            let Some(s) = found else {
                 std.sys.Stdio.eprintln("plane: stresses leave the f64 range")
-                return 1
             }
-            stresses.push(s)
+            return 1
         }
         let (reactions, balance) = try {
             equilibrium(model, triangles.view_of(), stresses.view_of(), stiffness, solution)?
@@ -312,7 +359,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         try {
             write_state(
                 model, method, solution.u.view_of(), solution.iterations, solution.residual,
-                solution.factor_bytes, stresses, reactions, balance,
+                solution.factor_bytes, stresses, reactions, balance, strain,
             )?
         } catch {
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot write results"); return 1 },
@@ -322,6 +369,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let final_u: Vec<f64> = Vec.new()
         let final_stresses: Vec<Stress> = Vec.new()
         let final_reactions: Vec<f64> = Vec.new()
+        let final_strain: Option<StrainOutput> = .None
         let final_balance = Balance { fx: 0.0, fy: 0.0, mz: 0.0 }
         let final_iterations = 0u64
         let final_residual = 0.0
@@ -340,18 +388,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             }
             solved = std.perf.now_ns()
             let residual = solution.residual
-            let stresses: Vec<Stress> = Vec.new()
-            for e in 0..model.elements() {
-                let found = if model.has_expansion {
-                    stress_expanded(model, triangles[e], e, solution.v.view_of(), solution.unit, thermal_strain(model, e))
+            let Some((stresses, strain)) = linear_stresses(model, triangles.view_of(), solution, f + 1 == count) else {
+                if model.plane_strain {
+                    std.sys.Stdio.eprintln("plane: stresses or elastic energy leave the f64 range")
                 } else {
-                    stress(model, triangles[e], e, solution.v.view_of(), solution.unit)
-                }
-                let Some(s) = found else {
                     std.sys.Stdio.eprintln("plane: stresses leave the f64 range")
-                    return 1
                 }
-                stresses.push(s)
+                return 1
             }
             let (reactions, balance) = if fraction == 1.0 {
                 try {
@@ -389,6 +432,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 for i in 0..model.nodes() * DIM { final_u.push(solution.u[i]) }
                 for s in stresses { final_stresses.push(move s) }
                 for r in reactions { final_reactions.push(r) }
+                final_strain = move strain
                 final_balance = balance
                 final_iterations = solution.iterations
                 final_residual = solution.residual
@@ -398,7 +442,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         try {
             write_state(
                 model, method, final_u.view_of(), final_iterations, final_residual,
-                final_factor_bytes, final_stresses, final_reactions, final_balance,
+                final_factor_bytes, final_stresses, final_reactions, final_balance, final_strain,
             )?
         } catch {
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot write results"); return 1 },

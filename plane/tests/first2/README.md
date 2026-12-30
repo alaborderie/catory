@@ -255,45 +255,89 @@ check_sha d8cab25a053021ad8c45252214458981fc6250198d164faa8de16ea74809b83c \
     "$root/mutated/plane/src/at2_spectral.blood"
 ```
 
-## 4. Portée après le correctif J2
+## 4. Publication 40 et générations des sources
 
-Les constantes et preuves historiques ci-dessus restent inchangées : elles
-décrivent l'archive pré-J2 et la preuve Blood historique. Le préparateur
-reconnaît aussi la génération J2 courante des sources `plane/fem/workspace`
-(empreinte `55fed97d6ec05722ccea1dca3efb6b1a609ff8ce3568ab1cdf427db5b2fca1c1`)
-et vérifie intégralement son inventaire, en particulier les deux seules
-sources remplacées :
+Seule la génération `plane_strain` de la publication 40 est admise en entrée.
+Son empreinte SHA-256 avant intégration du témoin est
+`a5ae2b19745a2a3b8aac4e397843529c78ed90b020a8727875674de84dd61497`.
+Les constantes et les preuves Blood des sections 1 à 3 restent celles de
+l'archive historique pré-J2. La préparation vérifie les trois générations en
+mémoire, sans Git et sans écriture dans l'archive.
 
-| Source | J2 courante | Fixture historique `c4380be4` |
+### Correctif J2
+
+La génération J2 avait pour empreinte
+`55fed97d6ec05722ccea1dca3efb6b1a609ff8ce3568ab1cdf427db5b2fca1c1`.
+La publication 40 conserve les deux sources du correctif J2 et les deux
+fixtures historiques dont les octets proviennent de `e181908`.
+
+| Source | J2 et plane_strain | Fixture historique `c4380be4` |
 |---|---|---|
 | `plane/src/nonlinear.blood` | `5b9c4e4fcb81d5ee9fbe144570878ef16c922a1d98c5a5f67a38529bf5c5c55b` | `a4048a79976acb0d7b4b3e29e22d941563cf57ec5be1e3269761654112d84844` |
 | `plane/src/plastic_tests.blood` | `75bdb3276eb209161ead076975de38723b7d24f05f44fa06ece6fd1b495294ac` | `4872f75ec15d0f69533cde900dc63093641f0143268040c86d9704608036170f` |
 
-Les deux fixtures exactes de `e181908` sont des fichiers publiés distincts,
-conservés physiquement sous `plane/tests/first2/history/c4380be4/plane/src/`.
-Ils ne servent qu'à rétablir en mémoire les octets historiques des deux fichiers
-`plane/src/nonlinear.blood` et `plane/src/plastic_tests.blood` dans la vue
-historique de preuve, après vérification complète de l'identité J2. Ces octets
-rétablis dans `plane/src` ne sont jamais injectés dans `reference/` ni dans
-`mutated/`, qui conservent les octets J2 courants. Lorsqu'une archive entière
-contient aussi les fichiers publiés sous `history/`, ils sont explicitement
-exclus des deux copies `reference/` et `mutated/` sans modifier la vue
-historique reconstruite.
+### Modifications de la publication 40
 
-Une archive distincte passée à `--source` doit vérifier ses propres deux
-fixtures sous `plane/tests/first2/history/` avant toute copie : le script ne se
-contente pas de ses fixtures locales. Toute altération, absence ou surplus
-sous `plane/tests/first2/history/` dans l'archive source est refusé avant la
-moindre écriture, y compris en `--self-check`. L'API interne de planification
-conserve son usage sur un inventaire de sources seuls, qui utilise alors les
-fixtures publiques du dossier du script. `validate_source_snapshot` reste
-strictement historique. La préparation n'accepte que l'identité J2 courante :
-une archive dont les deux sources sont remplacées, même par les octets
-historiques, est refusée. Sont aussi refusés une génération mixte, toute
-mutation même d'une des deux sources remplacées, un fichier manquant ou en
-surplus, une troncature, une substitution, tout lien symbolique dans les
-sources ou les fixtures, y compris un parent `history/` symbolique du dossier
-des fixtures.
-Le manifeste indique `source_generation`, l'empreinte J2 réelle des copies et
-les empreintes historiques conservées pour la preuve. La préparation reste
-sans Git, sans écriture dans l'archive et avec les mêmes commandes ci-dessus.
+Les cinq sources suivantes ont changé depuis J2. Pour chacune, les octets de
+J2 sont identiques à ceux de la fixture historique.
+
+| Source | SHA-256 plane_strain | Fixture historique `c4380be4` |
+|---|---|---|
+| `plane/src/coupling.blood` | `b802464f6213b8bca28a62c911a1b87d630e70af86ba9261e7d1bac92652eb36` | `b071c1f3360905520ad7be270932cc83c510f8a6fcc045121bb4616faf7a1fc0` |
+| `plane/src/element.blood` | `bfeede9fdd2e5e538b65c46d0ecc2e39ef6d4f2213cd8b1023e38d8e1ec2c834` | `6e53109b36061c98d8127c4f2e6fb566488cd05b90fd383ec4b9278d06731ccc` |
+| `plane/src/input.blood` | `3c90bb07401be0c0f829e6ec8e02e1b71861e76dce6ce3aee9c74f3a0ce8ff3b` | `ea644e50722fdc05396b1bfd953c43fbf614b59cf9044374c2ef91d7a5e57f1a` |
+| `plane/src/main.blood` | `5c7c1ea8a49b8584381c17c6b53798f4614057f3c1e4ea87c209ce2410ad591c` | `709b90f3e9ee48b10e9325f02b1e2ec3dccc1fd74b66fba14bc80732b69ec1ee` |
+| `plane/src/model.blood` | `aa462cebb6b9f557fc76c58eb4a8f4da1da5a2a63d7384d9cc30e1cf47ec965f` | `424e747441566e055827c177b722e9be5e6f484bb7f9c70a6a6eedc5b5b11829` |
+
+Les deux nouvelles sources n'ont pas de fixture historique.
+
+| Source ajoutée | SHA-256 plane_strain |
+|---|---|
+| `plane/src/plane_strain.blood` | `a573202f4f028ce4699a7d6395cebb0cf4eee5a5d9b160a17d3ff23acd205a64` |
+| `plane/src/plane_strain_tests.blood` | `9508f19ce000443b27c4edc4735ac627a270ecfd9b2da570eebd6362ff8ee987` |
+
+### Vérification en mémoire
+
+La chaîne stricte `plane_strain -> J2 -> historical` utilise exactement sept
+fixtures sous `plane/tests/first2/history/c4380be4/plane/src/`, portant les
+mêmes noms que les sept sources remplacées.
+
+1. Le préparateur vérifie l'inventaire et l'empreinte complète de
+   `plane_strain`. Il accepte le témoin déjà intégré uniquement si toutes
+   les empreintes correspondent à la référence avec témoin.
+2. Pour reconstruire J2, il rétablit les cinq fichiers modifiés par la
+   publication 40 et retire les deux ajouts de la vue en mémoire. Il vérifie
+   l'empreinte J2 avant de poursuivre.
+3. Il rétablit ensuite `nonlinear.blood` et `plastic_tests.blood` pour
+   retrouver la génération historique `c4380be4`. La fonction
+   `validate_source_snapshot` reste strictement historique.
+
+Les copies `reference/` et `mutated/` conservent les sept sources remplacées
+et les deux ajouts de `plane_strain`. Les sept fixtures en sont exclues.
+Le manifeste indique `source_generation` égal à `plane_strain`, les empreintes
+des vues d'entrée `j2_sources_sha256` et `historical_sources_sha256`, puis les
+empreintes des deux copies pour chaque génération.
+
+| Champ du manifeste | Référence | Mutation |
+|---|---|---|
+| `solver_sources_sha256` | `e7e2e94b5939e8baa69ff451fac76b677fe133e4ebb5eae8be4ffb9d38509d94` | `df0f8408b4e91210cbdccc0f80f7829f2578a80ac7d0f0151eff287d62e11f77` |
+| `j2_solver_sources_sha256` | `9abfa419d6e78e5726ca63b108d557172fe0ed33c4950a374d2384934e0ec7ea` | `8348d2b2b347a37a0669449a517dbc4cf4f0df5481cd71dd544ff57a013d37ad` |
+| `historical_solver_sources_sha256` | `2c3e3451870428feb0803218a7ea298c43d6f495b08204b4e8dcc4d9bcc6baf3` | `82f81f0d6148870fe76d56f515b47b26a5e46fcfb1560189102c994de8332827` |
+
+### Refus avant écriture
+
+Une archive historique, une archive J2 obsolète ou une génération mixte est
+refusée. Revenir à une seule ancienne source, ajouter les deux nouveaux
+fichiers à J2 ou les retirer tous deux en gardant les cinq modifications
+produit une génération mixte. Un seul ajout manquant rend l'inventaire
+incomplet. Toute altération, troncature, substitution, absence ou présence
+en surplus dans les sources vérifiées ou les fixtures entraîne un refus.
+Cela vaut aussi si le témoin est déjà intégré. Les liens symboliques sont
+interdits dans les sources et les fixtures, y compris sur les répertoires
+et le parent `history/`.
+
+Une archive distincte passée à `--source` doit fournir ses propres sept
+fixtures sous `plane/tests/first2/history/`. Leur contrôle précède toute
+écriture et s'applique aussi à `--self-check`. Aucun fichier ou répertoire
+supplémentaire n'est admis dans cet inventaire. Seule l'API interne appelée
+avec un inventaire de sources seules peut utiliser les fixtures du script.

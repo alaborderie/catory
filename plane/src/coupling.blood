@@ -17,15 +17,15 @@ pub fn thermal_strain(model: Model, element: u64) -> fem.Wide {
 }
 
 /// One nodal component of the equivalent thermal force of an element, in N:
-/// E t alpha (T - T_ref) / (1 - nu) * dN/dx * area * size. Kept in wide range.
+/// E t alpha (T - T_ref) * thermal_factor * dN/dx * area * size. Kept in wide range.
 fn element_force(
-    t: Triangle, stiffness: fem.Wide, eps: fem.Wide, poisson: f64, corner: u64, axis: u64,
+    t: Triangle, stiffness: fem.Wide, eps: fem.Wide, poisson: f64, plane_strain: bool, corner: u64, axis: u64,
 ) -> fem.Wide {
     let g = if axis == 0 { t.gx[corner] } else { t.gy[corner] }
     if g == 0.0 { return fem.wide(0.0) }
     stiffness
         .times(eps)
-        .times(fem.wide(1.0 / (1.0 - poisson)))
+        .times(fem.wide(thermal_factor(poisson, plane_strain)))
         .times(fem.wide(g))
         .times(fem.wide(t.area))
         .times(fem.wide(t.size))
@@ -59,7 +59,7 @@ pub fn thermal_load(model: Model, triangles: [Triangle], stiffness: fem.Wide) ->
         let t = triangles[e]
         let local = fem.wide(model.element_young[e]).times(fem.wide(model.thickness))
         for p in 0..3 * DIM {
-            let term = element_force(t, local, eps, model.element_poisson[e], p / DIM, p % DIM)
+            let term = element_force(t, local, eps, model.element_poisson[e], model.plane_strain, p / DIM, p % DIM)
             if term.mantissa != 0.0 { top = .Some(std.num.max(top ?? term.exponent, term.exponent)) }
         }
     }
@@ -81,7 +81,7 @@ pub fn thermal_load(model: Model, triangles: [Triangle], stiffness: fem.Wide) ->
             let axis = p % DIM
             let node = model.conn[3 * e + corner]
             let row = DIM * node + axis
-            let term = element_force(t, local, eps, model.element_poisson[e], corner, axis)
+            let term = element_force(t, local, eps, model.element_poisson[e], model.plane_strain, corner, axis)
             force[row] = force[row] + scaled_term(term, scale)?
         }
     }
@@ -106,7 +106,7 @@ pub fn thermal_load_fraction(model: Model, triangles: [Triangle], stiffness: fem
         let t = triangles[e]
         let local = fem.wide(model.element_young[e]).times(fem.wide(model.thickness))
         for p in 0..3 * DIM {
-            let term = element_force(t, local, eps, model.element_poisson[e], p / DIM, p % DIM)
+            let term = element_force(t, local, eps, model.element_poisson[e], model.plane_strain, p / DIM, p % DIM)
             if term.mantissa != 0.0 { top = .Some(std.num.max(top ?? term.exponent, term.exponent)) }
         }
     }
@@ -128,7 +128,7 @@ pub fn thermal_load_fraction(model: Model, triangles: [Triangle], stiffness: fem
             let axis = p % DIM
             let node = model.conn[3 * e + corner]
             let row = DIM * node + axis
-            let term = element_force(t, local, eps, model.element_poisson[e], corner, axis)
+            let term = element_force(t, local, eps, model.element_poisson[e], model.plane_strain, corner, axis)
             force[row] = force[row] + scaled_term(term, scale)?
         }
     }

@@ -2,13 +2,15 @@ namespace thermal;
 
 const MAX_NODES: u64 = 1000000
 const MAX_ELEMENTS: u64 = 2000000
+const MAX_STEPS: u64 = 100000
 
 /// A `source` (element) or `flux` (boundary facet) statement, applied once the
 /// whole mesh is known. `nodes` is unused by `source`.
 @derive(Copy)
 pub struct Heat { line: u64, element: u64, nodes: [u64; 3], value: f64 }
 
-/// A `conductivity_element` statement, resolved once every element is known.
+/// A `conductivity_element` or `capacity_element` statement, resolved once
+/// every element is known.
 @derive(Copy)
 pub struct Conductivity { line: u64, element: u64, value: f64 }
 
@@ -22,6 +24,7 @@ pub struct Input {
     model: Model,
     element_lines: Vec<u64>,
     conductivities: Vec<Conductivity>,
+    capacities: Vec<Conductivity>,
     sources: Vec<Heat>,
     fluxes: Vec<Heat>,
     convections: Vec<ConvectionInput>,
@@ -55,15 +58,24 @@ pub fn parse(text: str) -> Input fails { fem.InputError } {
             on_supports: exact(),
             convections: Vec.new(),
             convection_facets: 0,
+            is_transient: false,
+            dt: 0.0,
+            steps: 0,
+            capacity: 0.0,
+            element_capacity: Vec.new(),
+            initial_temperature: Vec.new(),
         },
         element_lines: Vec.new(),
         conductivities: Vec.new(),
+        capacities: Vec.new(),
         sources: Vec.new(),
         fluxes: Vec.new(),
         convections: Vec.new(),
     }
     let temperatures: Vec<fem.Load> = Vec.new()
+    let initials: Vec<fem.Load> = Vec.new()
     let seen_conductivity: Map<u64, u64> = Map.new()
+    let seen_capacity: Map<u64, u64> = Map.new()
     let line: u64 = 0
     for raw in text.split("\n") {
         line = line + 1
@@ -129,6 +141,32 @@ pub fn parse(text: str) -> Input fails { fem.InputError } {
             let h = positive(line, "convection coefficient", f[dim + 1])?
             let ambient = fem.number(line, f[dim + 2])?
             input.convections.push(ConvectionInput { line, nodes, h, ambient })
+        } else if f[0] == "capacity" {
+            fem.expect(line, f, 2, "capacity cv_J_per_m3K")?
+            if input.model.capacity > 0.0 { fail fem.InputError.Line { line, reason: "capacity is given twice" } }
+            input.model.capacity = positive(line, "capacity", f[1])?
+        } else if f[0] == "capacity_element" {
+            fem.expect(line, f, 3, "capacity_element element cv_J_per_m3K")?
+            let element = fem.id(line, f[1])?
+            let before = seen_capacity.lookup(element) ?? 0u64
+            if before != 0 {
+                fail fem.InputError.Line { line, reason: "the capacity of element $element is given twice (first on line $before)" }
+            }
+            let value = positive(line, "capacity_element", f[2])?
+            seen_capacity.insert(element, line)
+            input.capacities.push(Conductivity { line, element: element - 1, value })
+        } else if f[0] == "initial_temperature" {
+            fem.expect(line, f, 3, "initial_temperature node T0")?
+            initials.push(fem.Load { line, node: fem.id(line, f[1])? - 1, axis: 0, value: fem.number(line, f[2])? })
+        } else if f[0] == "transient" {
+            fem.expect(line, f, 3, "transient dt_s steps")?
+            if input.model.is_transient { fail fem.InputError.Line { line, reason: "transient is given twice" } }
+            let dt = positive(line, "time step", f[1])?
+            let steps = fem.id(line, f[2])?
+            if steps > MAX_STEPS { fail fem.InputError.Line { line, reason: "more than $MAX_STEPS time steps" } }
+            input.model.is_transient = true
+            input.model.dt = dt
+            input.model.steps = steps
         } else {
             let word = f[0].clone()
             fail fem.InputError.Line { line, reason: "unknown keyword '$word'" }
@@ -173,6 +211,37 @@ pub fn parse(text: str) -> Input fails { fem.InputError } {
         if input.model.fixed[t.node] { fail fem.InputError.Line { line: t.line, reason: "the temperature of this node is already given" } }
         input.model.fixed[t.node] = true
         input.model.temperature[t.node] = t.value
+    }
+    if !input.model.is_transient {
+        if input.model.capacity > 0.0 || !input.capacities.is_empty() || !initials.is_empty() {
+            fail fem.InputError.Model { reason: "'capacity', 'capacity_element' and 'initial_temperature' require a 'transient' line" }
+        }
+    } else {
+        if !(input.model.capacity > 0.0) {
+            fail fem.InputError.Model { reason: "missing 'capacity' line (required for transient)" }
+        }
+        for _ in 0..elements { input.model.element_capacity.push(input.model.capacity) }
+        for c in input.capacities {
+            if c.element >= elements { fail fem.InputError.Line { line: c.line, reason: "element does not exist" } }
+            input.model.element_capacity[c.element] = c.value
+        }
+        let has_initial: Vec<bool> = Vec.new()
+        for _ in 0..nodes {
+            has_initial.push(false)
+            input.model.initial_temperature.push(0.0)
+        }
+        for t0 in initials {
+            if t0.node >= nodes { fail fem.InputError.Line { line: t0.line, reason: "node does not exist" } }
+            if has_initial[t0.node] { fail fem.InputError.Line { line: t0.line, reason: "the initial temperature of this node is already given" } }
+            has_initial[t0.node] = true
+            input.model.initial_temperature[t0.node] = t0.value
+        }
+        for node in 0..nodes {
+            if !has_initial[node] {
+                let shown = node + 1
+                fail fem.InputError.Model { reason: "missing 'initial_temperature' for node $shown" }
+            }
+        }
     }
     input
 }

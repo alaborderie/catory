@@ -29,6 +29,7 @@ pub const MAX_FRICTION_NODES: u64 = 128
 /// normal +y; a node absent from these lists lies outside contact.
 /// SI units.
 pub struct Model {
+    plane_strain: bool,
     thickness: f64,
     young: f64,
     poisson: f64,

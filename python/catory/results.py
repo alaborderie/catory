@@ -475,6 +475,9 @@ class MechanicalResult:
     damage: list = field(default_factory=list)  # per cell Mazars damage or per node AT2 damage, dimensionless
     kappa: list = field(default_factory=list)  # per cell irreversible Mazars history, dimensionless
     mean_g: list = field(default_factory=list)  # per cell AT2 mean degradation, dimensionless
+    stress_zz: list = field(default_factory=list)  # Pa per cell in plane strain
+    hypothesis: Optional[str] = None  # plane_stress or plane_strain for plane
+    elastic_energy: Optional[float] = None  # J in plane strain
 
     @property
     def fractions(self):
@@ -529,9 +532,9 @@ class MechanicalResult:
 
     @property
     def elastic_energy_J(self):
-        """Final AT2 degraded elastic energy in J, or None on other paths."""
+        """Elastic energy in J for plane strain or degraded AT2, otherwise None."""
         final = self._final_at2()
-        return None if final is None else final.elastic_energy_J
+        return self.elastic_energy if final is None else final.elastic_energy_J
 
     @property
     def fracture_energy_J(self):
@@ -581,9 +584,21 @@ class MechanicalResult:
             _scalars("kappa", self.kappa, m, minimum=0)
 
         stress = self.stress
-        if self.mesh.dim == 2:  # plane stress: szz = syz = sxz = 0
-            stress = [(sxx, syy, 0.0, sxy, 0.0, 0.0) for sxx, syy, sxy in stress]
+        has_zz = bool(_length(self.stress_zz))
+        if has_zz:
+            if dim != 2:
+                raise OutputError("stress_zz is only valid for a 2D mesh")
+            if self.hypothesis == "plane_stress":
+                raise OutputError("plane_stress cannot have stress_zz")
+            _scalars("stress_zz", self.stress_zz, m)
+        elif self.hypothesis == "plane_strain":
+            raise OutputError("plane_strain requires stress_zz")
+        if dim == 2:
+            stress = [(sxx, syy, self.stress_zz[i] if has_zz else 0.0, sxy, 0.0, 0.0)
+                      for i, (sxx, syy, sxy) in enumerate(stress)]
         cell_data = [("stress_Pa", stress, ("XX", "YY", "ZZ", "XY", "YZ", "XZ"))]
+        if has_zz:
+            cell_data.append(("stress_zz_Pa", [(szz,) for szz in self.stress_zz], None))
         if self.plastic_strain:
             plastic = self.plastic_strain
             if dim == 2:
@@ -614,6 +629,55 @@ class ConvectionResult:
     heat_W: float
     neumann_flux_W: float
     facets: int
+
+
+@dataclass
+class ThermalStepResult:
+    """State of one transient thermal time step, indexed like the mesh."""
+
+    step: int
+    time_s: float
+    temperature: list  # in `temperature_unit`, per node
+    reaction: list  # W, per node: heat supplied by the support (residual on free nodes)
+    flux: list  # W/m2, per cell: q = -k grad T
+    iterations: int
+    residual: float
+    energy: dict  # source_W, boundary_flux_W, reaction_W, storage_W, imbalance_W
+    method: str  # "cg" or "ldlt"
+    factor_bytes: int
+    convection: Optional[ConvectionResult] = None
+
+
+@dataclass
+class ThermalTransientResult:
+    """Step-by-step history of a transient thermal conduction solve."""
+
+    mesh: Mesh
+    temperature_unit: str
+    scheme: str
+    dt_s: float
+    steps: tuple  # tuple[ThermalStepResult, ...]
+    method: str
+
+    @property
+    def temperature(self):
+        return self.steps[-1].temperature
+
+    @property
+    def reaction(self):
+        return self.steps[-1].reaction
+
+    @property
+    def flux(self):
+        return self.steps[-1].flux
+
+    @property
+    def energy(self):
+        return self.steps[-1].energy
+
+    @property
+    def convection(self):
+        return self.steps[-1].convection
 
 
 @dataclass
@@ -2546,9 +2610,49 @@ _ENERGY = ("source_W", "boundary_flux_W", "reaction_W", "imbalance_W")
 
 
 def read_mechanical(solver, mesh, output, method="cg", fraction_history=(),
-                    plastic_strain=None, equivalent_plastic_strain=None):
+                    plastic_strain=None, equivalent_plastic_strain=None, plane_strain=False):
     dim = mesh.dim
-    components = 3 if dim == 2 else 6
+    if plane_strain and dim != 2:
+        raise OutputError("plane_strain requires a 2D mesh")
+    hypothesis = "plane_stress" if dim == 2 else None
+    energy = None
+    header = "# element id sxx_Pa syy_Pa szz_Pa sxy_Pa von_mises_Pa".split()
+    have_header = False
+    seen_node = False
+    seen_element = False
+    for line in output.splitlines():
+        fields = line.split()
+        if not fields:
+            continue
+        if fields[0] == "node":
+            seen_node = True
+            continue
+        if fields[0] == "element":
+            seen_element = True
+            continue
+        if fields[0] != "#":
+            continue
+        if fields[:2] == ["#", "hypothesis"]:
+            if (not plane_strain or hypothesis == "plane_strain"
+                    or energy is not None or have_header or seen_node or seen_element
+                    or fields != ["#", "hypothesis", "plane_strain"]):
+                raise OutputError(f"unexpected hypothesis: {line!r}")
+            hypothesis = "plane_strain"
+        elif fields[:2] == ["#", "energy"]:
+            if (not plane_strain or energy is not None
+                    or hypothesis != "plane_strain" or have_header or seen_node or seen_element):
+                raise OutputError(f"unexpected energy: {line!r}")
+            energy = _named(line, ("#", "energy"), ("elastic_J",))["elastic_J"]
+            if energy < 0:
+                raise OutputError("negative elastic energy in solver output")
+        elif plane_strain and fields[:2] == ["#", "element"]:
+            if (have_header or hypothesis != "plane_strain" or energy is None
+                    or seen_element or fields != header):
+                raise OutputError(f"unexpected plane_strain element header: {line!r}")
+            have_header = True
+    if plane_strain and (hypothesis != "plane_strain" or energy is None or not have_header):
+        raise OutputError("missing plane_strain hypothesis, energy or element header")
+    components = 4 if plane_strain else (3 if dim == 2 else 6)
     nodes, cells, diagnostic, balance = _records(
         solver, mesh, output, method, 2 * dim, components + 1, "equilibrium", _EQUILIBRIUM[dim])
     if any(row[components] < 0 for row in cells):
@@ -2557,7 +2661,10 @@ def read_mechanical(solver, mesh, output, method="cg", fraction_history=(),
         mesh=mesh,
         displacement=[row[:dim] for row in nodes],
         reaction=[row[dim:] for row in nodes],
-        stress=[row[:components] for row in cells],
+        stress=[(row[0], row[1], row[3]) if plane_strain else row[:components] for row in cells],
+        stress_zz=[row[2] for row in cells] if plane_strain else [],
+        hypothesis=hypothesis,
+        elastic_energy=energy,
         von_mises=[row[components] for row in cells],
         equilibrium=balance,
         fraction_history=tuple(fraction_history),
@@ -2568,6 +2675,7 @@ def read_mechanical(solver, mesh, output, method="cg", fraction_history=(),
 
 
 _CONVECTION = ("heat_W", "neumann_flux_W", "facets")
+_TRANSIENT_ENERGY = ("source_W", "boundary_flux_W", "reaction_W", "storage_W", "imbalance_W")
 _THERMAL_CLOSURE = 16.0 * sys.float_info.epsilon
 
 
@@ -2600,7 +2708,7 @@ def _scaled_closure(terms):
     top = max(abs(x) for x in terms)
     if top == 0.0:
         return 0.0, 0.0
-    scale = math.ldexp(1.0, -math.frexp(top)[1])
+    scale = math.ldexp(1.0, min(1022, -math.frexp(top)[1]))
     gap = math.fsum(x * scale for x in terms)
     size = math.fsum(abs(x) * scale for x in terms)
     return abs(gap), size
@@ -2720,6 +2828,174 @@ def _connectivity(mesh):
         if not det:
             raise OutputError(f"degenerate cell {i}")
         yield cell if det > 0 else (cell[0], cell[2], cell[1], *cell[3:])
+
+
+def _check_transient_energy(balance, convection):
+    if convection is not None:
+        diff, scale = _scaled_closure((
+            balance["boundary_flux_W"],
+            -convection.neumann_flux_W,
+            -convection.heat_W,
+        ))
+        if diff > _THERMAL_CLOSURE * scale:
+            raise OutputError(
+                f"thermal boundary_flux_W {balance['boundary_flux_W']!r} disagrees with "
+                f"neumann_flux_W + convection.heat_W "
+                f"({convection.neumann_flux_W!r} + {convection.heat_W!r})")
+    gap, size = _scaled_closure((
+        balance["source_W"],
+        balance["boundary_flux_W"],
+        balance["reaction_W"],
+        -balance["storage_W"],
+        -balance["imbalance_W"],
+    ))
+    if gap > _THERMAL_CLOSURE * size:
+        raise OutputError(
+            f"transient thermal energy balance is inconsistent: source_W + "
+            f"boundary_flux_W + reaction_W - storage_W - imbalance_W = {gap!r}")
+
+
+def read_thermal_transient(mesh, output, temperature_unit, method="cg",
+                           expected_steps=None, expected_dt=None,
+                           expected_convection_facets=None):
+    if not output.startswith("# catory thermal:") or not output.endswith("\n"):
+        raise OutputError("missing or truncated output of the thermal solver")
+    lines = output.splitlines()
+    scheme = None
+    dt_s = None
+    total_steps = None
+    step_starts = []
+    for idx, line in enumerate(lines):
+        fields = line.split()
+        if fields[:2] == ["#", "transient"]:
+            if scheme is not None:
+                raise OutputError(f"repeated transient header: {line!r}")
+            if len(fields) != 8 or fields[2] != "scheme" or fields[4] != "dt" or fields[6] != "steps":
+                raise OutputError(f"unexpected transient header: {line!r}")
+            scheme = fields[3]
+            if scheme != "backward_euler":
+                raise OutputError(f"unsupported transient scheme {scheme!r}")
+            dt_s = _number(fields[5], line)
+            if not (dt_s > 0.0):
+                raise OutputError(f"invalid transient dt in solver output: {line!r}")
+            raw_steps = fields[7]
+            if not raw_steps.isdigit() or raw_steps[0] == "0":
+                raise OutputError(f"invalid transient step count in solver output: {line!r}")
+            total_steps = int(raw_steps)
+        elif fields[:2] == ["#", "step"]:
+            step_starts.append(idx)
+        elif not step_starts and fields and fields[0] != "#":
+            raise OutputError(f"unexpected record before first transient step: {line!r}")
+    if scheme is None:
+        raise OutputError("missing '# transient' header in solver output")
+    if expected_steps is not None and total_steps != expected_steps:
+        raise OutputError(f"transient steps {total_steps} disagrees with expected {expected_steps}")
+    if expected_dt is not None and not math.isclose(dt_s, expected_dt, rel_tol=1e-12, abs_tol=0.0):
+        raise OutputError(f"transient dt {dt_s!r} disagrees with expected {expected_dt!r}")
+    if len(step_starts) != total_steps:
+        raise OutputError(f"expected {total_steps} transient step blocks, found {len(step_starts)}")
+
+    head, names = _SOLVER_LINES[method]
+    widths = {"node": mesh.dim + 2, "element": mesh.dim}
+    step_results = []
+    for s_idx, start_line in enumerate(step_starts):
+        end_line = step_starts[s_idx + 1] if s_idx + 1 < len(step_starts) else len(lines)
+        block = lines[start_line:end_line]
+        step_fields = block[0].split()
+        if len(step_fields) != 5 or step_fields[3] != "time_s":
+            raise OutputError(f"unexpected transient step header: {block[0]!r}")
+        raw_step = step_fields[2]
+        if not raw_step.isdigit() or raw_step[0] == "0" or int(raw_step) != s_idx + 1:
+            raise OutputError(f"transient step out of order: {block[0]!r}")
+        step_num = int(raw_step)
+        time_s = _number(step_fields[4], block[0])
+        if not math.isclose(time_s, step_num * dt_s, rel_tol=1e-12, abs_tol=0.0):
+            raise OutputError(f"step {step_num} time_s {time_s!r} disagrees with {step_num * dt_s!r}")
+
+        rows = {"node": [], "element": []}
+        diagnostic = None
+        balance = None
+        energy_offset = None
+        convection = None
+        for offset, line in enumerate(block[1:], start=1):
+            fields = line.split()
+            if fields[:2] == ["#", "solver"]:
+                if diagnostic is not None:
+                    raise OutputError(f"repeated solver line in step {step_num}: {line!r}")
+                if fields[:len(head)] != list(head):
+                    raise OutputError(f"unexpected solver diagnostic: {line!r}")
+                named = _named(line, head, names)
+                counts = [named["iterations"], named.get("factor_bytes", 0.0)]
+                if any(v < 0 or not v.is_integer() for v in counts) or named["relative_residual"] < 0:
+                    raise OutputError(f"impossible solver diagnostic: {line!r}")
+                diagnostic = {"iterations": int(counts[0]), "residual": named["relative_residual"],
+                              "method": method, "factor_bytes": int(counts[1])}
+            elif fields[:2] == ["#", "energy"]:
+                if balance is not None:
+                    raise OutputError(f"repeated energy line in step {step_num}: {line!r}")
+                balance = _named(line, ("#", "energy"), _TRANSIENT_ENERGY)
+                energy_offset = offset
+            elif fields[:2] == ["#", "convection"]:
+                if convection is not None:
+                    raise OutputError(f"repeated convection line in step {step_num}: {line!r}")
+                if energy_offset is None or offset != energy_offset + 1:
+                    raise OutputError(
+                        f"convection line must immediately follow energy line: {line!r}")
+                named = _named(line, ("#", "convection"), _CONVECTION)
+                raw_facets = fields[7]
+                if not raw_facets.isdigit() or raw_facets[0] == "0":
+                    raise OutputError(f"invalid convection facet count in solver output: {line!r}")
+                convection = ConvectionResult(
+                    heat_W=named["heat_W"],
+                    neumann_flux_W=named["neumann_flux_W"],
+                    facets=int(raw_facets),
+                )
+            elif fields and fields[0] != "#":
+                kind = fields[0]
+                if kind not in rows or len(fields) != 2 + widths[kind]:
+                    raise OutputError(f"unexpected line in solver output: {line!r}")
+                if fields[1] != str(len(rows[kind]) + 1):
+                    raise OutputError(f"record out of order in solver output: {line!r}")
+                rows[kind].append(tuple(_number(v, line) for v in fields[2:]))
+
+        nodes, cells = rows["node"], rows["element"]
+        if len(nodes) != len(mesh.points) or len(cells) != len(mesh.cells):
+            raise OutputError(
+                f"step {step_num}: expected {len(mesh.points)} nodes and {len(mesh.cells)} elements, "
+                f"read {len(nodes)} and {len(cells)}")
+        if diagnostic is None or balance is None:
+            raise OutputError(f"step {step_num}: solver or energy line missing from output")
+        for point, row in zip(mesh.points, nodes):
+            if not all(math.isclose(a, b, rel_tol=1e-12, abs_tol=0.0) for a, b in zip(point, row)):
+                raise OutputError(f"solver echoed coordinates {row[:mesh.dim]} for point {point}")
+        if expected_convection_facets is not None:
+            if expected_convection_facets > 0:
+                if convection is None:
+                    raise OutputError(f"step {step_num}: missing convection diagnostic")
+                if convection.facets != expected_convection_facets:
+                    raise OutputError(
+                        f"step {step_num}: convection facets {convection.facets} disagrees "
+                        f"with expected {expected_convection_facets}")
+            elif convection is not None:
+                raise OutputError(f"step {step_num}: unexpected convection diagnostic")
+        _check_transient_energy(balance, convection)
+        step_results.append(ThermalStepResult(
+            step=step_num,
+            time_s=time_s,
+            temperature=[row[mesh.dim] for row in nodes],
+            reaction=[row[mesh.dim + 1] for row in nodes],
+            flux=cells,
+            energy=balance,
+            convection=convection,
+            **diagnostic))
+
+    return ThermalTransientResult(
+        mesh=mesh,
+        temperature_unit=temperature_unit,
+        scheme=scheme,
+        dt_s=dt_s,
+        steps=tuple(step_results),
+        method=method)
 
 
 def _pad(vectors):

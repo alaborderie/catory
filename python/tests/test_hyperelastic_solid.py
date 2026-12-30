@@ -728,7 +728,7 @@ class DiagnosticsValidation(unittest.TestCase):
         timing = ("timing tasks=1 parse_ns=2 assembly_ns=3 supports_ns=4 "
                   "solve_ns=5 total_ns=14\n")
         self.assertEqual(len(self.solve_with(
-            linear, linear_diag + timing, linear_reply).fraction_history), 1)
+            linear, linear_real_diag + timing, linear_reply).fraction_history), 1)
 
         plain = catory.SolidModel(self.mesh, 1000.0, 0.3)
         plain.fix("xmin", ux=0.0)

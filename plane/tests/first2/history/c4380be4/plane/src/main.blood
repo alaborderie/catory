@@ -1,0 +1,444 @@
+namespace plane;
+
+const USAGE: str = "usage: plane [--direct[=MiB]] MODEL_FILE"
+
+fn describe_support(error: SupportError) -> str {
+    match error {
+        .Orphan { node } => {
+            let shown = node + 1
+            "node $shown belongs to no element"
+        },
+        .TooManyParts { parts } => "mesh has $parts parts not joined by edges; too many to check the supports",
+        .Mechanism => "mechanism: the supports leave a rigid or hinge motion free",
+    }
+}
+
+/// Stresses and equilibrium are computed by the caller so that nothing is
+/// written on failure.
+fn write_state(
+    model: Model, method: fem.Method, u: [f64], iterations: u64, residual: f64,
+    factor_bytes: u64, stresses: Vec<Stress>, reactions: Vec<f64>, balance: Balance,
+) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    let nodes = model.nodes()
+    let elements = model.elements()
+    let entries = nodes * DIM
+    let free = 0u64
+    for i in 0..entries {
+        if !model.fixed[i] { free = free + 1 }
+    }
+    let fx = balance.fx
+    let fy = balance.fy
+    let mz = balance.mz
+    out.push_str("# catory plane: nodes $nodes elements $elements dofs $entries\n")
+    out.push_str("# dofs total $entries free $free\n")
+    out.push_str(fem.solver_line(method, iterations, residual, factor_bytes))
+    out.push_str("# equilibrium sum_fx_N $fx sum_fy_N $fy sum_mz_Nm $mz\n")
+    out.push_str("# node id x_m y_m ux_m uy_m rx_N ry_N\n")
+    for i in 0..nodes {
+        let id = i + 1
+        let x = model.coords[DIM * i]
+        let y = model.coords[DIM * i + 1]
+        let ux = u[DIM * i]
+        let uy = u[DIM * i + 1]
+        let rx = reactions[DIM * i]
+        let ry = reactions[DIM * i + 1]
+        out.push_str("node $id $x $y $ux $uy $rx $ry\n")
+        fem.flush(mut out, false)?
+    }
+    out.push_str("# element id sxx_Pa syy_Pa sxy_Pa von_mises_Pa\n")
+    for e in 0..elements {
+        let id = e + 1
+        let s = stresses[e]
+        let sxx = s.xx
+        let syy = s.yy
+        let sxy = s.xy
+        let vm = s.von_mises
+        out.push_str("element $id $sxx $syy $sxy $vm\n")
+        fem.flush(mut out, false)?
+    }
+    fem.flush(mut out, true)?
+}
+
+/// Evaluates the linear solve at one load fraction. Fraction 1 uses the
+/// original vectors directly, keeping the single-solve arithmetic bit for bit.
+fn solve_linear_fraction(
+    model: Model, triangles: [Triangle], stiffness: fem.Csr, factor: fem.Wide,
+    method: fem.Method, plan: fem.Plan, fraction: f64,
+) -> fem.Solution needs { std.tasks.Tasks } fails { fem.SolveError } {
+    if fraction == 1.0 {
+        if model.has_expansion {
+            let (force, effective) = thermal_load(model, triangles, factor)?
+            fem.solve_scaled_planned(
+                stiffness, model.fixed.view_of(), model.prescribed.view_of(),
+                force.view_of(), effective, factor, method, plan,
+            )?
+        } else {
+            fem.solve_planned(
+                stiffness, model.fixed.view_of(), model.prescribed.view_of(),
+                model.force.view_of(), factor, method, plan,
+            )?
+        }
+    } else {
+        let dofs = model.nodes() * DIM
+        let force = fem.zeros(dofs)
+        let prescribed = fem.zeros(dofs)
+        for i in 0..dofs {
+            let value = model.force[i] * fraction
+            if !std.f64.is_finite(value) { fail fem.SolveError.Range }
+            force[i] = value
+            if model.fixed[i] {
+                let pres = model.prescribed[i] * fraction
+                if !std.f64.is_finite(pres) { fail fem.SolveError.Range }
+                prescribed[i] = pres
+            }
+        }
+        if model.has_expansion {
+            let (thermal, effective) = thermal_load_fraction(model, triangles, factor, fraction)?
+            fem.solve_scaled_planned(
+                stiffness, model.fixed.view_of(), prescribed.view_of(),
+                thermal.view_of(), effective, factor, method, plan,
+            )?
+        } else {
+            fem.solve_planned(
+                stiffness, model.fixed.view_of(), prescribed.view_of(),
+                force.view_of(), factor, method, plan,
+            )?
+        }
+    }
+}
+
+/// Applied nodal forces at one fraction, used for the final equilibrium check
+/// when a fraction is not the full load.
+fn scaled_force(model: Model, fraction: f64) -> Vec<f64> fails { fem.SolveError } {
+    let dofs = model.nodes() * DIM
+    let out = fem.zeros(dofs)
+    for i in 0..dofs {
+        let value = model.force[i] * fraction
+        if !std.f64.is_finite(value) { fail fem.SolveError.Range }
+        out[i] = value
+    }
+    out
+}
+
+/// Exit status: 0 solved, 1 the solve or the output failed, 2 the input was rejected.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let start = std.perf.now_ns()
+    let args = std.os.args()
+    let Some((method, path)) = fem.arguments(args.view_of()) else {
+        std.sys.Stdio.eprintln("plane: $USAGE")
+        return 2
+    }
+    let plan = try { fem.plan()? } catch {
+        e => { std.sys.Stdio.eprintln("plane: ${fem.describe_plan(e)}"); return 2 },
+    }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot read '$path'"); return 2 },
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("plane: '$path' is not UTF-8 text"); return 2 },
+    }
+    let model = try { parse(text)? } catch {
+        e => { std.sys.Stdio.eprintln("plane: ${fem.describe_input(e)}"); return 2 },
+    }
+    let parsed = std.perf.now_ns()
+    let (stiffness, triangles) = try { assemble(model)? } catch {
+        Degenerate { element } => {
+            let shown = element + 1
+            std.sys.Stdio.eprintln("plane: element $shown is degenerate (zero or near-zero area)")
+            return 2
+        },
+        MaterialRange { element } => {
+            let shown = element + 1
+            std.sys.Stdio.eprintln("plane: the material contrast of element $shown is outside the f64 range")
+            return 2
+        },
+        MaterialLoss { element } => {
+            let shown = element + 1
+            std.sys.Stdio.eprintln("plane: the material contrast near element $shown loses stiffness terms in the assembled matrix with free dofs")
+            return 2
+        },
+    }
+    let assembled = std.perf.now_ns()
+    try { check_supports(model)? } catch {
+        e => { std.sys.Stdio.eprintln("plane: ${describe_support(e)}"); return 2 },
+    }
+    let checked = std.perf.now_ns()
+    let factor = fem.wide(model.reference_young).times(fem.wide(model.thickness))
+    let solved = checked
+
+    if !model.friction_nodes.is_empty() {
+        let result = try {
+            provide { std.tasks.PoolTasks } {
+                solve_contact(model, triangles.view_of(), stiffness, method, plan)?
+            }
+        } catch {
+            e => { std.sys.Stdio.eprintln("plane: ${describe_contact_solve(e)}"); return 1 },
+        }
+        solved = std.perf.now_ns()
+        try {
+            write_state(
+                model, method, result.u.view_of(), result.iterations, result.residual,
+                result.factor_bytes, result.stresses, result.reactions, result.balance,
+            )?
+        } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot write results"); return 1 },
+        }
+    } else if model.has_hyperelastic {
+        let result = try {
+            provide { std.tasks.PoolTasks } {
+                solve_hyperelastic(model, triangles.view_of(), method, plan)?
+            }
+        } catch {
+            e => { std.sys.Stdio.eprintln("plane: ${describe_hyper_solve(e)}"); return 1 },
+        }
+        solved = std.perf.now_ns()
+        try {
+            write_state(
+                model, method, result.u.view_of(), result.iterations, result.residual,
+                result.factor_bytes, result.stresses, result.reactions, result.balance,
+            )?
+        } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot write results"); return 1 },
+        }
+    } else if model.has_at2 {
+        let result = try {
+            provide { std.tasks.PoolTasks } {
+                solve_at2_coupled(
+                    model, triangles.view_of(), method, model.at2_gc, model.at2_length,
+                    model.at2_eta, model.at2_initial.view_of(), plan,
+                )?
+            }
+        } catch {
+            e => { std.sys.Stdio.eprintln("plane: ${describe_at2_coupled(e)}"); return 1 },
+        }
+        solved = std.perf.now_ns()
+        try {
+            write_at2_history(result.steps.view_of())?
+            write_state(
+                model, method, result.u.view_of(), result.steps[result.steps.len() - 1].linear_iterations,
+                result.residual, result.factor_bytes, result.stresses, result.reactions, result.balance,
+            )?
+        } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot write results"); return 1 },
+        }
+    } else if model.has_at2_spectral {
+        let result = try {
+            provide { std.tasks.PoolTasks } {
+                solve_at2_spectral(
+                    model, triangles.view_of(), method, model.at2_gc, model.at2_length,
+                    model.at2_eta, model.at2_initial.view_of(), plan,
+                )?
+            }
+        } catch {
+            e => { std.sys.Stdio.eprintln("plane: ${describe_at2_spectral(e)}"); return 1 },
+        }
+        solved = std.perf.now_ns()
+        try {
+            write_at2_history(result.steps.view_of())?
+            write_state(
+                model, method, result.u.view_of(), result.steps[result.steps.len() - 1].linear_iterations,
+                result.residual, result.factor_bytes, result.stresses, result.reactions, result.balance,
+            )?
+        } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot write results"); return 1 },
+        }
+    } else if model.has_mazars {
+        let result = try {
+            provide { std.tasks.PoolTasks } {
+                solve_mazars(model, triangles.view_of(), stiffness, method, plan)?
+            }
+        } catch {
+            e => { std.sys.Stdio.eprintln("plane: ${describe_mazars_solve(e)}"); return 1 },
+        }
+        solved = std.perf.now_ns()
+        try {
+            write_state(
+                model, method, result.u.view_of(), result.iterations, result.residual,
+                result.factor_bytes, result.stresses, result.reactions, result.balance,
+            )?
+        } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot write results"); return 1 },
+        }
+    } else if model.has_plastic {
+        let result = try {
+            provide { std.tasks.PoolTasks } {
+                solve_plastic(model, triangles.view_of(), method, plan)?
+            }
+        } catch {
+            e => { std.sys.Stdio.eprintln("plane: ${describe_nonlinear(e)}"); return 1 },
+        }
+        solved = std.perf.now_ns()
+        try {
+            write_state(
+                model, method, result.u.view_of(), result.iterations, result.residual,
+                result.factor_bytes, result.stresses, result.reactions, result.balance,
+            )?
+        } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot write results"); return 1 },
+        }
+    } else if model.fractions.is_empty() {
+        let solution = try {
+            if model.has_expansion {
+                let (force, effective) = thermal_load(model, triangles.view_of(), factor)?
+                provide { std.tasks.PoolTasks } {
+                    fem.solve_scaled_planned(stiffness, model.fixed.view_of(), model.prescribed.view_of(), force.view_of(), effective, factor, method, plan)?
+                }
+            } else {
+                provide { std.tasks.PoolTasks } {
+                    fem.solve_planned(stiffness, model.fixed.view_of(), model.prescribed.view_of(), model.force.view_of(), factor, method, plan)?
+                }
+            }
+        } catch {
+            e => { std.sys.Stdio.eprintln("plane: ${fem.describe_solve(e)}"); return 1 },
+        }
+        solved = std.perf.now_ns()
+        let stresses: Vec<Stress> = Vec.new()
+        for e in 0..model.elements() {
+            let found = if model.has_expansion {
+                stress_expanded(model, triangles[e], e, solution.v.view_of(), solution.unit, thermal_strain(model, e))
+            } else {
+                stress(model, triangles[e], e, solution.v.view_of(), solution.unit)
+            }
+            let Some(s) = found else {
+                std.sys.Stdio.eprintln("plane: stresses leave the f64 range")
+                return 1
+            }
+            stresses.push(s)
+        }
+        let (reactions, balance) = try {
+            equilibrium(model, triangles.view_of(), stresses.view_of(), stiffness, solution)?
+        } catch {
+            e => { std.sys.Stdio.eprintln("plane: ${fem.describe_balance(e)}"); return 1 },
+        }
+        try {
+            write_state(
+                model, method, solution.u.view_of(), solution.iterations, solution.residual,
+                solution.factor_bytes, stresses, reactions, balance,
+            )?
+        } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot write results"); return 1 },
+        }
+    } else {
+        let count = model.fractions.len()
+        let final_u: Vec<f64> = Vec.new()
+        let final_stresses: Vec<Stress> = Vec.new()
+        let final_reactions: Vec<f64> = Vec.new()
+        let final_balance = Balance { fx: 0.0, fy: 0.0, mz: 0.0 }
+        let final_iterations = 0u64
+        let final_residual = 0.0
+        let final_factor_bytes = 0u64
+        for f in 0..count {
+            let fraction = model.fractions[f]
+            let solution = try {
+                provide { std.tasks.PoolTasks } {
+                    solve_linear_fraction(model, triangles.view_of(), stiffness, factor, method, plan, fraction)?
+                }
+            } catch {
+                e => {
+                    std.sys.Stdio.eprintln("plane: fraction $fraction: ${fem.describe_solve(e)}")
+                    return 1
+                },
+            }
+            solved = std.perf.now_ns()
+            let residual = solution.residual
+            let stresses: Vec<Stress> = Vec.new()
+            for e in 0..model.elements() {
+                let found = if model.has_expansion {
+                    stress_expanded(model, triangles[e], e, solution.v.view_of(), solution.unit, thermal_strain(model, e))
+                } else {
+                    stress(model, triangles[e], e, solution.v.view_of(), solution.unit)
+                }
+                let Some(s) = found else {
+                    std.sys.Stdio.eprintln("plane: stresses leave the f64 range")
+                    return 1
+                }
+                stresses.push(s)
+            }
+            let (reactions, balance) = if fraction == 1.0 {
+                try {
+                    equilibrium(model, triangles.view_of(), stresses.view_of(), stiffness, solution)?
+                } catch {
+                    e => { std.sys.Stdio.eprintln("plane: ${fem.describe_balance(e)}"); return 1 },
+                }
+            } else {
+                let forces = try { scaled_force(model, fraction)? } catch {
+                    e => { std.sys.Stdio.eprintln("plane: ${fem.describe_solve(e)}"); return 1 },
+                }
+                try {
+                    equilibrium_final(
+                        model, triangles.view_of(), stresses.view_of(), forces.view_of(),
+                        stiffness, solution.u.view_of(), factor, .None,
+                    )?
+                } catch {
+                    e => { std.sys.Stdio.eprintln("plane: ${fem.describe_balance(e)}"); return 1 },
+                }
+            }
+            let sum_rx = try {
+                reaction_resultant(model, reactions.view_of(), 0)?
+            } catch {
+                e => { std.sys.Stdio.eprintln("plane: ${fem.describe_balance(e)}"); return 1 },
+            }
+            let sum_fy = try {
+                reaction_resultant(model, reactions.view_of(), 1)?
+            } catch {
+                e => { std.sys.Stdio.eprintln("plane: ${fem.describe_balance(e)}"); return 1 },
+            }
+            std.sys.Stdio.eprintln(
+                "# fraction $fraction: newton iterations 0 accepted_residual_norm $residual sum_rx_N $sum_rx sum_fy_N $sum_fy",
+            )
+            if f + 1 == count {
+                for i in 0..model.nodes() * DIM { final_u.push(solution.u[i]) }
+                for s in stresses { final_stresses.push(move s) }
+                for r in reactions { final_reactions.push(r) }
+                final_balance = balance
+                final_iterations = solution.iterations
+                final_residual = solution.residual
+                final_factor_bytes = solution.factor_bytes
+            }
+        }
+        try {
+            write_state(
+                model, method, final_u.view_of(), final_iterations, final_residual,
+                final_factor_bytes, final_stresses, final_reactions, final_balance,
+            )?
+        } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot write results"); return 1 },
+        }
+    }
+    if std.sys.Env.var("CATORY_TIMING") is .Some(_) {
+        let dofs = model.nodes() * DIM
+        let tasks = if method is .Pcg { provide { std.tasks.PoolTasks } { plan.tasks(dofs) } } else { 1u64 }
+        let parse_ns = parsed - start
+        let assembly_ns = assembled - parsed
+        let supports_ns = checked - assembled
+        let solve_ns = solved - checked
+        let total_ns = std.perf.now_ns() - start
+        std.sys.Stdio.eprintln(
+            "timing tasks=$tasks parse_ns=$parse_ns assembly_ns=$assembly_ns supports_ns=$supports_ns solve_ns=$solve_ns total_ns=$total_ns",
+        )
+    }
+    0
+}
+
+fn write_at2_history(steps: [At2CoupledStep]) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("# at2_step id fraction alternations linear_iterations sweeps mechanical_residual damage_residual elastic_J fracture_J total_J\n")
+    out.push_str("# at2_node step node damage ux_m uy_m rx_N ry_N\n")
+    out.push_str("# at2_element step element mean_g\n")
+    for i in 0..steps.len() {
+        let s = steps[i]
+        let index = i + 1
+        out.push_str("at2_step $index ${s.fraction} ${s.iterations} ${s.linear_iterations} ${s.damage_iterations} ${s.mechanical_residual} ${s.damage_residual} ${s.elastic_energy} ${s.fracture_energy} ${s.total_energy}\n")
+        for j in 0..s.damage.len() {
+            let id = j + 1
+            let x = DIM * j
+            out.push_str("at2_node $index $id ${s.damage[j]} ${s.u[x]} ${s.u[x+1]} ${s.reactions[x]} ${s.reactions[x+1]}\n")
+            fem.flush(mut out, false)?
+        }
+        for j in 0..s.mean_g.len() {
+            let id = j + 1
+            out.push_str("at2_element $index $id ${s.mean_g[j]}\n")
+            fem.flush(mut out, false)?
+        }
+    }
+    fem.flush(mut out, true)?
+}

@@ -17,6 +17,10 @@ fn describe_element(error: ElementError) -> str {
             "the conductivity contrast of element $shown is outside the f64 range"
         },
         .ConvectionRange => "the convection conductance of a boundary facet is outside the f64 range",
+        .CapacityRange { element } => {
+            let shown = element + 1
+            "the heat capacity contrast or entry of element $shown is outside the f64 range"
+        },
     }
 }
 
@@ -138,6 +142,30 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let model = input.model
     let parts = try { references(model)? } catch {
         e => { std.sys.Stdio.eprintln("thermal: ${describe_reference(e)}"); return 2 },
+    }
+    if model.is_transient {
+        let ta = try { assemble_transient(model, simplices)? } catch {
+            e => { std.sys.Stdio.eprintln("thermal: ${describe_element(e)}"); return 2 },
+        }
+        let tr = try { solve_transient(model, simplices, ta, method, parts)? } catch {
+            e => {
+                let reason = match e {
+                    .Range => "transient temperatures or fluxes leave the f64 range",
+                    .Solve { error } => fem.describe_solve(error),
+                    .Energy { error } => match error {
+                        .Range => "the energy balance leaves the f64 range",
+                        .Underflow => "a reaction underflows f64: the result is not reliable",
+                        .Open => "sources, fluxes, reactions and storage do not balance: the result is not reliable",
+                    },
+                }
+                std.sys.Stdio.eprintln("thermal: $reason")
+                return 1
+            },
+        }
+        try { write_transient(model, method, tr)? } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("thermal: cannot write results"); return 1 },
+        }
+        return 0
     }
     let assembly = try { assemble(model, simplices)? } catch {
         e => { std.sys.Stdio.eprintln("thermal: ${describe_element(e)}"); return 2 },

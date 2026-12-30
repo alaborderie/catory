@@ -1,0 +1,109 @@
+namespace plane;
+
+pub fn elasticity_plane_strain(poisson: f64) -> Elasticity {
+    let denominator = (1.0 + poisson) * (1.0 - 2.0 * poisson)
+    Elasticity {
+        d11: (1.0 - poisson) / denominator,
+        d12: poisson / denominator,
+        d33: 0.5 / (1.0 + poisson),
+    }
+}
+
+pub fn elasticity_for(poisson: f64, plane_strain: bool) -> Elasticity {
+    if plane_strain { elasticity_plane_strain(poisson) } else { elasticity(poisson) }
+}
+
+pub fn thermal_factor(poisson: f64, plane_strain: bool) -> f64 {
+    if plane_strain { 1.0 / (1.0 - 2.0 * poisson) } else { 1.0 / (1.0 - poisson) }
+}
+
+fn strain_energy(
+    ex: fem.Wide, ey: fem.Wide, shear: fem.Wide, eps: fem.Wide,
+    young: fem.Wide, poisson: f64, volume: fem.Wide,
+) -> fem.Wide {
+    // The elastic normal strains are ex-eps, ey-eps and -eps. Their
+    // pairwise differences eliminate eps, including the two involving z.
+    let ev = wide_add(wide_add(ex, ey), wide_neg(eps.times(fem.wide(3.0))))
+    let diff = wide_add(ex, wide_neg(ey))
+    let squares = wide_add(diff.times(diff), wide_add(ex.times(ex), ey.times(ey)))
+    let dev = wide_add(squares.over(fem.wide(3.0)), shear.times(shear).times(fem.wide(0.5)))
+    let bulk = young.over(fem.wide(3.0 * (1.0 - 2.0 * poisson)))
+    let mu = young.over(fem.wide(2.0 * (1.0 + poisson)))
+    wide_add(bulk.times(ev).times(ev).times(fem.wide(0.5)), mu.times(dev)).times(volume)
+}
+
+pub fn stress_plane_strain(
+    model: Model, t: Triangle, element: u64, v: [f64], unit: fem.Wide,
+) -> Option<(Stress, f64, fem.Wide)> {
+    stress_expanded_plane_strain(model, t, element, v, unit, fem.wide(0.0))
+}
+
+pub fn stress_expanded_plane_strain(
+    model: Model, t: Triangle, element: u64, v: [f64], unit: fem.Wide, eps: fem.Wide,
+) -> Option<(Stress, f64, fem.Wide)> {
+    let first = model.conn[3 * element]
+    let exx = 0.0
+    let eyy = 0.0
+    let gxy = 0.0
+    let terms = 0.0
+    for i in 1..3u64 {
+        let node = model.conn[3 * element + i]
+        let dux = v[DIM * node] - v[DIM * first]
+        let duy = v[DIM * node + 1] - v[DIM * first + 1]
+        exx = exx + t.gx[i] * dux
+        eyy = eyy + t.gy[i] * duy
+        gxy = gxy + t.gy[i] * dux + t.gx[i] * duy
+        terms = terms + (std.f64.abs(t.gx[i]) + std.f64.abs(t.gy[i])) * (std.f64.abs(dux) + std.f64.abs(duy))
+    }
+    if !std.f64.is_finite(terms) { return .None }
+    let poisson = model.element_poisson[element]
+    let young = fem.wide(model.element_young[element])
+    let d = elasticity_plane_strain(poisson)
+    let size = fem.wide(t.size)
+    let strain_unit = unit.over(size)
+    let ex = strain_unit.times(fem.wide(exx))
+    let ey = strain_unit.times(fem.wide(eyy))
+    let shear = strain_unit.times(fem.wide(gxy))
+    let d11 = fem.wide(d.d11)
+    let d12 = fem.wide(d.d12)
+    let mxx = young.times(wide_add(d11.times(ex), d12.times(ey)))
+    let myy = young.times(wide_add(d12.times(ex), d11.times(ey)))
+    let mzz = young.times(d12).times(wide_add(ex, ey))
+    let mxy = young.times(fem.wide(d.d33)).times(shear)
+    let thermal = young.times(eps).times(fem.wide(thermal_factor(poisson, true)))
+    let net_xx = wide_add(mxx, wide_neg(thermal))
+    let net_yy = wide_add(myy, wide_neg(thermal))
+    let net_zz = wide_add(mzz, wide_neg(thermal))
+    let shear_terms = wide_abs(young.times(strain_unit).times(fem.wide(terms)))
+    let normal_terms = wide_add(shear_terms, wide_abs(thermal))
+    let xx = from_wide(net_xx, exceeds(net_xx, normal_terms, NOISE))?
+    let yy = from_wide(net_yy, exceeds(net_yy, normal_terms, NOISE))?
+    let zz = from_wide(net_zz, exceeds(net_zz, normal_terms, NOISE))?
+    let xy = from_wide(mxy, exceeds(mxy, shear_terms, NOISE))?
+    let scale = std.num.max(
+        std.num.max(std.f64.abs(xx), std.f64.abs(yy)),
+        std.num.max(std.f64.abs(zz), std.f64.abs(xy)),
+    )
+    let von_mises = 0.0
+    if scale > 0.0 {
+        let a = xx / scale
+        let b = yy / scale
+        let c = zz / scale
+        let s = xy / scale
+        let diff = (a - b) * (a - b) + (b - c) * (b - c) + (c - a) * (c - a)
+        von_mises = scale * std.f64.sqrt(0.5 * diff + 3.0 * s * s)
+    }
+    if !std.f64.is_finite(von_mises) { return .None }
+    let volume = fem.wide(model.thickness).times(fem.wide(t.area)).times(size).times(size)
+    let energy = strain_energy(ex, ey, shear, eps, young, poisson, volume)
+    .Some((Stress { xx, yy, xy, von_mises }, zz, energy))
+}
+
+pub fn sum_energy(energies: [fem.Wide]) -> Option<f64> {
+    let total = fem.wide(0.0)
+    for energy in energies {
+        if !(energy.mantissa >= 0.0) || !std.f64.is_finite(energy.mantissa) { return .None }
+        total = wide_add(total, energy)
+    }
+    from_wide(total, total.mantissa != 0.0)
+}

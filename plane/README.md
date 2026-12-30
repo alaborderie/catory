@@ -1,6 +1,6 @@
 # Catory plane
 
-2D linear isotropic elasticity in **plane stress**, 3-node triangles (T3), written in Blood.
+2D linear isotropic elasticity in **plane stress** (default) or **plane strain**, 3-node triangles (T3), written in Blood.
 It also provides small-strain plane-stress von Mises plasticity, local
 plane-stress Mazars damage, [isotropic or spectral AT2 fracture](AT2.md), a finite-strain plane-stress compressible
 neo-Hookean hyperelastic path, and a small-strain nodal unilateral Coulomb
@@ -29,6 +29,7 @@ Statements may come in any order. SI units: m, N, Pa.
 
 | Statement | Meaning |
 | --- | --- |
+| `plane_strain` | optional, once, no arguments. Selects linear plane strain for the entire mesh. |
 | `thickness t` | once, `t > 0` |
 | `material E nu` | once, `E > 0`, `-1 < nu < 0.5`; default for every element |
 | `material_element id E nu` | optional, once per element; overrides `E` and `nu` for the T3 element `id` |
@@ -121,9 +122,51 @@ traction on a straight T3 edge, each end node gets `traction * length * t / 2`.
 Numbers must be finite; non-zero values below about 2.23e-308 are rejected.
 Limits: 1,000,000 nodes and 2,000,000 elements.
 
+## Linear plane strain
+
+Add a single `plane_strain` line to impose zero total out-of-plane strains
+(`ezz = gxz = gyz = 0`). The slice depth `thickness` scales stiffness, reactions
+for prescribed displacements and elastic energy. Applied forces are totals for
+that depth. Both solvers support per-element material and expansion overrides,
+nodal temperatures and linear `fractions`. The final fraction supplies the
+reported state. Combining this directive with `plastic`, `plastic_element`,
+`hyperelastic`, `mazars`, `at2`, `at2_spectral`, `at2_crack`, `at2_platen` or
+`friction` is an input error.
+
+For each element let `eps = alpha * (mean(T) - T_ref)` (zero without expansion),
+`mu = E / (2 (1 + nu))`, `K = E / (3 (1 - 2 nu))` and
+`lambda = E nu / ((1 + nu) (1 - 2 nu))`. The thermal multiplier for equivalent
+nodal forces and normal stresses is `1 / (1 - 2 nu)`. With engineering shear
+`gxy`, the stresses, 3D von Mises invariant and elastic energy density are
+
+```
+szz = lambda (exx + eyy) - E eps / (1 - 2 nu)
+sxx = szz + 2 mu exx      syy = szz + 2 mu eyy      sxy = mu gxy
+vm² = ((sxx - syy)² + (syy - szz)² + (szz - sxx)²) / 2 + 3 sxy²
+W = K (exx + eyy - 3 eps)² / 2
+    + mu (((exx - eyy)² + eyy² + exx²) / 3 + gxy² / 2)
+```
+
+The solver sums `W * area * thickness` over the mesh in joules. This equals
+half the stress contracted with the elastic strain, including the axial term
+`-szz eps` inside that contraction. Even a slice free to expand in both in-plane
+directions retains `szz = -E eps` and `W = E eps² / 2` under uniform heating
+of a homogeneous material.
+
+### Volumetric locking
+
+As `nu` approaches 0.5, the bulk modulus grows without bound. Linear T3
+elements have constant strain and enforce near-zero elastic volume change
+separately in every triangle. This can constrain the displacement field too
+strongly, making the mesh artificially stiff and underestimating deflections.
+A small solver residual cannot detect this error. Check mesh convergence against
+an analytical or mixed-formulation reference. For nearly incompressible
+materials consider a mixed displacement-pressure element, which this solver
+does not provide.
+
 ## Output
 
-Text on stdout, one record per line. `#` lines carry diagnostics and column names.
+Text on stdout, one record per line. The default format follows. `#` lines carry diagnostics and column names.
 
 ```
 # catory plane: nodes N elements E dofs D
@@ -134,13 +177,25 @@ node id x_m y_m ux_m uy_m rx_N ry_N
 element id sxx_Pa syy_Pa sxy_Pa von_mises_Pa
 ```
 
+With `plane_strain`, two additional lines follow `# equilibrium` and precede the
+unchanged node table. The element table includes the axial stress.
+
+```
+# hypothesis plane_strain
+# energy elastic_J U
+# node id x_m y_m ux_m uy_m rx_N ry_N
+node id x y ux uy rx ry
+# element id sxx_Pa syy_Pa szz_Pa sxy_Pa von_mises_Pa
+element id sxx syy szz sxy vm
+```
+
 `free` counts the dofs without a `fix`. `rx`, `ry` are computed physically from
 the element stresses and external forces: the sum of each element's internal
 nodal force from its constant stress minus the applied nodal force. On an exact
 assembly this equals `K u - f` (where `f` is the applied force plus the equivalent
 thermal nodal force): the support reaction on a fixed dof, the force residual
 (near zero) on a free one. Reactions and resultants therefore do not depend on
-the assembled CSR. In the linear, thermal, plastic and friction paths stresses are constant
+the assembled CSR. In the default plane-stress linear, thermal, plastic and friction paths stresses are constant
 per element, corrected for thermal strain, `sigma = D (epsilon(u) - alpha (T - T_ref) I)`,
 with `szz = sxz = syz = 0` (the friction path has no thermal strain). In the `hyperelastic` path the same `element` record
 prints the **plane-stress Cauchy stress** `(sxx, syy, sxy)` and its von Mises
@@ -251,7 +306,7 @@ contact `(T, N)` values live in the diagnostics above.
   prescribed entries too while any dof is free. With every dof prescribed, the
   displacement field is known and the reactions still come from the element
   stresses.
-- With `expansion`, the element-average isotropic thermal strain uses the local
+- In plane stress with `expansion`, the element-average isotropic thermal strain uses the local
   `alpha_i` and adds the equivalent nodal force
   `E_i t alpha_i (T - T_ref) / (1 - nu_i) * grad(N) * area * size`
   (`src/coupling.blood`), and stresses subtract
@@ -851,7 +906,7 @@ matters when the right-hand side is only noise (a prescribed rigid motion).
 - The support check refuses meshes with more than 300 rigid parts (dense algebra).
 - On the mesh family below, measured CG iterations about double at each uniform
   refinement. No statement is made for other meshes.
-- No plane strain, body forces or multiple thicknesses. Material `E` and `nu`
+- No body forces or multiple thicknesses. Material `E` and `nu`
   and thermal `alpha` may vary by T3 element; thickness, `T_ref` and nodal
   temperatures stay global. Thermal expansion is isotropic and constant per
   element (the average of its nodal temperatures).
@@ -967,10 +1022,10 @@ convergence order.
 
 Measured with `blood build` of the sources listed in `results.json`: `workspace.blood`,
 `fem/` and `plane/src/`, with the direct solver and the parallel PCG merged (SHA-256 of
-paths, lengths and contents `55fed97d6ec05722...`; executable `f0968d1c8798feaa...`).
+paths, lengths and contents `a5ae2b19745a2a3b...`; executable `b9d3893672450242...`).
 A test fails when the sources no longer match the recorded hash. Both reports record
 `requested_thread_environment`; this field records the requested settings, not the
-active thread count. The preceding records on sources `c4380be4a5dc42bb...` are archived
+active thread count. Earlier records on sources `c4380be4a5dc42bb...` are archived
 privately; their physical indicators are unchanged. The older records on sources `ab2ec602...` are archived as the
 [six-level study](validation/history/results-ab2ec602.json) and the
 [combined run](../perf/pcg/results/history/bending-integrated-ny512-t4-ab2ec602.json).
@@ -1023,12 +1078,12 @@ from 0.9502 to 0.99995 of the exact value.
 
 | dofs | CG iterations | solver residual | global residual (Python) | wall s, median (min to max) | CPU s | peak MiB |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 306 | 173 | 3.8e-11 | 3.8e-11 | below 0.01 | below 0.01 | 3.1 |
+| 306 | 173 | 3.8e-11 | 3.8e-11 | below 0.01 | below 0.01 | 3.2 |
 | 1,122 | 369 | 4.6e-11 | 4.6e-11 | below 0.01 | below 0.01 | 3.7 |
-| 4,290 | 763 | 5.0e-11 | 5.0e-11 | 0.05 (0.05 to 0.05) | 0.05 | 5.6 |
-| 16,770 | 1,545 | 4.9e-11 | 4.9e-11 | 0.42 (0.42 to 0.42) | 0.41 | 14.2 |
-| 66,306 | 3,107 | 5.8e-11 | 5.8e-11 | 3.85 (3.82 to 3.93) | 3.85 | 44.9 |
-| 263,682 | 6,239 | 1.3e-10 | 1.3e-10 | 34.06 (34.06 to 34.16) | 34.05 | 159.6 |
+| 4,290 | 763 | 5.0e-11 | 5.0e-11 | 0.05 (0.05 to 0.06) | 0.05 | 5.7 |
+| 16,770 | 1,545 | 4.9e-11 | 4.9e-11 | 0.42 (0.42 to 0.42) | 0.41 | 14.1 |
+| 66,306 | 3,107 | 5.8e-11 | 5.8e-11 | 3.93 (3.84 to 4.00) | 3.93 | 44.9 |
+| 263,682 | 6,239 | 1.3e-10 | 1.3e-10 | 34.12 (34.09 to 34.35) | 34.10 | 159.5 |
 
 On the largest mesh the residual is above the `1e-10` target and below the accepted
 `1e-8`. GNU time reports hundredths of a second: "below 0.01" means under its resolution,
@@ -1046,14 +1101,15 @@ cover the solver process only: reading the model, solving and writing results.
   diagonal mesh family. It says nothing about distorted meshes, singularities, `nu`
   near 0.5, slender parts or mixed-material costs.
 - The machine was shared. Load averages over 1, 5 and 15 minutes were
-  0.4, 0.4, 0.5 before and 1.0, 0.6, 0.6 after the six-level run,
-  and 1.2, 1.0, 0.8 before and 2.9, 2.4, 1.4 after the combined run.
+  1.0, 0.6, 0.4 before and 1.1, 0.9, 0.5 after the six-level run,
+  and 1.1, 0.9, 0.5 before and 3.5, 2.6, 1.3 after the combined run.
   These timings do not establish a speedup.
 - The combined [256 and 512 run](../perf/pcg/results/bending-integrated-ny512-t4.json) requested
   `CATORY_THREADS=4` and `BLOOD_THREADS=4`, one run per mesh. At 263,682 dofs its
   physical indicators agree with the six-level run. At 1,051,650 dofs (1,051,647
   free) it reached a recomputed relative residual of 4.63e-10 in 12,508 iterations,
-  with wall time 174.05 s, CPU time 674.53 s and peak RSS 599.9 MiB. Both studies
+  with wall time 175.25 s, CPU time 677.74 s and peak RSS 599.8 MiB. Other Python
+  checks ran on the same host during this measurement. Both studies
   used the same executable and sources. The requested settings alone do not
   establish the active thread count.
 - The earlier [four-thread regression](validation/bending-ny512-t4.json)

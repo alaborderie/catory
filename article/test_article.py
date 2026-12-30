@@ -364,7 +364,7 @@ class Article(unittest.TestCase):
                 "--json plane/validation/bilayer/results.new.json",
                 "python3 -I -B plane/validation/bending.py --ny 256 512 --repeat 1 "
                 "--json perf/pcg/results/bending-integrated-ny512-t4.new.json",
-                "55fed97d6ec05722", "f0968d1c8798feaa",
+                "a5ae2b19745a2a3b", "b9d3893672450242",
                 "quatre tâches demandées", "un seul essai partagé",
                 "historique à huit tâches demandées", "Aucune accélération",
                 "Ces trois validations restent unidimensionnelles",

@@ -33,7 +33,7 @@ Python 3 standard library only.
 ```sh
 make -C reinforced check
 make -C reinforced lint
-make -C reinforced unit        # Blood synthetic cycle-detector/active-damage tests
+make -C reinforced unit        # Blood dense and sparse direct unit tests (coupled_tests + coupled_sparse_tests)
 make -C reinforced test        # builds build/reinforced, unit, then tests/
 make -C reinforced example     # examples/cycle.txt
 make -C reinforced example-bar # examples/bar_t3.txt
@@ -133,6 +133,7 @@ steel Es_Pa fy_Pa H_Pa
 thickness t_m
 net_volume local_net_volume            # or uniform_smeared_net
 solver experimental_line_search        # optional explicit opt-in, off by default
+# or: solver sparse_elastic_direct     # optional sparse LDL^T direct solver for elastic ties (>256 nodes; see validation/tie2d_sparse/README.md and validation/tie2d_nested/README.md)
 nodes N
 node 0 x_m y_m
 node 1 x_m y_m

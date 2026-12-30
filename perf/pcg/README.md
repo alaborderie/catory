@@ -126,13 +126,13 @@ The unchanged checker also passed on ny 256 and 512 with 8 threads
 `results/bending-integrated-ny512-t4.json` records the current one-shot Linux execution of the
 integrated engine on ny 256 and 512, with `CATORY_THREADS=4`, `BLOOD_THREADS=4`, `nice -n 10` and
 `--repeat 1`. The report records the requested environment only, not the active task count. It is a
-single shared run on a loaded machine (one-minute load 1.2 before and 2.9 after), so it does not
+single shared run on a loaded machine (one-minute load 1.1 before and 3.5 after), so it does not
 measure scaling or speedup.
 
 | ny | free dofs | iterations | wall s | CPU s | peak RSS MiB | true relative residual | L2 u relative | L2 stress relative |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 256 | 263,679 | 6,239 | 23.18 | 86.98 | 159.7 | 1.28e-10 | 9.76e-5 | 7.45e-3 |
-| 512 | 1,051,647 | 12,508 | 174.05 | 674.53 | 599.9 | 4.63e-10 | 2.68e-5 | 3.73e-3 |
+| 256 | 263,679 | 6,239 | 23.05 | 86.47 | 159.6 | 1.28e-10 | 9.76e-5 | 7.45e-3 |
+| 512 | 1,051,647 | 12,508 | 175.25 | 677.74 | 599.8 | 4.63e-10 | 2.68e-5 | 3.73e-3 |
 
 Both levels pass the independent checker (`passed: true`, empty `failures`). At ny=512 the energy
 ratio is 0.999986840375002 and the observed orders are 1.87 in u, 2.00 in the strain part of u and
@@ -145,9 +145,9 @@ LE1, bilayer and thermoelastic), these five reports document elastic non-regress
 sources after the J2 correction; they do not validate the J2 plasticity implementation.
 
 The report's source list covers `workspace.blood`, `fem/*.blood` and `plane/src/*.blood` (including
-`fem/direct.blood`), and `environment/solver_sources_sha256` (`55fed97d6ec05722...`) equals the hash of those
-published files at the measured revision. Its binary hash is `f0968d1c8798feaa...`. Immediately before
-this report, the records on sources `c4380be4...` (binary `505ba9a6...`) are kept privately; their physical
+`fem/direct.blood`), and `environment/solver_sources_sha256` (`a5ae2b19745a2a3b...`) equals the hash of those
+published files at the measured revision. Its binary hash is `b9d3893672450242...`. Earlier
+records on sources `c4380be4...` (binary `505ba9a6...`) are kept privately; their physical
 metrics and energy are unchanged. Earlier integrated runs archived in `results/history/` are:
 [`bending-integrated-ny512-t4-ab2ec602.json`](results/history/bending-integrated-ny512-t4-ab2ec602.json)
 (sources `ab2ec602...`, binary `3adcf122...`, 23.15 s and 182.20 s wall, loads 1.4 and 4.8);
@@ -163,6 +163,11 @@ The earlier historical integrated run is archived as
 its 38.39 s and 273.34 s wall times, one-minute loads 12.4 before and 15.3 after, and binary hash
 `d0df2bc5...` belong to that archived build (sources `950ad966...`), not to the current report. No
 gain is claimed from comparing them: builds, source hashes, loads and single samples differ.
+
+The refreshed `bending-integrated-ny512-t4.json` report (sources `a5ae2b19...`, binary
+`b9d38936...`, `175.25 s` wall at `ny=512`) coincided with short off-solver Python checks on the
+same host; numerical outputs are unchanged, timings are indicative and non-isolated only, and no
+speedup is claimed.
 
 ## Reproduce
 

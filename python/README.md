@@ -1,9 +1,9 @@
 # catory (Python)
 
-Builds plane stress (linear, plastic, local Mazars damage, nodal friction and
+Builds linear plane strain and plane stress (linear, plastic, local Mazars damage, nodal friction and
 finite-strain hyperelastic), 3D elasticity (linear, unidirectional thermoelastic,
 von Mises plastic, nodal friction and finite-strain hyperelasticity)
-and steady conduction models (with optional Robin convection), exposes the uniaxial elastoplastic material
+and steady or Backward Euler transient conduction models (with optional Robin convection), exposes the 1D elastic bar (`catory.bar`), reinforced-concrete tie (`catory.reinforced`), uniaxial elastoplastic material
 point, bar chain, unilateral contact, plane and 3D nodal Coulomb friction,
 finite strain, cohesive fracture and elastic dynamics,
 runs the Catory Blood binaries on them and exports finite element results for
@@ -17,6 +17,7 @@ Build the solvers first (needs Blood and Clang), then install the package.
 From the repository root:
 
 ```sh
+make bar && make -C reinforced reinforced
 make -C plane plane && make -C solid solid && make -C thermal thermal
 make -C plastic plastic          # uniaxial material point and bar chain binary
 make -C dynamics dynamics && make -C contact contact
@@ -29,8 +30,8 @@ export CATORY_HOME="$PWD"
 
 The wheel contains no binary. Each binary is looked up as: the `binary=` argument
 of `solve`, `PlasticMaterial.history`, `PlasticChain.history`, `ContactBar.history`, `FiniteStrainBar.history`, `CohesiveBar.history` or `DynamicBar.history`, then
-`$CATORY_PLANE` / `$CATORY_SOLID` / `$CATORY_THERMAL` / `$CATORY_PLASTIC` / `$CATORY_DYNAMICS` / `$CATORY_CONTACT` / `$CATORY_FINITE_STRAIN` / `$CATORY_DAMAGE`, then
-`$CATORY_HOME/<name>/build/<name>`, then the source tree (editable install, or
+`$CATORY_BAR` / `$CATORY_REINFORCED` / `$CATORY_PLANE` / `$CATORY_SOLID` / `$CATORY_THERMAL` / `$CATORY_PLASTIC` / `$CATORY_DYNAMICS` / `$CATORY_CONTACT` / `$CATORY_FINITE_STRAIN` / `$CATORY_DAMAGE`, then
+`$CATORY_HOME/<name>/build/<name>` (except `$CATORY_HOME/build/bar` for `bar`), then the source tree (editable install, or
 `PYTHONPATH=python`). `PATH` and the current directory are not searched.
 
 ## Use
@@ -59,6 +60,7 @@ messages count from 1.
 | `rectangle(length, height, nx, ny, origin=(0, 0))` | T3, `2 nx ny` triangles | `xmin xmax ymin ymax` |
 | `box(length, width, height, nx, ny, nz, origin=(0, 0, 0))` | T4, `6 nx ny nz` tetrahedra | `xmin xmax ymin ymax zmin zmax` |
 | `catory.polygon.polygon(vertices, *, boundaries=None, refine=0)` | T3 simple 2D polygon ([guide](POLYGON.md)) | `boundary` + user edge groups |
+| `catory.polygon.polygon_with_holes(outer, holes=(), *, outer_boundaries=None, hole_boundaries=None, refine=0, max_vertices=4096, max_cells=200_000)` | T3 2D polygon with holes ([perforated plate](examples/polygon_perforated_plate.py)) | `outer_boundaries` + `hole_boundaries` |
 | `Mesh(points, cells, boundaries=None)` | your own | your own |
 
 Generated meshes are conforming and positively oriented. Wherever a method takes
@@ -116,9 +118,10 @@ one dimension is refused instead of silently merging the groups.
 
 | Model | Methods |
 | --- | --- |
-| `PlaneModel(mesh, young, poisson, thickness, plastic=None, plastic_elements=None, fractions=None, hyperelastic=False, frictions=None, mazars=None, at2=None, at2_cracks=None, *, at2_spectral=False)` (plane **stress**) | `fix(where, ux=, uy=)`, `clamp(where)`, `force(node, fx=, fy=)`, `traction(group, tx=, ty=)`, `assign_material(group, material)`, `thermal_expansion(result, alpha=None, reference, unit="K")`, `plastic_element(cell, (sy, H))`, `assign_plastic(group, (sy, H))`, `friction(where, gap_m=, mu=)`, `mazars` property, `at2_crack(where)` |
+| `PlaneModel(mesh, young, poisson, thickness, plastic=None, plastic_elements=None, fractions=None, hyperelastic=False, frictions=None, mazars=None, at2=None, at2_cracks=None, *, at2_spectral=False, at2_platens=None, plane_strain=False)` (plane **stress** by default; `plane_strain=True` for linear isotropic plane strain) | `fix(where, ux=, uy=)`, `clamp(where)`, `force(node, fx=, fy=)`, `traction(group, tx=, ty=)`, `assign_material(group, material)`, `thermal_expansion(result, *, alpha=None, reference, unit="K")`, `plastic_element(cell, (sy, H))`, `assign_plastic(group, (sy, H))`, `friction(where, gap_m=, mu=)`, `mazars` property, `at2_crack(where)` |
 | `SolidModel(mesh, young, poisson, fractions=None, hyperelastic=False, frictions=None, plastic=None, plastic_elements=None)` | `fix`, `clamp`, `force`, `traction` with `uz=`, `fz=`, `tz=`, `friction(where, gap_m=, mu=)`, `plastic_element(cell, (sy, H))`, `assign_plastic(group, (sy, H))`, `thermal_expansion(result, *, alpha, reference, unit="K", element_alpha=None)` ([guide](THERMOELASTIC_SOLID.md)) |
-| `ThermalModel(mesh, conductivity, thickness=None, temperature_unit="K")` | `temperature(where, T)`, `flux(group, q)`, `convection(group, h, ambient)` ([guide](ROBIN.md)), `source(q, cells=None)`, `assign_material(group, material)` |
+| `ThermalModel(mesh, conductivity, thickness=None, temperature_unit="K")` | `temperature(where, T)`, `flux(group, q)`, `convection(group, h, ambient)` ([guide](ROBIN.md)), `source(q, cells=None)`, `assign_material(group, material)`, `transient(...)` ([guide](TRANSIENT.md)) |
+| `catory.bar` ([guide](BAR.md)) / `catory.reinforced` ([guide](REINFORCED.md)) | Dedicated 1D elastic bar and reinforced-concrete tie wrappers |
 
 - `force` is in N on one node; `traction` is in Pa on boundary facets and is
   turned into equivalent nodal forces. There is no pressure or body force.
@@ -280,14 +283,15 @@ see [perf/pcg/README.md](../perf/pcg/README.md)).
 | --- | --- | --- |
 | `displacement` (node) | m | `displacement_m` |
 | `reaction` (node, mechanics) | N | `reaction_N` |
-| `stress` (cell): plane `sxx syy sxy`; solid `sxx syy szz sxy syz szx` | Pa | `stress_Pa`, 6 components `XX YY ZZ XY YZ XZ` |
-| `von_mises` (cell) | Pa | `von_mises_Pa` |
+| `stress` (cell): plane `sxx syy sxy`; solid `sxx syy szz sxy syz szx` | Pa | `stress_Pa`, 6 components `XX YY ZZ XY YZ XZ` (`ZZ = stress_zz` in plane strain, `0` in plane stress) |
+| `stress_zz` (cell, plane strain only) | Pa | `stress_zz_Pa` (and `ZZ` component of `stress_Pa`) |
+| `von_mises` (cell) | Pa | `von_mises_Pa` (3D von Mises in plane strain and solid) |
 | `damage`, `kappa` (cell, Mazars only) | dimensionless | `damage`, `kappa` |
 | `temperature` (node) | K or degC | `temperature_K` or `temperature_degC` |
 | `reaction` (node, thermal) | W | `reaction_W` |
 | `flux` (cell), `q = -k grad T` | W/m2 | `heat_flux_W_m2` |
 
-Results also carry `iterations`, `residual`, `method`, `factor_bytes`, and `equilibrium` (mechanics) or
+Results also carry `iterations`, `residual`, `method`, `factor_bytes`, `hypothesis` (`"plane_stress"` or `"plane_strain"` for `plane`), `elastic_energy_J` (plane strain and AT2), and `equilibrium` (mechanics) or
 `energy` (thermal). `write_vtu(path)` writes an ASCII `.vtu`. To see the deformed
 shape in ParaView, apply *Warp By Vector* on `displacement_m`.
 

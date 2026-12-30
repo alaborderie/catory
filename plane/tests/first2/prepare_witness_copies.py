@@ -14,17 +14,16 @@ lu, sans découverte hors de son arborescence.
 
 L'intégrité des sources plane/fem/workspace reprend exactement la liste et la
 formule d'empreinte de plane/validation/bending.py. La préparation n'accepte
-que l'identité J2 courante, vérifiée intégralement (identité, inventaire, deux
-sources remplacées), puis sa vue historique de preuve est résolue uniquement
-en mémoire : les octets des fichiers publiés sous history/c4380be4/ sont
-rétablis dans plane/src/nonlinear.blood et plane/src/plastic_tests.blood pour
-la preuve, sans jamais être injectés dans les copies Blood. Une archive
-distincte lue par --source doit contenir ses propres deux fixtures sous
-plane/tests/first2/history/ : altération, absence et surplus y sont refusés
-avant toute copie, sans se fier aux fixtures du dossier du script. Si une
-archive entière contient ces fichiers sous history/, ils sont aussi
-explicitement exclus des deux copies. L'API interne de planification accepte
-encore un inventaire de sources seuls avec les fixtures publiques du script.
+que les sources plane_strain. La chaîne plane_strain -> j2 -> historical
+est vérifiée en mémoire à partir des sept fixtures de history/c4380be4/.
+La vue J2 rétablit cinq fichiers et retire les deux sources ajoutées,
+plane_strain.blood et plane_strain_tests.blood. La vue historique rétablit
+ensuite nonlinear.blood et plastic_tests.blood.
+
+Chaque archive lue par --source doit fournir ses sept fixtures intactes,
+sans surplus. Les deux copies conservent les sources plane_strain et excluent
+les fixtures. Pour un inventaire de sources seul, la planification peut
+utiliser les fixtures publiques du script.
 `validate_source_snapshot` reste strictement historique. Les tests purs en
 mémoire sont dans test_prepare_witness_copies.py.
 """
@@ -50,19 +49,32 @@ BASE_SOURCES_SHA = "c4380be4a5dc42bba34312e5e03b50e3b4e65d96869681d05cb44966a796
 REFERENCE_SOURCES_SHA = "2c3e3451870428feb0803218a7ea298c43d6f495b08204b4e8dcc4d9bcc6baf3"
 MUTATED_SOURCES_SHA = "82f81f0d6148870fe76d56f515b47b26a5e46fcfb1560189102c994de8332827"
 
-# Identité J2 courante des sources plane/fem/workspace et des deux seules
-# sources remplacées. Les fixtures historiques ci-dessous sont des fichiers
-# publiés sous plane/tests/first2/history/c4380be4/ ; leurs octets ne sont
-# rétablis qu'en mémoire dans plane/src pour la vue historique de preuve,
-# sans jamais être copiés dans les arborescences Blood.
 J2_SOURCES_SHA = "55fed97d6ec05722ccea1dca3efb6b1a609ff8ce3568ab1cdf427db5b2fca1c1"
+J2_REFERENCE_SOURCES_SHA = "9abfa419d6e78e5726ca63b108d557172fe0ed33c4950a374d2384934e0ec7ea"
+J2_MUTATED_SOURCES_SHA = "8348d2b2b347a37a0669449a517dbc4cf4f0df5481cd71dd544ff57a013d37ad"
+PLANE_STRAIN_SOURCES_SHA = "a5ae2b19745a2a3b8aac4e397843529c78ed90b020a8727875674de84dd61497"
+PLANE_STRAIN_REFERENCE_SOURCES_SHA = "e7e2e94b5939e8baa69ff451fac76b677fe133e4ebb5eae8be4ffb9d38509d94"
+PLANE_STRAIN_MUTATED_SOURCES_SHA = "df0f8408b4e91210cbdccc0f80f7829f2578a80ac7d0f0151eff287d62e11f77"
+
 HISTORY_TAG = "c4380be4"
 HISTORY_ARCHIVE_ROOT = "plane/tests/first2/history"
 HISTORY_ARCHIVE_PREFIX = f"{HISTORY_ARCHIVE_ROOT}/{HISTORY_TAG}"
-REPLACED_SOURCES = (
+J2_REPLACED_SOURCES = (
     "plane/src/nonlinear.blood",
     "plane/src/plastic_tests.blood",
 )
+PLANE_STRAIN_REPLACED_SOURCES = (
+    "plane/src/coupling.blood",
+    "plane/src/element.blood",
+    "plane/src/input.blood",
+    "plane/src/main.blood",
+    "plane/src/model.blood",
+)
+PLANE_STRAIN_ADDED_SOURCES = (
+    "plane/src/plane_strain.blood",
+    "plane/src/plane_strain_tests.blood",
+)
+REPLACED_SOURCES = J2_REPLACED_SOURCES + PLANE_STRAIN_REPLACED_SOURCES
 HISTORY_FIXTURE_PATHS = tuple(
     f"{HISTORY_ARCHIVE_PREFIX}/{name}" for name in REPLACED_SOURCES
 )
@@ -73,6 +85,21 @@ HISTORICAL_REPLACED_SHA256 = {
     "plane/src/plastic_tests.blood": (
         "4872f75ec15d0f69533cde900dc63093641f0143268040c86d9704608036170f"
     ),
+    "plane/src/coupling.blood": (
+        "b071c1f3360905520ad7be270932cc83c510f8a6fcc045121bb4616faf7a1fc0"
+    ),
+    "plane/src/element.blood": (
+        "6e53109b36061c98d8127c4f2e6fb566488cd05b90fd383ec4b9278d06731ccc"
+    ),
+    "plane/src/input.blood": (
+        "ea644e50722fdc05396b1bfd953c43fbf614b59cf9044374c2ef91d7a5e57f1a"
+    ),
+    "plane/src/main.blood": (
+        "709b90f3e9ee48b10e9325f02b1e2ec3dccc1fd74b66fba14bc80732b69ec1ee"
+    ),
+    "plane/src/model.blood": (
+        "424e747441566e055827c177b722e9be5e6f484bb7f9c70a6a6eedc5b5b11829"
+    ),
 }
 J2_REPLACED_SHA256 = {
     "plane/src/nonlinear.blood": (
@@ -82,6 +109,32 @@ J2_REPLACED_SHA256 = {
         "75bdb3276eb209161ead076975de38723b7d24f05f44fa06ece6fd1b495294ac"
     ),
 }
+PLANE_STRAIN_REPLACED_SHA256 = {
+    "plane/src/coupling.blood": (
+        "b802464f6213b8bca28a62c911a1b87d630e70af86ba9261e7d1bac92652eb36"
+    ),
+    "plane/src/element.blood": (
+        "bfeede9fdd2e5e538b65c46d0ecc2e39ef6d4f2213cd8b1023e38d8e1ec2c834"
+    ),
+    "plane/src/input.blood": (
+        "3c90bb07401be0c0f829e6ec8e02e1b71861e76dce6ce3aee9c74f3a0ce8ff3b"
+    ),
+    "plane/src/main.blood": (
+        "5c7c1ea8a49b8584381c17c6b53798f4614057f3c1e4ea87c209ce2410ad591c"
+    ),
+    "plane/src/model.blood": (
+        "aa462cebb6b9f557fc76c58eb4a8f4da1da5a2a63d7384d9cc30e1cf47ec965f"
+    ),
+}
+PLANE_STRAIN_ADDED_SHA256 = {
+    "plane/src/plane_strain.blood": (
+        "a573202f4f028ce4699a7d6395cebb0cf4eee5a5d9b160a17d3ff23acd205a64"
+    ),
+    "plane/src/plane_strain_tests.blood": (
+        "9508f19ce000443b27c4edc4735ac627a270ecfd9b2da570eebd6362ff8ee987"
+    ),
+}
+CURRENT_REPLACED_SHA256 = {**J2_REPLACED_SHA256, **PLANE_STRAIN_REPLACED_SHA256}
 HISTORY_ROOT = Path(__file__).resolve().parent / "history" / HISTORY_TAG
 EXPECTED_FIXTURE_DIRS = frozenset({"plane", "plane/src"})
 
@@ -260,25 +313,45 @@ def check_relative_path(name: str) -> None:
 
 
 def source_generation(files: dict[str, bytes]) -> str:
-    """Identifie la génération exacte des deux sources remplacées, sans repli."""
-    kinds: set[str] = set()
+    """Identifie les trois générations complètes et refuse tout mélange."""
     for name in REPLACED_SOURCES:
         if name not in files:
             raise ValueError(f"source requise absente: {name}")
-        sha = sha256_bytes(files[name])
-        if sha == HISTORICAL_REPLACED_SHA256[name]:
-            kinds.add("historical")
-        elif sha == J2_REPLACED_SHA256[name]:
-            kinds.add("j2")
-        else:
-            raise ValueError(f"source remplacée modifiée: {name}")
-    if len(kinds) != 1:
-        raise ValueError("génération mixte refusée")
-    return next(iter(kinds))
+
+    def classify(names: tuple[str, ...], previous: str, current: str) -> str:
+        kinds = set()
+        for name in names:
+            sha = sha256_bytes(files[name])
+            if sha == HISTORICAL_REPLACED_SHA256[name]:
+                kinds.add(previous)
+            elif sha == CURRENT_REPLACED_SHA256[name]:
+                kinds.add(current)
+            else:
+                raise ValueError(f"source remplacée modifiée: {name}")
+        if len(kinds) != 1:
+            raise ValueError("génération mixte refusée")
+        return kinds.pop()
+
+    j2_kind = classify(J2_REPLACED_SOURCES, "historical", "j2")
+    ps_kind = classify(PLANE_STRAIN_REPLACED_SOURCES, "pre_plane_strain", "plane_strain")
+    missing_added = []
+    for name in PLANE_STRAIN_ADDED_SOURCES:
+        if name not in files:
+            missing_added.append(name)
+        elif sha256_bytes(files[name]) != PLANE_STRAIN_ADDED_SHA256[name]:
+            raise ValueError(f"source ajoutée modifiée: {name}")
+    if missing_added and len(missing_added) != len(PLANE_STRAIN_ADDED_SOURCES):
+        raise ValueError(f"source ajoutée absente: {', '.join(missing_added)}")
+    added_kind = "absent" if missing_added else "present"
+    if ps_kind == "pre_plane_strain" and added_kind == "absent":
+        return j2_kind
+    if j2_kind == "j2" and ps_kind == "plane_strain" and added_kind == "present":
+        return "plane_strain"
+    raise ValueError("génération mixte refusée")
 
 
 def validate_history_fixtures(fixtures: dict[str, bytes]) -> dict[str, bytes]:
-    """Valide les deux fichiers publiés sous history/ et leurs octets historiques."""
+    """Valide les sept fichiers publiés sous history/ et leurs octets historiques."""
     if not isinstance(fixtures, dict):
         raise ValueError("fixtures historiques invalides")
     names = set(fixtures)
@@ -305,7 +378,7 @@ def validate_history_fixtures(fixtures: dict[str, bytes]) -> dict[str, bytes]:
 def validate_archive_history_fixtures(
     files: dict[str, bytes],
 ) -> dict[str, bytes]:
-    """Exige les deux fixtures propres à l'archive source, sans altération ni surplus."""
+    """Exige les sept fixtures propres à l'archive source, sans altération ni surplus."""
     prefix = HISTORY_ARCHIVE_ROOT + "/"
     present = {
         name: data for name, data in files.items()
@@ -349,7 +422,7 @@ def read_history_fixtures(
     is_symlink=None,
     read_bytes=None,
 ) -> dict[str, bytes]:
-    """Lit exclusivement les deux fixtures historiques, sans lien symbolique."""
+    """Lit exclusivement les sept fixtures historiques, sans lien symbolique."""
     root = HISTORY_ROOT if history_dir is None else Path(history_dir)
     walk = os.walk if walk is None else walk
     is_symlink = (
@@ -388,12 +461,33 @@ def read_history_fixtures(
     return validate_history_fixtures(files)
 
 
-def _resolve_j2_snapshot(
+def _restore_j2(files: dict[str, bytes], fixtures: dict[str, bytes]) -> dict[str, bytes]:
+    view = dict(files)
+    for name in PLANE_STRAIN_REPLACED_SOURCES:
+        view[name] = fixtures[name]
+    for name in PLANE_STRAIN_ADDED_SOURCES:
+        del view[name]
+    return view
+
+
+def _restore_historical(
+    j2_view: dict[str, bytes], fixtures: dict[str, bytes]
+) -> dict[str, bytes]:
+    view = dict(j2_view)
+    for name in J2_REPLACED_SOURCES:
+        view[name] = fixtures[name]
+    return view
+
+
+def _resolve_plane_strain_snapshot(
     files: dict[str, bytes], fixtures: dict[str, bytes] | None = None
-) -> tuple[dict[str, bytes], dict[str, object], dict[str, bytes]]:
-    """Vérifie l'identité J2 puis rétablit en mémoire les octets dans plane/src."""
-    if source_generation(files) != "j2":
-        raise ValueError("vue historique J2 refusée: génération historique")
+) -> tuple[dict[str, bytes], str, dict[str, bytes], dict[str, object], dict[str, bytes]]:
+    """Vérifie les trois identités successives sans modifier les sources."""
+    generation = source_generation(files)
+    if generation == "historical":
+        raise ValueError("génération historique refusée: sources plane_strain requises")
+    if generation == "j2":
+        raise ValueError("génération J2 obsolète refusée: sources plane_strain requises")
     active_fixtures = (
         read_history_fixtures()
         if fixtures is None
@@ -408,44 +502,53 @@ def _resolve_j2_snapshot(
     if spectral_sha != SPECTRAL_SHA:
         raise ValueError(f"empreinte du solveur spectral inattendue: {spectral_sha}")
     inventory = bending_source_files(files)
-    for name in REPLACED_SOURCES:
+    for name in REPLACED_SOURCES + PLANE_STRAIN_ADDED_SOURCES:
         if name not in inventory:
-            raise ValueError(f"inventaire J2 incomplet: {name}")
+            raise ValueError(f"inventaire plane_strain incomplet: {name}")
     current_sha = bending_sources_sha256(files)
     tests_sha = sha256_bytes(files[TESTS_PATH])
     if tests_sha == BASE_TESTS_SHA:
-        if current_sha != J2_SOURCES_SHA:
-            raise ValueError(f"intégrité des sources J2 inattendue: {current_sha}")
+        expected_current = PLANE_STRAIN_SOURCES_SHA
+        expected_j2 = J2_SOURCES_SHA
     elif tests_sha == FINAL_TESTS_SHA:
-        if current_sha in (
-            BASE_SOURCES_SHA,
-            REFERENCE_SOURCES_SHA,
-            MUTATED_SOURCES_SHA,
-        ):
-            raise ValueError("identité historique inattendue pour J2")
+        expected_current = PLANE_STRAIN_REFERENCE_SOURCES_SHA
+        expected_j2 = J2_REFERENCE_SOURCES_SHA
     else:
         raise ValueError(f"empreinte du fichier de tests inattendue: {tests_sha}")
-    historical = dict(files)
-    for name in REPLACED_SOURCES:
-        historical[name] = active_fixtures[name]
+    if current_sha != expected_current:
+        raise ValueError(f"intégrité des sources plane_strain inattendue: {current_sha}")
+
+    j2_view = _restore_j2(files, active_fixtures)
+    if source_generation(j2_view) != "j2":
+        raise ValueError("génération J2 incohérente")
+    j2_inventory = bending_source_files(j2_view)
+    if j2_inventory != [n for n in inventory if n not in PLANE_STRAIN_ADDED_SOURCES]:
+        raise ValueError("inventaire des sources J2 incohérent")
+    j2_sha = bending_sources_sha256(j2_view)
+    if j2_sha != expected_j2:
+        raise ValueError(f"intégrité des sources J2 inattendue: {j2_sha}")
+
+    historical = _restore_historical(j2_view, active_fixtures)
     snapshot = validate_source_snapshot(historical)
-    if bending_source_files(historical) != inventory:
+    if bending_source_files(historical) != j2_inventory:
         raise ValueError("inventaire des sources J2 différent de la vue historique")
     if bending_sources_sha256(historical) != snapshot["sources_sha"]:
         raise ValueError("empreinte historique incohérente")
-    return historical, snapshot, active_fixtures
+    return j2_view, j2_sha, historical, snapshot, active_fixtures
+
+
+def resolve_j2_view(
+    files: dict[str, bytes], fixtures: dict[str, bytes] | None = None
+) -> dict[str, bytes]:
+    """Retourne la vue J2 vérifiée en mémoire."""
+    return _resolve_plane_strain_snapshot(files, fixtures)[0]
 
 
 def resolve_historical_view(
     files: dict[str, bytes], fixtures: dict[str, bytes] | None = None
 ) -> dict[str, bytes]:
-    """Retourne la vue historique en mémoire sans modifier ni copier l'archive.
-
-    Les fichiers publiés restent sous history/ ; seules les valeurs des deux
-    chemins plane/src sont remplacées par les octets historiques dans la vue.
-    """
-    historical, _, _ = _resolve_j2_snapshot(files, fixtures)
-    return historical
+    """Retourne la vue historique vérifiée en mémoire."""
+    return _resolve_plane_strain_snapshot(files, fixtures)[2]
 
 
 def validate_witness_layout(text: str) -> None:
@@ -546,11 +649,10 @@ def plan_copies(
             fixtures = archive_fixtures
     elif fixtures is not None:
         fixtures = validate_history_fixtures(fixtures)
-    generation = source_generation(files)
-    if generation != "j2":
-        raise ValueError("génération historique refusée: sources J2 requises")
+    _, j2_sha, _, snapshot, active_fixtures = _resolve_plane_strain_snapshot(
+        files, fixtures
+    )
     archive_sources_sha = bending_sources_sha256(files)
-    _, snapshot, active_fixtures = _resolve_j2_snapshot(files, fixtures)
     final_tests = str(snapshot["final_tests"])
     reference_spectral = files[SPECTRAL_PATH].decode("utf-8")
     mutated_spectral = mutate_spectral(reference_spectral)
@@ -587,32 +689,33 @@ def plan_copies(
     differing = verify_isolation(reference_files, mutated_files)
     reference_sources_sha = bending_sources_sha256(reference_files)
     mutated_sources_sha = bending_sources_sha256(mutated_files)
-    if active_fixtures is None:
-        raise ValueError("fixtures historiques absentes")
-    for name in REPLACED_SOURCES:
-        if (
-            reference_files[name] != files[name]
-            or mutated_files[name] != files[name]
-        ):
-            raise ValueError(f"fixture injectée dans une copie Blood: {name}")
-        if sha256_bytes(reference_files[name]) != J2_REPLACED_SHA256[name]:
-            raise ValueError(f"source J2 altérée dans les copies: {name}")
-    historical_reference = dict(reference_files)
-    historical_mutated = dict(mutated_files)
-    for name in REPLACED_SOURCES:
-        historical_reference[name] = active_fixtures[name]
-        historical_mutated[name] = active_fixtures[name]
-    if bending_sources_sha256(historical_reference) != REFERENCE_SOURCES_SHA:
-        raise ValueError(
-            "empreinte historique des sources de référence inattendue"
+    for name in REPLACED_SOURCES + PLANE_STRAIN_ADDED_SOURCES:
+        expected = (
+            CURRENT_REPLACED_SHA256[name] if name in REPLACED_SOURCES
+            else PLANE_STRAIN_ADDED_SHA256[name]
         )
-    if bending_sources_sha256(historical_mutated) != MUTATED_SOURCES_SHA:
-        raise ValueError(
-            "empreinte historique des sources mutantes inattendue"
-        )
+        for copy in (reference_files, mutated_files):
+            if copy[name] != files[name] or sha256_bytes(copy[name]) != expected:
+                raise ValueError(f"source altérée dans une copie Blood: {name}")
+    if reference_sources_sha != PLANE_STRAIN_REFERENCE_SOURCES_SHA:
+        raise ValueError("empreinte plane_strain des sources de référence inattendue")
+    if mutated_sources_sha != PLANE_STRAIN_MUTATED_SOURCES_SHA:
+        raise ValueError("empreinte plane_strain des sources mutantes inattendue")
+
+    for copy, expected_j2, expected_history, label in (
+        (reference_files, J2_REFERENCE_SOURCES_SHA, REFERENCE_SOURCES_SHA, "de référence"),
+        (mutated_files, J2_MUTATED_SOURCES_SHA, MUTATED_SOURCES_SHA, "mutantes"),
+    ):
+        j2_copy = _restore_j2(copy, active_fixtures)
+        if bending_sources_sha256(j2_copy) != expected_j2:
+            raise ValueError(f"empreinte J2 des sources {label} inattendue")
+        historical_copy = _restore_historical(j2_copy, active_fixtures)
+        if bending_sources_sha256(historical_copy) != expected_history:
+            raise ValueError(f"empreinte historique des sources {label} inattendue")
 
     manifest = {
-        "source_generation": generation,
+        "source_generation": "plane_strain",
+        "j2_sources_sha256": j2_sha,
         "historical_sources_sha256": str(snapshot["sources_sha"]),
         "witness_commit": WITNESS_COMMIT,
         "witness_test": WITNESS_TEST_NAME,
@@ -641,6 +744,10 @@ def plan_copies(
         "solver_sources_sha256": {
             "reference": reference_sources_sha,
             "mutated": mutated_sources_sha,
+        },
+        "j2_solver_sources_sha256": {
+            "reference": J2_REFERENCE_SOURCES_SHA,
+            "mutated": J2_MUTATED_SOURCES_SHA,
         },
         "historical_solver_sources_sha256": {
             "reference": REFERENCE_SOURCES_SHA,
@@ -724,6 +831,19 @@ def read_source_files(
     )
     files: dict[str, bytes] = {}
     for directory, dirnames, filenames in walk(source, followlinks=False):
+        parent = Path(directory)
+        history = source / HISTORY_ARCHIVE_ROOT
+        if parent == history or history in parent.parents:
+            for name in (*dirnames, *filenames):
+                if is_symlink(parent / name):
+                    raise ValueError(f"lien symbolique refusé dans les fixtures: {name}")
+            for name in dirnames:
+                rel_dir = (parent / name).relative_to(history).as_posix()
+                if rel_dir not in (HISTORY_TAG, f"{HISTORY_TAG}/plane", f"{HISTORY_TAG}/plane/src"):
+                    raise ValueError(f"surplus de fixtures historiques dans l'archive: {rel_dir}")
+            for name in filenames:
+                if (parent / name).relative_to(source).as_posix() not in HISTORY_FIXTURE_PATHS:
+                    raise ValueError(f"surplus de fixtures historiques dans l'archive: {name}")
         dirnames[:] = sorted(
             name for name in dirnames if name not in IGNORED_COMPONENTS
         )

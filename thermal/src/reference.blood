@@ -31,6 +31,7 @@ pub fn references(model: Model) -> u64 fails { ReferenceError } {
         if !used[node] { fail ReferenceError.Orphan { node } }
     }
     let (part, parts) = fem.classes(mut parent)
+    if model.is_transient { return parts }
     let held: Vec<bool> = Vec.new()
     for _ in 0..parts { held.push(false) }
     for node in 0..nodes {

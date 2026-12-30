@@ -8,7 +8,8 @@ import operator
 import sys
 from collections.abc import Mapping, Set
 
-from . import _check, engine, results
+from . import _check, _linear_balance, _transient_balance, engine, results
+from ._thermal_balance import verify_steady_thermal
 from .errors import ModelError, OutputError
 from .material import Material
 from .mesh import CellGroup, Mesh
@@ -184,18 +185,22 @@ class _Model:
         """The model file read by the solver."""
         return "\n".join(self._lines()) + "\n"
 
-    def solve(self, binary=None, workdir=None, timeout=None, direct=False):
+    def solve(self, binary=None, workdir=None, timeout=None, direct=False,
+              pass_fds=()):
         """Runs the solver and returns a result.
 
         `binary`: path of the executable (default: see README). `workdir`: keep
         `model.txt` and `results.txt` there. `timeout`: seconds.
         `direct`: False for the conjugate gradient, True for the sparse LDLt
         factorization (factor limited to 512 MiB), or the limit in MiB.
+        `pass_fds`: file descriptors kept open in the solver process for its
+        whole lifetime (for example a lock descriptor held by a caller).
         """
         options = _check.direct(direct)
         text = self.to_text()
         output, stderr = engine.run_captured(
-            self._solver, text, binary, workdir, timeout, options)
+            self._solver, text, binary, workdir, timeout, options,
+            pass_fds=pass_fds)
         return self._read(output, "ldlt" if options else "cg", stderr=stderr)
 
 
@@ -293,6 +298,8 @@ class PlaneModel(_Mechanical):
     """Plane stress on T3: linear isotropic elasticity, small-strain von Mises
     plasticity, local Mazars scalar damage or finite-strain compressible
     neo-Hookean hyperelasticity (with optional nodal Coulomb friction).
+    Set plane_strain=True for linear (thermo)elastic plane strain instead.
+    T3 elements may exhibit volumetric locking as poisson approaches 0.5.
     SI units: m, N, Pa.
     """
 
@@ -301,9 +308,14 @@ class PlaneModel(_Mechanical):
     def __init__(self, mesh, young, poisson, thickness, plastic=None,
                  plastic_elements=None, fractions=None, hyperelastic=False,
                  frictions=None, mazars=None, at2=None, at2_cracks=None, *,
-                 at2_spectral=False, at2_platens=None):
+                 at2_spectral=False, at2_platens=None, plane_strain=False):
         flag = _boolean(hyperelastic, "hyperelastic")
         spectral = _boolean(at2_spectral, "at2_spectral")
+        self._plane_strain = _boolean(plane_strain, "plane_strain")
+        if self._plane_strain and (flag or spectral or any(
+                value is not None for value in (plastic, plastic_elements, mazars,
+                                                at2, at2_cracks, at2_platens, frictions))):
+            raise ModelError("'plane_strain' requires linear elasticity without contact")
         if flag and (plastic is not None or plastic_elements is not None):
             raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
         mazars_law = None
@@ -381,6 +393,29 @@ class PlaneModel(_Mechanical):
                 self.at2_platen(node, value)
 
     @property
+    def plane_strain(self) -> bool:
+        """Whether the out-of-plane strain is constrained to zero."""
+        return self._plane_strain
+
+    @plane_strain.setter
+    def plane_strain(self, value):
+        flag = _boolean(value, "plane_strain")
+        if flag and (self._hyperelastic or self._plastic or self._plastic_elements
+                     or self._mazars or self._at2 or self._at2_spectral
+                     or self._at2_cracks or self._at2_platens or self._frictions):
+            raise ModelError("'plane_strain' requires linear elasticity without contact")
+        self._plane_strain = flag
+
+    @property
+    def hypothesis(self) -> str:
+        """The selected two-dimensional kinematic or stress assumption."""
+        return "plane_strain" if self._plane_strain else "plane_stress"
+
+    def _require_plane_stress(self, option):
+        if self._plane_strain:
+            raise ModelError(f"'{option}' cannot be combined with 'plane_strain'")
+
+    @property
     def hyperelastic(self):
         """True when the finite-strain plane-stress neo-Hookean path is selected."""
         return self._hyperelastic
@@ -389,6 +424,7 @@ class PlaneModel(_Mechanical):
     def hyperelastic(self, value):
         flag = _boolean(value, "hyperelastic")
         if flag:
+            self._require_plane_stress("hyperelastic")
             if self._plastic is not None or self._plastic_elements:
                 raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
             if self._thermal is not None:
@@ -413,6 +449,7 @@ class PlaneModel(_Mechanical):
                 raise ModelError("cannot remove the plastic law while plastic_element overrides exist")
             self._plastic = None
         else:
+            self._require_plane_stress("plastic")
             if self._hyperelastic:
                 raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
             if self._frictions:
@@ -433,6 +470,7 @@ class PlaneModel(_Mechanical):
         if value is None:
             self._mazars = None
             return
+        self._require_plane_stress("mazars")
         law = _mazars_law(value, "mazars")
         if self._hyperelastic:
             raise ModelError("'mazars' cannot be combined with 'hyperelastic'")
@@ -465,6 +503,7 @@ class PlaneModel(_Mechanical):
                     "cannot remove at2 while at2_spectral is active")
             self._at2 = None
             return
+        self._require_plane_stress("at2")
         law = _at2_law(value, "at2")
         if self._hyperelastic:
             raise ModelError("'at2' cannot be combined with 'hyperelastic'")
@@ -712,6 +751,7 @@ class PlaneModel(_Mechanical):
     def _add_friction_batch(self, additions):
         if not additions:
             return
+        self._require_plane_stress("friction")
         if self._hyperelastic:
             raise ModelError("'friction' cannot be combined with 'hyperelastic'")
         if self._plastic is not None or self._plastic_elements:
@@ -806,6 +846,7 @@ class PlaneModel(_Mechanical):
         changing an existing override raises ModelError and leaves the model
         unchanged.
         """
+        self._require_plane_stress("plastic_element")
         if self._hyperelastic:
             raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
         if self._frictions:
@@ -827,6 +868,7 @@ class PlaneModel(_Mechanical):
 
     def assign_plastic(self, group, plastic):
         """Assigns the `(sy, H)` plastic override to every cell of a CellGroup."""
+        self._require_plane_stress("plastic_element")
         if self._hyperelastic:
             raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
         if self._frictions:
@@ -1022,9 +1064,12 @@ class PlaneModel(_Mechanical):
                 (len(self._materials) < len(self.mesh.cells) and self.poisson < 0)
                 or any(m.poisson < 0 for m in self._materials.values())))
         result = results.read_mechanical(
-            self._solver, self.mesh, output, method, fraction_history=history)
+            self._solver, self.mesh, output, method, fraction_history=history,
+            plane_strain=self._plane_strain)
         if self._plastic is not None:
             result.plastic_strain, result.equivalent_plastic_strain = self._plastic_fields(result)
+        elif not self._hyperelastic:
+            _linear_balance.verify_plane_linear(self, result)
         return result
 
     def _check_mazars_balance(self, result, final):
@@ -1149,6 +1194,8 @@ class PlaneModel(_Mechanical):
             self._check_at2_spectral_materials()
         yield f"thickness {self.thickness!r}"
         yield f"material {self.young!r} {self.poisson!r}"
+        if self._plane_strain:
+            yield "plane_strain"
         if self._hyperelastic:
             yield "hyperelastic"
         if self._thermal is not None:
@@ -1677,6 +1724,8 @@ class SolidModel(_Mechanical):
             self._solver, self.mesh, output, method, fraction_history=history)
         if self._hyperelastic:
             self._check_hyperelastic_balance(result, history[-1])
+        else:
+            _linear_balance.verify_solid_linear(self, result)
         return result
 
     def _check_friction_balance(self, result, history):
@@ -1826,6 +1875,9 @@ class SolidModel(_Mechanical):
                     f"solved loads and reactions {computed!r}")
 
 
+_UNSET = object()
+
+
 class ThermalModel(_Model):
     """Steady conduction on T3 (needs `thickness`) or T4. SI units: m, W.
 
@@ -1850,6 +1902,10 @@ class ThermalModel(_Model):
         self._heat = []
         self._materials = {}
         self._convection_facets = set()
+        self._capacity = None
+        self._cell_capacity = {}
+        self._initial_temperatures = {}
+        self._transient = None
 
     def assign_material(self, group, material):
         """Assigns isotropic `material` to every cell of `group`.
@@ -1918,20 +1974,100 @@ class ThermalModel(_Model):
         chosen = range(count) if cells is None else [_check.index(c, count, "cell") for c in cells]
         self._heat += [f"source {c + 1} {q!r}" for c in chosen]
 
+    def heat_capacity(self, cv, group=None):
+        """Sets volumetric heat capacity rho*c_p in J/(m3 K) (> 0, finite, non-subnormal).
+
+        When `group` is None, sets the global default `capacity`. When `group` is
+        a `CellGroup` on this mesh, assigns `capacity_element` overrides atomically.
+        """
+        cv = _check.number(cv, "heat capacity")
+        if cv != 0.0 and abs(cv) < sys.float_info.min:
+            raise ModelError(f"heat capacity must not be subnormal, got {cv!r}")
+        if not (cv > 0.0):
+            raise ModelError(f"heat capacity must be greater than zero, got {cv!r}")
+        if group is None:
+            self._capacity = cv
+            return
+        if not isinstance(group, CellGroup):
+            raise ModelError("group must be a catory.CellGroup")
+        if group.mesh is not self.mesh:
+            raise ModelError("cell group belongs to another mesh (same Mesh object required)")
+        for cell in group.cells:
+            old = self._cell_capacity.get(cell)
+            if old is not None and old != cv:
+                raise ModelError(
+                    f"conflicting heat capacity for cell {cell} (solver element {cell + 1}): "
+                    f"{old!r} and {cv!r}")
+        for cell in group.cells:
+            self._cell_capacity[cell] = cv
+
+    def initial_temperature(self, where, value=_UNSET):
+        """Sets initial nodal temperature T0 (in `temperature_unit`) for transient runs.
+
+        With one argument `initial_temperature(T0)`, applies `T0` uniformly to all
+        nodes of the mesh. With two arguments `initial_temperature(where, T0)`,
+        applies `T0` to the nodes selected by `where`. Conflicting values on the
+        same node raise ModelError and leave the model unchanged.
+        """
+        if value is _UNSET:
+            t0 = _check.number(where, "initial temperature")
+            if t0 != 0.0 and abs(t0) < sys.float_info.min:
+                raise ModelError(f"initial temperature must not be subnormal, got {t0!r}")
+            nodes = range(len(self.mesh.points))
+        else:
+            t0 = _check.number(value, "initial temperature")
+            if t0 != 0.0 and abs(t0) < sys.float_info.min:
+                raise ModelError(f"initial temperature must not be subnormal, got {t0!r}")
+            nodes = self.mesh.nodes(where)
+        self._prescribe(self._initial_temperatures, [
+            (node, t0, f"initial temperature at node {node}") for node in nodes])
+
+    def transient(self, dt, steps):
+        """Enables Backward Euler transient conduction with time step `dt` (s) and `steps`."""
+        dt = _check.number(dt, "time step")
+        if dt != 0.0 and abs(dt) < sys.float_info.min:
+            raise ModelError(f"time step must not be subnormal, got {dt!r}")
+        if not (dt > 0.0):
+            raise ModelError(f"time step must be greater than zero, got {dt!r}")
+        if isinstance(steps, bool) or not isinstance(steps, int):
+            raise ModelError(f"steps must be a positive integer, got {steps!r}")
+        if not 1 <= steps <= 100000:
+            raise ModelError(f"steps must be between 1 and 100000, got {steps}")
+        self._transient = (dt, steps)
+
     def _lines(self):
         yield f"dimension {self.mesh.dim}"
         yield f"conductivity {self.conductivity!r}"
         if self.thickness is not None:
             yield f"thickness {self.thickness!r}"
+        if self._capacity is not None:
+            yield f"capacity {self._capacity!r}"
+        if self._transient is not None:
+            dt, steps = self._transient
+            yield f"transient {dt!r} {steps}"
         for cell in sorted(self._materials):
             material = self._materials[cell]
             yield f"conductivity_element {cell + 1} {material.conductivity!r}"
+        for cell in sorted(self._cell_capacity):
+            yield f"capacity_element {cell + 1} {self._cell_capacity[cell]!r}"
         yield from self._mesh_lines()
+        for node in sorted(self._initial_temperatures):
+            yield f"initial_temperature {node + 1} {self._initial_temperatures[node]!r}"
         for node, value in self._temperatures.items():
             yield f"temperature {node + 1} {value!r}"
         yield from self._heat
 
     def _read(self, output, method, stderr=""):
-        return results.read_thermal(
+        if self._transient is not None:
+            dt, steps = self._transient
+            parsed = results.read_thermal_transient(
+                self.mesh, output, self.temperature_unit, method,
+                expected_steps=steps, expected_dt=dt,
+                expected_convection_facets=len(self._convection_facets))
+            _transient_balance.verify_transient(self, parsed)
+            return parsed
+        result = results.read_thermal(
             self.mesh, output, self.temperature_unit, method,
             expected_convection_facets=len(self._convection_facets))
+        verify_steady_thermal(self, result)
+        return result

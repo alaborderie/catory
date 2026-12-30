@@ -13,7 +13,7 @@ lint:
 	cd src && "$(BLOOD)" lint
 
 unit:
-	cd src && "$(BLOOD)" test coupled_tests.blood
+	cd src && "$(BLOOD)" test coupled_tests.blood && "$(BLOOD)" test coupled_sparse_tests.blood
 
 test: reinforced unit
 	python3 -I -m unittest discover -s tests -v

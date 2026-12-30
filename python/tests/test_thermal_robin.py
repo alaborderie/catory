@@ -124,15 +124,25 @@ class ResultParsing(unittest.TestCase):
 
     def test_model_requires_exact_distinct_count(self):
         model = catory.ThermalModel(triangle(), 2, thickness=1)
-        self.assertIsNone(model._read(output(ENERGY), "cg").convection)
+        model.temperature(0, 10)
+        energy = "# energy source_W 0 boundary_flux_W 0 reaction_W 0 imbalance_W 0"
+        film = "# convection heat_W 0 neumann_flux_W 0 facets 1"
+
+        def uniform(*lines):
+            return "\n".join(("# catory thermal: T3",
+                              "# solver cg jacobi iterations 1 relative_residual 0",
+                              *lines, "node 1 0 0 10 0", "node 2 1 0 10 0",
+                              "node 3 0 1 10 0", "element 1 0 0", ""))
+
+        self.assertIsNone(model._read(uniform(energy), "cg").convection)
         with self.assertRaises(catory.OutputError):
-            model._read(output(ENERGY, FILM), "cg")
+            model._read(uniform(energy, film), "cg")
         model.convection("edge", 1, 10)
         model.convection("reverse", 1, 10)
-        self.assertEqual(model._read(output(ENERGY, FILM), "cg").convection.facets, 1)
-        for lines in ((ENERGY,), (ENERGY, FILM.replace("facets 1", "facets 2"))):
+        self.assertEqual(model._read(uniform(energy, film), "cg").convection.facets, 1)
+        for lines in ((energy,), (energy, film.replace("facets 1", "facets 2"))):
             with self.subTest(lines=lines), self.assertRaises(catory.OutputError):
-                model._read(output(*lines), "cg")
+                model._read(uniform(*lines), "cg")
 
     def test_invalid_metadata(self):
         bad = [(ENERGY, FILM, FILM), (FILM, ENERGY), (ENERGY, "# gap", FILM),

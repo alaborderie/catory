@@ -1,0 +1,116 @@
+namespace plane;
+
+fn ps_model(nu: f64, extra: str) -> Model fails { fem.InputError } {
+    parse("thickness 2\nmaterial 1000 $nu\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\n$extra\n")?
+}
+
+fn ps_rejected(extra: str) -> bool {
+    try {
+        let _ = ps_model(0.25, extra)?
+        false
+    } catch {
+        fem.InputError.Line { .. } => true,
+        fem.InputError.Model { .. } => true,
+    }
+}
+
+test "plane strain is optional, linear only and independent of directive order" {
+    let default_model = ps_model(0.25, "")?
+    assert !default_model.plane_strain
+    let model = ps_model(0.25, "plane_strain\nfractions 0 1")?
+    assert model.plane_strain
+    assert ps_rejected("plane_strain 1")
+    assert ps_rejected("plane_strain\nplane_strain")
+    let incompatible = [
+        "plastic 1 0", "plastic_element 1 1 0", "hyperelastic", "mazars 1 0 0 0 0",
+        "at2 1 1 0.1", "at2_spectral 1 1 0.1", "at2_crack 1", "at2_platen 1 0", "friction 1 0 0",
+    ]
+    for directive in incompatible {
+        assert ps_rejected("$directive\nplane_strain")
+        assert ps_rejected("plane_strain\n$directive")
+    }
+}
+
+test "plane strain stiffness and thermal multipliers" {
+    let d = elasticity_plane_strain(0.25)
+    assert d.d11 == 1.2
+    assert d.d12 == 0.4
+    assert d.d33 == 0.4
+    assert elasticity_for(0.25, true).d11 == d.d11
+    assert elasticity_for(0.25, false).d11 == elasticity(0.25).d11
+    assert thermal_factor(0.25, true) == 2.0
+    assert thermal_factor(0.25, false) == 1.0 / 0.75
+}
+
+test "plane strain normal and engineering shear work, unit volume" {
+    let model = ps_model(0.25, "plane_strain")?
+    let t = triangle(model, 0)?
+    let v = fem.zeros(6)
+    v[2] = 1.0
+    v[3] = 2.0
+    let found = stress_plane_strain(model, t, 0, v.view_of(), fem.wide(0.01))
+    if found is .Some(result) {
+        let (s, zz, energy) = result
+        assert std.f64.abs(s.xx - 12.0) < 1e-12
+        assert std.f64.abs(s.yy - 4.0) < 1e-12
+        assert std.f64.abs(zz - 4.0) < 1e-12
+        assert std.f64.abs(s.xy - 8.0) < 1e-12
+        assert std.f64.abs(s.von_mises - 16.0) < 1e-12
+        assert std.f64.abs(energy.value() - 0.14) < 1e-12
+    } else { assert false }
+}
+
+test "plane strain free in-plane and fully restrained thermal expansion" {
+    for nu in [0.25f64, -0.2] {
+        let model = ps_model(nu, "plane_strain")?
+        let t = triangle(model, 0)?
+        let v = fem.zeros(6)
+        let eps = fem.wide(0.01)
+        let blocked = stress_expanded_plane_strain(model, t, 0, v.view_of(), fem.wide(1.0), eps)
+        if blocked is .Some(result) {
+            let (s, zz, energy) = result
+            assert std.f64.abs(zz + 10.0 / (1.0 - 2.0 * nu)) < 1e-12
+            assert s.xx == zz && s.yy == zz && s.von_mises == 0.0
+            assert std.f64.abs(energy.value() + 0.015 * zz) < 1e-12
+        } else { assert false }
+        v[2] = (1.0 + nu) * 0.01
+        v[5] = v[2]
+        let free = stress_expanded_plane_strain(model, t, 0, v.view_of(), fem.wide(1.0), eps)
+        if free is .Some(result) {
+            let (s, zz, energy) = result
+            assert std.f64.abs(s.xx) < 1e-12 && std.f64.abs(s.yy) < 1e-12
+            assert std.f64.abs(zz + 10.0) < 1e-12
+            assert std.f64.abs(s.von_mises - 10.0) < 1e-12
+            assert std.f64.abs(energy.value() - 0.05) < 1e-12
+        } else { assert false }
+    }
+}
+
+test "energy range check applies after summing positive element energies" {
+    let energies: Vec<fem.Wide> = Vec.new()
+    assert (sum_energy(energies.view_of()) ?? -1.0) == 0.0
+    let half = fem.wide(std.f64.MIN_POSITIVE).times(fem.wide(0.5))
+    energies.push(half)
+    assert sum_energy(energies.view_of()) is .None
+    energies.push(half)
+    assert (sum_energy(energies.view_of()) ?? -1.0) == std.f64.MIN_POSITIVE
+    energies.push(fem.wide(1e300).times(fem.wide(1e300)))
+    assert sum_energy(energies.view_of()) is .None
+}
+
+test "scaled 3D invariant survives stresses whose squares leave f64" {
+    let model = ps_model(0.25, "plane_strain")?
+    let t = triangle(model, 0)?
+    let v = fem.zeros(6)
+    v[2] = 1.0
+    for scale in [1e-200f64, 1e200] {
+        let found = stress_plane_strain(model, t, 0, v.view_of(), fem.wide(scale))
+        if found is .Some(result) {
+            let (s, zz, energy) = result
+            assert std.f64.abs(s.von_mises / scale - 800.0) < 1e-10
+            assert std.f64.abs(zz / scale - 400.0) < 1e-10
+            let density = energy.over(fem.wide(scale)).over(fem.wide(scale))
+            assert std.f64.abs(density.value() - 600.0) < 1e-10
+        } else { assert false }
+    }
+}

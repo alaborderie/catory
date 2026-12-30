@@ -19,6 +19,7 @@ pub enum ElementError {
     TooSmall { element: u64 },
     ConductivityRange { element: u64 },
     ConvectionRange,
+    CapacityRange { element: u64 },
 }
 
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

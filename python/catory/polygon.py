@@ -437,7 +437,7 @@ def polygon(
             raise ModelError("polygons with holes are not supported") from None
         sentinel = object()
         if next(hole_iter, sentinel) is not sentinel:
-            raise ModelError("polygons with holes are not supported; interior holes cannot be silently filled")
+            raise ModelError("use polygon_with_holes() for polygons with holes")
 
     max_vertices = _validate_positive_int(max_vertices, "max_vertices")
     max_cells = _validate_positive_int(max_cells, "max_cells")
@@ -493,6 +493,10 @@ def polygon(
             for name, edge_ids in validated_boundaries.items()
         }
 
+    return _finish_mesh(raw_vertices, cells, boundary_groups, refine)
+
+
+def _finish_mesh(raw_vertices, cells, boundary_groups, refine):
     if refine > 0:
         points, cells, boundary_groups = _refine_uniform(
             raw_vertices, cells, boundary_groups, refine
@@ -509,3 +513,115 @@ def polygon(
                 f"triangle {i} area is not representable as a positive binary64 float"
             )
     return mesh
+
+
+def _hole_groups(boundaries, outer_groups, contours):
+    if boundaries is None:
+        return {}
+    if not isinstance(boundaries, Mapping):
+        raise ModelError("hole_boundaries must be a mapping")
+    groups = {}
+    for name, pairs in boundaries.items():
+        if not isinstance(name, str) or not name:
+            raise ModelError("hole boundary group name must be a non-empty string")
+        if name in outer_groups:
+            raise ModelError(f"duplicate outer and hole boundary group {name!r}")
+        seen = set()
+        group = []
+        for pair in _iter_ordered(pairs, f"hole edges for {name!r}"):
+            ids = tuple(islice(_iter_ordered(pair, "hole edge pair"), 3))
+            if len(ids) != 2:
+                raise ModelError("hole edge must be a (hole index, edge index) pair")
+            h, e = ids
+            _validate_non_negative_int(h, "hole index", maximum=len(contours) - 2)
+            _validate_non_negative_int(e, "hole edge index", maximum=len(contours[h + 1]) - 1)
+            if ids in seen:
+                raise ModelError(f"duplicate hole edge {ids} in group {name!r}")
+            seen.add(ids)
+            group.append(ids)
+        groups[name] = group
+    return groups
+
+
+def polygon_with_holes(
+    outer,
+    holes=(),
+    *,
+    outer_boundaries=None,
+    hole_boundaries=None,
+    refine=0,
+    max_vertices=DEFAULT_MAX_VERTICES,
+    max_cells=DEFAULT_MAX_CELLS,
+):
+    """Mesh an open outer contour and disjoint, strictly interior open holes in metres.
+
+    Either winding is accepted. Original node IDs follow input order, outer first.
+    Outer groups select input edge indices and hole groups select (hole, edge)
+    pairs. Facets always have material on the left. With neither mapping supplied,
+    groups are outer, hole_i, holes (when present), and boundary (all facets).
+    Input vertices and final cells are capped before triangulation.
+    """
+    from ._polygon_holes import edges, orient_rings, triangulate
+
+    _validate_positive_int(max_vertices, "max_vertices")
+    _validate_positive_int(max_cells, "max_cells")
+    _validate_non_negative_int(refine, "refine", maximum=MAX_REFINE)
+    points = []
+    contours = []
+
+    def read_ring(values, label):
+        start = len(points)
+        for vertex in _iter_ordered(values, label):
+            if len(points) >= max_vertices:
+                raise ModelError(f"polygon vertex count exceeds max_vertices={_safe_int_label(max_vertices)}")
+            coords = tuple(islice(_iter_ordered(vertex, "vertex"), 3))
+            if len(coords) != 2:
+                raise ModelError(f"each {label} vertex must have exactly 2 coordinates")
+            try:
+                points.append(tuple(_check.number(x, "coordinate") for x in coords))
+            except ModelError:
+                raise
+            except (ValueError, OverflowError) as exc:
+                raise ModelError(f"invalid {label} coordinate") from exc
+        if len(points) - start < 3:
+            raise ModelError(f"{label} needs at least 3 vertices")
+        contours.append(range(start, len(points)))
+
+    read_ring(outer, "outer")
+    for i, hole in enumerate(_iter_ordered(holes, "holes")):
+        read_ring(hole, f"hole {i}")
+    count = (len(points) + 2 * (len(contours) - 1) - 2) << (2 * refine)
+    if count > max_cells:
+        raise ModelError(f"polygon requires {count} cells, exceeding max_cells={_safe_int_label(max_cells)}")
+
+    try:
+        exterior = _validate_boundaries(outer_boundaries, len(contours[0])) or {}
+    except ModelError:
+        raise
+    except (ValueError, OverflowError) as exc:
+        raise ModelError("invalid outer boundary index") from exc
+    interior = _hole_groups(hole_boundaries, exterior, contours)
+    xs, ys = _exact_scale_coords(points)
+    rings, forward = orient_rings(xs, ys, contours)
+
+    def facet(i, e):
+        ids = contours[i]
+        a, b = ids[e], ids[(e + 1) % len(ids)]
+        return (a, b) if forward[i] else (b, a)
+
+    if outer_boundaries is None and hole_boundaries is None:
+        groups = {"outer": list(edges(rings[0]))}
+        all_holes = []
+        for i, ring in enumerate(rings[1:]):
+            groups[f"hole_{i}"] = list(edges(ring))
+            all_holes.extend(groups[f"hole_{i}"])
+        if all_holes:
+            groups["holes"] = all_holes
+        groups["boundary"] = groups["outer"] + all_holes
+    else:
+        groups = {name: [facet(0, e) for e in ids] for name, ids in exterior.items()}
+        for name, pairs in interior.items():
+            groups[name] = [facet(h + 1, e) for h, e in pairs]
+
+    cells = triangulate(xs, ys, rings, _normalized_points(points))
+    return _finish_mesh(points, cells, groups, refine)

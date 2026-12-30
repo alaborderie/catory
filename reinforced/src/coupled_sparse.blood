@@ -1,0 +1,635 @@
+namespace reinforced;
+
+pub const COUPLED_SPARSE_MAX_NODES: u64 = 100000
+const COUPLED_SPARSE_MAX_CSR_BYTES: u64 = 256 * 1048576
+
+fn coupled_sparse_options(solver: CoupledSolver, mazars: bool, nodes: u64) fails { CoupledError } {
+    if mazars {
+        fail CoupledError.Material { reason: "sparse_elastic_direct only supports concrete_elastic (Mazars damage is not covered)" }
+    }
+    if solver.experimental_line_search {
+        fail CoupledError.Model { reason: "sparse_elastic_direct cannot be combined with experimental_line_search" }
+    }
+    if solver.sparse_factor_limit_bytes == 0 {
+        fail CoupledError.Model { reason: "sparse elastic factor limit must be positive" }
+    }
+    if nodes == 0 || nodes > COUPLED_SPARSE_MAX_NODES {
+        fail CoupledError.Geometry { reason: "node count is outside 1..$COUPLED_SPARSE_MAX_NODES" }
+    }
+}
+
+// Sorted node ids are base-(N+1) digits. Even 100001^3 fits in u64.
+fn coupled_sparse_key(sorted: [u64; 3], nodes: u64) -> u64 {
+    let base = nodes + 1
+    sorted[0] + base * (sorted[1] + base * sorted[2])
+}
+
+@derive(Copy)
+struct SparseBox { left: f64, right: f64, bottom: f64, top: f64 }
+
+fn sparse_bounds(coords: Vec<f64>, nodes: [u64; 3], pad: f64) -> SparseBox {
+    let x = coords[2 * nodes[0]]
+    let y = coords[2 * nodes[0] + 1]
+    let a = coords[2 * nodes[1]]
+    let b = coords[2 * nodes[1] + 1]
+    let c = coords[2 * nodes[2]]
+    let d = coords[2 * nodes[2] + 1]
+    SparseBox {
+        left: std.num.min(x, std.num.min(a, c)) - pad,
+        right: std.num.max(x, std.num.max(a, c)) + pad,
+        bottom: std.num.min(y, std.num.min(b, d)) - pad,
+        top: std.num.max(y, std.num.max(b, d)) + pad,
+    }
+}
+
+fn sparse_bin(value: f64, origin: f64, width: f64, count: u64) -> u64 {
+    loop (lo: u64 = 0, hi: u64 = count) {
+        if hi - lo <= 1 { break lo }
+        let mid = (lo + hi) / 2
+        if value < origin + mid.to_f64() * width { continue(lo, mid) }
+        continue(mid, hi)
+    }
+}
+
+fn sparse_check_node(coords: Vec<f64>, elements: Vec<u64>, ni: u64, e: u64) fails { CoupledError } {
+    if ni == elements[3 * e] || ni == elements[3 * e + 1] || ni == elements[3 * e + 2] { return }
+    let bary = coupled_barycentric(coords, elements, e, coords[2 * ni], coords[2 * ni + 1])?
+    if std.num.min(bary[0], std.num.min(bary[1], bary[2])) >= 0.0 - COUPLED_BARY_TOL {
+        fail CoupledError.Geometry {
+            reason: "nonconforming mesh: node $ni lies on or inside triangle $e it is not connected to",
+        }
+    }
+}
+
+fn sparse_check_edges(
+    coords: Vec<f64>, elements: Vec<u64>, boxes: Vec<SparseBox>, ti: u64, tj: u64,
+) fails { CoupledError } {
+    let a = boxes[ti]
+    let b = boxes[tj]
+    if a.right < b.left || b.right < a.left || a.top < b.bottom || b.top < a.bottom { return }
+    for i in 0..3u64 {
+        let ai = elements[3 * ti + i]
+        let bi = elements[3 * ti + (i + 1) % 3]
+        let pa = [coords[2 * ai], coords[2 * ai + 1]]
+        let pb = [coords[2 * bi], coords[2 * bi + 1]]
+        for j in 0..3u64 {
+            let aj = elements[3 * tj + j]
+            let bj = elements[3 * tj + (j + 1) % 3]
+            if ai == aj || ai == bj || bi == aj || bi == bj { continue }
+            let pc = [coords[2 * aj], coords[2 * aj + 1]]
+            let pd = [coords[2 * bj], coords[2 * bj + 1]]
+            if coupled_segments_touch(pa, pb, pc, pd) {
+                fail CoupledError.Geometry {
+                    reason: "nonconforming mesh: edges of triangles $ti and $tj cross or touch without a shared node",
+                }
+            }
+        }
+    }
+}
+
+// Cells store node ids and triangle ids (each represents its three edges).
+// Oversized boxes stay in one separate list instead of filling the grid.
+fn coupled_sparse_validate_mesh(
+    node_count: u64, coords: Vec<f64>, elements: Vec<u64>, element_count: u64,
+) -> Map<u64, u64> fails { CoupledError } {
+    let xmin = coords[0]
+    let xmax = xmin
+    let ymin = coords[1]
+    let ymax = ymin
+    let span = 0.0
+    for n in 0..node_count {
+        let x = coords[2 * n]
+        let y = coords[2 * n + 1]
+        if !coupled_finite(x) || !coupled_finite(y) {
+            fail CoupledError.Geometry { reason: "node coordinates must be finite" }
+        }
+        xmin = std.num.min(xmin, x)
+        xmax = std.num.max(xmax, x)
+        ymin = std.num.min(ymin, y)
+        ymax = std.num.max(ymax, y)
+        span = std.num.max(span, std.num.max(std.f64.abs(x), std.f64.abs(y)))
+    }
+    if !(span > 0.0) { fail CoupledError.Geometry { reason: "mesh has zero extent" } }
+    let extent = std.num.max(xmax - xmin, ymax - ymin)
+    if !coupled_finite(extent) {
+        fail CoupledError.Geometry { reason: "node coordinate differences are not finite" }
+    }
+    let coord_tol = COUPLED_MESH_EPS * std.num.max(1.0, span)
+    let side = 1u64
+    for n in 2..129u64 {
+        if n * n > std.num.max(node_count, element_count) { break }
+        side = n
+    }
+    // Keep cells roughly as wide as a typical element in each direction.
+    // In a one-element-high strip this prevents every triangle entering
+    // the oversized list merely because it spans the full mesh height.
+    let mean_width = 0.0
+    let mean_height = 0.0
+    for e in 0..element_count {
+        let ids = [elements[3 * e], elements[3 * e + 1], elements[3 * e + 2]]
+        let bounds = sparse_bounds(coords, ids, 0.0)
+        let count = (e + 1u64).to_f64()
+        mean_width = mean_width + ((bounds.right - bounds.left) - mean_width) / count
+        mean_height = mean_height + ((bounds.top - bounds.bottom) - mean_height) / count
+    }
+    let dx_cell = std.num.max(mean_width, std.num.max(2.0 * coord_tol, (xmax - xmin) / side.to_f64()))
+    let dy_cell = std.num.max(mean_height, std.num.max(2.0 * coord_tol, (ymax - ymin) / side.to_f64()))
+    let nodes: Vec<Vec<u64>> = Vec.new()
+    let triangles: Vec<Vec<u64>> = Vec.new()
+    for _ in 0..side * side { nodes.push(Vec.new()); triangles.push(Vec.new()) }
+    for j in 0..node_count {
+        let x = sparse_bin(coords[2 * j], xmin, dx_cell, side)
+        let y = sparse_bin(coords[2 * j + 1], ymin, dy_cell, side)
+        let first_row = std.num.max(y, 1u64) - 1
+        let first_col = std.num.max(x, 1u64) - 1
+        for row in first_row..std.num.min(y + 2, side) {
+            for col in first_col..std.num.min(x + 2, side) {
+                for i in nodes[row * side + col] {
+                    let dx = coords[2 * i] - coords[2 * j]
+                    let dy = coords[2 * i + 1] - coords[2 * j + 1]
+                    let dscale = std.num.max(std.f64.abs(dx), std.f64.abs(dy))
+                    let distance = if dscale == 0.0 {
+                        0.0
+                    } else {
+                        let rx = dx / dscale
+                        let ry = dy / dscale
+                        dscale * std.f64.sqrt(rx * rx + ry * ry)
+                    }
+                    if !coupled_finite(distance) || distance <= coord_tol {
+                        fail CoupledError.Geometry { reason: "duplicate node coordinates at nodes $i and $j" }
+                    }
+                }
+            }
+        }
+        nodes[y * side + x].push(j)
+    }
+    let owners: Map<u64, u64> = Map.new()
+    let edge_counts: Map<u64, u64> = Map.new()
+    let boxes: Vec<SparseBox> = Vec.new()
+    let large: Vec<u64> = Vec.new()
+    let seen: Vec<u64> = Vec.new()
+    // Two barycentric weights can each be as low as -BARY_TOL.
+    let pad = 2.0 * COUPLED_BARY_TOL * extent + coord_tol
+    for e in 0..element_count {
+        let ids = [elements[3 * e], elements[3 * e + 1], elements[3 * e + 2]]
+        let key = coupled_sparse_key(coupled_sorted_nodes(ids), node_count)
+        let previous = owners.lookup(key) ?? element_count
+        if previous != element_count {
+            fail CoupledError.Geometry { reason: "elements $previous and $e repeat the same node triplet (duplicate triangle)" }
+        }
+        owners.insert(key, e)
+        let _bary = coupled_barycentric(coords, elements, e, coords[2 * ids[0]], coords[2 * ids[0] + 1])?
+        for i in 0..3u64 {
+            let a = ids[i]
+            let b = ids[(i + 1) % 3]
+            let edge = std.num.min(a, b) * node_count + std.num.max(a, b)
+            let old = edge_counts.lookup(edge) ?? 0u64
+            if old >= 2 {
+                fail CoupledError.Geometry { reason: "nonconforming mesh: edge is shared by more than two triangles" }
+            }
+            edge_counts.insert(edge, old + 1)
+        }
+        let bounds = sparse_bounds(coords, ids, pad)
+        boxes.push(bounds)
+        seen.push(element_count)
+        let x0 = sparse_bin(bounds.left, xmin, dx_cell, side)
+        let x1 = sparse_bin(bounds.right, xmin, dx_cell, side)
+        let y0 = sparse_bin(bounds.bottom, ymin, dy_cell, side)
+        let y1 = sparse_bin(bounds.top, ymin, dy_cell, side)
+        if (x1 - x0 + 1) * (y1 - y0 + 1) > 16 {
+            for n in 0..node_count { sparse_check_node(coords, elements, n, e)? }
+            for f in 0..e { sparse_check_edges(coords, elements, boxes, f, e)? }
+            large.push(e)
+            continue
+        }
+        for f in large { sparse_check_edges(coords, elements, boxes, f, e)? }
+        for row in y0..y1 + 1 {
+            for col in x0..x1 + 1 {
+                let cell = row * side + col
+                for n in nodes[cell] { sparse_check_node(coords, elements, n, e)? }
+                for f in triangles[cell] {
+                    if seen[f] == e { continue }
+                    seen[f] = e
+                    sparse_check_edges(coords, elements, boxes, f, e)?
+                }
+                triangles[cell].push(e)
+            }
+        }
+    }
+    owners
+}
+
+// Columns in each sparse_pattern row are sorted. A missing transpose is a
+// structural error, including for entries whose current value is zero.
+fn sparse_transpose(k: SparseCsr, row: u64, col: u64) -> f64 fails { CoupledError } {
+    loop (lo: u64 = k.start[col], hi: u64 = k.start[col + 1]) {
+        if lo == hi { fail CoupledError.Validation { reason: "asymmetric sparse pattern" } }
+        let mid = lo + (hi - lo) / 2
+        if k.col[mid] == row { break k.val[mid] }
+        if k.col[mid] < row { continue(mid + 1, hi) }
+        continue(lo, mid)
+    }
+}
+
+fn coupled_sparse_assemble(model: CoupledModel) -> SparseCsr fails { CoupledError } {
+    coupled_sparse_options(model.solver, model.concrete.mazars, model.node_count)?
+    let E = model.concrete.E
+    let nu = model.concrete.nu
+    let steel = model.steel
+    if !coupled_finite(E) || !(E > 0.0) || !(nu > -1.0 && nu < 0.5)
+        || !coupled_finite(steel.E) || !(steel.E > 0.0)
+        || !coupled_finite(steel.fy) || !(steel.fy > 0.0)
+        || !coupled_finite(steel.H) || !(steel.H >= 0.0) {
+        fail CoupledError.Material { reason: "invalid sparse elastic material parameters" }
+    }
+    if model.element_count > 2 * model.node_count || model.elements.len() != 3 * model.element_count {
+        fail CoupledError.Geometry { reason: "invalid sparse triangle count" }
+    }
+    // At most 36 (column, value) pairs per T3, plus the CSR row offsets.
+    let upper = 36 * model.element_count * 16 + (2 * model.node_count + 1) * 8
+    if upper > COUPLED_SPARSE_MAX_CSR_BYTES {
+        fail CoupledError.Model { reason: "sparse CSR assembly exceeds 256 MiB" }
+    }
+    let k = sparse_pattern(model.node_count, model.elements.view_of(), 3u64, 2u64)
+    let d11 = E / (1.0 - nu * nu)
+    let d12 = nu * d11
+    let d33 = 0.5 * E / (1.0 + nu)
+    for e in 0..model.element_count {
+        let g = coupled_triangle(model, e)?
+        let volume = model.element_volumes[e]
+        for i in 0..3u64 {
+            let row = 2 * model.elements[3 * e + i]
+            for j in 0..3u64 {
+                let col = 2 * model.elements[3 * e + j]
+                let xx = g.gx[i] * g.gx[j]
+                let xy = g.gx[i] * g.gy[j]
+                let yx = g.gy[i] * g.gx[j]
+                let yy = g.gy[i] * g.gy[j]
+                let kxx = volume * (xx * d11 + yy * d33)
+                let kxy = volume * (xy * d12 + yx * d33)
+                let kyx = volume * (yx * d12 + xy * d33)
+                let kyy = volume * (yy * d11 + xx * d33)
+                if !coupled_finite(kxx) || !coupled_finite(kxy)
+                    || !coupled_finite(kyx) || !coupled_finite(kyy) {
+                    fail CoupledError.Range { what: "element $e tangent" }
+                }
+                k.add(row, col, kxx)
+                k.add(row, col + 1, kxy)
+                k.add(row + 1, col, kyx)
+                k.add(row + 1, col + 1, kyy)
+            }
+        }
+    }
+    for s in 0..model.mesh.segments.len() {
+        let seg = model.mesh.segments[s]
+        let b = BarGeometry.shape_vector(seg.geometry)
+        let stiffness = BarGeometry.steel_area(seg.geometry) * steel.E * BarGeometry.length(seg.geometry)
+        for i in 0..6u64 {
+            let row = 2 * seg.nodes[i / 2] + i % 2
+            for j in 0..6u64 {
+                let col = 2 * seg.nodes[j / 2] + j % 2
+                let value = stiffness * (b[i] * b[j])
+                if !coupled_finite(value) { fail CoupledError.Range { what: "segment $s tangent" } }
+                k.add(row, col, value)
+            }
+        }
+    }
+    for row in 0..2 * model.node_count {
+        for at in k.start[row]..k.start[row + 1] {
+            let col = k.col[at]
+            let a = k.val[at]
+            let b = sparse_transpose(k, row, col)?
+            let scale = std.num.max(1e-300, std.num.max(std.f64.abs(a), std.f64.abs(b)))
+            if !coupled_finite(a) || !coupled_finite(b) || std.f64.abs(a - b) > 1e-12 * scale {
+                fail CoupledError.Solve { step: 0, reason: "non-finite or asymmetric sparse stiffness at ($row, $col)" }
+            }
+        }
+        if model.fixed[row] == 0u8 && model.driven[row] == 0u8
+            && (k.start[row] == k.start[row + 1] || !(sparse_diagonal(k, row) > 0.0)) {
+            fail CoupledError.Solve { step: 0, reason: "sparse elastic stiffness has non-positive diagonal at free dof $row (mechanism)" }
+        }
+    }
+    k
+}
+
+fn coupled_sparse_condensed_tangent(
+    model: CoupledModel, k: SparseCsr, factor: SparseFactor, fixed: [bool],
+) -> f64 fails { CoupledError } {
+    let n = fixed.len()
+    let rhs = sparse_zeros(n)
+    let direct = 0.0
+    for i in 0..n {
+        for at in k.start[i]..k.start[i + 1] {
+            if model.driven[k.col[at]] == 0u8 { continue }
+            if !fixed[i] { rhs[i] = rhs[i] + k.val[at] }
+            if model.driven[i] != 0u8 { direct = direct + k.val[at] }
+        }
+    }
+    let x = factor.substitute(rhs.view_of())
+    let r = sparse_zeros(n)
+    for _ in 0..2u64 {
+        sparse_multiply(k, x.view_of(), mut r)
+        for i in 0..n { r[i] = if fixed[i] { 0.0 } else { rhs[i] - r[i] } }
+        let correction = factor.substitute(r.view_of())
+        for i in 0..n { x[i] = x[i] + correction[i] }
+    }
+    let coupling = 0.0
+    for i in 0..n {
+        if !fixed[i] { coupling = coupling + rhs[i] * x[i] }
+    }
+    let tangent = direct - coupling
+    if !coupled_finite(tangent) { fail CoupledError.Range { what: "sparse condensed tangent" } }
+    tangent
+}
+
+struct SparseAccepted {
+    concrete_elements: Vec<ConcreteElementStep>,
+    steel_steps: Vec<RebarStep>,
+    force: Vec<f64>,
+    concrete_force: Vec<f64>,
+    steel_force: Vec<f64>,
+    energy_concrete: f64,
+    energy_steel: f64,
+    volume_concrete: f64,
+    volume_steel: f64,
+}
+
+// Evaluate true internal forces and validate each local response. Each
+// refinement pass starts from virgin history and discards its trial output.
+fn coupled_sparse_forces(
+    model: CoupledModel, u: Vec<f64>, step: u64, accept: bool,
+) -> SparseAccepted fails { CoupledError } {
+    let dof = 2 * model.node_count
+    let force = sparse_zeros(dof)
+    let concrete_force = sparse_zeros(dof)
+    let steel_force = sparse_zeros(dof)
+    let material = coupled_concrete_material(model)
+    let concrete_elements: Vec<ConcreteElementStep> = Vec.new()
+    let energy_concrete = 0.0
+    let volume_concrete = 0.0
+    for e in 0..model.element_count {
+        let geom = coupled_triangle(model, e)?
+        let n0 = model.elements[3 * e]
+        let n1 = model.elements[3 * e + 1]
+        let n2 = model.elements[3 * e + 2]
+        let u0x = u[2 * n0]
+        let u0y = u[2 * n0 + 1]
+        let u1x = u[2 * n1]
+        let u1y = u[2 * n1 + 1]
+        let u2x = u[2 * n2]
+        let u2y = u[2 * n2 + 1]
+        let exx = geom.gx[0] * u0x + geom.gx[1] * u1x + geom.gx[2] * u2x
+        let eyy = geom.gy[0] * u0y + geom.gy[1] * u1y + geom.gy[2] * u2y
+        let gxy = geom.gy[0] * u0x + geom.gx[0] * u0y
+            + geom.gy[1] * u1x + geom.gx[1] * u1y
+            + geom.gy[2] * u2x + geom.gx[2] * u2y
+        let accepted_element = coupled_concrete_accept(
+            model, material, initial_concrete_state(), exx, eyy, gxy, step, e,
+        )?
+        let stress = accepted_element.stress
+        let sxx = stress[0]
+        let syy = stress[1]
+        let sxy = stress[2]
+        let volume = model.element_volumes[e]
+        if accept {
+            let energy_density = accepted_element.energy_density
+            let stored = volume * energy_density
+            if !coupled_finite(stored) {
+                fail CoupledError.Range { what: "element $e stored energy" }
+            }
+            let ediss_step = volume * accepted_element.diss_step
+            let ediss_cum = volume * accepted_element.diss_cum
+            if !coupled_finite(ediss_step) || !coupled_finite(ediss_cum) {
+                fail CoupledError.Range { what: "element $e concrete dissipation" }
+            }
+            energy_concrete = energy_concrete + stored
+            volume_concrete = volume_concrete + volume
+            concrete_elements.push(ConcreteElementStep {
+                element: e,
+                area: geom.area,
+                thickness: model.element_thickness[e],
+                volume,
+                exx,
+                eyy,
+                gxy,
+                sxx,
+                syy,
+                sxy,
+                damage: accepted_element.damage,
+                kappa: accepted_element.kappa,
+                tangent: accepted_element.tangent_scalar,
+                secant: accepted_element.secant_scalar,
+                energy_density,
+                stored_energy: stored,
+            })
+        }
+        let nodes = [n0, n1, n2]
+        for i in 0..3u64 {
+            let fxi = volume * (geom.gx[i] * sxx + geom.gy[i] * sxy)
+            let fyi = volume * (geom.gy[i] * syy + geom.gx[i] * sxy)
+            let rx = 2 * nodes[i]
+            let ry = rx + 1
+            force[rx] = force[rx] + fxi
+            force[ry] = force[ry] + fyi
+            concrete_force[rx] = concrete_force[rx] + fxi
+            concrete_force[ry] = concrete_force[ry] + fyi
+        }
+    }
+    let segment_count = model.mesh.segments.len()
+    let steel_steps: Vec<RebarStep> = Vec.new()
+    let energy_steel = 0.0
+    let volume_steel = 0.0
+    let steel_area = BarGeometry.steel_area(model.mesh.segments[0].geometry)
+    for s in 0..segment_count {
+        let seg = model.mesh.segments[s]
+        let nodes = seg.nodes
+        let local: [f64; 6] = [
+            u[2 * nodes[0]], u[2 * nodes[0] + 1],
+            u[2 * nodes[1]], u[2 * nodes[1] + 1],
+            u[2 * nodes[2]], u[2 * nodes[2] + 1],
+        ]
+        let candidate = try { rebar_trial(seg.geometry, model.steel, initial_steel_state(), local)? } catch {
+            e => fail CoupledError.Solve { step, reason: "segment $s accepted trial failed: ${describe_rebar(e)}" },
+        }
+        let plastic = candidate.steel.plastic
+        if !accept && !plastic {
+            for i in 0..6u64 {
+                let row = 2 * nodes[i / 2] + i % 2
+                force[row] = force[row] + candidate.forces[i]
+                steel_force[row] = steel_force[row] + candidate.forces[i]
+            }
+            continue
+        }
+        let accepted = try { rebar_validate(seg.geometry, model.steel, candidate)? } catch {
+            e => fail CoupledError.Solve { step, reason: "segment $s validation failed: ${describe_rebar(e)}" },
+        }
+        if plastic || RebarStep.steel_plastic(accepted)
+            || RebarStep.steel_plastic_strain(accepted) != 0.0
+            || RebarStep.steel_alpha(accepted) != 0.0
+            || RebarStep.steel_dissipation(accepted) != 0.0
+            || RebarStep.steel_step_dissipation(accepted) != 0.0 {
+            fail CoupledError.Solve {
+                step,
+                reason: "sparse elastic solver: steel segment $s yielded (plastic regime is not covered by sparse_elastic_direct)",
+            }
+        }
+        let length = BarGeometry.length(seg.geometry)
+        let seg_volume = steel_area * length
+        let seg_energy = seg_volume * RebarStep.steel_energy(accepted)
+        let seg_ddiss = seg_volume * RebarStep.steel_step_dissipation(accepted)
+        let seg_dcum = seg_volume * RebarStep.steel_dissipation(accepted)
+        if !coupled_finite(seg_energy) || !coupled_finite(seg_ddiss) || !coupled_finite(seg_dcum) {
+            fail CoupledError.Range { what: "segment $s steel energy or dissipation" }
+        }
+        energy_steel = energy_steel + seg_energy
+        volume_steel = volume_steel + seg_volume
+        for i in 0..6u64 {
+            let row = 2 * nodes[i / 2] + i % 2
+            let fi = accepted.forces[i]
+            force[row] = force[row] + fi
+            steel_force[row] = steel_force[row] + fi
+        }
+        steel_steps.push(accepted)
+    }
+    for i in 0..dof {
+        if !coupled_finite(u[i]) || !coupled_finite(force[i])
+            || !coupled_finite(concrete_force[i]) || !coupled_finite(steel_force[i]) {
+            fail CoupledError.Range { what: "sparse displacement or internal force at dof $i" }
+        }
+    }
+    SparseAccepted {
+        concrete_elements,
+        steel_steps,
+        force,
+        concrete_force,
+        steel_force,
+        energy_concrete,
+        energy_steel,
+        volume_concrete,
+        volume_steel,
+    }
+}
+
+
+fn coupled_sparse_run(model: CoupledModel, loads: Vec<f64>) -> Vec<CoupledStep> fails { CoupledError } {
+    if loads.is_empty() { fail CoupledError.Model { reason: "no load step" } }
+    let k = coupled_sparse_assemble(model)?
+    let dof = 2 * model.node_count
+    let fixed_mask: Vec<bool> = Vec.new()
+    let nfree = 0u64
+    for i in 0..dof {
+        let prescribed = model.fixed[i] != 0u8 || model.driven[i] != 0u8
+        fixed_mask.push(prescribed)
+        if !prescribed { nfree = nfree + 1 }
+    }
+    if nfree == 0 { fail CoupledError.Model { reason: "the model has no free dof" } }
+    let factor = try {
+        sparse_factorize(k, fixed_mask.view_of(), model.solver.sparse_factor_limit_bytes)?
+    } catch {
+        SparseSolveError.Memory { needed, limit } => fail CoupledError.Solve {
+            step: 0, reason: "sparse elastic LDLt factor requires $needed bytes, exceeding limit $limit bytes",
+        },
+        SparseSolveError.Singular { dof: pivot } => fail CoupledError.Solve {
+            step: 0, reason: "sparse elastic LDLt encountered singular or non-SPD pivot at dof $pivot (mechanism or ill-conditioned stiffness)",
+        },
+    }
+    if factor.bytes() > model.solver.sparse_factor_limit_bytes {
+        fail CoupledError.Validation { reason: "sparse factor exceeds configured limit" }
+    }
+    let tangent_condensed = coupled_sparse_condensed_tangent(model, k, factor, fixed_mask.view_of())?
+    let steps: Vec<CoupledStep> = Vec.new()
+    for target in loads {
+        if !coupled_finite(target) { fail CoupledError.Range { what: "load target" } }
+        let step_index = steps.len()
+        let u = sparse_zeros(dof)
+        for i in 0..dof {
+            if model.driven[i] != 0u8 { u[i] = target }
+        }
+        let r = sparse_zeros(dof)
+        sparse_multiply(k, u.view_of(), mut r)
+        for i in 0..dof { r[i] = if fixed_mask[i] { 0.0 } else { 0.0 - r[i] } }
+        let iterations = 0u64
+        for _ in 0..5u64 {
+            let du = factor.substitute(r.view_of())
+            for i in 0..dof { u[i] = u[i] + du[i] }
+            iterations = iterations + 1
+            let trial = coupled_sparse_forces(model, u, step_index, false)?
+            let (residual, _rx, _ry) = coupled_residual_components(model, trial.force)
+            let scale = coupled_prescribed_scale(model, trial.force)
+            if coupled_finite(residual) && residual <= COUPLED_RESIDUAL_REL * scale { break }
+            if iterations == 5 {
+                fail CoupledError.Solve { step: step_index, reason: "sparse elastic true residual $residual exceeds tolerance after refinement" }
+            }
+            for i in 0..dof { r[i] = if fixed_mask[i] { 0.0 } else { 0.0 - trial.force[i] } }
+        }
+        let accepted = coupled_sparse_forces(model, u, step_index, true)?
+        let (res_max, res_x, res_y) = coupled_residual_components(model, accepted.force)
+        let reaction_scale = coupled_prescribed_scale(model, accepted.force)
+        if !coupled_finite(res_max) || res_max > COUPLED_RESIDUAL_REL * reaction_scale {
+            fail CoupledError.Solve { step: step_index, reason: "sparse elastic accepted forces failed true residual check" }
+        }
+        let nodes: Vec<CoupledNodeStep> = Vec.new()
+        for n in 0..model.node_count {
+            let rx = 2 * n
+            let ry = rx + 1
+            nodes.push(CoupledNodeStep {
+                node: n,
+                ux: u[rx],
+                uy: u[ry],
+                fxc: accepted.concrete_force[rx],
+                fyc: accepted.concrete_force[ry],
+                fxs: accepted.steel_force[rx],
+                fys: accepted.steel_force[ry],
+            })
+        }
+        let fixed_rx = 0.0
+        let driven_rx = 0.0
+        let fixed_ry = 0.0
+        let driven_ry = 0.0
+        for i in 0..dof {
+            let value = accepted.force[i]
+            if i % 2u64 == 0u64 {
+                if model.fixed[i] != 0u8 { fixed_rx = fixed_rx + value }
+                if model.driven[i] != 0u8 { driven_rx = driven_rx + value }
+            } else {
+                if model.fixed[i] != 0u8 { fixed_ry = fixed_ry + value }
+                if model.driven[i] != 0u8 { driven_ry = driven_ry + value }
+            }
+        }
+        let energy_total = accepted.energy_concrete + accepted.energy_steel
+        if !coupled_finite(energy_total) || !coupled_finite(fixed_rx) || !coupled_finite(fixed_ry)
+            || !coupled_finite(driven_rx) || !coupled_finite(driven_ry) {
+            fail CoupledError.Range { what: "sparse global energy or reaction" }
+        }
+        steps.push(CoupledStep {
+            step: step_index,
+            u_bar: target,
+            free_dofs: nfree,
+            iterations,
+            predictor_used: false,
+            residual_max: res_max,
+            residual_x: res_x,
+            residual_y: res_y,
+            tangent_condensed,
+            concrete_elements: accepted.concrete_elements,
+            steel_steps: accepted.steel_steps,
+            nodes,
+            energy_concrete: accepted.energy_concrete,
+            energy_steel: accepted.energy_steel,
+            energy_total,
+            diss_concrete_step: 0.0,
+            diss_concrete_cum: 0.0,
+            diss_steel_step: 0.0,
+            diss_steel_cum: 0.0,
+            diss_total_step: 0.0,
+            diss_total_cum: 0.0,
+            reaction_fixed_x: fixed_rx,
+            reaction_driven_x: driven_rx,
+            reaction_fixed_y: fixed_ry,
+            reaction_driven_y: driven_ry,
+            volume_concrete: accepted.volume_concrete,
+            volume_steel: accepted.volume_steel,
+        })
+    }
+    steps
+}

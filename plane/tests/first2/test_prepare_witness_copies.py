@@ -87,7 +87,7 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
             + sorted(n for n in files if n.startswith("fem/"))
             + sorted(n for n in files if n.startswith("plane/src/")),
         )
-        for name in prepare.REPLACED_SOURCES:
+        for name in prepare.REPLACED_SOURCES + prepare.PLANE_STRAIN_ADDED_SOURCES:
             self.assertIn(name, names)
         tests_sha = prepare.sha256_bytes(files[prepare.TESTS_PATH])
         self.assertIn(
@@ -95,8 +95,13 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
             (prepare.BASE_TESTS_SHA, prepare.FINAL_TESTS_SHA),
         )
         current_sha = prepare.bending_sources_sha256(files)
-        if tests_sha == prepare.BASE_TESTS_SHA:
-            self.assertEqual(current_sha, prepare.J2_SOURCES_SHA)
+        integrated = tests_sha == prepare.FINAL_TESTS_SHA
+        self.assertEqual(prepare.source_generation(files), "plane_strain")
+        self.assertEqual(
+            current_sha,
+            prepare.PLANE_STRAIN_REFERENCE_SOURCES_SHA if integrated
+            else prepare.PLANE_STRAIN_SOURCES_SHA,
+        )
         with self.assertRaisesRegex(ValueError, "intégrité des sources"):
             prepare.validate_source_snapshot(files)
 
@@ -104,7 +109,46 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
         self.assertEqual(
             set(fixtures), set(prepare.REPLACED_SOURCES)
         )
+        self.assertEqual(prepare.J2_REPLACED_SOURCES, (
+            "plane/src/nonlinear.blood", "plane/src/plastic_tests.blood",
+        ))
+        self.assertEqual(prepare.PLANE_STRAIN_REPLACED_SOURCES, (
+            "plane/src/coupling.blood", "plane/src/element.blood", "plane/src/input.blood",
+            "plane/src/main.blood", "plane/src/model.blood",
+        ))
+        self.assertEqual(prepare.PLANE_STRAIN_ADDED_SOURCES, (
+            "plane/src/plane_strain.blood", "plane/src/plane_strain_tests.blood",
+        ))
+        self.assertEqual(
+            prepare.REPLACED_SOURCES,
+            prepare.J2_REPLACED_SOURCES + prepare.PLANE_STRAIN_REPLACED_SOURCES,
+        )
+        self.assertEqual(
+            prepare.CURRENT_REPLACED_SHA256,
+            {**prepare.J2_REPLACED_SHA256, **prepare.PLANE_STRAIN_REPLACED_SHA256},
+        )
+        self.assertEqual(set(prepare.CURRENT_REPLACED_SHA256), set(fixtures))
+        self.assertEqual(set(prepare.HISTORICAL_REPLACED_SHA256), set(fixtures))
+        self.assertEqual(set(prepare.PLANE_STRAIN_ADDED_SHA256), set(prepare.PLANE_STRAIN_ADDED_SOURCES))
+        self.assertEqual(
+            prepare.HISTORY_FIXTURE_PATHS,
+            tuple(f"plane/tests/first2/history/c4380be4/{name}" for name in prepare.REPLACED_SOURCES),
+        )
+        expected = dict(files)
+        for name in prepare.PLANE_STRAIN_ADDED_SOURCES:
+            del expected[name]
+        for name in prepare.PLANE_STRAIN_REPLACED_SOURCES:
+            expected[name] = fixtures[name]
+        j2 = prepare.resolve_j2_view(files)
+        self.assertEqual(j2, expected)
+        self.assertEqual(prepare.source_generation(j2), "j2")
+        self.assertEqual(
+            prepare.bending_sources_sha256(j2),
+            prepare.J2_REFERENCE_SOURCES_SHA if integrated else prepare.J2_SOURCES_SHA,
+        )
         historical = prepare.resolve_historical_view(files)
+        self.assertEqual(historical, {**expected, **fixtures})
+        self.assertEqual(prepare.source_generation(historical), "historical")
         self.assertEqual(files, original)
         for name in prepare.REPLACED_SOURCES:
             self.assertEqual(historical[name], fixtures[name])
@@ -114,10 +158,13 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
             )
             self.assertEqual(
                 prepare.sha256_bytes(files[name]),
-                prepare.J2_REPLACED_SHA256[name],
+                prepare.CURRENT_REPLACED_SHA256[name],
             )
         snapshot = prepare.validate_source_snapshot(historical)
-        self.assertEqual(snapshot["sources_sha"], prepare.BASE_SOURCES_SHA)
+        self.assertEqual(
+            snapshot["sources_sha"],
+            prepare.REFERENCE_SOURCES_SHA if integrated else prepare.BASE_SOURCES_SHA,
+        )
         self.assertEqual(prepare.bending_sources_sha256(files), current_sha)
 
         missing = dict(files)
@@ -165,7 +212,7 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
             self.assertEqual(mutated[name], files[name])
             self.assertEqual(
                 prepare.sha256_bytes(reference[name]),
-                prepare.J2_REPLACED_SHA256[name],
+                prepare.CURRENT_REPLACED_SHA256[name],
             )
             self.assertNotEqual(reference[name], fixtures[name])
         self.assertEqual(
@@ -199,7 +246,14 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
             prepare.WITNESS_BYTES_SHA,
         )
 
-        self.assertEqual(manifest["source_generation"], "j2")
+        for name in prepare.PLANE_STRAIN_ADDED_SOURCES:
+            self.assertEqual(reference[name], files[name])
+            self.assertEqual(mutated[name], files[name])
+            self.assertEqual(
+                prepare.sha256_bytes(reference[name]), prepare.PLANE_STRAIN_ADDED_SHA256[name]
+            )
+        self.assertEqual(manifest["source_generation"], "plane_strain")
+        self.assertEqual(manifest["j2_sources_sha256"], prepare.J2_SOURCES_SHA)
         self.assertEqual(
             manifest["historical_sources_sha256"],
             prepare.BASE_SOURCES_SHA,
@@ -248,22 +302,32 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
             manifest["solver_sources_sha256"]["mutated"],
             prepare.bending_sources_sha256(mutated),
         )
-        self.assertNotEqual(
-            manifest["solver_sources_sha256"]["reference"],
-            self.prepare.REFERENCE_SOURCES_SHA,
-        )
-        self.assertNotEqual(
-            manifest["solver_sources_sha256"]["mutated"],
-            self.prepare.MUTATED_SOURCES_SHA,
-        )
-        self.assertEqual(
-            manifest["historical_solver_sources_sha256"]["reference"],
-            self.prepare.REFERENCE_SOURCES_SHA,
-        )
-        self.assertEqual(
-            manifest["historical_solver_sources_sha256"]["mutated"],
-            self.prepare.MUTATED_SOURCES_SHA,
-        )
+        self.assertEqual(manifest["solver_sources_sha256"], {
+            "reference": prepare.PLANE_STRAIN_REFERENCE_SOURCES_SHA,
+            "mutated": prepare.PLANE_STRAIN_MUTATED_SOURCES_SHA,
+        })
+        self.assertEqual(manifest["j2_solver_sources_sha256"], {
+            "reference": prepare.J2_REFERENCE_SOURCES_SHA,
+            "mutated": prepare.J2_MUTATED_SOURCES_SHA,
+        })
+        self.assertEqual(manifest["historical_solver_sources_sha256"], {
+            "reference": prepare.REFERENCE_SOURCES_SHA,
+            "mutated": prepare.MUTATED_SOURCES_SHA,
+        })
+        for tree in ("reference", "mutated"):
+            view = dict(plan[tree])
+            for name in prepare.PLANE_STRAIN_ADDED_SOURCES:
+                del view[name]
+            for name in prepare.PLANE_STRAIN_REPLACED_SOURCES:
+                view[name] = fixtures[name]
+            self.assertEqual(
+                prepare.bending_sources_sha256(view), manifest["j2_solver_sources_sha256"][tree]
+            )
+            view.update(fixtures)
+            self.assertEqual(
+                prepare.bending_sources_sha256(view),
+                manifest["historical_solver_sources_sha256"][tree],
+            )
         expected_blood = manifest["expected_blood"]
         self.assertEqual(expected_blood["engine"], "native")
         self.assertEqual(expected_blood["version"], "0.0.22")
@@ -296,6 +360,11 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
         integrated = dict(files)
         integrated[self.prepare.TESTS_PATH] = reference[self.prepare.TESTS_PATH]
         plan_integrated = self.prepare.plan_copies(integrated)
+        integrated_manifest = plan_integrated["manifest"]
+        self.assertEqual(integrated_manifest["j2_sources_sha256"], prepare.J2_REFERENCE_SOURCES_SHA)
+        self.assertEqual(integrated_manifest["historical_sources_sha256"], prepare.REFERENCE_SOURCES_SHA)
+        for key in ("solver_sources_sha256", "j2_solver_sources_sha256", "historical_solver_sources_sha256"):
+            self.assertEqual(integrated_manifest[key], manifest[key])
         self.assertEqual(plan_integrated["reference"], reference)
         self.assertEqual(plan_integrated["mutated"], mutated)
         self.assertEqual(
@@ -342,7 +411,7 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
             self.assertEqual(plan["mutated"][name], files[name])
             self.assertEqual(
                 prepare.sha256_bytes(plan["reference"][name]),
-                prepare.J2_REPLACED_SHA256[name],
+                prepare.CURRENT_REPLACED_SHA256[name],
             )
 
     def test_distinct_archive_fixtures_end_to_end_in_memory(self):
@@ -403,69 +472,30 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
             prepare.HISTORY_ROOT = original_root
             prepare.read_history_fixtures = original_read
 
-        altered = dict(remote)
-        altered[prepare.HISTORY_FIXTURE_PATHS[0]] = (
-            altered[prepare.HISTORY_FIXTURE_PATHS[0]] + b" "
-        )
-        aw, asy, arb = simulated_archive_reader(root, altered)
-        altered_read = prepare.read_source_files(
-            root, walk=aw, is_symlink=asy, read_bytes=arb
-        )
-        with self.assertRaisesRegex(
-            ValueError, "fixture historique d'archive altérée"
-        ):
-            prepare.self_check(root, walk=aw, is_symlink=asy, read_bytes=arb)
-        with self.assertRaisesRegex(
-            ValueError, "fixture historique d'archive altérée"
-        ):
-            prepare.plan_archive_copies(altered_read)
-        with self.assertRaisesRegex(
-            ValueError, "fixture historique d'archive altérée"
-        ):
-            prepare.plan_copies(altered_read)
-        with self.assertRaisesRegex(
-            ValueError, "fixture historique d'archive altérée"
-        ):
-            prepare.plan_copies(altered_read, fixtures=fixtures)
+        cases = []
+        for path in prepare.HISTORY_FIXTURE_PATHS:
+            altered = dict(remote)
+            altered[path] += b" "
+            cases.append((path, altered, "fixture historique d'archive altérée"))
+            missing = dict(remote)
+            del missing[path]
+            cases.append((path, missing, "fixture historique absente de l'archive"))
+        for suffix in ("extra.txt", "c4380be4/plane/src/extra.blood", "other/file"):
+            path = prepare.HISTORY_ARCHIVE_ROOT + "/" + suffix
+            extra = {**remote, path: b"extra"}
+            cases.append((path, extra, "surplus de fixtures historiques dans l'archive"))
+        for path, invalid, message in cases:
+            with self.subTest(path=path, message=message):
+                walk, is_symlink, read_bytes = simulated_archive_reader(root, invalid)
+                with self.assertRaisesRegex(ValueError, message):
+                    prepare.self_check(root, walk=walk, is_symlink=is_symlink, read_bytes=read_bytes)
+                with self.assertRaisesRegex(ValueError, message):
+                    prepare.plan_archive_copies(invalid)
+                with self.assertRaisesRegex(ValueError, message):
+                    prepare.plan_copies(invalid)
+                with self.assertRaisesRegex(ValueError, message):
+                    prepare.plan_copies(invalid, fixtures=fixtures)
         self.assertEqual(prepare.read_history_fixtures(), fixtures)
-
-        extra = dict(remote)
-        extra[prepare.HISTORY_ARCHIVE_ROOT + "/extra.txt"] = b"extra\n"
-        ew, esy, erb = simulated_archive_reader(root, extra)
-        extra_read = prepare.read_source_files(
-            root, walk=ew, is_symlink=esy, read_bytes=erb
-        )
-        with self.assertRaisesRegex(
-            ValueError, "surplus de fixtures historiques dans l'archive"
-        ):
-            prepare.self_check(root, walk=ew, is_symlink=esy, read_bytes=erb)
-        with self.assertRaisesRegex(
-            ValueError, "surplus de fixtures historiques dans l'archive"
-        ):
-            prepare.plan_archive_copies(extra_read)
-        with self.assertRaisesRegex(
-            ValueError, "surplus de fixtures historiques dans l'archive"
-        ):
-            prepare.plan_copies(extra_read)
-
-        missing = dict(remote)
-        del missing[prepare.HISTORY_FIXTURE_PATHS[1]]
-        mw, msy, mrb = simulated_archive_reader(root, missing)
-        with self.assertRaisesRegex(
-            ValueError, "fixture historique absente de l'archive"
-        ):
-            prepare.self_check(root, walk=mw, is_symlink=msy, read_bytes=mrb)
-        missing_read = prepare.read_source_files(
-            root, walk=mw, is_symlink=msy, read_bytes=mrb
-        )
-        with self.assertRaisesRegex(
-            ValueError, "fixture historique absente de l'archive"
-        ):
-            prepare.plan_archive_copies(missing_read)
-        with self.assertRaisesRegex(
-            ValueError, "fixture historique absente de l'archive"
-        ):
-            prepare.plan_copies(missing_read)
 
     def test_integrated_witness_and_altered_other_source_refused(self):
         prepare = self.prepare
@@ -483,6 +513,8 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
 
         altered = dict(integrated)
         altered["fem/balance.blood"] = altered["fem/balance.blood"] + b" "
+        with self.assertRaisesRegex(ValueError, "intégrité des sources"):
+            prepare.resolve_j2_view(altered)
         with self.assertRaisesRegex(ValueError, "intégrité des sources"):
             prepare.resolve_historical_view(altered)
         with self.assertRaisesRegex(ValueError, "intégrité des sources"):
@@ -560,148 +592,111 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
         mutated_two = prepare.mutate_spectral(two_lines)
         self.assertEqual(len(prepare.changed_lines(spectral, mutated_two)), 2)
 
-    def test_j2_identity_mixed_and_replaced_source_refusals_in_memory(self):
+    def assert_generation_refused(self, files, message, generation=None):
+        prepare = self.prepare
+        original = dict(files)
+        if generation is None:
+            with self.assertRaisesRegex(ValueError, message):
+                prepare.source_generation(files)
+        else:
+            self.assertEqual(prepare.source_generation(files), generation)
+        for check in (prepare.resolve_j2_view, prepare.resolve_historical_view, prepare.plan_copies):
+            with self.subTest(check=check.__name__):
+                with self.assertRaisesRegex(ValueError, message):
+                    check(files)
+                self.assertEqual(files, original)
+
+    def test_obsolete_and_mixed_generations_in_memory(self):
         prepare = self.prepare
         files = public_source_files(prepare)
         fixtures = prepare.read_history_fixtures()
-        original = dict(files)
+        without_added = dict(files)
+        for name in prepare.PLANE_STRAIN_ADDED_SOURCES:
+            del without_added[name]
+        self.assert_generation_refused(without_added, "génération mixte")
+        j2 = dict(without_added)
+        for name in prepare.PLANE_STRAIN_REPLACED_SOURCES:
+            j2[name] = fixtures[name]
+        self.assert_generation_refused(j2, "génération J2 obsolète", "j2")
+        historical = {**j2, **fixtures}
+        self.assert_generation_refused(historical, "génération historique", "historical")
         for name in prepare.REPLACED_SOURCES:
-            other = next(
-                item for item in prepare.REPLACED_SOURCES if item != name
-            )
-            mutated = dict(files)
-            mutated[name] = files[name] + b" "
-            with self.assertRaisesRegex(ValueError, "source remplacée modifiée"):
-                prepare.resolve_historical_view(mutated)
-            with self.assertRaisesRegex(ValueError, "source remplacée modifiée"):
-                prepare.plan_copies(mutated)
+            with self.subTest(reverted=name):
+                self.assert_generation_refused({**files, name: fixtures[name]}, "génération mixte")
+        for name in prepare.PLANE_STRAIN_REPLACED_SOURCES:
+            with self.subTest(updated=name):
+                self.assert_generation_refused({**j2, name: files[name]}, "génération mixte")
+        additions = {name: files[name] for name in prepare.PLANE_STRAIN_ADDED_SOURCES}
+        self.assert_generation_refused({**j2, **additions}, "génération mixte")
 
-            truncated = dict(files)
-            truncated[name] = files[name][:-1]
-            with self.assertRaisesRegex(ValueError, "source remplacée modifiée"):
-                prepare.plan_copies(truncated)
-
-            missing = dict(files)
-            del missing[name]
-            with self.assertRaisesRegex(ValueError, "source requise absente"):
-                prepare.plan_copies(missing)
-
-            substituted = dict(files)
-            substituted[name] = files[other]
-            with self.assertRaisesRegex(ValueError, "source remplacée modifiée"):
-                prepare.plan_copies(substituted)
-
-            mixed = dict(files)
-            mixed[name] = fixtures[name]
-            with self.assertRaisesRegex(ValueError, "génération mixte"):
-                prepare.resolve_historical_view(mixed)
-            with self.assertRaisesRegex(ValueError, "génération mixte"):
-                prepare.plan_copies(mixed)
-
-        both_historical = dict(files)
-        for name in prepare.REPLACED_SOURCES:
-            both_historical[name] = fixtures[name]
-        with self.assertRaisesRegex(ValueError, "génération historique"):
-            prepare.resolve_historical_view(both_historical)
-        with self.assertRaisesRegex(ValueError, "génération historique"):
-            prepare.plan_copies(both_historical)
-
-        both_mutated = dict(files)
-        for name in prepare.REPLACED_SOURCES:
-            both_mutated[name] = b"x"
-        with self.assertRaisesRegex(ValueError, "source remplacée modifiée"):
-            prepare.plan_copies(both_mutated)
-        self.assertEqual(files, original)
+    def test_replaced_and_added_source_refusals_in_memory(self):
+        prepare = self.prepare
+        files = public_source_files(prepare)
+        for names, modified_message, missing_message in (
+            (prepare.REPLACED_SOURCES, "source remplacée modifiée", "source requise absente"),
+            (prepare.PLANE_STRAIN_ADDED_SOURCES, "source ajoutée modifiée", "source ajoutée absente"),
+        ):
+            for index, name in enumerate(names):
+                for case, data in (
+                    ("modified", files[name] + b" "),
+                    ("truncated", files[name][:-1]),
+                    ("substituted", files[names[index - 1]]),
+                ):
+                    with self.subTest(name=name, case=case):
+                        self.assert_generation_refused({**files, name: data}, modified_message)
+                with self.subTest(missing=name):
+                    missing = dict(files)
+                    del missing[name]
+                    self.assert_generation_refused(missing, missing_message)
+        self.assert_generation_refused(
+            {**files, **dict.fromkeys(prepare.REPLACED_SOURCES, b"x")},
+            "source remplacée modifiée",
+        )
 
     def test_history_fixture_refusals_and_inventory_in_memory(self):
         prepare = self.prepare
         files = public_source_files(prepare)
         fixtures = prepare.read_history_fixtures()
-        first, second = prepare.REPLACED_SOURCES
-        for name in prepare.REPLACED_SOURCES:
-            tampered = dict(fixtures)
-            tampered[name] = fixtures[name] + b" "
-            with self.assertRaisesRegex(ValueError, "fixture historique altérée"):
-                prepare.validate_history_fixtures(tampered)
-            with self.assertRaisesRegex(ValueError, "fixture historique altérée"):
-                prepare.resolve_historical_view(files, tampered)
-            with self.assertRaisesRegex(ValueError, "fixture historique altérée"):
-                prepare.plan_copies(files, fixtures=tampered)
-            truncated = dict(fixtures)
-            truncated[name] = fixtures[name][:-1]
-            with self.assertRaisesRegex(ValueError, "fixture historique altérée"):
-                prepare.validate_history_fixtures(truncated)
-            missing = dict(fixtures)
-            del missing[name]
-            with self.assertRaisesRegex(
-                ValueError, "fixture historique manquante"
+        history = Path("/example/history/c4380be4")
+        for index, name in enumerate(prepare.REPLACED_SOURCES):
+            for case, data in (
+                ("modified", fixtures[name] + b" "),
+                ("truncated", fixtures[name][:-1]),
+                ("substituted", fixtures[prepare.REPLACED_SOURCES[index - 1]]),
+                ("missing", None),
             ):
-                prepare.validate_history_fixtures(missing)
-            extra = dict(fixtures)
-            extra["plane/src/extra.blood"] = b"extra\n"
-            with self.assertRaisesRegex(
-                ValueError, "surplus de fixtures historiques"
-            ):
-                prepare.validate_history_fixtures(extra)
+                with self.subTest(name=name, case=case):
+                    invalid = dict(fixtures)
+                    if data is None:
+                        del invalid[name]
+                        message = "fixture historique manquante"
+                    else:
+                        invalid[name] = data
+                        message = "fixture historique altérée"
+                    with self.assertRaisesRegex(ValueError, message):
+                        prepare.validate_history_fixtures(invalid)
+                    for check in (prepare.resolve_j2_view, prepare.resolve_historical_view, prepare.plan_copies):
+                        with self.assertRaisesRegex(ValueError, message):
+                            check(files, fixtures=invalid)
+        with self.assertRaisesRegex(ValueError, "surplus de fixtures historiques"):
+            prepare.validate_history_fixtures({**fixtures, "plane/src/extra.blood": b"extra"})
 
-        substituted = dict(fixtures)
-        substituted[first] = fixtures[second]
-        with self.assertRaisesRegex(ValueError, "fixture historique altérée"):
-            prepare.validate_history_fixtures(substituted)
-
-        history = Path("/example/history")
-        paths = {
-            str(history / name): fixtures[name]
-            for name in prepare.REPLACED_SOURCES
-        }
-        walk_ok = lambda path, followlinks=False: [
-            (str(history), ["plane"], []),
-            (str(history / "plane"), ["src"], []),
-            (str(history / "plane" / "src"), [], ["nonlinear.blood", "plastic_tests.blood"]),
-        ]
-        read_ok = lambda path: paths[str(path)]
+        walk_ok, no_link, read_ok = simulated_archive_reader(history, fixtures)
         self.assertEqual(
             prepare.read_history_fixtures(
-                history,
-                walk=walk_ok,
-                is_symlink=lambda path: False,
-                read_bytes=read_ok,
+                history, walk=walk_ok, is_symlink=no_link, read_bytes=read_ok,
             ),
             fixtures,
         )
-        with self.assertRaisesRegex(ValueError, "lien symbolique.*fixtures"):
-            prepare.read_history_fixtures(
-                history,
-                walk=walk_ok,
-                is_symlink=lambda path: path == history,
-                read_bytes=read_ok,
-            )
-        parent_history = Path("/example/history")
-        # Chemins fictifs : walk, is_symlink et read_bytes sont simulés.
-        with self.assertRaisesRegex(ValueError, "lien symbolique.*fixtures"):
-            prepare.read_history_fixtures(
-                Path("/example/history/c4380be4"),
-                walk=lambda path, followlinks=False: [],
-                is_symlink=lambda path: path == parent_history,
-                read_bytes=lambda path: b"unused",
-            )
-        walk_dir = lambda path, followlinks=False: [
-            (str(history), ["plane"], []),
-        ]
-        with self.assertRaisesRegex(ValueError, "lien symbolique.*fixtures"):
-            prepare.read_history_fixtures(
-                history,
-                walk=walk_dir,
-                is_symlink=lambda path: path == history / "plane",
-                read_bytes=read_ok,
-            )
-        with self.assertRaisesRegex(ValueError, "lien symbolique.*fixtures"):
-            prepare.read_history_fixtures(
-                history,
-                walk=walk_ok,
-                is_symlink=lambda path: path == history / "plane" / "src" / "nonlinear.blood",
-                read_bytes=read_ok,
-            )
+        links = [history.parent, history, history / "plane", history / "plane/src"]
+        links.extend(history / name for name in fixtures)
+        for link in links:
+            with self.subTest(link=link):
+                with self.assertRaisesRegex(ValueError, "lien symbolique.*fixtures"):
+                    prepare.read_history_fixtures(
+                        history, walk=walk_ok, is_symlink=lambda path: path == link,
+                        read_bytes=read_ok,
+                    )
         walk_surplus_dir = lambda path, followlinks=False: [
             (str(history), ["plane", "extra"], []),
         ]
@@ -712,17 +707,12 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
                 is_symlink=lambda path: False,
                 read_bytes=read_ok,
             )
-        walk_surplus_file = lambda path, followlinks=False: [
-            (str(history), ["plane"], []),
-            (str(history / "plane"), ["src"], []),
-            (str(history / "plane" / "src"), [], ["nonlinear.blood", "plastic_tests.blood", "extra.blood"]),
-        ]
+        walk_extra, _, read_extra = simulated_archive_reader(
+            history, {**fixtures, "plane/src/extra.blood": b"extra"}
+        )
         with self.assertRaisesRegex(ValueError, "surplus de fixtures historiques"):
             prepare.read_history_fixtures(
-                history,
-                walk=walk_surplus_file,
-                is_symlink=lambda path: False,
-                read_bytes=lambda path: paths.get(str(path), b"extra\n"),
+                history, walk=walk_extra, is_symlink=no_link, read_bytes=read_extra,
             )
         walk_missing = lambda path, followlinks=False: []
         with self.assertRaisesRegex(ValueError, "fixture historique manquante"):
@@ -820,6 +810,106 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
             {"workspace.blood": b"content:/example/archive/workspace.blood"},
         )
 
+    def test_archive_history_walk_refuses_ignored_and_empty_surplus_in_memory(self):
+        prepare = self.prepare
+        fixtures = prepare.read_history_fixtures()
+        remote = public_source_files(prepare)
+        for name, path in zip(
+            prepare.REPLACED_SOURCES, prepare.HISTORY_FIXTURE_PATHS
+        ):
+            remote[path] = fixtures[name]
+        root = Path("/example/distinct-archive")
+        base_walk, _, base_read = simulated_archive_reader(root, remote)
+        base_rows = base_walk(root)
+        hist_src_dir = str(root / prepare.HISTORY_ARCHIVE_PREFIX / "plane" / "src")
+        hist_root_dir = str(root / prepare.HISTORY_ARCHIVE_ROOT)
+
+        def make_walk(target_dir, extra_dirs=(), extra_files=()):
+            rows = []
+            for directory, dirs, names in base_rows:
+                d = list(dirs)
+                f = list(names)
+                if directory == target_dir:
+                    d.extend(extra_dirs)
+                    f.extend(extra_files)
+                rows.append((directory, d, f))
+            for extra in extra_dirs:
+                rows.append((f"{target_dir}/{extra}", [], []))
+            return lambda path, followlinks=False: [
+                (directory, list(dirs), list(names))
+                for directory, dirs, names in rows
+            ]
+
+        # Empty surplus directory under history/c4380be4/plane/src/ and history/
+        for target_dir in (hist_src_dir, hist_root_dir):
+            with self.assertRaisesRegex(
+                ValueError, "surplus de fixtures historiques"
+            ):
+                prepare.self_check(
+                    root,
+                    walk=make_walk(target_dir, extra_dirs=("empty_extra",)),
+                    is_symlink=lambda path: False,
+                    read_bytes=base_read,
+                )
+
+        # IGNORED_COMPONENTS as surplus dir, file, or symlink under history/
+        for ignored in sorted(prepare.IGNORED_COMPONENTS):
+            with self.subTest(ignored=ignored):
+                with self.assertRaisesRegex(
+                    ValueError, "surplus de fixtures historiques"
+                ):
+                    prepare.self_check(
+                        root,
+                        walk=make_walk(hist_src_dir, extra_dirs=(ignored,)),
+                        is_symlink=lambda path: False,
+                        read_bytes=base_read,
+                    )
+                with self.assertRaisesRegex(
+                    ValueError, "surplus de fixtures historiques"
+                ):
+                    prepare.self_check(
+                        root,
+                        walk=make_walk(hist_src_dir, extra_files=(ignored,)),
+                        is_symlink=lambda path: False,
+                        read_bytes=base_read,
+                    )
+                with self.assertRaisesRegex(
+                    ValueError, "lien symbolique refusé dans les fixtures"
+                ):
+                    prepare.self_check(
+                        root,
+                        walk=make_walk(hist_src_dir, extra_dirs=(ignored,)),
+                        is_symlink=lambda path, ig=ignored: (
+                            str(path) == f"{hist_src_dir}/{ig}"
+                        ),
+                        read_bytes=base_read,
+                    )
+                with self.assertRaisesRegex(
+                    ValueError, "lien symbolique refusé dans les fixtures"
+                ):
+                    prepare.self_check(
+                        root,
+                        walk=make_walk(hist_src_dir, extra_files=(ignored,)),
+                        is_symlink=lambda path, ig=ignored: (
+                            str(path) == f"{hist_src_dir}/{ig}"
+                        ),
+                        read_bytes=base_read,
+                    )
+
+        # Outside history/, normal IGNORED_COMPONENTS exclusions remain active
+        outside_walk = make_walk(
+            str(root),
+            extra_dirs=tuple(sorted(prepare.IGNORED_COMPONENTS)),
+            extra_files=("__pycache__",),
+        )
+        manifest = prepare.self_check(
+            root,
+            walk=outside_walk,
+            is_symlink=lambda path: False,
+            read_bytes=base_read,
+        )
+        self.assertEqual(manifest["source_generation"], "plane_strain")
+
     def test_write_prepared_is_simulated_in_memory(self):
         prepare = self.prepare
         files = public_source_files(prepare)
@@ -885,7 +975,7 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
                 self.assertEqual(fake.files[path], content)
         manifest_text = fake.files["/example/fresh/witness/manifest.json"]
         self.assertIn(b'"witness_counts_source": "python_simulation"', manifest_text)
-        self.assertIn(b'"source_generation": "j2"', manifest_text)
+        self.assertIn(b'"source_generation": "plane_strain"', manifest_text)
         self.assertIn(b'"historical_sources_sha256"', manifest_text)
         self.assertTrue(
             all(mode in ("xb", "x") for _, mode in fake.modes)
@@ -946,6 +1036,7 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
             "4294967296",
             "history/c4380be4",
             "source_generation",
+            "a5ae2b19745a2a3b8aac4e397843529c78ed90b020a8727875674de84dd61497",
             "55fed97d6ec05722ccea1dca3efb6b1a609ff8ce3568ab1cdf427db5b2fca1c1",
             "a4048a79976acb0d7b4b3e29e22d941563cf57ec5be1e3269761654112d84844",
             "4872f75ec15d0f69533cde900dc63093641f0143268040c86d9704608036170f",
@@ -953,6 +1044,13 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
             "75bdb3276eb209161ead076975de38723b7d24f05f44fa06ece6fd1b495294ac",
         ):
             self.assertIn(required, readme)
+        for inventory in (
+            self.prepare.HISTORICAL_REPLACED_SHA256,
+            self.prepare.CURRENT_REPLACED_SHA256,
+            self.prepare.PLANE_STRAIN_ADDED_SHA256,
+        ):
+            for name, digest in inventory.items():
+                self.assertTrue(any(name in line and digest in line for line in readme.splitlines()), name)
         self.assertLess(
             readme.index(self.prepare.EXPECTED_REFERENCE_VERDICT),
             readme.index("run_logged mutated-check"),

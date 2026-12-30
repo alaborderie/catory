@@ -101,6 +101,8 @@ pub struct TriGeometry {
 @derive(Copy)
 pub struct CoupledSolver {
     experimental_line_search: bool,
+    sparse_elastic_direct: bool,
+    sparse_factor_limit_bytes: u64,
 }
 
 pub struct CoupledModel {
@@ -523,6 +525,9 @@ pub fn coupled_model(
     if !coupled_finite(concrete_nu) || !(concrete_nu > -1.0 && concrete_nu < 0.5) {
         fail CoupledError.Material { reason: "concrete nu must satisfy -1 < nu < 0.5" }
     }
+    if solver.sparse_elastic_direct {
+        coupled_sparse_options(solver, concrete_mazars, node_count)?
+    }
     if concrete_mazars {
         let _material = try { concrete_material(concrete_E, concrete_K0, concrete_AT, concrete_BT)? } catch {
             e => fail CoupledError.Material { reason: describe_concrete(e) },
@@ -534,7 +539,7 @@ pub fn coupled_model(
     if !(formulation == 0u8 || formulation == 1u8) {
         fail CoupledError.Formulation { reason: "formulation must be local_net_volume or uniform_smeared_net" }
     }
-    if node_count == 0 || node_count > COUPLED_MAX_NODES {
+    if !solver.sparse_elastic_direct && (node_count == 0 || node_count > COUPLED_MAX_NODES) {
         fail CoupledError.Geometry { reason: "node count is outside 1..$COUPLED_MAX_NODES" }
     }
     if coords.len() != 2 * node_count {
@@ -561,7 +566,12 @@ pub fn coupled_model(
             fail CoupledError.Geometry { reason: "element $e repeats a node" }
         }
     }
-    coupled_validate_mesh(node_count, coords, elements, element_count)?
+    let owners: Map<u64, u64> = if solver.sparse_elastic_direct {
+        coupled_sparse_validate_mesh(node_count, coords, elements, element_count)?
+    } else {
+        coupled_validate_mesh(node_count, coords, elements, element_count)?
+        Map.new()
+    }
     let mesh = try { mesh_model(steel, node_count, steel_area, bar_p, bar_q, drafts)? } catch {
         e => fail CoupledError.Geometry { reason: describe_mesh_bar(e) },
     }
@@ -590,17 +600,22 @@ pub fn coupled_model(
         let key = coupled_sorted_nodes(sn)
         let owner = 0u64
         let has_owner = false
-        for e in 0..element_count {
-            let en = [elements[3 * e], elements[3 * e + 1], elements[3 * e + 2]]
-            let sorted_en = coupled_sorted_nodes(en)
-            if sorted_en[0] == key[0]
-                && sorted_en[1] == key[1]
-                && sorted_en[2] == key[2] {
-                if has_owner {
-                    fail CoupledError.Geometry { reason: "segment $s has more than one owning element" }
+        if solver.sparse_elastic_direct {
+            owner = owners.lookup(coupled_sparse_key(key, node_count)) ?? element_count
+            has_owner = owner < element_count
+        } else {
+            for e in 0..element_count {
+                let en = [elements[3 * e], elements[3 * e + 1], elements[3 * e + 2]]
+                let sorted_en = coupled_sorted_nodes(en)
+                if sorted_en[0] == key[0]
+                    && sorted_en[1] == key[1]
+                    && sorted_en[2] == key[2] {
+                    if has_owner {
+                        fail CoupledError.Geometry { reason: "segment $s has more than one owning element" }
+                    }
+                    has_owner = true
+                    owner = e
                 }
-                has_owner = true
-                owner = e
             }
         }
         if !has_owner {
@@ -1582,6 +1597,7 @@ fn coupled_line_search_continue(
 }
 
 pub fn coupled_run(model: CoupledModel, loads: Vec<f64>) -> Vec<CoupledStep> fails { CoupledError } {
+    if model.solver.sparse_elastic_direct { return coupled_sparse_run(model, loads)? }
     if loads.is_empty() { fail CoupledError.Model { reason: "no load step" } }
     let dof = 2 * model.node_count
     let free_idx = coupled_free_indices(model)
