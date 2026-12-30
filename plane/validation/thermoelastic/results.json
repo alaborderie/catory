@@ -87,11 +87,11 @@
       "thermal/src/sum.blood",
       "thermal/src/systems.blood"
     ],
-    "solver_sources_sha256": "73b65ae9bd0516c96c4204f0e4d154fdd07c55537dc80d673f08aed1fae7fa78",
+    "solver_sources_sha256": "66b674fb76c03b4739a6c8428d5eff6229c9864610fd74918b61506aebf60efa",
     "plane_sources_sha256": "55fed97d6ec05722ccea1dca3efb6b1a609ff8ce3568ab1cdf427db5b2fca1c1",
-    "thermal_sources_sha256": "f70d0585c09d3810003b562095c0c07ac9285cfa07398c4fd0233dc680d9aa7f",
-    "plane_binary_sha256": "f0968d1c8798feaa856fb689312872bebf1bebb52574814e7d31b1ca32ce3549",
-    "thermal_binary_sha256": "75552b5d1cc3bb9457ee667228888dfc1e7b638da23f39e226632ff993cb8dd8"
+    "thermal_sources_sha256": "70155c0cb672c21986a63d6c39912d5452d70e2a43b9fca9fa05db46cf94f97b",
+    "plane_binary_sha256": "94b5934946d6d416af5bdf2e9a0e2e92dcdc56b0d5cd2161055168bb3c0b95f8",
+    "thermal_binary_sha256": "aa4b21c6c2d2071d1e937988367ee4af0e9eeabb101044c76011b8ed51f559f1"
   },
   "thresholds": {
     "uniform": {

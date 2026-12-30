@@ -1,8 +1,9 @@
 # catory (Python)
 
 Builds plane stress (linear, plastic, local Mazars damage, nodal friction and
-finite-strain hyperelastic), 3D elasticity and finite-strain hyperelasticity
-and steady conduction models, exposes the uniaxial elastoplastic material
+finite-strain hyperelastic), 3D elasticity (linear, unidirectional thermoelastic,
+von Mises plastic, nodal friction and finite-strain hyperelasticity)
+and steady conduction models (with optional Robin convection), exposes the uniaxial elastoplastic material
 point, bar chain, unilateral contact, plane and 3D nodal Coulomb friction,
 finite strain, cohesive fracture and elastic dynamics,
 runs the Catory Blood binaries on them and exports finite element results for
@@ -57,6 +58,7 @@ messages count from 1.
 | --- | --- | --- |
 | `rectangle(length, height, nx, ny, origin=(0, 0))` | T3, `2 nx ny` triangles | `xmin xmax ymin ymax` |
 | `box(length, width, height, nx, ny, nz, origin=(0, 0, 0))` | T4, `6 nx ny nz` tetrahedra | `xmin xmax ymin ymax zmin zmax` |
+| `catory.polygon.polygon(vertices, *, boundaries=None, refine=0)` | T3 simple 2D polygon ([guide](POLYGON.md)) | `boundary` + user edge groups |
 | `Mesh(points, cells, boundaries=None)` | your own | your own |
 
 Generated meshes are conforming and positively oriented. Wherever a method takes
@@ -115,8 +117,8 @@ one dimension is refused instead of silently merging the groups.
 | Model | Methods |
 | --- | --- |
 | `PlaneModel(mesh, young, poisson, thickness, plastic=None, plastic_elements=None, fractions=None, hyperelastic=False, frictions=None, mazars=None, at2=None, at2_cracks=None, *, at2_spectral=False)` (plane **stress**) | `fix(where, ux=, uy=)`, `clamp(where)`, `force(node, fx=, fy=)`, `traction(group, tx=, ty=)`, `assign_material(group, material)`, `thermal_expansion(result, alpha=None, reference, unit="K")`, `plastic_element(cell, (sy, H))`, `assign_plastic(group, (sy, H))`, `friction(where, gap_m=, mu=)`, `mazars` property, `at2_crack(where)` |
-| `SolidModel(mesh, young, poisson, fractions=None, hyperelastic=False, frictions=None)` | `fix`, `clamp`, `force`, `traction` with `uz=`, `fz=`, `tz=`, `friction(where, gap_m=, mu=)` |
-| `ThermalModel(mesh, conductivity, thickness=None, temperature_unit="K")` | `temperature(where, T)`, `flux(group, q)`, `source(q, cells=None)`, `assign_material(group, material)` |
+| `SolidModel(mesh, young, poisson, fractions=None, hyperelastic=False, frictions=None, plastic=None, plastic_elements=None)` | `fix`, `clamp`, `force`, `traction` with `uz=`, `fz=`, `tz=`, `friction(where, gap_m=, mu=)`, `plastic_element(cell, (sy, H))`, `assign_plastic(group, (sy, H))`, `thermal_expansion(result, *, alpha, reference, unit="K", element_alpha=None)` ([guide](THERMOELASTIC_SOLID.md)) |
+| `ThermalModel(mesh, conductivity, thickness=None, temperature_unit="K")` | `temperature(where, T)`, `flux(group, q)`, `convection(group, h, ambient)` ([guide](ROBIN.md)), `source(q, cells=None)`, `assign_material(group, material)` |
 
 - `force` is in N on one node; `traction` is in Pa on boundary facets and is
   turned into equivalent nodal forces. There is no pressure or body force.

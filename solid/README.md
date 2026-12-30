@@ -1,6 +1,7 @@
 # Catory solid
 
-3D linear isotropic elasticity, small-strain von Mises plasticity with linear
+3D linear isotropic elasticity (with optional unidirectional linear
+thermoelasticity), small-strain von Mises plasticity with linear
 isotropic hardening, finite-strain compressible neo-Hookean hyperelasticity,
 and small-strain nodal unilateral Coulomb friction against a fixed rigid plane,
 4-node tetrahedra (T4), written in Blood.
@@ -31,7 +32,9 @@ Statements may come in any order. SI units: m, N, Pa.
 | Statement | Meaning |
 | --- | --- |
 | `material E nu` | once, `E > 0`, `-1 < nu < 0.5` |
-| `hyperelastic` | optional, once, no arguments; enables the finite-strain 3D compressible neo-Hookean path; cannot be combined with `plastic` |
+| `expansion alpha T_ref` | optional, once; enables unidirectional linear thermoelasticity with isotropic thermal strain `alpha * (T - T_ref)` averaged over the four corners of each T4; `alpha` in `1/K`, `T_ref` in the same unit as `temperature`; incompatible with `hyperelastic`, `plastic` and `friction` |
+| `expansion_element id alpha` | optional, once per element; overrides `alpha` (in `1/K`) for T4 element `id`; requires an `expansion` line |
+| `hyperelastic` | optional, once, no arguments; enables the finite-strain 3D compressible neo-Hookean path; cannot be combined with `plastic`, `expansion` or `friction` |
 | `plastic sy H` | optional, once; enables small-strain 3D von Mises plasticity for every element by default, `sy > 0` Pa, `H >= 0` Pa |
 | `plastic_element id sy H` | optional, once per element; overrides `sy` and `H` for the T4 element `id`; requires a `plastic` line |
 | `friction NODE GAP_M MU` | optional, once per node; nodal unilateral Coulomb contact against the rigid horizontal plane at `z = z_node - GAP_M` with normal `+z` and isotropic disk friction in `(x, y)`, `GAP_M >= 0`, `MU >= 0`; enables the friction contact path |
@@ -40,6 +43,7 @@ Statements may come in any order. SI units: m, N, Pa.
 | `element id n1 n2 n3 n4` | ids are 1, 2, 3, ... in file order; either orientation |
 | `fix node x\|y\|z u` | prescribed displacement, once per node and axis |
 | `force node x\|y\|z f` | total nodal force in N; repeated lines add up (exact sum, rounded once) |
+| `temperature node T` | nodal temperature in the unit of `T_ref`, required once for every node when `expansion` is present; refused without `expansion` |
 
 Element override ids are 1-based and follow the `element` lines; the
 `plastic_element` statements may appear in any order, including before the mesh.
@@ -51,9 +55,11 @@ components and the accumulated plastic strain `p`), kept across fractions. With
 `hyperelastic`, each T4 element uses the finite-strain total-Lagrangian
 compressible neo-Hookean law below with the global `E` and `nu`; it is refused
 together with `plastic` and has no plastic history. At fraction `v` every nodal
-force and prescribed displacement is multiplied by `v`. Without `fractions`
-there is one solve at fraction 1. Elastic properties are global; `plastic_element`
-overrides only the yield stress and hardening modulus.
+force and prescribed displacement is multiplied by `v`; when `expansion` is
+active, thermal eigenstrains keep their full value at every fraction. Without
+`fractions` there is one solve at fraction 1. Elastic properties are global;
+`plastic_element` overrides only the yield stress and hardening modulus, and
+`expansion_element` overrides only the thermal expansion coefficient `alpha`.
 
 With `friction`, the model is small-strain isotropic 3D elasticity on T4 with
 one or more nodal candidate contacts. Each `friction NODE GAP_M MU` names a
@@ -91,7 +97,9 @@ node id x_m y_m z_m ux_m uy_m uz_m rx_N ry_N rz_N
 element id sxx_Pa syy_Pa szz_Pa sxy_Pa syz_Pa szx_Pa von_mises_Pa
 ```
 
-`rx`, `ry`, `rz` are `K u - f`: the support reaction on a fixed dof, the force
+`rx`, `ry`, `rz` are `K u - f` on the pure mechanical linear path, and the
+internal nodal force from the corrected total stresses minus external loads
+when `expansion` is active: the support reaction on a fixed dof, the force
 residual (near zero) on a free one. In the linear and plastic paths stresses are
 constant per element and are Voigt components `(sxx, syy, szz, sxy, syz, szx)`
 with engineering shear strains; `von_mises` is `sqrt(3/2 s:s)` of the deviator.
@@ -528,7 +536,7 @@ A closed pipe ends the program with SIGPIPE.
 - The support check refuses meshes with more than 150 rigid parts (dense algebra).
 - One thread by default. `CATORY_THREADS` splits the conjugate gradient only, see
   [../perf/pcg/README.md](../perf/pcg/README.md).
-- No body forces, pressure loads, thermal loads, multiple elastic materials, mesh
+- No body forces, pressure loads, multiple elastic materials, mesh
   import or higher-order elements.
 - Plasticity is 3D small strain, von Mises with linear isotropic hardening
   (`sy > 0`, `H >= 0`; no softening). One constant state is stored per T4

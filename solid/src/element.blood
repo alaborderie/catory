@@ -174,3 +174,50 @@ pub fn stress(model: Model, t: Tetrahedron, element: u64, v: [f64], unit: fem.Wi
     if !std.f64.is_finite(equivalent) { return .None }
     .Some(Stress { xx, yy, zz, xy, yz, zx, von_mises: equivalent })
 }
+
+/// Constant stress of one element with isotropic thermal strain `eps`: the
+/// mechanical stress minus `E eps / (1 - 2 nu)` on xx, yy and zz. Both parts
+/// stay in wide range until their sum, so a tiny thermal strain still gives its
+/// stress and a free expansion cancels its terms instead of refusing them.
+pub fn stress_expanded(
+    model: Model, t: Tetrahedron, element: u64, v: [f64], unit: fem.Wide, eps: fem.Wide,
+) -> Option<Stress> {
+    let first = model.conn[CORNERS * element]
+    let gradient = [[0.0f64; 3]; 3]
+    let terms = 0.0
+    for i in 1..CORNERS {
+        let node = model.conn[CORNERS * element + i]
+        for a in 0..DIM {
+            let du = v[DIM * node + a] - v[DIM * first + a]
+            for b in 0..DIM {
+                gradient[a][b] = gradient[a][b] + du * t.g[i][b]
+                terms = terms + std.f64.abs(du * t.g[i][b])
+            }
+        }
+    }
+    let d = elasticity(model.poisson)
+    let factor = fem.wide(model.young).times(unit).over(fem.wide(t.size))
+    let volumetric = d.lambda * (gradient[0][0] + gradient[1][1] + gradient[2][2])
+    let mxx = factor.times(fem.wide(volumetric + 2.0 * d.mu * gradient[0][0]))
+    let myy = factor.times(fem.wide(volumetric + 2.0 * d.mu * gradient[1][1]))
+    let mzz = factor.times(fem.wide(volumetric + 2.0 * d.mu * gradient[2][2]))
+    let mxy = factor.times(fem.wide(d.mu * (gradient[0][1] + gradient[1][0])))
+    let myz = factor.times(fem.wide(d.mu * (gradient[1][2] + gradient[2][1])))
+    let mzx = factor.times(fem.wide(d.mu * (gradient[2][0] + gradient[0][2])))
+    let thermal = fem.wide(model.young).times(eps).over(fem.wide(1.0 - 2.0 * model.poisson))
+    let net_xx = wide_add(mxx, wide_neg(thermal))
+    let net_yy = wide_add(myy, wide_neg(thermal))
+    let net_zz = wide_add(mzz, wide_neg(thermal))
+    let mechanical_terms = factor.times(fem.wide(terms * std.num.max(1.0, std.f64.abs(d.lambda))))
+    let normal_terms = wide_add(wide_abs(mechanical_terms), wide_abs(thermal))
+    let shear_terms = wide_abs(mechanical_terms)
+    let xx = from_wide(net_xx, exceeds(net_xx, normal_terms, NOISE))?
+    let yy = from_wide(net_yy, exceeds(net_yy, normal_terms, NOISE))?
+    let zz = from_wide(net_zz, exceeds(net_zz, normal_terms, NOISE))?
+    let xy = from_wide(mxy, exceeds(mxy, shear_terms, NOISE))?
+    let yz = from_wide(myz, exceeds(myz, shear_terms, NOISE))?
+    let zx = from_wide(mzx, exceeds(mzx, shear_terms, NOISE))?
+    let equivalent = von_mises(xx, yy, zz, xy, yz, zx)
+    if !std.f64.is_finite(equivalent) { return .None }
+    .Some(Stress { xx, yy, zz, xy, yz, zx, von_mises: equivalent })
+}

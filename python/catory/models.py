@@ -5,6 +5,7 @@ Python indices are 0-based; the text files and solver messages count from 1.
 
 import math
 import operator
+import sys
 from collections.abc import Mapping, Set
 
 from . import _check, engine, results
@@ -1189,20 +1190,39 @@ class PlaneModel(_Mechanical):
 
 
 class SolidModel(_Mechanical):
-    """3D elasticity on T4: linear isotropic or finite-strain compressible
-    neo-Hookean hyperelasticity. SI units: m, N, Pa. Elastic properties are
-    global; loads and supports compose through mesh boundary groups.
+    """3D elasticity on T4: linear isotropic elasticity (with optional
+    unidirectional thermal expansion), small-strain von Mises plasticity with
+    linear isotropic hardening, finite-strain compressible neo-Hookean
+    hyperelasticity, or nodal unilateral Coulomb friction.
+    SI units: m, N, Pa. Elastic properties are global; thermal expansion
+    coefficients and plastic laws may be overridden per T4 cell or CellGroup;
+    loads and supports compose through mesh boundary groups. Thermal expansion
+    is restricted to linear elasticity and cannot be combined with plasticity,
+    hyperelasticity or friction. On the 3D plastic path, only fields emitted by
+    the `solid` binary are populated (`plastic_strain` and
+    `equivalent_plastic_strain` stay empty).
     """
 
     _solver = "solid"
 
     def __init__(self, mesh, young, poisson, fractions=None, hyperelastic=False,
-                 frictions=None):
+                 frictions=None, plastic=None, plastic_elements=None):
         flag = _boolean(hyperelastic, "hyperelastic")
+        if flag and (plastic is not None or plastic_elements is not None):
+            raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
         super().__init__(mesh, young, poisson, 3)
         self._fractions = None
         self._hyperelastic = flag
+        self._thermal = None
         self._frictions = {}
+        self._plastic = None
+        self._plastic_elements = {}
+        if plastic is not None:
+            self._plastic = _plastic_law(plastic, "plastic")
+        if plastic_elements is not None:
+            if self._plastic is None:
+                raise ModelError("plastic_element requires a global plastic law")
+            self._plastic_elements = self._parse_plastic_elements(plastic_elements)
         if frictions is not None:
             self._add_friction_batch(self._parse_frictions(frictions))
         if fractions is not None:
@@ -1216,9 +1236,116 @@ class SolidModel(_Mechanical):
     @hyperelastic.setter
     def hyperelastic(self, value):
         flag = _boolean(value, "hyperelastic")
-        if flag and self._frictions:
-            raise ModelError("'friction' cannot be combined with 'hyperelastic'")
+        if flag:
+            if self._plastic is not None or self._plastic_elements:
+                raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
+            if self._thermal is not None:
+                raise ModelError("'hyperelastic' cannot be combined with 'expansion'")
+            if self._frictions:
+                raise ModelError("'friction' cannot be combined with 'hyperelastic'")
         self._hyperelastic = flag
+
+    @property
+    def plastic(self):
+        """Global `(sy, H)` plastic law in Pa, or None for linear elasticity."""
+        return self._plastic
+
+    @plastic.setter
+    def plastic(self, value):
+        if value is None:
+            if self._plastic_elements:
+                raise ModelError(
+                    "cannot remove the plastic law while plastic_element overrides exist")
+            self._plastic = None
+        else:
+            if self._hyperelastic:
+                raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
+            if self._thermal is not None:
+                raise ModelError("'plastic' cannot be combined with 'expansion'")
+            if self._frictions:
+                raise ModelError("'friction' cannot be combined with 'plastic'")
+            self._plastic = _plastic_law(value, "plastic")
+
+    @property
+    def plastic_elements(self):
+        """Mapping of 0-based T4 cell index to its `(sy, H)` override."""
+        return dict(self._plastic_elements)
+
+    def _parse_plastic_elements(self, values):
+        if isinstance(values, Mapping):
+            entries = list(values.items())
+        else:
+            if isinstance(values, (str, bytes, Set)):
+                raise ModelError(
+                    f"plastic_elements must map cells to (sy, H) pairs, got {values!r}")
+            try:
+                entries = list(values)
+            except TypeError:
+                raise ModelError(
+                    f"plastic_elements must map cells to (sy, H) pairs, got {values!r}") from None
+        parsed = {}
+        for entry in entries:
+            if isinstance(entry, (str, bytes, Set)):
+                raise ModelError(
+                    f"plastic_elements entries must be (cell, (sy, H)), got {entry!r}")
+            try:
+                cell, law = entry
+            except (TypeError, ValueError):
+                raise ModelError(
+                    f"plastic_elements entries must be (cell, (sy, H)), got {entry!r}") from None
+            index = _check.index(cell, len(self.mesh.cells), "cell")
+            if index in parsed:
+                raise ModelError(f"duplicate plastic_element for cell {index}")
+            parsed[index] = _plastic_law(law, f"plastic_element for cell {index}")
+        return parsed
+
+    def plastic_element(self, cell, plastic):
+        """Sets the `(sy, H)` plastic override of one 0-based T4 cell.
+
+        A global `plastic` law is required. Repeating the same law is allowed;
+        changing an existing override raises ModelError and leaves the model
+        unchanged.
+        """
+        if self._hyperelastic:
+            raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
+        if self._thermal is not None:
+            raise ModelError("'plastic' cannot be combined with 'expansion'")
+        if self._frictions:
+            raise ModelError("'friction' cannot be combined with 'plastic'")
+        if self._plastic is None:
+            raise ModelError("plastic_element requires a global plastic law")
+        index = _check.index(cell, len(self.mesh.cells), "cell")
+        law = _plastic_law(plastic, f"plastic_element for cell {index}")
+        old = self._plastic_elements.get(index)
+        if old is not None and old != law:
+            raise ModelError(
+                f"conflicting plastic law for cell {index} (solver element {index + 1}): "
+                f"{old!r} and {law!r}")
+        self._plastic_elements[index] = law
+
+    def assign_plastic(self, group, plastic):
+        """Assigns the `(sy, H)` plastic override to every cell of a CellGroup."""
+        if self._hyperelastic:
+            raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
+        if self._thermal is not None:
+            raise ModelError("'plastic' cannot be combined with 'expansion'")
+        if self._frictions:
+            raise ModelError("'friction' cannot be combined with 'plastic'")
+        if self._plastic is None:
+            raise ModelError("plastic_element requires a global plastic law")
+        if not isinstance(group, CellGroup):
+            raise ModelError("group must be a catory.CellGroup")
+        if group.mesh is not self.mesh:
+            raise ModelError("cell group belongs to another mesh (same Mesh object required)")
+        law = _plastic_law(plastic, "plastic_element")
+        for cell in group.cells:
+            old = self._plastic_elements.get(cell)
+            if old is not None and old != law:
+                raise ModelError(
+                    f"conflicting plastic law for cell {cell} (solver element {cell + 1}): "
+                    f"{old!r} and {law!r}")
+        for cell in group.cells:
+            self._plastic_elements[cell] = law
 
     @property
     def fractions(self):
@@ -1286,6 +1413,10 @@ class SolidModel(_Mechanical):
             return
         if self._hyperelastic:
             raise ModelError("'friction' cannot be combined with 'hyperelastic'")
+        if self._plastic is not None or self._plastic_elements:
+            raise ModelError("'friction' cannot be combined with 'plastic'")
+        if self._thermal is not None:
+            raise ModelError("'friction' cannot be combined with 'expansion'")
         for node, pair in additions.items():
             if any(key[0] == node for key in self._fixed):
                 raise ModelError(
@@ -1331,16 +1462,174 @@ class SolidModel(_Mechanical):
 
     add_friction = friction
 
+    @property
+    def expansion_elements(self):
+        """Mapping of 0-based T4 cell index to its `alpha` override (1/K)."""
+        if self._thermal is None:
+            return {}
+        return dict(self._thermal[3])
+
+    def _parse_expansion_elements(self, values):
+        if isinstance(values, Mapping):
+            entries = list(values.items())
+        else:
+            if isinstance(values, (str, bytes, Set)):
+                raise ModelError(
+                    f"element_alpha must map cells or CellGroups to alpha values, got {values!r}")
+            try:
+                entries = list(values)
+            except TypeError:
+                raise ModelError(
+                    f"element_alpha must map cells or CellGroups to alpha values, got {values!r}") from None
+        parsed = {}
+        for entry in entries:
+            if isinstance(entry, (str, bytes, Set)):
+                raise ModelError(
+                    f"element_alpha entries must be (cell_or_group, alpha), got {entry!r}")
+            try:
+                target, raw_alpha = entry
+            except (TypeError, ValueError):
+                raise ModelError(
+                    f"element_alpha entries must be (cell_or_group, alpha), got {entry!r}") from None
+            if isinstance(target, CellGroup):
+                if target.mesh is not self.mesh:
+                    raise ModelError(
+                        "cell group belongs to another mesh (same Mesh object required)")
+                cells = target.cells
+                value = _check.number(raw_alpha, "element_alpha")
+            else:
+                index = _check.index(target, len(self.mesh.cells), "cell")
+                cells = (index,)
+                value = _check.number(raw_alpha, f"element_alpha for cell {index}")
+            for cell in cells:
+                old = parsed.get(cell)
+                if old is not None:
+                    raise ModelError(
+                        f"duplicate element_alpha for cell {cell} (solver element {cell + 1})")
+                parsed[cell] = value
+        return parsed
+
+    def thermal_expansion(self, result, *, alpha=None, reference, unit="K",
+                          element_alpha=None):
+        """Adds isotropic thermal strain alpha * (T - reference) to the solve.
+
+        `result` is the result of `ThermalModel.solve()` on the same 3D T4 mesh
+        with the same ordered nodes and cells. With `alpha` given, this scalar
+        is the global coefficient in 1/K and `element_alpha` (optional mapping
+        or iterable of `(cell_or_group, alpha)`) overrides it on specific T4
+        cells. With `alpha=None`, `element_alpha` must cover every cell of the
+        mesh. `reference` is in `unit` ("K" or "degC") and the nodal
+        temperature field is converted to that unit when needed. Calling
+        `thermal_expansion()` again replaces the previous thermal configuration
+        and any per-cell overrides. Invalid input or an incompatible
+        constitutive option raises ModelError and leaves the model unchanged.
+        """
+        if self._frictions:
+            raise ModelError("'friction' cannot be combined with 'expansion'")
+        if self._hyperelastic:
+            raise ModelError("'hyperelastic' cannot be combined with 'expansion'")
+        if self._plastic is not None or self._plastic_elements:
+            raise ModelError("'plastic' cannot be combined with 'expansion'")
+        if not isinstance(result, results.ThermalResult):
+            raise ModelError("thermal_expansion needs the result of ThermalModel.solve()")
+        if unit not in ("K", "degC"):
+            raise ModelError("unit must be 'K' or 'degC'")
+        if getattr(result, "temperature_unit", None) not in ("K", "degC"):
+            raise ModelError("thermal result has an unknown temperature unit")
+        mesh = result.mesh
+        if (not isinstance(mesh, Mesh) or mesh.dim != self.mesh.dim
+                or mesh.points != self.mesh.points or mesh.cells != self.mesh.cells):
+            raise ModelError("thermal result mesh does not match the model mesh "
+                             "(same points and cells in order are required)")
+        values = result.temperature
+        if not isinstance(values, (list, tuple)) or len(values) != len(self.mesh.points):
+            raise ModelError("thermal result does not have one temperature per mesh node")
+        overrides = ({} if element_alpha is None
+                     else self._parse_expansion_elements(element_alpha))
+        if alpha is not None:
+            default_alpha = _check.number(alpha, "alpha")
+        else:
+            for cell in range(len(self.mesh.cells)):
+                if cell not in overrides:
+                    raise ModelError(
+                        "alpha is omitted: every cell needs an element_alpha override "
+                        f"(cell {cell} has none)")
+            default_alpha = overrides[0]
+        reference = _check.number(reference, "reference")
+        field = []
+        for value in values:
+            temperature = _check.number(value, "temperature")
+            if result.temperature_unit == "K" and unit == "degC":
+                temperature = temperature - 273.15
+            elif result.temperature_unit == "degC" and unit == "K":
+                temperature = temperature + 273.15
+            field.append(_check.number(temperature, "converted temperature"))
+        self._thermal = (default_alpha, reference, tuple(field), overrides)
+
+    def expansion_element(self, cell, alpha):
+        """Sets the `alpha` (1/K) override of one 0-based T4 cell.
+
+        Requires `thermal_expansion()` to be configured first. Repeating the
+        same value is allowed; changing an existing override raises ModelError
+        and leaves the model unchanged.
+        """
+        if self._thermal is None:
+            raise ModelError("expansion_element requires thermal_expansion()")
+        index = _check.index(cell, len(self.mesh.cells), "cell")
+        value = _check.number(alpha, f"expansion_element for cell {index}")
+        overrides = self._thermal[3]
+        old = overrides.get(index)
+        if old is not None and old != value:
+            raise ModelError(
+                f"conflicting expansion_element for cell {index} "
+                f"(solver element {index + 1}): {old!r} and {value!r}")
+        overrides[index] = value
+
+    def assign_expansion(self, group, alpha):
+        """Assigns the `alpha` (1/K) override to every cell of a CellGroup."""
+        if self._thermal is None:
+            raise ModelError("expansion_element requires thermal_expansion()")
+        if not isinstance(group, CellGroup):
+            raise ModelError("group must be a catory.CellGroup")
+        if group.mesh is not self.mesh:
+            raise ModelError("cell group belongs to another mesh (same Mesh object required)")
+        value = _check.number(alpha, "expansion_element")
+        overrides = self._thermal[3]
+        for cell in group.cells:
+            old = overrides.get(cell)
+            if old is not None and old != value:
+                raise ModelError(
+                    f"conflicting expansion_element for cell {cell} "
+                    f"(solver element {cell + 1}): {old!r} and {value!r}")
+        for cell in group.cells:
+            overrides[cell] = value
+
     def _lines(self):
         yield f"material {self.young!r} {self.poisson!r}"
         if self._hyperelastic:
             yield "hyperelastic"
+        if self._thermal is not None:
+            alpha, reference, _, overrides = self._thermal
+            yield f"expansion {alpha!r} {reference!r}"
+        if self._plastic is not None:
+            sy, hardening = self._plastic
+            yield f"plastic {sy!r} {hardening!r}"
         if self._fractions is not None:
             yield "fractions " + " ".join(repr(v) for v in self._fractions)
+        if self._thermal is not None:
+            overrides = self._thermal[3]
+            for cell in sorted(overrides):
+                yield f"expansion_element {cell + 1} {overrides[cell]!r}"
+        for cell in sorted(self._plastic_elements):
+            sy, hardening = self._plastic_elements[cell]
+            yield f"plastic_element {cell + 1} {sy!r} {hardening!r}"
         for node in sorted(self._frictions):
             gap, mu = self._frictions[node]
             yield f"friction {node + 1} {gap!r} {mu!r}"
         yield from self._mesh_lines()
+        if self._thermal is not None:
+            for i, value in enumerate(self._thermal[2], 1):
+                yield f"temperature {i} {value!r}"
         yield from self._load_lines()
 
     def _read(self, output, method, stderr=""):
@@ -1364,6 +1653,16 @@ class SolidModel(_Mechanical):
                 expected_final_reactions=expected_reactions)
             result.fraction_history = history
             self._check_friction_balance(result, history)
+            return result
+        if self._plastic is not None:
+            from . import _solid_plastic
+            expected = self._fractions if self._fractions is not None else (1.0,)
+            history = _solid_plastic.parse_solid_plastic_history(stderr, expected)
+            result = results.read_mechanical(
+                self._solver, self.mesh, output, method, fraction_history=history)
+            _solid_plastic.check_solid_plastic_final(
+                result, history, self.mesh, self._loads, self._fixed,
+                self._nodal_forces)
             return result
         if self._fractions is not None:
             expected = self._fractions
@@ -1550,6 +1849,7 @@ class ThermalModel(_Model):
         self._temperatures = {}
         self._heat = []
         self._materials = {}
+        self._convection_facets = set()
 
     def assign_material(self, group, material):
         """Assigns isotropic `material` to every cell of `group`.
@@ -1577,6 +1877,40 @@ class ThermalModel(_Model):
             raise ModelError(f"boundary group {group!r} is empty")
         self._heat += [f"flux {' '.join(str(n + 1) for n in f)} {q!r}" for f in facets]
 
+    def convection(self, group, h, ambient):
+        """Adds a Robin convection film q_in = h * (ambient - T) on a boundary group.
+
+        `h` is in W/(m2 K) (> 0, finite, non-subnormal). `ambient` is in the
+        model's `temperature_unit` (finite, non-subnormal). Every facet of
+        `group` must be an exterior boundary edge (2D) or triangular face (3D).
+        Invalid input raises ModelError and leaves the model unchanged.
+        """
+        if not isinstance(group, str):
+            raise ModelError(f"boundary group name must be a string, got {group!r}")
+        h = _check.number(h, "convection coefficient")
+        if h != 0.0 and abs(h) < sys.float_info.min:
+            raise ModelError(f"convection coefficient must not be subnormal, got {h!r}")
+        if not (h > 0.0):
+            raise ModelError(f"convection coefficient must be greater than zero, got {h!r}")
+        ambient = _check.number(ambient, "ambient temperature")
+        if ambient != 0.0 and abs(ambient) < sys.float_info.min:
+            raise ModelError(f"ambient temperature must not be subnormal, got {ambient!r}")
+        facets = self.mesh.group(group)
+        if not facets:
+            raise ModelError(f"boundary group {group!r} is empty")
+        exterior = self.mesh.exterior_facets()
+        canonical = []
+        lines = []
+        for f in facets:
+            key = tuple(sorted(f))
+            if len(set(key)) != self.mesh.dim or key not in exterior:
+                raise ModelError(
+                    f"facet {f!r} in boundary group {group!r} is not an exterior boundary facet")
+            canonical.append(key)
+            lines.append(f"convection {' '.join(str(n + 1) for n in f)} {h!r} {ambient!r}")
+        self._heat.extend(lines)
+        self._convection_facets.update(canonical)
+
     def source(self, q, cells=None):
         """Adds volume heat generation (W/m3) on the given cells (default: all)."""
         q = _check.number(q, "source")
@@ -1598,4 +1932,6 @@ class ThermalModel(_Model):
         yield from self._heat
 
     def _read(self, output, method, stderr=""):
-        return results.read_thermal(self.mesh, output, self.temperature_unit, method)
+        return results.read_thermal(
+            self.mesh, output, self.temperature_unit, method,
+            expected_convection_facets=len(self._convection_facets))

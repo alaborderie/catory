@@ -3,6 +3,10 @@ namespace solid;
 const MAX_NODES: u64 = 1000000
 const MAX_ELEMENTS: u64 = 2000000
 
+/// An `expansion_element` statement, resolved once every element is known.
+@derive(Copy)
+struct ExpansionOverride { line: u64, element: u64, alpha: f64 }
+
 /// A `plastic_element` statement, resolved once every element is known.
 @derive(Copy)
 struct PlasticOverride { line: u64, element: u64, sy: f64, hardening: f64 }
@@ -23,6 +27,10 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
     let model = Model {
         young: 0.0,
         poisson: 0.0,
+        has_expansion: false,
+        alpha: 0.0,
+        reference: 0.0,
+        element_alpha: Vec.new(),
         has_hyperelastic: false,
         has_plastic: false,
         plastic_sy: 0.0,
@@ -33,6 +41,7 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
         friction_gaps: Vec.new(),
         friction_mus: Vec.new(),
         fractions: Vec.new(),
+        temperature: Vec.new(),
         coords: Vec.new(),
         conn: Vec.new(),
         fixed: Vec.new(),
@@ -41,9 +50,12 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
     }
     let fixes: Vec<fem.Load> = Vec.new()
     let forces: Vec<fem.Load> = Vec.new()
+    let temperatures: Vec<fem.Load> = Vec.new()
     let element_lines: Vec<u64> = Vec.new()
+    let expansion_overrides: Vec<ExpansionOverride> = Vec.new()
     let plastic_overrides: Vec<PlasticOverride> = Vec.new()
     let pending_friction: Vec<FrictionSpec> = Vec.new()
+    let seen_expansion: Map<u64, u64> = Map.new()
     let seen_plastic: Map<u64, u64> = Map.new()
     let seen_friction: Map<u64, u64> = Map.new()
     let has_material = false
@@ -64,6 +76,22 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
                 fail fem.InputError.Line { line, reason: "invalid material: nu must satisfy -1 < nu < 0.5" }
             }
             has_material = true
+        } else if f[0] == "expansion" {
+            fem.expect(line, f, 3, "expansion alpha_per_K T_ref")?
+            if model.has_expansion { fail fem.InputError.Line { line, reason: "expansion is given twice" } }
+            model.alpha = fem.number(line, f[1])?
+            model.reference = fem.number(line, f[2])?
+            model.has_expansion = true
+        } else if f[0] == "expansion_element" {
+            fem.expect(line, f, 3, "expansion_element id alpha_per_K")?
+            let element = fem.id(line, f[1])?
+            let before = seen_expansion.lookup(element) ?? 0u64
+            if before != 0 {
+                fail fem.InputError.Line { line, reason: "the expansion of element $element is given twice (first on line $before)" }
+            }
+            let alpha = fem.number(line, f[2])?
+            seen_expansion.insert(element, line)
+            expansion_overrides.push(ExpansionOverride { line, element: element - 1, alpha })
         } else if f[0] == "hyperelastic" {
             fem.expect(line, f, 1, "hyperelastic")?
             if model.has_hyperelastic { fail fem.InputError.Line { line, reason: "hyperelastic is given twice" } }
@@ -137,6 +165,9 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
         } else if f[0] == "force" {
             fem.expect(line, f, 4, "force node x|y|z force_N")?
             forces.push(fem.Load { line, node: fem.id(line, f[1])? - 1, axis: axis(line, f[2])?, value: fem.number(line, f[3])? })
+        } else if f[0] == "temperature" {
+            fem.expect(line, f, 3, "temperature node T")?
+            temperatures.push(fem.Load { line, node: fem.id(line, f[1])? - 1, axis: 0, value: fem.number(line, f[2])? })
         } else {
             let word = f[0].clone()
             fail fem.InputError.Line { line, reason: "unknown keyword '$word'" }
@@ -144,11 +175,20 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
     }
     if !has_material { fail fem.InputError.Model { reason: "missing 'material' line" } }
     if model.elements() == 0 { fail fem.InputError.Model { reason: "the mesh has no element" } }
+    if !model.has_expansion && !expansion_overrides.is_empty() {
+        fail fem.InputError.Model { reason: "'expansion_element' requires an 'expansion' line" }
+    }
     if !model.has_plastic && !plastic_overrides.is_empty() {
         fail fem.InputError.Model { reason: "'plastic_element' requires a 'plastic' line" }
     }
     if model.has_hyperelastic && model.has_plastic {
         fail fem.InputError.Model { reason: "'hyperelastic' cannot be combined with 'plastic'" }
+    }
+    if model.has_hyperelastic && model.has_expansion {
+        fail fem.InputError.Model { reason: "'hyperelastic' cannot be combined with 'expansion'" }
+    }
+    if model.has_plastic && model.has_expansion {
+        fail fem.InputError.Model { reason: "'plastic' cannot be combined with 'expansion'" }
     }
     if !pending_friction.is_empty() {
         if model.has_hyperelastic {
@@ -157,14 +197,24 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
         if model.has_plastic {
             fail fem.InputError.Model { reason: "'friction' cannot be combined with 'plastic'" }
         }
+        if model.has_expansion {
+            fail fem.InputError.Model { reason: "'friction' cannot be combined with 'expansion'" }
+        }
     }
 
     let elements = model.elements()
+    if model.has_expansion {
+        for _ in 0..elements { model.element_alpha.push(model.alpha) }
+    }
     if model.has_plastic {
         for _ in 0..elements {
             model.element_sy.push(model.plastic_sy)
             model.element_hardening.push(model.plastic_hardening)
         }
+    }
+    for x in expansion_overrides {
+        if x.element >= elements { fail fem.InputError.Line { line: x.line, reason: "element does not exist" } }
+        model.element_alpha[x.element] = x.alpha
     }
     for p in plastic_overrides {
         if p.element >= elements { fail fem.InputError.Line { line: p.line, reason: "element does not exist" } }
@@ -173,6 +223,25 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
     }
 
     let nodes = model.nodes()
+    if model.has_expansion {
+        for _ in 0..nodes { model.temperature.push(0.0) }
+        let seen: Vec<bool> = Vec.new()
+        for _ in 0..nodes { seen.push(false) }
+        for t in temperatures {
+            if t.node >= nodes { fail fem.InputError.Line { line: t.line, reason: "node does not exist" } }
+            if seen[t.node] { fail fem.InputError.Line { line: t.line, reason: "the temperature of this node is already given" } }
+            seen[t.node] = true
+            model.temperature[t.node] = t.value
+        }
+        for node in 0..nodes {
+            if !seen[node] {
+                let shown = node + 1
+                fail fem.InputError.Model { reason: "missing temperature for node $shown (thermal expansion needs every node)" }
+            }
+        }
+    } else if !temperatures.is_empty() {
+        fail fem.InputError.Model { reason: "'temperature' requires an 'expansion' line" }
+    }
     for e in 0..model.elements() {
         for k in 0..CORNERS {
             let node = model.conn[CORNERS * e + k]

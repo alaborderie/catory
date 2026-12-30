@@ -19,10 +19,12 @@ import unittest
 import xml.etree.ElementTree as ET
 from dataclasses import FrozenInstanceError
 from pathlib import Path
+from unittest import mock
 
 PACKAGE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PACKAGE))
 import catory  # noqa: E402
+from catory import engine as engine_module  # noqa: E402
 from catory import results as result_module  # noqa: E402
 
 REL = 1e-7
@@ -664,9 +666,7 @@ class DiagnosticsValidation(Close):
             'cat "$(dirname "$0")/diag" >&2\n')
         self.fake.chmod(self.fake.stat().st_mode | stat.S_IXUSR)
         # Capture the real diagnostics with a regular file, not a pipe.
-        executable = os.environ.get("CATORY_PLANE")
-        if not executable:
-            executable = str(PACKAGE.parent / "plane" / "build" / "plane")
+        executable = str(catory.engine.find_binary("plane"))
         with (self.folder / "real.out").open("wb") as out, \
                 (self.folder / "real.err").open("wb") as err:
             done = subprocess.run(
@@ -886,6 +886,49 @@ class DiagnosticsValidation(Close):
         self.assertNotEqual(reaction_bad, self.reply)
         with self.assertRaises(catory.OutputError):
             self.solve_diag(self.diag, reply=reaction_bad)
+
+
+class BinaryResolution(unittest.TestCase):
+    """Pure-Python checks for plane binary lookup (CATORY_HOME / CATORY_PLANE)."""
+
+    def _make_executable(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        return path
+
+    def test_catory_home_alone(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            binary = self._make_executable(home / "plane" / "build" / "plane")
+            with mock.patch.dict(os.environ, {"CATORY_HOME": str(home)}, clear=True):
+                self.assertEqual(engine_module.find_binary("plane"), binary.absolute())
+
+    def test_catory_plane_priority_over_catory_home(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            home = root / "home"
+            self._make_executable(home / "plane" / "build" / "plane")
+            override = self._make_executable(root / "override" / "plane")
+            env = {"CATORY_HOME": str(home), "CATORY_PLANE": str(override)}
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(engine_module.find_binary("plane"), override.absolute())
+
+    def test_invalid_override_rejected_without_fallback(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            home = root / "home"
+            self._make_executable(home / "plane" / "build" / "plane")
+            non_exec = root / "non_exec_plane"
+            non_exec.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            for env in (
+                {"CATORY_HOME": str(home), "CATORY_PLANE": str(root / "missing")},
+                {"CATORY_HOME": str(home), "CATORY_PLANE": str(non_exec)},
+                {"CATORY_HOME": str(root / "missing_home")},
+            ):
+                with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True):
+                    with self.assertRaises(catory.BinaryNotFoundError):
+                        engine_module.find_binary("plane")
 
 
 if __name__ == "__main__":

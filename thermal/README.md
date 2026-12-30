@@ -21,7 +21,7 @@ make example               # examples/plate.txt and examples/bar.txt
 ## Model file
 
 One statement per line, fields separated by spaces or tabs, `#` starts a comment.
-`dimension` must come before any `node`, `element` or `flux`; other statements,
+`dimension` must come before any `node`, `element`, `flux` or `convection`. Other statements,
 including `conductivity_element`, come in any order. SI units. Temperatures may
 be in K or degrees C: conduction only depends on differences, and results use
 the scale of the input.
@@ -37,11 +37,25 @@ the scale of the input.
 | `temperature node T` | prescribed temperature, once per node |
 | `source element Q` | volume heat generation, W/m^3; repeated lines add up |
 | `flux n1 n2 [n3] q` | boundary heat flux, W/m^2, on an edge (2D) or face (3D) |
+| `convection n1 n2 [n3] h T_ambient` | Robin boundary condition, film coefficient `h` in W/(m² K), ambient temperature on the same scale as `temperature` |
 
 **Flux sign: a positive `q` enters the body**, a negative one leaves it. `flux`
 is accepted only on an edge or face that belongs to exactly one element; repeated
-lines add up. A boundary with neither `flux` nor `temperature` is adiabatic.
-There is no convection or radiation condition.
+lines add up. An unconstrained boundary without flux or convection is adiabatic.
+
+Use `convection n1 n2 h_W_per_m2K T_ambient` on a 2D edge and
+`convection n1 n2 n3 h_W_per_m2K T_ambient` on a 3D triangular face.
+The entering heat flux density is `q_in = h (T_ambient - T)`. For example,
+`convection 2 3 10 20` cools a 2D edge at 30 °C by 100 W/m².
+Each line adds its own contribution, even on a repeated facet with a
+different ambient temperature. On a given facet, statement order and node order
+do not matter. A prescribed `flux` adds to this exchange. Prescribed nodal
+temperatures remain fixed and their reactions include convection.
+
+Each connected part needs a prescribed temperature or at least one convection
+facet. Pure Robin problems therefore need no `temperature` lines. The solver
+rejects nonpositive `h`, unknown or repeated nodes, nonexistent or interior
+facets, and convection conductances outside the f64 range (status 2).
 
 Numbers must be finite; non-zero values below about 2.23e-308 are rejected.
 Limits: 1,000,000 nodes and 2,000,000 elements.
@@ -53,9 +67,18 @@ Text on stdout, one record per line. `#` lines carry diagnostics and column name
 ```
 # solver cg jacobi iterations n relative_residual r
 # energy source_W a boundary_flux_W b reaction_W c imbalance_W d
+# convection heat_W C neumann_flux_W N facets F
 node id x_m y_m [z_m] T reaction_W
 element id qx_W_m2 qy_W_m2 [qz_W_m2]
 ```
+
+The `# convection` line appears immediately after `# energy` only for models
+with convection. `heat_W` sums `h A (T_ambient - T_mean)` over all films,
+where `T_mean` is the mean nodal temperature and `A` includes thickness in 2D.
+`neumann_flux_W` sums the power from `flux` lines. `facets` counts distinct
+edges or faces with convection. The four fields of `# energy` are unchanged.
+`boundary_flux_W` sums both entering powers before rounding, so adding the
+printed values may differ by roundoff. Without convection the output is unchanged.
 
 - `element` lines give the heat flux density vector `q = -k grad T`, using the
   element's local `k`, constant per element, pointing from hot to cold. It is
@@ -78,7 +101,7 @@ element id qx_W_m2 qy_W_m2 [qz_W_m2]
 - `iterations` is the total over the free systems, `relative_residual` the
   worst of them.
 - `parts` in the first line counts the connected parts of the mesh (elements
-  sharing a node). Each needs at least one prescribed temperature.
+  sharing a node). Each needs a temperature or convection reference.
 
 Exit status: 0 solved, 2 input or model rejected, 1 solve or output failed.
 Nothing is written to stdout on rejection or failed solve. A write error can
@@ -92,7 +115,7 @@ leave partial output, with status 1.
   with Jacobi preconditioner from `../fem`, with its acceptance rule per
   independent system and the same local conductances in reactions and balances.
 - Each free system (free nodes linked by non-zero conductances) is solved on its
-  own, for `T` minus the middle of the prescribed temperatures it touches, with
+  own, for `T` minus a local temperature reference, with
   its own scale, residual test and heat balance. A large common offset does not
   cost digits, and a huge temperature elsewhere, even across a prescribed node,
   cannot hide a source. Fluxes and reactions are computed from temperature
@@ -103,14 +126,18 @@ leave partial output, with status 1.
   cancel do so in any order.
 - Sources and fluxes are integrated exactly for constants: each node of the
   element, edge or face receives an equal share.
+- Convection uses the consistent boundary matrix. For an edge of length `L`
+  and thickness `t`, multiply `[[2,1],[1,2]]` by `h t L / 6`. For a triangular
+  face of area `A`, multiply `[[2,1,1],[1,2,1],[1,1,2]]` by `h A / 12`.
+  Each facet node receives an equal share of `h A T_ambient` with `A = t L` in 2D.
 - An element is degenerate when the determinant of its edge matrix is below
   `1e-10 * longest_edge^dim`.
 
 ## Heat balance at high conductivity contrast
 
 For each connected free system, the absolute imbalance must be at most
-`1e-6` times the sum of absolute nodal loads and absolute heat flows between
-free and prescribed nodes. A small algebraic residual alone can hide a lost
+`1e-6` times the sum of absolute nodal loads, absolute heat flows between
+free and prescribed nodes, and absolute convective heat flows. A small algebraic residual alone can hide a lost
 temperature drop. For example, two equal layers with conductivities 1 and
 1e20 W/(m K) between 0 and 1 °C need an interface temperature indistinguishable
 from 1 °C in binary64. The solver rejects the resulting open balance with
@@ -127,9 +154,11 @@ status 1. This check cannot detect every local flux error that cancels globally.
   with a source or flux are grouped by shared supports, and the net heat of a
   group is summed exactly. A group is refused (status 1):
   - when one statement's nodal share is below about 2e-13 (1000 ulps) of the
-    largest nodal load or prescribed-temperature drive of the group, and either
+    largest nodal load, prescribed-temperature drive or convection drive of the
+    group, and either
     the rounding of the shares (4 ulps of their summed magnitudes) or the gap
-    between the net heat and the support flows exceeds 1e-6 of the net heat. A
+    between the net heat and the support and convection flows exceeds 1e-6 of
+    the net heat. A
     zero net beside such a share is therefore refused unless every share cancels
     exactly on its own element or face;
   - otherwise, when rounding the nodal loads drops more than 1e-6 of a net heat
@@ -150,7 +179,7 @@ status 1. This check cannot detect every local flux error that cancels globally.
   refused (status 2), and an unrepresentable solve result is refused (status 1).
   The global `conductivity` is still required even when every element is overridden.
 - Single thread (`CATORY_THREADS` is not read). No transient, anisotropy,
-  temperature dependent properties, convection, radiation, nodal point sources or
+  temperature dependent properties, radiation, nodal point sources or
   mesh import.
 - No coupling with the mechanical solvers: temperatures do not produce thermal
   strain in `plane` or `solid`.

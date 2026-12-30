@@ -18,11 +18,20 @@ pub const MAX_FRICTION_NODES: u64 = 128
 /// neo-Hookean path, incompatible with `plastic`. `friction_nodes`,
 /// `friction_gaps` and `friction_mus` hold the nodal unilateral Coulomb
 /// contacts against the horizontal plane z = z_node - gap, normal +z; a node
-/// absent from these lists lies outside contact. `fractions` holds the
-/// optional load/displacement fractions, empty when there is none. SI units.
+/// absent from these lists lies outside contact. `has_expansion` selects
+/// unidirectional linear thermoelasticity with isotropic thermal strain
+/// `alpha * (T - T_ref)` averaged over the four corners of each T4;
+/// `element_alpha` holds each element's coefficient and `temperature` holds
+/// one nodal temperature per node. `expansion` is incompatible with `plastic`,
+/// `hyperelastic` and `friction`. `fractions` holds the optional
+/// load/displacement fractions, empty when there is none. SI units.
 pub struct Model {
     young: f64,
     poisson: f64,
+    has_expansion: bool,
+    alpha: f64,
+    reference: f64,
+    element_alpha: Vec<f64>,
     has_hyperelastic: bool,
     has_plastic: bool,
     plastic_sy: f64,
@@ -33,6 +42,7 @@ pub struct Model {
     friction_gaps: Vec<f64>,
     friction_mus: Vec<f64>,
     fractions: Vec<f64>,
+    temperature: Vec<f64>,
     coords: Vec<f64>,
     conn: Vec<u64>,
     fixed: Vec<bool>,

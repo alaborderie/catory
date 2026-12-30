@@ -26,12 +26,12 @@ from .mesh import CellGroup, Mesh, box, rectangle
 from .models import PlaneModel, SolidModel, ThermalModel
 from .plastic import PlasticHistory, PlasticMaterial, PlasticState, PlasticStep
 from .results import (At2ElementRecord, At2FractionRecord, At2NodeRecord,
-                      FractionRecord, FrictionFractionRecord, FrictionNodeRecord,
-                      HyperelasticFractionRecord, MazarsElementRecord,
-                      MazarsFractionRecord, MechanicalResult,
-                      SolidFractionRecord, SolidFrictionFractionRecord,
-                      SolidFrictionNodeRecord, SolidHyperelasticFractionRecord,
-                      ThermalResult)
+                      ConvectionResult, FractionRecord, FrictionFractionRecord,
+                      FrictionNodeRecord, HyperelasticFractionRecord,
+                      MazarsElementRecord, MazarsFractionRecord,
+                      MechanicalResult, SolidFractionRecord,
+                      SolidFrictionFractionRecord, SolidFrictionNodeRecord,
+                      SolidHyperelasticFractionRecord, ThermalResult)
 
 __all__ = [
     "At2ElementRecord", "At2FractionRecord", "At2NodeRecord",
@@ -39,6 +39,7 @@ __all__ = [
     "ChainElementState", "ChainHistory", "ChainNodeState", "ChainStep",
     "ContactBar", "ContactElement", "ContactElementState", "ContactHistory",
     "ContactNodeState", "ContactStep", "ContactStop", "ContactStopState",
+    "ConvectionResult",
     "CohesiveBar", "CohesiveElement", "CohesiveHistory", "CohesiveInterface",
     "CohesiveInterfaceState", "CohesiveNodeState", "CohesiveSectionState",
     "CohesiveStep",

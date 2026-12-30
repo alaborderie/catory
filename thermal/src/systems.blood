@@ -41,13 +41,23 @@ pub fn Field.difference(f: Field, from: u64, to: u64) -> f64 {
     (f.base[to] - f.base[from]) + (f.offset[to] - f.offset[from])
 }
 
+/// T(node) - target.
+pub fn Field.difference_to(f: Field, node: u64, target: f64) -> f64 {
+    (f.base[node] - target) + f.offset[node]
+}
+
 /// Solves each free system on its own: the free nodes linked by non-zero
-/// conductances, and the prescribed nodes they touch. Each has its own reference
-/// temperature (the middle of the temperatures it touches), scale, residual test
-/// and heat balance, so that another system, even one sharing a prescribed node,
-/// cannot hide its heat. `factor` is the scalar taken out of `k`.
-pub fn solve_systems(model: Model, k: fem.Csr, factor: fem.Wide, method: fem.Method) -> Field fails { SystemError } {
+/// conductances, and the prescribed nodes or Robin facets they touch. Each has
+/// its own reference temperature (the middle of the prescribed and ambient
+/// temperatures it touches), scale, residual test and heat balance, so that
+/// another system, even one sharing a prescribed node, cannot hide its heat.
+/// `factor` is the scalar taken out of `k`.
+pub fn solve_systems(model: Model, assembly: Assembly, factor: fem.Wide, method: fem.Method) -> Field fails { SystemError } {
     let nodes = model.nodes()
+    let dim = model.dim
+    let has_conv = !model.convections.is_empty()
+    let k = assembly.k
+    let k_cond = if has_conv { assembly.k_cond } else { assembly.k }
     let parts = fem.components(k, model.fixed.view_of())
     let start: Vec<u64> = Vec.new()
     for _ in 0..parts.count + 1 { start.push(0) }
@@ -67,6 +77,28 @@ pub fn solve_systems(model: Model, k: fem.Csr, factor: fem.Wide, method: fem.Met
         let c = parts.of_dof[node]
         members[filled[c]] = node
         filled[c] = filled[c] + 1
+    }
+
+    let comp_conv: Vec<Vec<u64>> = Vec.new()
+    let node_conv: Vec<Vec<u64>> = Vec.new()
+    if has_conv {
+        for _ in 0..parts.count { comp_conv.push(Vec.new()) }
+        for _ in 0..nodes { node_conv.push(Vec.new()) }
+        for idx in 0..model.convections.len() {
+            let conv = model.convections[idx]
+            for a in 0..dim {
+                let node = conv.nodes[a]
+                node_conv[node].push(idx)
+                if model.fixed[node] { continue }
+                let comp = parts.of_dof[node]
+                let seen = false
+                for prev in 0..a {
+                    let other = conv.nodes[prev]
+                    if !model.fixed[other] && parts.of_dof[other] == comp { seen = true }
+                }
+                if !seen { comp_conv[comp].push(idx) }
+            }
+        }
     }
 
     let field = Field {
@@ -98,7 +130,22 @@ pub fn solve_systems(model: Model, k: fem.Csr, factor: fem.Wide, method: fem.Met
                 high = std.num.max(high, model.temperature[col])
             }
         }
-        // A system that touches no prescribed temperature is singular.
+        if has_conv {
+            for idx in comp_conv[c] {
+                let conv = model.convections[idx]
+                low = std.num.min(low, conv.ambient)
+                high = std.num.max(high, conv.ambient)
+                for a in 0..dim {
+                    let col = conv.nodes[a]
+                    if !model.fixed[col] || local[col] != nodes { continue }
+                    local[col] = 0
+                    used.push(col)
+                    low = std.num.min(low, model.temperature[col])
+                    high = std.num.max(high, model.temperature[col])
+                }
+            }
+        }
+        // A system that touches neither a prescribed temperature nor a convection is singular.
         if low > high { fail SystemError.Solve { error: fem.SolveError.Breakdown } }
         let reference = low * 0.5 + high * 0.5
         // Global order, so that the columns of the local matrix stay sorted.
@@ -117,7 +164,24 @@ pub fn solve_systems(model: Model, k: fem.Csr, factor: fem.Wide, method: fem.Met
                 relative[i] = model.temperature[row] - reference
                 if !std.f64.is_finite(relative[i]) { fail SystemError.Range }
             } else {
-                load[i] = model.load[row]
+                if !has_conv || node_conv[row].is_empty() {
+                    load[i] = model.load[row]
+                } else {
+                    let rhs = exact()
+                    rhs.add(model.load[row])
+                    let dim_w = fem.wide(dim.to_f64())
+                    for idx in node_conv[row] {
+                        let conv = model.convections[idx]
+                        let dt_inf = conv.ambient - reference
+                        if !std.f64.is_finite(dt_inf) { fail SystemError.Range }
+                        let term = conv.conductance.times(fem.wide(dt_inf)).over(dim_w).value()
+                        if !std.f64.is_finite(term) { fail SystemError.Range }
+                        rhs.add(term)
+                    }
+                    let total_rhs = rhs.value()
+                    if !std.f64.is_finite(total_rhs) { fail SystemError.Range }
+                    load[i] = total_rhs
+                }
                 for at in k.start[row]..k.start[row + 1] {
                     if k.val[at] == 0.0 { continue }
                     sub.col.push(local[k.col[at]])
@@ -139,18 +203,61 @@ pub fn solve_systems(model: Model, k: fem.Csr, factor: fem.Wide, method: fem.Met
             },
         }
 
-        // Heat entering the system must leave it through its prescribed nodes.
+        // Heat entering the system must leave it through its prescribed nodes
+        // and Robin convection boundaries.
         let balance = fem.Sum {}
-        for i in 0..used.len() {
-            if fixed[i] { continue }
-            // Scale the check by heat exchanged, not by K times the absolute
-            // temperatures. High conductivity can hide a lost temperature drop.
-            balance = balance.add(solution.load[i], 0.0)
-            for at in sub.start[i]..sub.start[i + 1] {
-                let j = sub.col[at]
-                if fixed[j] {
-                    let flow = sub.val[at] * (solution.v[i] - solution.v[j])
+        if !has_conv {
+            for i in 0..used.len() {
+                if fixed[i] { continue }
+                // Scale the check by heat exchanged, not by K times the absolute
+                // temperatures. High conductivity can hide a lost temperature drop.
+                balance = balance.add(solution.load[i], 0.0)
+                for at in sub.start[i]..sub.start[i + 1] {
+                    let j = sub.col[at]
+                    if fixed[j] {
+                        let flow = sub.val[at] * (solution.v[i] - solution.v[j])
+                        balance = balance.add(flow, 0.0)
+                    }
+                }
+            }
+        } else {
+            let denom = fem.wide((dim * (dim + 1)).to_f64())
+            for i in 0..used.len() {
+                if fixed[i] { continue }
+                let row = used[i]
+                let base_load = fem.wide(model.load[row]).over(solution.force_unit).value()
+                if !std.f64.is_finite(base_load) { fail SystemError.Balance { error: fem.BalanceError.Range } }
+                balance = balance.add(base_load, 0.0)
+                for at in k_cond.start[row]..k_cond.start[row + 1] {
+                    let col = k_cond.col[at]
+                    if !model.fixed[col] || k_cond.val[at] == 0.0 { continue }
+                    let j = local[col]
+                    let vj = if j != nodes {
+                        solution.v[j]
+                    } else {
+                        fem.wide(model.temperature[col] - reference).over(solution.unit).value()
+                    }
+                    let flow = k_cond.val[at] * (solution.v[i] - vj)
                     balance = balance.add(flow, 0.0)
+                }
+            }
+            for idx in comp_conv[c] {
+                let conv = model.convections[idx]
+                let dt_inf = conv.ambient - reference
+                let v_inf = fem.wide(dt_inf).over(solution.unit).value()
+                if !std.f64.is_finite(v_inf) { fail SystemError.Balance { error: fem.BalanceError.Range } }
+                let off = conv.conductance.over(factor).over(denom).value()
+                let diag = off * 2.0
+                for a in 0..dim {
+                    let na = conv.nodes[a]
+                    if model.fixed[na] || local[na] == nodes { continue }
+                    for b in 0..dim {
+                        let nb = conv.nodes[b]
+                        let vb = if local[nb] != nodes { solution.v[local[nb]] } else { solution.v[local[na]] }
+                        let coeff = if a == b { diag } else { off }
+                        let flow = coeff * (v_inf - vb)
+                        balance = balance.add(flow, 0.0)
+                    }
                 }
             }
         }
@@ -171,7 +278,7 @@ pub fn solve_systems(model: Model, k: fem.Csr, factor: fem.Wide, method: fem.Met
         field.residual = std.num.max(field.residual, solution.residual)
         field.factor_bytes = std.num.max(field.factor_bytes, solution.factor_bytes)
     }
-    resolved(model, k, factor, field, start.view_of(), members.view_of(), references.view_of())?
+    resolved(model, k, k_cond, factor, field, start.view_of(), members.view_of(), references.view_of(), comp_conv, parts.of_dof.view_of())?
     field
 }
 
@@ -189,10 +296,13 @@ struct Group { first: u64, net: Exact, gap: Exact, dropped: Exact, gross: f64, s
 /// unless the net heat is itself rounding noise. Systems driven only by
 /// temperatures stay out, so their large flows cause no refusal.
 fn resolved(
-    model: Model, k: fem.Csr, factor: fem.Wide, field: Field,
+    model: Model, k: fem.Csr, k_cond: fem.Csr, factor: fem.Wide, field: Field,
     start: [u64], members: [u64], references: [f64],
+    comp_conv: Vec<Vec<u64>>, of_dof: [u64],
 ) -> () fails { SystemError } {
     let nodes = model.nodes()
+    let dim = model.dim
+    let has_conv = !model.convections.is_empty()
     let parent: Vec<u64> = Vec.new()
     for i in 0..nodes { parent.push(i) }
     let loaded: Vec<bool> = Vec.new()
@@ -234,15 +344,45 @@ fn resolved(
             groups[g].dropped.add(0.0 - model.load[row])
             groups[g].smallest = std.num.min(groups[g].smallest, model.smallest[row])
             groups[g].largest = std.num.max(groups[g].largest, std.f64.abs(model.load[row]))
-            for at in k.start[row]..k.start[row + 1] {
-                let col = k.col[at]
-                if !model.fixed[col] || k.val[at] == 0.0 { continue }
-                let conductance = fem.wide(k.val[at]).times(factor)
+            for at in k_cond.start[row]..k_cond.start[row + 1] {
+                let col = k_cond.col[at]
+                if !model.fixed[col] || k_cond.val[at] == 0.0 { continue }
+                let conductance = fem.wide(k_cond.val[at]).times(factor)
                 let drive = conductance.times(fem.wide(model.temperature[col] - references[c])).value()
                 let flow = conductance.times(fem.wide(field.difference(col, row))).value()
                 if !std.f64.is_finite(drive) || !std.f64.is_finite(flow) { fail SystemError.Balance { error: fem.BalanceError.Range } }
                 groups[g].largest = std.num.max(groups[g].largest, std.f64.abs(drive))
                 groups[g].gap.add(flow)
+            }
+        }
+        if has_conv {
+            let dim_w = fem.wide(dim.to_f64())
+            let denom = fem.wide((dim * (dim + 1)).to_f64())
+            let half_denom = fem.wide((dim * (dim + 1) / 2).to_f64())
+            for idx in comp_conv[c] {
+                let conv = model.convections[idx]
+                let dt_inf = conv.ambient - references[c]
+                let drive = conv.conductance.times(fem.wide(dt_inf)).over(dim_w).value()
+                if !std.f64.is_finite(drive) { fail SystemError.Balance { error: fem.BalanceError.Range } }
+                groups[g].largest = std.num.max(groups[g].largest, std.f64.abs(drive))
+                for a in 0..dim {
+                    let na = conv.nodes[a]
+                    if model.fixed[na] || of_dof[na] != c { continue }
+                    for b in 0..dim {
+                        let nb = conv.nodes[b]
+                        let coeff_w = conv.conductance.over(if a == b { half_denom } else { denom })
+                        if model.fixed[nb] {
+                            let fixed_drive = coeff_w.times(fem.wide(model.temperature[nb] - references[c])).value()
+                            if !std.f64.is_finite(fixed_drive) { fail SystemError.Balance { error: fem.BalanceError.Range } }
+                            groups[g].largest = std.num.max(groups[g].largest, std.f64.abs(fixed_drive))
+                        }
+                        let source_node = if !model.fixed[nb] && of_dof[nb] != c { na } else { nb }
+                        let dt_in = 0.0 - field.difference_to(source_node, conv.ambient)
+                        let flow = coeff_w.times(fem.wide(dt_in)).value()
+                        if !std.f64.is_finite(flow) { fail SystemError.Balance { error: fem.BalanceError.Range } }
+                        groups[g].gap.add(flow)
+                    }
+                }
             }
         }
     }

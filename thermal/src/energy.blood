@@ -16,18 +16,44 @@ const CLOSURE: f64 = 4.0 * std.f64.EPSILON
 
 /// `reaction` holds K T - F per node (W): the heat supplied by each prescribed
 /// temperature, the residual on free nodes. `held` is the sum over prescribed
-/// nodes and `imbalance` is sources + boundary fluxes + `held`, both from the
-/// exact loads, not from their nodal roundings.
-pub struct Energy { reaction: Vec<f64>, held: f64, imbalance: f64 }
+/// nodes, `boundary_flux` is the total heat entering through Neumann flux and
+/// Robin convection boundaries, `convection_heat` is the Robin convective heat
+/// entering the body alone, and `imbalance` is sources + `boundary_flux` +
+/// `held`, all from exact sums.
+pub struct Energy {
+    reaction: Vec<f64>,
+    held: f64,
+    boundary_flux: f64,
+    convection_heat: f64,
+    imbalance: f64,
+}
 
 /// Conductances are applied to temperature differences, so a common temperature
 /// cancels exactly, and every total is an exact sum of the terms: flows between
 /// two prescribed nodes, or opposed loads on two nodes, cancel and cannot hide a
 /// smaller heat.
-pub fn energy(model: Model, k: fem.Csr, factor: fem.Wide, field: Field) -> Energy fails { EnergyError } {
-    let reaction = fem.zeros(model.nodes())
+pub fn energy(model: Model, assembly: Assembly, factor: fem.Wide, field: Field) -> Energy fails { EnergyError } {
+    let nodes = model.nodes()
+    let dim = model.dim
+    let has_conv = !model.convections.is_empty()
+    let k_cond = if has_conv { assembly.k_cond } else { assembly.k }
+
+    let node_conv: Vec<Vec<u64>> = Vec.new()
+    if has_conv {
+        for _ in 0..nodes { node_conv.push(Vec.new()) }
+        for idx in 0..model.convections.len() {
+            let conv = model.convections[idx]
+            for a in 0..dim {
+                if model.fixed[conv.nodes[a]] { node_conv[conv.nodes[a]].push(idx) }
+            }
+        }
+    }
+
+    let denom = fem.wide((dim * (dim + 1)).to_f64())
+    let half_denom = fem.wide((dim * (dim + 1) / 2).to_f64())
+    let reaction = fem.zeros(nodes)
     let held = exact()
-    for node in 0..model.nodes() {
+    for node in 0..nodes {
         if !model.fixed[node] {
             reaction[node] = field.residual_w[node]
             continue
@@ -35,18 +61,36 @@ pub fn energy(model: Model, k: fem.Csr, factor: fem.Wide, field: Field) -> Energ
         let own = exact()
         let terms = std.f64.abs(model.load[node])
         let lost = false
-        for at in k.start[node]..k.start[node + 1] {
-            let other = k.col[at]
-            if other == node || k.val[at] == 0.0 { continue }
+        for at in k_cond.start[node]..k_cond.start[node + 1] {
+            let other = k_cond.col[at]
+            if other == node || k_cond.val[at] == 0.0 { continue }
             let dt = field.difference(node, other)
             if !std.f64.is_finite(dt) { fail EnergyError.Range }
-            let exactly = fem.wide(k.val[at]).times(factor).times(fem.wide(dt))
+            let exactly = fem.wide(k_cond.val[at]).times(factor).times(fem.wide(dt))
             let term = exactly.value()
             if !std.f64.is_finite(term) { fail EnergyError.Range }
             if exactly.mantissa != 0.0 && std.f64.abs(term) < std.f64.MIN_POSITIVE { lost = true }
             terms = terms + std.f64.abs(term)
             own.add(term)
             held.add(term)
+        }
+        if has_conv {
+            for idx in node_conv[node] {
+                let conv = model.convections[idx]
+                for b in 0..dim {
+                    let nb = conv.nodes[b]
+                    let dt = field.difference_to(nb, conv.ambient)
+                    if !std.f64.is_finite(dt) { fail EnergyError.Range }
+                    let coeff_w = conv.conductance.over(if nb == node { half_denom } else { denom })
+                    let exactly = coeff_w.times(fem.wide(dt))
+                    let term = exactly.value()
+                    if !std.f64.is_finite(term) { fail EnergyError.Range }
+                    if exactly.mantissa != 0.0 && std.f64.abs(term) < std.f64.MIN_POSITIVE { lost = true }
+                    terms = terms + std.f64.abs(term)
+                    own.add(term)
+                    held.add(term)
+                }
+            }
         }
         own.add(0.0 - model.load[node])
         if lost && terms < RESOLVED { fail EnergyError.Underflow }
@@ -58,18 +102,46 @@ pub fn energy(model: Model, k: fem.Csr, factor: fem.Wide, field: Field) -> Energ
         reaction[node] = value
     }
     held.merge(model.on_supports, -1)
+
+    let conv_heat = exact()
+    if has_conv {
+        let dim_w = fem.wide(dim.to_f64())
+        for conv in model.convections {
+            let share_w = conv.conductance.over(dim_w)
+            for b in 0..dim {
+                let dt_in = 0.0 - field.difference_to(conv.nodes[b], conv.ambient)
+                if !std.f64.is_finite(dt_in) { fail EnergyError.Range }
+                let term = share_w.times(fem.wide(dt_in)).value()
+                if !std.f64.is_finite(term) { fail EnergyError.Range }
+                conv_heat.add(term)
+            }
+        }
+    }
+
+    let total_boundary = exact()
+    total_boundary.merge(model.boundary_exact, 1)
+    if has_conv { total_boundary.merge(conv_heat, 1) }
+
     let imbalance = exact()
     imbalance.merge(held, 1)
     imbalance.merge(model.supplied, 1)
-    let out = Energy { reaction, held: held.value(), imbalance: imbalance.value() }
-    let totals = [out.held, out.imbalance, model.source, model.boundary]
+    if has_conv { imbalance.merge(conv_heat, 1) }
+
+    let out = Energy {
+        reaction,
+        held: held.value(),
+        boundary_flux: if has_conv { total_boundary.value() } else { model.boundary },
+        convection_heat: if has_conv { conv_heat.value() } else { 0.0 },
+        imbalance: imbalance.value(),
+    }
+    let totals = [out.held, out.imbalance, model.source, out.boundary_flux, out.convection_heat]
     for total in totals {
         if !std.f64.is_finite(total) { fail EnergyError.Range }
     }
     // Guards the output: source + boundary + reaction must give the imbalance.
     let gap = exact()
-    for total in [model.source, model.boundary, out.held, 0.0 - out.imbalance] { gap.add(total) }
-    let size = std.f64.abs(model.source) + std.f64.abs(model.boundary) + std.f64.abs(out.held) + std.f64.abs(out.imbalance)
+    for total in [model.source, out.boundary_flux, out.held, 0.0 - out.imbalance] { gap.add(total) }
+    let size = std.f64.abs(model.source) + std.f64.abs(out.boundary_flux) + std.f64.abs(out.held) + std.f64.abs(out.imbalance)
     if std.f64.abs(gap.value()) > CLOSURE * size { fail EnergyError.Open }
     out
 }

@@ -96,6 +96,7 @@ def read_gmsh(path):
         points = coordinates
 
     cells = []
+    seen_cells = set()
     cell_members = {}
     boundary_members = []
     contributors = {}
@@ -113,6 +114,12 @@ def read_gmsh(path):
 
     for element_type, element_dim, nodes, physical_tags in raw_elements:
         if element_type == (2 if dimension == 2 else 4):
+            key = tuple(sorted(nodes))
+            if key in seen_cells:
+                raise ModelError(
+                    f"invalid Gmsh file: duplicate cell {nodes} "
+                    "(overlapping physical groups on the same element are not supported)")
+            seen_cells.add(key)
             index = len(cells)
             cells.append(nodes)
             for name in names_for(physical_tags, dimension):
@@ -213,6 +220,8 @@ def _read_sections(text):
 
 def _integer(token, what):
     try:
+        if not token.isascii() or "_" in token:
+            raise ValueError
         value = int(token)
     except (TypeError, ValueError):
         raise ModelError(
@@ -222,6 +231,8 @@ def _integer(token, what):
 
 def _number(token, what):
     try:
+        if not token.isascii() or "_" in token:
+            raise ValueError
         value = float(token)
     except (TypeError, ValueError):
         raise ModelError(
@@ -236,7 +247,7 @@ def _parse_mesh_format(lines):
     if not entries:
         raise ModelError("invalid Gmsh file: empty $MeshFormat section")
     fields = entries[0].split()
-    if len(fields) < 2:
+    if len(entries) != 1 or len(fields) != 3:
         raise ModelError(f"invalid Gmsh file: malformed $MeshFormat line {entries[0]!r}")
     version = fields[0]
     if version not in _SUPPORTED_VERSIONS:
@@ -247,6 +258,8 @@ def _parse_mesh_format(lines):
     if file_type != "0":
         raise ModelError(
             f"binary .msh files are not supported (file-type {file_type!r}, ASCII only)")
+    if _integer(fields[2], "data size") <= 0:
+        raise ModelError("invalid Gmsh file: data size must be positive")
     return version
 
 
@@ -309,6 +322,8 @@ def _parse_entities(lines):
         if len(fields) < 5:
             raise ModelError(f"invalid Gmsh file: malformed point entity line {lines[position - 1]!r}")
         tag = _integer(fields[0], "point entity tag")
+        if (0, tag) in entities:
+            raise ModelError(f"invalid Gmsh file: duplicate entity (dimension 0, tag {tag})")
         for token in fields[1:4]:
             _number(token, "entity coordinate")
         number = _integer(fields[4], "physical tag count")
@@ -327,6 +342,8 @@ def _parse_entities(lines):
                     f"invalid Gmsh file: malformed dimension {dim} entity line "
                     f"{lines[position - 1]!r}")
             tag = _integer(fields[0], "entity tag")
+            if (dim, tag) in entities:
+                raise ModelError(f"invalid Gmsh file: duplicate entity (dimension {dim}, tag {tag})")
             for token in fields[1:7]:
                 _number(token, "entity bound")
             number = _integer(fields[7], "physical tag count")

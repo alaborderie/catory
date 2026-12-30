@@ -1,5 +1,17 @@
 namespace thermal;
 
+/// A boundary convection statement resolved against the mesh geometry.
+/// `nodes` holds the `dim` sorted node indices of the boundary facet.
+/// `conductance` is `h * thickness * facet_measure` (W/K).
+@derive(Copy)
+pub struct Convection {
+    line: u64,
+    nodes: [u64; 3],
+    h: f64,
+    ambient: f64,
+    conductance: fem.Wide,
+}
+
 /// Nodes and elements are indexed from 0 here; files and messages count from 1.
 /// `dim` is 2 (T3) or 3 (T4). `coords` holds `dim` values per node and `conn`
 /// `dim + 1` node indices per element. `element_conductivity` holds the local
@@ -10,7 +22,11 @@ namespace thermal;
 /// `boundary`. `load` is rounded once per node; `shares` keeps the terms it is
 /// the sum of, and `smallest` the smallest non-zero share one statement puts on
 /// the node (infinite without one). `supplied` (all nodes) and `on_supports`
-/// (prescribed nodes) keep the same heat exactly, for the global balance. `thickness` is 1 in 3D. SI units.
+/// (prescribed nodes) keep the same heat exactly, for the global balance.
+/// `boundary_exact` keeps the exact sum of prescribed Neumann boundary fluxes.
+/// `convections` holds the resolved Robin boundary statements and
+/// `convection_facets` the number of distinct boundary facets they cover.
+/// `thickness` is 1 in 3D. SI units.
 pub struct Model {
     dim: u64,
     conductivity: f64,
@@ -25,8 +41,11 @@ pub struct Model {
     smallest: Vec<f64>,
     source: f64,
     boundary: f64,
+    boundary_exact: Exact,
     supplied: Exact,
     on_supports: Exact,
+    convections: Vec<Convection>,
+    convection_facets: u64,
 }
 
 pub fn Model.nodes(m: Model) -> u64 { m.coords.len() / m.dim }

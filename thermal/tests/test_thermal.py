@@ -24,7 +24,8 @@ def run(text, *args):
         return subprocess.run([str(BINARY), *args, str(path)], capture_output=True, text=True, timeout=120)
 
 
-def model_text(nodes, elements, temperatures, k=3.0, t=0.2, sources=None, fluxes=(), element_k=None):
+def model_text(nodes, elements, temperatures, k=3.0, t=0.2, sources=None, fluxes=(), element_k=None,
+               convections=()):
     """Indices from 0 here, from 1 in the file."""
     dim = len(nodes[0])
     lines = [f"dimension {dim}", f"conductivity {k!r}"]
@@ -36,6 +37,8 @@ def model_text(nodes, elements, temperatures, k=3.0, t=0.2, sources=None, fluxes
     lines += [f"temperature {n + 1} {v!r}" for n, v in temperatures.items()]
     lines += [f"source {e + 1} {q!r}" for e, q in (sources or {}).items()]
     lines += [f"flux {' '.join(str(n + 1) for n in face)} {q!r}" for face, q in fluxes]
+    lines += [f"convection {' '.join(str(n + 1) for n in face)} {h!r} {ambient!r}"
+              for face, h, ambient in convections]
     return "\n".join(lines) + "\n"
 
 
@@ -50,7 +53,12 @@ def parse(output, dim):
         elif f[0] == "element":
             assert int(f[1]) == len(flux) + 1
             flux.append([float(v) for v in f[2:]])
+        elif f[1] == "convection":
+            assert len(f) == 8 and f[2::2] == ["heat_W", "neumann_flux_W", "facets"]
+            info.update(convection_heat_W=float(f[3]), neumann_flux_W=float(f[5]),
+                        convection_facets=int(f[7]))
         elif f[1] == "energy":
+            assert f[2::2] == ["source_W", "boundary_flux_W", "reaction_W", "imbalance_W"]
             info.update({f[i]: float(f[i + 1]) for i in range(2, len(f), 2)})
         elif f[1] == "catory":
             info["parts"] = int(f[-1])
@@ -137,6 +145,324 @@ class Base(unittest.TestCase):
         total = info["source_W"] + info["boundary_flux_W"] + info["reaction_W"]
         self.assertAlmostEqual(total, 0.0, delta=1e-7 * scale)
         self.assertAlmostEqual(info["imbalance_W"], 0.0, delta=1e-7 * scale)
+
+
+class Robin(Base):
+    def cases(self):
+        for dim, args in itertools.product((2, 3), ((), ("--direct",))):
+            with self.subTest(dim=dim, args=args):
+                yield dim, args
+
+    def side(self, nodes, elements, axis, value):
+        return [f for f in boundary_facets(elements) if all(nodes[i][axis] == value for i in f)]
+
+    def check_heat(self, info, reaction, fixed, heat, count, scale, neumann=0.0):
+        self.assertEqual(info["convection_facets"], count)
+        self.close([info["convection_heat_W"], info["neumann_flux_W"], info["boundary_flux_W"]],
+                   [heat, neumann, heat + neumann], 1e-8 * scale)
+        self.assertAlmostEqual(info["boundary_flux_W"], info["convection_heat_W"]
+                               + info["neumann_flux_W"], delta=1e-13 * scale)
+        if not fixed:
+            self.assertEqual(info["reaction_W"], 0.0)
+        self.balanced(info, reaction, fixed, scale)
+
+    def wall(self, dim, args, biot, offset=0.0, pure=False, layered=False):
+        length, k, t = 2.0, 4.0, 0.25
+        nodes, elements = grid((6, 3, 2)[:dim], (length, 1.0, 0.5)[:dim],
+                               distort=0.0 if layered else 0.18)
+        area = t if dim == 2 else 0.5
+        h = biot * k / length
+        fixed = {}
+        films = [(f, h, offset + 60) for f in self.side(nodes, elements, 0, length)]
+        if pure:
+            films += [(f, 8.0, offset) for f in self.side(nodes, elements, 0, 0)]
+        else:
+            fixed = {i: offset for i, p in enumerate(nodes) if p[0] == 0}
+        overrides = {e: 1.0 for e, cell in enumerate(elements)
+                     if layered and all(nodes[i][0] >= 1 for i in cell)}
+
+        def resistance(x):
+            return (1 / 8 if pure else 0) + x / k + (0.75 * max(x - 1, 0) if layered else 0)
+
+        density = 60 / (resistance(length) + 1 / h)
+        T, reaction, flux, info = self.solve(dim, model_text(
+            nodes, elements, fixed, k=k, t=t, element_k=overrides, convections=films), args)
+        self.close([v - offset for v in T], [density * resistance(p[0]) for p in nodes],
+                   2e-7 if offset else 1e-7)
+        for q in flux:
+            self.close(q, [-density] + [0.0] * (dim - 1), 2e-6)
+        heat = 0.0 if pure else area * density
+        self.check_heat(info, reaction, fixed, heat, len(films), area * density)
+        self.assertAlmostEqual(info["reaction_W"], -heat, delta=1e-7 * area * density)
+
+    def test_biot_numbers(self):
+        for dim, args in self.cases():
+            for biot in (0.01, 1, 100):
+                with self.subTest(biot=biot):
+                    self.wall(dim, args, biot)
+
+    def test_pure_robin(self):
+        for dim, args in self.cases():
+            self.wall(dim, args, 1, pure=True)
+
+    def test_bilayer(self):
+        for dim, args in self.cases():
+            self.wall(dim, args, 1, layered=True)
+
+    def test_large_offset(self):
+        for dim, args in self.cases():
+            self.wall(dim, args, 1, offset=1e9)
+
+    def test_generated_heat_between_two_films(self):
+        # The slab hat functions depend only on x. Testing with them gives
+        # the exact quadratic at each section in area mean. Corner nodes
+        # individually see unequal source shares on the Kuhn mesh.
+        for dim, args in self.cases():
+            errors = []
+            for n in (3, 6):
+                nodes, elements = grid((n,) * dim, (1.0,) * dim)
+                films = [(f, 4.0, 10.0) for x in (0, 1)
+                         for f in self.side(nodes, elements, 0, x)]
+                sources = dict.fromkeys(range(len(elements)), 80.0)
+                T, reaction, _, info = self.solve(dim, model_text(
+                    nodes, elements, {}, k=2.0, t=1.0, sources=sources, convections=films), args)
+                self.assertAlmostEqual(info["source_W"], 80.0, delta=1e-11)
+                self.check_heat(info, reaction, {}, -80.0, len(films), 80)
+                exact = [20 + 20 * x * (1 - x) for x, *_ in nodes]
+                errors.append(max(abs(a - b) for a, b in zip(T, exact)))
+                # Each x plane repeats the triangulation at x = 0.
+                section = self.side(nodes, elements, 0, 0)
+                for j in range(n + 1):
+                    mean = sum(face_area(nodes, f) * sum(T[i + j] for i in f) / dim
+                               for f in section)
+                    self.assertAlmostEqual(mean, exact[j], delta=1e-7)
+            self.assertLess(errors[1], errors[0])
+
+    def test_consistent_film_matrix(self):
+        # Unit right simplex. Only e1 is free. Its conduction row is
+        # (T1 - T0) / dim!, and its film row is c (2 T1 + T0 + ...).
+        for dim, args in self.cases():
+            nodes = [(0,) * dim] + [tuple(int(i == j) for i in range(dim)) for j in range(dim)]
+            face = tuple(range(dim))
+            fixed = {i: 12.0 for i in range(dim + 1) if i != 1}
+            h = 6.0
+            c = h * face_area(nodes, face) / (dim * (dim + 1))
+            g = 1 / math.factorial(dim)
+            want = (g * 12 - c * (dim - 1) * 12) / (g + 2 * c)
+            T, reaction, _, info = self.solve(dim, model_text(
+                nodes, [tuple(range(dim + 1))], fixed, k=1, t=1,
+                convections=[(face, h, 0)]), args)
+            self.assertAlmostEqual(T[1], want, delta=1e-12)
+            heat = -h * face_area(nodes, face) * (want + (dim - 1) * 12) / dim
+            self.check_heat(info, reaction, fixed, heat, 1, abs(heat))
+
+    def test_harmonic_refinement(self):
+        for dim, args in self.cases():
+            waves = (1.0,) if dim == 2 else (0.8, 0.7)
+            nu = math.hypot(*waves)
+
+            def exact(p):
+                return math.prod(math.cos(w * x) for w, x in zip(waves, p)) * math.cosh(nu * p[-1])
+
+            errors, flow_errors = [], []
+            for n in ((8, 16) if dim == 2 else (4, 8)):
+                nodes, elements = grid((n,) * dim, (1.0,) * dim)
+                fixed = {i: exact(p) for i, p in enumerate(nodes) if p[-1] == 1}
+                films = [(f, w * math.tan(w), 0.0) for axis, w in enumerate(waves)
+                         for f in self.side(nodes, elements, axis, 1)]
+                T, reaction, flux, info = self.solve(dim, model_text(
+                    nodes, elements, fixed, k=1, t=1, convections=films), args)
+                heat = -sum(h * face_area(nodes, f) * sum(T[i] for i in f) / dim
+                            for f, h, _ in films)
+                self.check_heat(info, reaction, fixed, heat, len(films), 1)
+                # Symmetric degree-two simplex quadrature for both L2 norms.
+                a = 1 / math.sqrt(dim + 2)
+                temp_error = flow_error = 0.0
+                for cell, q in zip(elements, flux):
+                    weight = measure(nodes, cell) / (dim + 1)
+                    center = [sum(nodes[i][j] for i in cell) / (dim + 1) for j in range(dim)]
+                    mean = sum(T[i] for i in cell) / (dim + 1)
+                    for i in cell:
+                        p = [(1 - a) * x + a * y for x, y in zip(center, nodes[i])]
+                        value = exact(p)
+                        temp_error += weight * ((1 - a) * mean + a * T[i] - value)**2
+                        target = [value * w * math.tan(w * x) for w, x in zip(waves, p)]
+                        target.append(-value * nu * math.tanh(nu * p[-1]))
+                        flow_error += weight * math.dist(q, target)**2
+                errors.append(math.sqrt(temp_error))
+                flow_errors.append(math.sqrt(flow_error))
+            self.assertGreater(math.log2(errors[0] / errors[1]), 1.7 if dim == 2 else 1.5, errors)
+            if dim == 2:
+                self.assertGreater(math.log2(flow_errors[0] / flow_errors[1]), 0.85, flow_errors)
+
+    def test_additive_films_and_flux_in_any_order(self):
+        for dim, args in self.cases():
+            nodes, elements = grid((1,) * dim, (1.0,) * dim)
+            fixed = {i: 0.0 for i, p in enumerate(nodes) if p[0] == 0}
+            faces = self.side(nodes, elements, 0, 1)
+            base = model_text(nodes, elements, fixed, k=2, t=1)
+            outputs = set()
+            for order in itertools.permutations(faces[0]):
+                loads = []
+                for f in faces:
+                    ids = " ".join(str(i + 1) for i in f)
+                    other = " ".join(str(i + 1) for i in (order if f == faces[0] else f[::-1]))
+                    loads.append([f"convection {ids} 2 10", f"convection {other} 4 5", f"flux {ids} 8"])
+                for perm in itertools.permutations(range(3)):
+                    text = base + "".join(lines[j] + "\n" for j in perm for lines in loads)
+                    result = run(text, *args)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    outputs.add(result.stdout)
+            self.assertEqual(len(outputs), 1)
+            output = outputs.pop()
+            self.assertRegex(output, r"# energy [^\n]+\n# convection heat_W ")
+            T, reaction, _, info = parse(output, dim)
+            # 2 T = 2 (10 - T) + 4 (5 - T) + 8 at x = 1.
+            self.close(T, [6 * p[0] for p in nodes], 1e-10)
+            self.check_heat(info, reaction, fixed, 4, len(faces), 12, neumann=8)
+
+    def test_film_on_prescribed_nodes(self):
+        for dim, args in self.cases():
+            nodes, elements = grid((1,) * dim, (1.0,) * dim)
+            fixed = dict.fromkeys(range(len(nodes)), 10.0)
+            films = [(f, 6, 12) for f in self.side(nodes, elements, 0, 1)]
+            T, reaction, _, info = self.solve(dim, model_text(
+                nodes, elements, fixed, t=1, convections=films), args)
+            self.assertEqual(T, list(fixed.values()))
+            self.check_heat(info, reaction, fixed, 12, len(films), 12)
+            self.assertEqual(info["convection_heat_W"], 12)
+            self.assertEqual(info["reaction_W"], -12)
+            self.assertEqual(info["imbalance_W"], 0)
+
+    def test_prescribed_node_reaction_distribution(self):
+        # Zero net convective flux with non-uniform prescribed temperatures on the
+        # Robin facet: exact consistent nodal reaction shifts are [-6, 6, 0] W (2D)
+        # and [-4, 1, 3, 0] W (3D), distinguishing consistent assembly from lumped,
+        # isothermal, or permuted distributions that share the same zero sum.
+        for dim, args in self.cases():
+            delta = (-6.0, 6.0) if dim == 2 else (-8.0, 2.0, 6.0)
+            expected = (-6.0, 6.0, 0.0) if dim == 2 else (-4.0, 1.0, 3.0, 0.0)
+            nodes = [(0.0,) * dim] + [tuple(float(i == j) for i in range(dim)) for j in range(dim)]
+            fixed = dict(enumerate([20.0 + t for t in delta] + [20.0]))
+            base = model_text(nodes, [tuple(range(dim + 1))], fixed, k=1.0, t=0.5)
+            _, before, _, _ = self.solve(dim, base, args)
+            for perm in itertools.permutations(range(1, dim + 1)):
+                with self.subTest(face=perm):
+                    film = "convection " + " ".join(map(str, perm)) + " 12 20\n"
+                    _, after, _, info = self.solve(dim, base + film, args)
+                    self.assertAlmostEqual(info["convection_heat_W"], 0.0, delta=1e-10)
+                    self.assertAlmostEqual(info["imbalance_W"], 0.0, delta=1e-10)
+                    for a, b, want in zip(after, before, expected):
+                        self.assertAlmostEqual(a - b, want, delta=1e-10)
+
+    def test_separate_references(self):
+        for dim, args in self.cases():
+            nodes, elements = grid((1,) * dim, (1.0,) * dim)
+            size = len(nodes)
+            face = self.side(nodes, elements, 0, 0)[0]
+            nodes += [(x + 2, *rest) for x, *rest in nodes]
+            elements += [tuple(i + size for i in cell) for cell in elements]
+            films = [(tuple(i + size for i in face), 2, 15)]
+            T, _, _, info = self.solve(dim, model_text(nodes, elements, {0: 5}, convections=films), args)
+            self.assertEqual(info["parts"], 2)
+            self.close(T, [5] * size + [15] * size, 1e-10)
+            self.rejected(model_text(nodes, elements, {}, convections=films), args,
+                          r"no temperature reference: the connected part containing node 1 .*"
+                          r"has no prescribed temperature or convection")
+
+    def test_no_film_record_without_convection(self):
+        for dim, args in self.cases():
+            nodes, elements = grid((1,) * dim, (1.0,) * dim)
+            result = run(model_text(nodes, elements, {0: 5}), *args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("# convection", result.stdout)
+
+    def rejected(self, text, args, pattern):
+        result = run(text, *args)
+        self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
+        self.assertRegex(result.stderr, pattern)
+
+    def test_invalid_films(self):
+        for dim, args in self.cases():
+            nodes, elements = grid((1,) * dim, (100.0,) * dim)
+            base = model_text(nodes, elements, {0: 0}, k=1, t=1)
+            ids = "1 2" if dim == 2 else "1 2 4"
+            prefix = f"convection {ids}"
+            self.rejected(prefix + " 1 0\n" + base, args,
+                          "'dimension' must come before nodes, elements, fluxes and convections")
+            fields = "n1 n2" if dim == 2 else "n1 n2 n3"
+            for tail in (" 1", " 1 0 0"):
+                self.rejected(base + prefix + tail + "\n", args,
+                              f"expected: convection {fields} h_W_per_m2K T_ambient")
+            for value, message in (("nan", "not finite"), ("inf", "not finite"),
+                                   ("bad", "is not a number"), ("1e-310", "normal f64 range")):
+                for pair in (f"{value} 0", f"1 {value}"):
+                    with self.subTest(pair=pair):
+                        self.rejected(base + f"{prefix} {pair}\n", args, message)
+            invalid = r"these nodes are not an edge \(2D\) or face \(3D\) of any element"
+            for face, pattern in (
+                ("1 99" if dim == 2 else "1 2 99", "node does not exist"),
+                ("1 1" if dim == 2 else "1 2 2", invalid),
+                ("2 3" if dim == 2 else "1 2 3", invalid),
+                ("1 4" if dim == 2 else "1 2 8",
+                 "convection on an interior edge or face; only the boundary is allowed"),
+            ):
+                with self.subTest(face=face):
+                    self.rejected(base + f"convection {face} 1 0\n", args, pattern)
+            for h in (0, -1):
+                self.rejected(base + f"{prefix} {h} 0\n", args,
+                              "convection coefficient must be greater than zero")
+            self.rejected(base + f"{prefix} 1e308 0\n", args, "outside the f64 range")
+
+    def test_convection_range_in_assembly(self):
+        # Each single film passes load validation (h * A = 5e307), while the
+        # summed film coefficient h1 + h2 = 2e308 overflows f64 in assembly.
+        for dim, args in self.cases():
+            nodes = ([(0, 0), (0.5, 0), (0, 1)] if dim == 2 else
+                     [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)])
+            face = "1 2" if dim == 2 else "1 2 3"
+            text = model_text(nodes, [tuple(range(dim + 1))], {0: 0}, k=1, t=1)
+            text += f"convection {face} 1e308 0\nconvection {face} 1e308 0\n"
+            self.rejected(text, args, "outside the f64 range")
+
+    def test_resolved_exact_offdiag_cancellation_with_tiny_source(self):
+        # k_cond[na, nb] + K_R[na, nb] == 0 between two free nodes splits them
+        # into separate components; resolved() must still close cleanly.
+        for dim, args in self.cases():
+            nodes = ([(0, 0), (1, 0), (0, 1)] if dim == 2 else
+                     [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)])
+            fixed = {dim: 0.0}
+            # Edge (0,1) in 2D: k_cond[0,1] = -0.5, off = h*L/6 = -k_cond -> h = 3.
+            # Face (0,1,2) in 3D: k_cond[0,1] = -1/6, A = 0.5, off = h*A/12 = h/24 -> h = 4.
+            face = tuple(range(dim))
+            h = 3.0 if dim == 2 else 4.0
+            flux_face = (0, 2) if dim == 2 else (0, 1, 3)
+            text = model_text(nodes, [tuple(range(dim + 1))], fixed, k=1.0, t=1.0,
+                              sources={0: 1e-12}, fluxes=[(flux_face, 1000.0)],
+                              convections=[(face, h, 100.0)])
+            T, reaction, _, info = self.solve(dim, text, args)
+            self.balanced(info, reaction, fixed, 1000.0)
+            if dim == 2:
+                self.assertAlmostEqual(T[0], 325.0, delta=1e-9)
+                self.assertAlmostEqual(T[1], 100.0, delta=1e-9)
+            else:
+                self.assertGreater(T[0], 100.0)
+
+    def test_resolved_rejects_source_hidden_by_strong_film_to_support(self):
+        # Strong film touches a prescribed node with ambient == reference (0):
+        # the film-to-support drive must still trigger Unresolved (status 1).
+        for dim, args in self.cases():
+            nodes = ([(0, 0), (1, 0), (0, 1)] if dim == 2 else
+                     [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)])
+            fixed = {0: 100.0}
+            strong = (0, 1) if dim == 2 else (0, 1, 2)
+            weak = (1, 2) if dim == 2 else (1, 2, 3)
+            text = model_text(nodes, [tuple(range(dim + 1))], fixed, k=1.0, t=1.0,
+                              sources={0: 6.0},
+                              convections=[(strong, 1e15, 0.0), (weak, 1.0, -100.0)])
+            result = run(text, *args)
+            self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+            self.assertIn("not resolved in f64", result.stderr)
 
 
 class Analytic(Base):

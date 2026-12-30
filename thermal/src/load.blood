@@ -21,9 +21,9 @@ fn Shares.add(mut s: Shares, node: u64, value: f64) {
 
 /// Statements on the same element or facet, chained in file order: `next[i]` is
 /// the one after `i` (`keys.len()` at the end) and `head[i]` marks the first.
-struct Chains { next: Vec<u64>, head: Vec<bool> }
+pub struct Chains { next: Vec<u64>, head: Vec<bool> }
 
-fn chains(keys: Vec<u64>) -> Chains {
+pub fn chains(keys: Vec<u64>) -> Chains {
     let none = keys.len()
     let out = Chains { next: Vec.new(), head: Vec.new() }
     let last: Map<u64, u64> = Map.new()
@@ -99,7 +99,7 @@ fn sorted_facet(nodes: [u64; 3], dim: u64) -> [u64; 3] {
 
 /// Order-independent key of a facet. Fits in u64: the parser accepts at most
 /// 1,000,000 nodes.
-fn facet_key(nodes: [u64; 3], dim: u64, count: u64) -> u64 {
+pub fn facet_key(nodes: [u64; 3], dim: u64, count: u64) -> u64 {
     let sorted = sorted_facet(nodes, dim)
     loop (i: u64 = 0, key: u64 = 0) {
         if i == dim { break key }
@@ -130,7 +130,7 @@ fn facets(model: Model) -> Map<u64, u64> {
 }
 
 /// Length (2D) or area (3D) of a facet, without overflow or underflow.
-fn facet_measure(model: Model, nodes: [u64; 3]) -> fem.Wide {
+pub fn facet_measure(model: Model, nodes: [u64; 3]) -> fem.Wide {
     let dim = model.dim
     let edge = [[0.0f64; 3]; 2]
     let size = 0.0
@@ -197,8 +197,8 @@ pub fn apply_heat(mut input: Input, simplices: Vec<Simplex>) -> () fails { fem.I
         }
     }
 
-    // Only needed, and only paid for, when the model has a flux.
-    let owners: Map<u64, u64> = if input.fluxes.is_empty() { Map.new() } else { facets(input.model) }
+    // Only needed, and only paid for, when the model has a flux or convection.
+    let owners: Map<u64, u64> = if input.fluxes.is_empty() && input.convections.is_empty() { Map.new() } else { facets(input.model) }
     let areas: Vec<fem.Wide> = Vec.new()
     let keys: Vec<u64> = Vec.new()
     for f in input.fluxes {
@@ -230,6 +230,32 @@ pub fn apply_heat(mut input: Input, simplices: Vec<Simplex>) -> () fails { fem.I
         }
     }
 
+    let conv_keys: Vec<u64> = Vec.new()
+    for c in input.convections {
+        for k in 0..dim {
+            if c.nodes[k] >= input.model.nodes() { fail fem.InputError.Line { line: c.line, reason: "node does not exist" } }
+        }
+        let key = facet_key(c.nodes, dim, input.model.nodes())
+        let count = owners.lookup(key) ?? 0
+        if count == 0 { fail fem.InputError.Line { line: c.line, reason: "these nodes are not an edge (2D) or face (3D) of any element" } }
+        if count > 1 { fail fem.InputError.Line { line: c.line, reason: "convection on an interior edge or face; only the boundary is allowed" } }
+        let nodes = sorted_facet(c.nodes, dim)
+        let area = facet_measure(input.model, nodes)
+        let conductance = fem.wide(c.h).times(thickness).times(area)
+        let value = conductance.value()
+        if !std.f64.is_finite(value) || (conductance.mantissa != 0.0 && std.f64.abs(value) < std.f64.MIN_POSITIVE) {
+            fail fem.InputError.Line { line: c.line, reason: "the convection conductance of this statement is outside the f64 range" }
+        }
+        input.model.convections.push(Convection { line: c.line, nodes, h: c.h, ambient: c.ambient, conductance })
+        conv_keys.push(key)
+    }
+    let conv_chains = chains(conv_keys)
+    let distinct = 0u64
+    for i in 0..conv_chains.head.len() {
+        if conv_chains.head[i] { distinct = distinct + 1 }
+    }
+    input.model.convection_facets = distinct
+
     for i in 0..shares.node.len() {
         if input.model.fixed[shares.node[i]] { input.model.on_supports.add(shares.value[i]) }
     }
@@ -239,4 +265,5 @@ pub fn apply_heat(mut input: Input, simplices: Vec<Simplex>) -> () fails { fem.I
     input.model.shares = move shares
     input.model.source = source.value()
     input.model.boundary = boundary.value()
+    input.model.boundary_exact = boundary
 }

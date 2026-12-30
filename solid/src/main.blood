@@ -81,14 +81,22 @@ fn write_state(
 /// Evaluates the linear solve at one load fraction. Fraction 1 uses the
 /// original vectors directly, keeping the single-solve arithmetic bit for bit.
 fn solve_linear_fraction(
-    model: Model, stiffness: fem.Csr, factor: fem.Wide,
+    model: Model, tetrahedra: [Tetrahedron], stiffness: fem.Csr, factor: fem.Wide,
     method: fem.Method, plan: fem.Plan, fraction: f64,
 ) -> fem.Solution needs { std.tasks.Tasks } fails { fem.SolveError } {
     if fraction == 1.0 {
-        fem.solve_planned(
-            stiffness, model.fixed.view_of(), model.prescribed.view_of(),
-            model.force.view_of(), factor, method, plan,
-        )?
+        if model.has_expansion {
+            let (force, effective) = thermal_load(model, tetrahedra, factor)?
+            fem.solve_scaled_planned(
+                stiffness, model.fixed.view_of(), model.prescribed.view_of(),
+                force.view_of(), effective, factor, method, plan,
+            )?
+        } else {
+            fem.solve_planned(
+                stiffness, model.fixed.view_of(), model.prescribed.view_of(),
+                model.force.view_of(), factor, method, plan,
+            )?
+        }
     } else {
         let dofs = model.nodes() * DIM
         let force = fem.zeros(dofs)
@@ -103,10 +111,18 @@ fn solve_linear_fraction(
                 prescribed[i] = pres
             }
         }
-        fem.solve_planned(
-            stiffness, model.fixed.view_of(), prescribed.view_of(),
-            force.view_of(), factor, method, plan,
-        )?
+        if model.has_expansion {
+            let (thermal, effective) = thermal_load_fraction(model, tetrahedra, factor, fraction)?
+            fem.solve_scaled_planned(
+                stiffness, model.fixed.view_of(), prescribed.view_of(),
+                thermal.view_of(), effective, factor, method, plan,
+            )?
+        } else {
+            fem.solve_planned(
+                stiffness, model.fixed.view_of(), prescribed.view_of(),
+                force.view_of(), factor, method, plan,
+            )?
+        }
     }
 }
 
@@ -212,11 +228,21 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
     } else if model.fractions.is_empty() {
         let solution = try {
-            provide { std.tasks.PoolTasks } {
-                fem.solve_planned(
-                    assembly.k, model.fixed.view_of(), model.prescribed.view_of(),
-                    model.force.view_of(), factor, method, plan,
-                )?
+            if model.has_expansion {
+                let (force, effective) = thermal_load(model, assembly.tetrahedra.view_of(), factor)?
+                provide { std.tasks.PoolTasks } {
+                    fem.solve_scaled_planned(
+                        assembly.k, model.fixed.view_of(), model.prescribed.view_of(),
+                        force.view_of(), effective, factor, method, plan,
+                    )?
+                }
+            } else {
+                provide { std.tasks.PoolTasks } {
+                    fem.solve_planned(
+                        assembly.k, model.fixed.view_of(), model.prescribed.view_of(),
+                        model.force.view_of(), factor, method, plan,
+                    )?
+                }
             }
         } catch {
             e => { std.sys.Stdio.eprintln("solid: ${fem.describe_solve(e)}"); return 1 },
@@ -224,22 +250,49 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         solved = std.perf.now_ns()
         let stresses: Vec<Stress> = Vec.new()
         for e in 0..model.elements() {
-            let Some(s) = stress(model, assembly.tetrahedra[e], e, solution.v.view_of(), solution.unit) else {
+            let found = if model.has_expansion {
+                stress_expanded(
+                    model, assembly.tetrahedra[e], e, solution.v.view_of(),
+                    solution.unit, thermal_strain(model, e),
+                )
+            } else {
+                stress(model, assembly.tetrahedra[e], e, solution.v.view_of(), solution.unit)
+            }
+            let Some(s) = found else {
                 std.sys.Stdio.eprintln("solid: stresses leave the f64 range")
                 return 1
             }
             stresses.push(s)
         }
-        let balance = try { equilibrium(model, assembly.k, solution)? } catch {
-            e => { std.sys.Stdio.eprintln("solid: ${fem.describe_balance(e)}"); return 1 },
-        }
-        try {
-            write_state(
-                model, method, solution.u.view_of(), solution.iterations, solution.residual,
-                solution.factor_bytes, stresses, solution.reaction.view_of(), balance,
-            )?
-        } catch {
-            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("solid: cannot write results"); return 1 },
+        if model.has_expansion {
+            let (reactions, balance) = try {
+                equilibrium_expanded(
+                    model, assembly.tetrahedra.view_of(), stresses.view_of(),
+                    assembly.k, solution,
+                )?
+            } catch {
+                e => { std.sys.Stdio.eprintln("solid: ${fem.describe_balance(e)}"); return 1 },
+            }
+            try {
+                write_state(
+                    model, method, solution.u.view_of(), solution.iterations, solution.residual,
+                    solution.factor_bytes, stresses, reactions.view_of(), balance,
+                )?
+            } catch {
+                std.sys.IoError { .. } => { std.sys.Stdio.eprintln("solid: cannot write results"); return 1 },
+            }
+        } else {
+            let balance = try { equilibrium(model, assembly.k, solution)? } catch {
+                e => { std.sys.Stdio.eprintln("solid: ${fem.describe_balance(e)}"); return 1 },
+            }
+            try {
+                write_state(
+                    model, method, solution.u.view_of(), solution.iterations, solution.residual,
+                    solution.factor_bytes, stresses, solution.reaction.view_of(), balance,
+                )?
+            } catch {
+                std.sys.IoError { .. } => { std.sys.Stdio.eprintln("solid: cannot write results"); return 1 },
+            }
         }
     } else {
         let count = model.fractions.len()
@@ -254,7 +307,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             let fraction = model.fractions[f]
             let solution = try {
                 provide { std.tasks.PoolTasks } {
-                    solve_linear_fraction(model, assembly.k, factor, method, plan, fraction)?
+                    solve_linear_fraction(
+                        model, assembly.tetrahedra.view_of(), assembly.k, factor,
+                        method, plan, fraction,
+                    )?
                 }
             } catch {
                 e => {
@@ -270,20 +326,43 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             if f + 1 == count {
                 let stresses: Vec<Stress> = Vec.new()
                 for e in 0..model.elements() {
-                    let Some(s) = stress(model, assembly.tetrahedra[e], e, solution.v.view_of(), solution.unit) else {
+                    let found = if model.has_expansion {
+                        stress_expanded(
+                            model, assembly.tetrahedra[e], e, solution.v.view_of(),
+                            solution.unit, thermal_strain(model, e),
+                        )
+                    } else {
+                        stress(model, assembly.tetrahedra[e], e, solution.v.view_of(), solution.unit)
+                    }
+                    let Some(s) = found else {
                         std.sys.Stdio.eprintln("solid: stresses leave the f64 range")
                         return 1
                     }
                     stresses.push(s)
                 }
                 if fraction == 1.0 {
-                    let balance = try { equilibrium(model, assembly.k, solution)? } catch {
-                        e => { std.sys.Stdio.eprintln("solid: ${fem.describe_balance(e)}"); return 1 },
+                    if model.has_expansion {
+                        let outcome = try {
+                            equilibrium_expanded(
+                                model, assembly.tetrahedra.view_of(), stresses.view_of(),
+                                assembly.k, solution,
+                            )?
+                        } catch {
+                            e => { std.sys.Stdio.eprintln("solid: ${fem.describe_balance(e)}"); return 1 },
+                        }
+                        for i in 0..model.nodes() * DIM { final_u.push(solution.u[i]) }
+                        for s in stresses { final_stresses.push(move s) }
+                        for r in outcome.0 { final_reactions.push(r) }
+                        final_balance = outcome.1
+                    } else {
+                        let balance = try { equilibrium(model, assembly.k, solution)? } catch {
+                            e => { std.sys.Stdio.eprintln("solid: ${fem.describe_balance(e)}"); return 1 },
+                        }
+                        for i in 0..model.nodes() * DIM { final_u.push(solution.u[i]) }
+                        for s in stresses { final_stresses.push(move s) }
+                        for r in solution.reaction { final_reactions.push(r) }
+                        final_balance = balance
                     }
-                    for i in 0..model.nodes() * DIM { final_u.push(solution.u[i]) }
-                    for s in stresses { final_stresses.push(move s) }
-                    for r in solution.reaction { final_reactions.push(r) }
-                    final_balance = balance
                 } else {
                     let forces = try { scaled_force(model, fraction)? } catch {
                         e => { std.sys.Stdio.eprintln("solid: ${fem.describe_solve(e)}"); return 1 },

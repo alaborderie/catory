@@ -1,0 +1,176 @@
+namespace solid;
+
+/// Mean thermal strain `alpha * (T - T_ref)` of one T4 element. The sum of the
+/// four nodal differences is accumulated exactly before dividing by 4, so the
+/// result is invariant under node permutations and unaffected by cancellation
+/// or intermediate overflow. Kept in wide range so that a strain below or above
+/// the f64 range still gives its stress and load.
+pub fn thermal_strain(model: Model, element: u64) -> fem.Wide {
+    let t0 = model.temperature[model.conn[CORNERS * element]]
+    let t1 = model.temperature[model.conn[CORNERS * element + 1]]
+    let t2 = model.temperature[model.conn[CORNERS * element + 2]]
+    let t3 = model.temperature[model.conn[CORNERS * element + 3]]
+    let neg_ref = 0.0 - model.reference
+    let sum = fem.exact_sum([t0, t1, t2, t3, neg_ref, neg_ref, neg_ref, neg_ref])
+    let mean = if std.f64.is_finite(sum) {
+        fem.wide(sum).over(fem.wide(4.0))
+    } else {
+        let s0 = fem.shifted(t0, -3)
+        let s1 = fem.shifted(t1, -3)
+        let s2 = fem.shifted(t2, -3)
+        let s3 = fem.shifted(t3, -3)
+        let sr = fem.shifted(neg_ref, -3)
+        let scaled = fem.exact_sum([s0, s1, s2, s3, sr, sr, sr, sr])
+        fem.wide(scaled).times(fem.Wide { mantissa: 1.0, exponent: 1 })
+    }
+    fem.wide(model.element_alpha[element]).times(mean)
+}
+
+/// One nodal component of the consistent equivalent thermal force of a T4
+/// element, in N:
+/// `E alpha (T - T_ref) / (1 - 2 nu) * (g[corner][axis] / size) * (volume * size^3)`
+/// `= E eps / (1 - 2 nu) * g[corner][axis] * volume * size^2`.
+/// Kept in wide range.
+fn element_force(
+    t: Tetrahedron, young: fem.Wide, eps: fem.Wide, poisson: f64, corner: u64, axis: u64,
+) -> fem.Wide {
+    let g = t.g[corner][axis]
+    if g == 0.0 { return fem.wide(0.0) }
+    let size = fem.wide(t.size)
+    young
+        .times(eps)
+        .over(fem.wide(1.0 - 2.0 * poisson))
+        .times(fem.wide(g))
+        .times(fem.wide(t.volume))
+        .times(size)
+        .times(size)
+}
+
+fn scaled_term(term: fem.Wide, scale: fem.Wide) -> f64 fails { fem.SolveError } {
+    if term.mantissa == 0.0 { return 0.0 }
+    let value = term.times(scale).value()
+    if !std.f64.is_finite(value) || std.f64.abs(value) < std.f64.MIN_POSITIVE {
+        fail fem.SolveError.Range
+    }
+    value
+}
+
+fn applied_term(value: f64, load_scale: Option<f64>) -> fem.Wide {
+    match load_scale {
+        .Some(s) => fem.wide(value).times(fem.wide(s)),
+        .None => fem.wide(value),
+    }
+}
+
+fn thermal_load_scaled(
+    model: Model, tetrahedra: [Tetrahedron], stiffness: fem.Wide, load_scale: Option<f64>,
+) -> (Vec<f64>, fem.Wide) fails { fem.SolveError } {
+    let dofs = model.nodes() * DIM
+    let elements = model.elements()
+    let young = fem.wide(model.young)
+    let strains: Vec<fem.Wide> = Vec.new()
+    for e in 0..elements { strains.push(thermal_strain(model, e)) }
+
+    let counts: Vec<u64> = Vec.new()
+    for _ in 0..dofs { counts.push(0u64) }
+    let top: Option<i64> = .None
+
+    for i in 0..dofs {
+        let term = applied_term(model.force[i], load_scale)
+        if term.mantissa != 0.0 {
+            top = .Some(std.num.max(top ?? term.exponent, term.exponent))
+            counts[i] = counts[i] + 1
+        }
+    }
+    for e in 0..elements {
+        let eps = strains[e]
+        if eps.mantissa == 0.0 { continue }
+        let t = tetrahedra[e]
+        for p in 0..CORNERS * DIM {
+            let corner = p / DIM
+            let axis = p % DIM
+            let term = element_force(t, young, eps, model.poisson, corner, axis)
+            if term.mantissa != 0.0 {
+                let row = DIM * model.conn[CORNERS * e + corner] + axis
+                top = .Some(std.num.max(top ?? term.exponent, term.exponent))
+                counts[row] = counts[row] + 1
+            }
+        }
+    }
+
+    let shift = if top is .Some(high) { 0 - high } else { 0i64 }
+    let scale = fem.Wide { mantissa: 1.0, exponent: shift }
+
+    let offsets: Vec<u64> = Vec.new()
+    let cursor: Vec<u64> = Vec.new()
+    let total = 0u64
+    for i in 0..dofs {
+        offsets.push(total)
+        cursor.push(total)
+        total = total + counts[i]
+    }
+    offsets.push(total)
+    let terms = fem.zeros(total)
+
+    for i in 0..dofs {
+        let term = applied_term(model.force[i], load_scale)
+        if term.mantissa != 0.0 {
+            let pos = cursor[i]
+            terms[pos] = scaled_term(term, scale)?
+            cursor[i] = pos + 1
+        }
+    }
+    for e in 0..elements {
+        let eps = strains[e]
+        if eps.mantissa == 0.0 { continue }
+        let t = tetrahedra[e]
+        for p in 0..CORNERS * DIM {
+            let corner = p / DIM
+            let axis = p % DIM
+            let term = element_force(t, young, eps, model.poisson, corner, axis)
+            if term.mantissa != 0.0 {
+                let row = DIM * model.conn[CORNERS * e + corner] + axis
+                let pos = cursor[row]
+                terms[pos] = scaled_term(term, scale)?
+                cursor[row] = pos + 1
+            }
+        }
+    }
+
+    let force = fem.zeros(dofs)
+    for i in 0..dofs {
+        let start = offsets[i]
+        let end = offsets[i + 1]
+        if start == end {
+            force[i] = 0.0
+        } else if end - start == 1 {
+            force[i] = terms[start]
+        } else {
+            let sum = fem.exact_sum(terms.items.slice(start, end))
+            if !std.f64.is_finite(sum) { fail fem.SolveError.Range }
+            force[i] = sum
+        }
+    }
+    (force, stiffness.times(scale))
+}
+
+/// Equivalent nodal force of the thermal strain plus the applied forces, and the
+/// stiffness scalar, both multiplied by one power of two so that the largest
+/// term is near 1. The factor is exact in binary, so the solved displacement is
+/// unchanged; pass the scaled stiffness as `effective` and the physical one as
+/// `stiffness` to fem.solve_scaled_planned. Nodal contributions are summed
+/// exactly per dof so cancellations and element permutations do not lose digits.
+pub fn thermal_load(
+    model: Model, tetrahedra: [Tetrahedron], stiffness: fem.Wide,
+) -> (Vec<f64>, fem.Wide) fails { fem.SolveError } {
+    thermal_load_scaled(model, tetrahedra, stiffness, .None)?
+}
+
+/// Same as `thermal_load`, with every applied nodal force scaled by
+/// `load_scale`; thermal equivalent forces keep their full value. Used by the
+/// linear solver on load fractions.
+pub fn thermal_load_fraction(
+    model: Model, tetrahedra: [Tetrahedron], stiffness: fem.Wide, load_scale: f64,
+) -> (Vec<f64>, fem.Wide) fails { fem.SolveError } {
+    thermal_load_scaled(model, tetrahedra, stiffness, .Some(load_scale))?
+}

@@ -20,8 +20,8 @@ This repository publishes tested snapshots. There is no tagged release.
 | --- | --- |
 | [bar](#1d-bar) | Uniform elastic bar clamped at one end |
 | [plane](plane/README.md) | Plane stress with linear triangles, von Mises plasticity, local Mazars damage, isotropic or spectral AT2 fracture, neo-Hookean hyperelasticity or dry friction |
-| [solid](solid/README.md) | 3D tetrahedra with linear elasticity, von Mises plasticity, neo-Hookean hyperelasticity or dry friction |
-| [thermal](thermal/README.md) | Steady conduction with triangles or tetrahedra |
+| [solid](solid/README.md) | 3D tetrahedra with linear elasticity, unidirectional thermoelasticity, von Mises plasticity, neo-Hookean hyperelasticity or dry friction |
+| [thermal](thermal/README.md) | Steady conduction with triangles or tetrahedra and optional Robin convection |
 | [plastic](plastic/README.md) | Uniaxial small-strain elastoplastic point with linear isotropic hardening |
 | [dynamics](dynamics/README.md) | Linear elastic bar with consistent mass and average-acceleration Newmark integration |
 | [plastic chain](plastic/CHAIN.md) | Displacement-controlled elastoplastic bar with heterogeneous sections |
@@ -39,7 +39,12 @@ bar solves a tridiagonal system at each Newton iteration.
 The plane and solid programs support von Mises plasticity with linear
 isotropic hardening. The [Python strip example](python/examples/plastic_curve.py)
 runs a plane-stress loading and unloading cycle and writes the reaction history
-and final plastic strain field. The 3D plastic solver currently takes text input.
+and final plastic strain field, and the [3D plastic cycle example](python/examples/plastic_solid_cycle.py)
+runs uniaxial 3D T4 tension-unloading cycles through `SolidModel`.
+Unidirectional 3D thermoelasticity couples `ThermalModel` to `SolidModel`
+([3D thermoelastic example](python/examples/thermoelastic_solid.py)), `ThermalModel`
+supports native 2D/3D Robin convection ([Robin example](python/examples/robin_convection.py)),
+and `catory.polygon` triangulates simple 2D polygons ([L-bracket example](python/examples/polygon_l_bracket.py)).
 The [plane guide](plane/README.md) and [solid guide](solid/README.md) describe
 the nonlinear checks and limitations.
 
@@ -602,13 +607,14 @@ sequential finite element part stays near 90 ms at every thread count. See
 
 ## Limitations
 
-- The Python mesh generators cover rectangles and boxes. Custom meshes require explicit points and connectivity.
-- Mechanics: 2D plane stress supports small-strain von Mises elastoplasticity with
-  linear isotropic hardening (`plastic` statements, load control by `fractions`);
-  the 3D tetrahedral solver also supports von Mises plasticity through text input. Thermal strain is
-  available for plane stress on T3 elements, with isotropic mechanical materials
-  assigned per cell (or one global material). There is no deformation feedback
-  into conduction.
+- The Python mesh generators cover rectangles, boxes, and simple 2D polygons without holes (`catory.polygon`). Other custom meshes require explicit points and connectivity or Gmsh import.
+- Mechanics: 2D plane stress and 3D tetrahedra support small-strain von Mises
+  elastoplasticity with linear isotropic hardening (`plastic` statements, load
+  control by `fractions`, exposed through `PlaneModel` and `SolidModel`).
+  Unidirectional thermal strain is available for plane stress on T3 elements
+  (with isotropic mechanical materials assigned per cell or globally) and for
+  linear 3D T4 elasticity (global `E`, `nu`, optional per-element `alpha`).
+  There is no deformation feedback into conduction.
 - Conduction is steady and isotropic. The thermal text format accepts a conductivity per element.
 - Assembly, checks, stresses and text output are sequential. The direct solver is
   single-threaded, its skyline storage grows fast on compact 3D meshes, and its memory limit

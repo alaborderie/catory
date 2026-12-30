@@ -11,10 +11,10 @@ import xml.etree.ElementTree as ET
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from decimal import Context, Decimal, localcontext
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 from .errors import OutputError
-from .mesh import Mesh
+from .mesh import CellGroup, Mesh
 
 
 class FractionRecord(NamedTuple):
@@ -545,15 +545,50 @@ class MechanicalResult:
         final = self._final_at2()
         return None if final is None else final.total_energy_J
 
-    def write_vtu(self, path):
-        """VTK XML unstructured grid for ParaView."""
+    def write_vtu(self, path, *, cell_groups=None):
+        """VTK XML grid, optionally with one UInt8 mask per named cell group.
+
+        Pass the cell_groups mapping returned by read_gmsh for this mesh.
+        Overlapping groups are preserved as separate group_<name> arrays.
+        """
+        n, m = _mesh_counts(self.mesh)
+        dim = self.mesh.dim
+        width = 3 if dim == 2 else 6
+        _rows("displacement", self.displacement, n, dim)
+        _rows("reaction", self.reaction, n, dim)
+        _rows("stress", self.stress, m, width)
+        _scalars("von_mises", self.von_mises, m, minimum=0)
+        has_plastic = bool(_length(self.plastic_strain) or _length(self.equivalent_plastic_strain))
+        has_mean_g = bool(_length(self.mean_g))
+        has_damage = bool(_length(self.damage))
+        has_kappa = bool(_length(self.kappa))
+        if has_plastic:
+            if has_mean_g or has_damage or has_kappa:
+                raise OutputError("plastic fields cannot coexist with damage fields")
+            _rows("plastic_strain", self.plastic_strain, m, width)
+            _scalars("equivalent_plastic_strain", self.equivalent_plastic_strain, m, minimum=0)
+        if has_mean_g:
+            if has_kappa:
+                raise OutputError("AT2 mean_g cannot coexist with Mazars kappa")
+            _scalars("mean_g", self.mean_g, m, maximum=1.0 + 64.0 * sys.float_info.epsilon)
+            if any(g <= 0 for g in self.mean_g):
+                raise OutputError("mean_g must be positive")
+            _scalars("damage", self.damage, n, minimum=0, maximum=1)
+        elif has_damage or has_kappa:
+            if not (has_damage and has_kappa):
+                raise OutputError("Mazars damage and kappa must be provided together")
+            _scalars("damage", self.damage, m, minimum=0, maximum=1)
+            _scalars("kappa", self.kappa, m, minimum=0)
+
         stress = self.stress
         if self.mesh.dim == 2:  # plane stress: szz = syz = sxz = 0
             stress = [(sxx, syy, 0.0, sxy, 0.0, 0.0) for sxx, syy, sxy in stress]
         cell_data = [("stress_Pa", stress, ("XX", "YY", "ZZ", "XY", "YZ", "XZ"))]
         if self.plastic_strain:
-            plastic = [(exx, eyy, -(exx + eyy), exy, 0.0, 0.0)
-                       for exx, eyy, exy in self.plastic_strain]
+            plastic = self.plastic_strain
+            if dim == 2:
+                plastic = [(exx, eyy, -(exx + eyy), exy, 0.0, 0.0)
+                           for exx, eyy, exy in plastic]
             cell_data += [
                 ("plastic_strain", plastic, ("XX", "YY", "ZZ", "XY", "YZ", "XZ")),
                 ("equivalent_plastic_strain",
@@ -570,7 +605,16 @@ class MechanicalResult:
             if self.kappa:
                 cell_data.append(("kappa", [(v,) for v in self.kappa], None))
         cell_data.append(("von_mises_Pa", [(v,) for v in self.von_mises], None))
-        _write_vtu(path, self.mesh, point_data, cell_data)
+        _write_vtu(path, self.mesh, point_data, cell_data, cell_groups=cell_groups)
+
+@dataclass(frozen=True)
+class ConvectionResult:
+    """Net Robin convection diagnostics from `# convection`."""
+
+    heat_W: float
+    neumann_flux_W: float
+    facets: int
+
 
 @dataclass
 class ThermalResult:
@@ -586,13 +630,24 @@ class ThermalResult:
     energy: dict  # source_W, boundary_flux_W, reaction_W, imbalance_W
     method: str  # "cg" or "ldlt"
     factor_bytes: int  # largest LDLt factor among the systems solved, 0 with "cg"
+    convection: Optional[ConvectionResult] = None
 
-    def write_vtu(self, path):
-        """VTK XML unstructured grid for ParaView."""
+    def write_vtu(self, path, *, cell_groups=None):
+        """VTK XML grid, optionally with one UInt8 mask per named cell group.
+
+        Pass the cell_groups mapping returned by read_gmsh for this mesh.
+        Overlapping groups are preserved as separate group_<name> arrays.
+        """
+        n, m = _mesh_counts(self.mesh)
+        if self.temperature_unit not in ("K", "degC"):
+            raise OutputError("temperature_unit must be K or degC")
+        _scalars("temperature", self.temperature, n)
+        _scalars("reaction", self.reaction, n)
+        _rows("flux", self.flux, m, self.mesh.dim)
         _write_vtu(path, self.mesh,
                    [(f"temperature_{self.temperature_unit}", [(t,) for t in self.temperature], None),
                     ("reaction_W", [(r,) for r in self.reaction], None)],
-                   [("heat_flux_W_m2", _pad(self.flux), "XYZ")])
+                   [("heat_flux_W_m2", _pad(self.flux), "XYZ")], cell_groups=cell_groups)
 
 
 _ITERATION_RE = re.compile(
@@ -2496,6 +2551,8 @@ def read_mechanical(solver, mesh, output, method="cg", fraction_history=(),
     components = 3 if dim == 2 else 6
     nodes, cells, diagnostic, balance = _records(
         solver, mesh, output, method, 2 * dim, components + 1, "equilibrium", _EQUILIBRIUM[dim])
+    if any(row[components] < 0 for row in cells):
+        raise OutputError("negative von_mises in solver output")
     return MechanicalResult(
         mesh=mesh,
         displacement=[row[:dim] for row in nodes],
@@ -2510,16 +2567,159 @@ def read_mechanical(solver, mesh, output, method="cg", fraction_history=(),
         **diagnostic)
 
 
-def read_thermal(mesh, output, temperature_unit, method="cg"):
+_CONVECTION = ("heat_W", "neumann_flux_W", "facets")
+_THERMAL_CLOSURE = 16.0 * sys.float_info.epsilon
+
+
+def _parse_thermal_convection(output):
+    energy_idx = None
+    convection = None
+    for idx, line in enumerate(output.splitlines()):
+        fields = line.split()
+        if fields[:2] == ["#", "energy"]:
+            energy_idx = idx
+        elif fields[:2] == ["#", "convection"]:
+            if convection is not None:
+                raise OutputError(f"repeated convection line: {line!r}")
+            if energy_idx is None or idx != energy_idx + 1:
+                raise OutputError(
+                    f"convection line must immediately follow energy line: {line!r}")
+            named = _named(line, ("#", "convection"), _CONVECTION)
+            raw_facets = fields[7]
+            if not raw_facets.isdigit() or raw_facets[0] == "0":
+                raise OutputError(f"invalid convection facet count in solver output: {line!r}")
+            convection = ConvectionResult(
+                heat_W=named["heat_W"],
+                neumann_flux_W=named["neumann_flux_W"],
+                facets=int(raw_facets),
+            )
+    return convection
+
+
+def _scaled_closure(terms):
+    top = max(abs(x) for x in terms)
+    if top == 0.0:
+        return 0.0, 0.0
+    scale = math.ldexp(1.0, -math.frexp(top)[1])
+    gap = math.fsum(x * scale for x in terms)
+    size = math.fsum(abs(x) * scale for x in terms)
+    return abs(gap), size
+
+
+def _check_thermal_energy(balance, convection):
+    if convection is not None:
+        diff, scale = _scaled_closure((
+            balance["boundary_flux_W"],
+            -convection.neumann_flux_W,
+            -convection.heat_W,
+        ))
+        if diff > _THERMAL_CLOSURE * scale:
+            raise OutputError(
+                f"thermal boundary_flux_W {balance['boundary_flux_W']!r} disagrees with "
+                f"neumann_flux_W + convection.heat_W "
+                f"({convection.neumann_flux_W!r} + {convection.heat_W!r})")
+    gap, size = _scaled_closure((
+        balance["source_W"],
+        balance["boundary_flux_W"],
+        balance["reaction_W"],
+        -balance["imbalance_W"],
+    ))
+    if gap > _THERMAL_CLOSURE * size:
+        raise OutputError(
+            f"thermal energy balance is inconsistent: source_W + boundary_flux_W + "
+            f"reaction_W - imbalance_W = {gap!r}")
+
+
+def read_thermal(mesh, output, temperature_unit, method="cg",
+                 expected_convection_facets=None):
     nodes, cells, diagnostic, balance = _records(
         "thermal", mesh, output, method, 2, mesh.dim, "energy", _ENERGY)
+    convection = _parse_thermal_convection(output)
+    if expected_convection_facets is not None:
+        if expected_convection_facets > 0:
+            if convection is None:
+                raise OutputError("missing convection diagnostic for model with convection")
+            if convection.facets != expected_convection_facets:
+                raise OutputError(
+                    f"convection facets {convection.facets} disagrees with "
+                    f"expected {expected_convection_facets}")
+        elif convection is not None:
+            raise OutputError("unexpected convection diagnostic for model without convection")
+    _check_thermal_energy(balance, convection)
     return ThermalResult(
         mesh=mesh,
         temperature=[row[0] for row in nodes],
         reaction=[row[1] for row in nodes],
         flux=cells,
         temperature_unit=temperature_unit,
-        energy=balance, **diagnostic)
+        energy=balance,
+        convection=convection,
+        **diagnostic)
+
+
+def _length(values):
+    if not isinstance(values, (list, tuple)):
+        raise OutputError("expected a list or tuple of VTU values")
+    return len(values)
+
+
+def _mesh_counts(mesh):
+    if not isinstance(mesh, Mesh) or type(mesh.dim) is not int or mesh.dim not in (2, 3):
+        raise OutputError("expected a 2D or 3D Mesh")
+    n, m = _length(mesh.points), _length(mesh.cells)
+    if not n or not m:
+        raise OutputError("empty VTU mesh")
+    return n, m
+
+
+def _finite(value):
+    return type(value) in (float, int) and -sys.float_info.max <= value <= sys.float_info.max
+
+
+def _scalars(name, values, count, minimum=-math.inf, maximum=math.inf):
+    if _length(values) != count:
+        raise OutputError(f"{name}: expected {count} values")
+    for i, value in enumerate(values):
+        if not _finite(value) or not minimum <= value <= maximum:
+            raise OutputError(f"{name}: invalid value at index {i}")
+
+
+def _rows(name, rows, count, width):
+    if _length(rows) != count or not width:
+        raise OutputError(f"{name}: expected {count} non-empty rows")
+    for i, row in enumerate(rows):
+        if _length(row) != width or not all(map(_finite, row)):
+            raise OutputError(f"{name}: expected {width} finite components at index {i}")
+
+
+def _scaled_determinant(vertices):
+    # Float denominators are powers of two. Scale each axis independently
+    # to integers before subtracting, preserving the exact orientation sign.
+    edges = []
+    for axis in zip(*vertices):
+        ratios = [float(x).as_integer_ratio() for x in axis]
+        scale = max(d for _, d in ratios)
+        origin, *others = [n * (scale // d) for n, d in ratios]
+        edges.append([x - origin for x in others])
+    if len(edges) == 2:
+        (a, b), (c, d) = edges
+        return a*d - b*c
+    (a, b, c), (d, e, f), (g, h, i) = edges
+    return a*(e*i - f*h) - b*(d*i - f*g) + c*(d*h - e*g)
+
+
+def _connectivity(mesh):
+    n, _ = _mesh_counts(mesh)
+    _rows("points", mesh.points, n, mesh.dim)
+    for i, cell in enumerate(mesh.cells):
+        if (_length(cell) != mesh.dim + 1
+                or any(type(v) is not int or not 0 <= v < n for v in cell)
+                or len(set(cell)) != len(cell)):
+            raise OutputError(f"invalid connectivity for cell {i}")
+        det = _scaled_determinant([mesh.points[v] for v in cell])
+        if not det:
+            raise OutputError(f"degenerate cell {i}")
+        yield cell if det > 0 else (cell[0], cell[2], cell[1], *cell[3:])
 
 
 def _pad(vectors):
@@ -2537,18 +2737,58 @@ def _array(parent, kind, name, rows, components=None):
     element.text = "\n" + "\n".join(" ".join(map(repr, row)) for row in rows) + "\n"
 
 
-def _write_vtu(path, mesh, point_data, cell_data):
+def _group_masks(mesh, groups):
+    if groups is None:
+        return
+    if not isinstance(groups, Mapping):
+        raise OutputError("cell_groups must map names to CellGroup instances")
+    for name in groups:
+        if (not isinstance(name, str) or not name.strip()
+                or re.search(r"[\x00-\x1f\x7f\ud800-\udfff\ufffe\uffff]", name)):
+            raise OutputError("invalid cell group name")
+    count = len(mesh.cells)
+    for name in sorted(groups):
+        group = groups[name]
+        if not isinstance(group, CellGroup) or group.mesh is not mesh:
+            raise OutputError(f"{name}: expected a CellGroup from this mesh")
+        rows = [(0,)] * count
+        for index in group:
+            if not 0 <= index < count:
+                raise OutputError(f"{name}: cell index {index} outside mesh")
+            rows[index] = (1,)
+        yield "group_" + name, rows
+
+
+def _write_vtu(path, mesh, point_data, cell_data, *, cell_groups=None):
+    connectivity = list(_connectivity(mesh))
     root = ET.Element("VTKFile", type="UnstructuredGrid", version="0.1", byte_order="LittleEndian")
     piece = ET.SubElement(ET.SubElement(root, "UnstructuredGrid"), "Piece",
                           NumberOfPoints=str(len(mesh.points)), NumberOfCells=str(len(mesh.cells)))
     for tag, arrays in (("PointData", point_data), ("CellData", cell_data)):
         parent = ET.SubElement(piece, tag)
+        names = set()
+        count = len(mesh.points) if tag == "PointData" else len(mesh.cells)
         for name, rows, components in arrays:
+            if not isinstance(name, str) or not name or name in names:
+                raise OutputError(f"invalid or duplicate {tag} array name: {name!r}")
+            names.add(name)
+            width = _length(rows[0]) if _length(rows) else 0
+            _rows(name, rows, count, width)
+            if components is not None and (
+                    not isinstance(components, (str, list, tuple)) or len(components) != width
+                    or any(not isinstance(c, str) or not c for c in components)):
+                raise OutputError(f"{name}: invalid component names")
             _array(parent, "Float64", name, rows, components)
+        if tag == "CellData":
+            for name, mask in _group_masks(mesh, cell_groups):
+                if name in names:
+                    raise OutputError(f"duplicate CellData name: {name!r}")
+                names.add(name)
+                _array(parent, "UInt8", name, mask)
     _array(ET.SubElement(piece, "Points"), "Float64", "points", _pad(mesh.points))
     cells = ET.SubElement(piece, "Cells")
     size = mesh.dim + 1
-    _array(cells, "Int64", "connectivity", mesh.cells)
+    _array(cells, "Int64", "connectivity", connectivity)
     _array(cells, "Int64", "offsets", [(size * (i + 1),) for i in range(len(mesh.cells))])
     vtk_type = 5 if mesh.dim == 2 else 10  # VTK_TRIANGLE, VTK_TETRA
     _array(cells, "UInt8", "types", [(vtk_type,)] * len(mesh.cells))

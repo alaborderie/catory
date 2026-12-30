@@ -36,6 +36,9 @@ pub fn references(model: Model) -> u64 fails { ReferenceError } {
     for node in 0..nodes {
         if model.fixed[node] { held[part[node]] = true }
     }
+    for c in model.convections {
+        for k in 0..model.dim { held[part[c.nodes[k]]] = true }
+    }
     for node in 0..nodes {
         let p = part[node]
         if !held[p] {

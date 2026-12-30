@@ -16,6 +16,7 @@ fn describe_element(error: ElementError) -> str {
             let shown = element + 1
             "the conductivity contrast of element $shown is outside the f64 range"
         },
+        .ConvectionRange => "the convection conductance of a boundary facet is outside the f64 range",
     }
 }
 
@@ -27,7 +28,7 @@ fn describe_reference(error: ReferenceError) -> str {
         },
         .Floating { node, nodes, parts } => {
             let shown = node + 1
-            "no temperature reference: the connected part containing node $shown ($nodes node(s), mesh has $parts part(s)) has no prescribed temperature"
+            "no temperature reference: the connected part containing node $shown ($nodes node(s), mesh has $parts part(s)) has no prescribed temperature or convection"
         },
     }
 }
@@ -57,6 +58,8 @@ pub struct Results {
     free: u64,
     iterations: u64,
     residual: f64,
+    boundary_flux: f64,
+    convection_heat: f64,
     input_power: f64,
     imbalance: f64,
     factor_bytes: u64,
@@ -71,7 +74,7 @@ fn write(model: Model, method: fem.Method, r: Results) -> () needs { std.sys.Std
     let iterations = r.iterations
     let residual = r.residual
     let source = model.source
-    let boundary = model.boundary
+    let boundary = r.boundary_flux
     let held = r.input_power
     let imbalance = r.imbalance
     let free = r.free
@@ -79,6 +82,12 @@ fn write(model: Model, method: fem.Method, r: Results) -> () needs { std.sys.Std
     out.push_str("# dofs total $nodes free $free\n")
     out.push_str(fem.solver_line(method, iterations, residual, r.factor_bytes))
     out.push_str("# energy source_W $source boundary_flux_W $boundary reaction_W $held imbalance_W $imbalance\n")
+    if !model.convections.is_empty() {
+        let conv_heat = r.convection_heat
+        let neumann = model.boundary
+        let conv_facets = model.convection_facets
+        out.push_str("# convection heat_W $conv_heat neumann_flux_W $neumann facets $conv_facets\n")
+    }
     out.push_str(if dim == 2 { "# node id x_m y_m T reaction_W\n" } else { "# node id x_m y_m z_m T reaction_W\n" })
     for i in 0..nodes {
         let id = i + 1
@@ -136,7 +145,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
 
     let length = if model.dim == 2 { model.thickness } else { assembly.length }
     let factor = fem.wide(assembly.reference).times(fem.wide(length))
-    let field = try { solve_systems(model, assembly.k, factor, method)? } catch {
+    let field = try { solve_systems(model, assembly, factor, method)? } catch {
         e => { std.sys.Stdio.eprintln("thermal: ${describe_system(e)}"); return 1 },
     }
 
@@ -156,7 +165,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
         for a in 0..model.dim { flux.push(q[a]) }
     }
-    let balance = try { energy(model, assembly.k, factor, field)? } catch {
+    let balance = try { energy(model, assembly, factor, field)? } catch {
         e => {
             let reason = match e {
                 .Range => "the energy balance leaves the f64 range",
@@ -175,6 +184,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         free: field.free,
         iterations: field.iterations,
         residual: field.residual,
+        boundary_flux: balance.boundary_flux,
+        convection_heat: balance.convection_heat,
         input_power: balance.held,
         imbalance: balance.imbalance,
         factor_bytes: field.factor_bytes,

@@ -18,6 +18,7 @@ pub enum ElementError {
     Degenerate { element: u64 },
     TooSmall { element: u64 },
     ConductivityRange { element: u64 },
+    ConvectionRange,
 }
 
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -88,7 +89,20 @@ pub fn geometry(model: Model) -> Vec<Simplex> fails { ElementError } {
 /// element conductivity and `length` (m) the largest element size rounded down
 /// to a power of two. Each element's matrix is scaled by its conductivity over
 /// `reference`, so the local conductivities stay out of the wide factor.
-pub struct Assembly { k: fem.Csr, length: f64, reference: f64 }
+/// When `model.convections` is non-empty, `k` holds `K_cond + K_robin` and
+/// `k_cond` holds the conduction-only matrix; otherwise `k_cond` is empty and
+/// `k` is the conduction-only matrix.
+pub struct Assembly { k: fem.Csr, k_cond: fem.Csr, length: f64, reference: f64 }
+
+fn clone_csr(k: fem.Csr) -> fem.Csr {
+    let start: Vec<u64> = Vec.new()
+    for v in k.start { start.push(v) }
+    let col: Vec<u64> = Vec.new()
+    for v in k.col { col.push(v) }
+    let val: Vec<f64> = Vec.new()
+    for v in k.val { val.push(v) }
+    fem.Csr { start, col, val }
+}
 
 /// Global conductance over all nodes, prescribed ones included.
 pub fn assemble(model: Model, simplices: Vec<Simplex>) -> Assembly fails { ElementError } {
@@ -136,7 +150,55 @@ pub fn assemble(model: Model, simplices: Vec<Simplex>) -> Assembly fails { Eleme
             }
         }
     }
-    Assembly { k, length, reference }
+    if model.convections.is_empty() {
+        let empty = fem.Csr { start: Vec.new(), col: Vec.new(), val: Vec.new() }
+        return Assembly { k, k_cond: empty, length, reference }
+    }
+
+    let k_total = clone_csr(k)
+    let dim = model.dim
+    let length_factor = if dim == 2 { model.thickness } else { length }
+    let factor = fem.wide(reference).times(fem.wide(length_factor))
+    let thickness = fem.wide(model.thickness)
+    let denom = fem.wide((dim * (dim + 1)).to_f64())
+    let conv_keys: Vec<u64> = Vec.new()
+    for c in model.convections {
+        conv_keys.push(facet_key(c.nodes, dim, model.nodes()))
+    }
+    let faces = chains(conv_keys)
+    for i in 0..model.convections.len() {
+        if !faces.head[i] { continue }
+        let nodes = model.convections[i].nodes
+        let h_sum = exact()
+        let at = i
+        for _ in 0..model.convections.len() {
+            h_sum.add(model.convections[at].h)
+            at = faces.next[at]
+            if at == model.convections.len() { break }
+        }
+        let h_total = h_sum.value()
+        if !std.f64.is_finite(h_total) || !(h_total > 0.0) {
+            fail ElementError.ConvectionRange
+        }
+        let area = facet_measure(model, nodes)
+        let total_cond = fem.wide(h_total).times(thickness).times(area)
+        let off_wide = total_cond.over(factor).over(denom)
+        let diag_wide = off_wide.times(fem.wide(2.0))
+        let off = off_wide.value()
+        let diag = diag_wide.value()
+        if !std.f64.is_finite(off) || !std.f64.is_finite(diag)
+            || (off_wide.mantissa != 0.0 && std.f64.abs(off) < std.f64.MIN_POSITIVE)
+            || (diag_wide.mantissa != 0.0 && std.f64.abs(diag) < std.f64.MIN_POSITIVE)
+        {
+            fail ElementError.ConvectionRange
+        }
+        for a in 0..dim {
+            for b in 0..dim {
+                k_total.add(nodes[a], nodes[b], if a == b { diag } else { off })
+            }
+        }
+    }
+    Assembly { k: k_total, k_cond: k, length, reference }
 }
 
 /// Below this share of the terms it is summed from, a value is rounding noise.
