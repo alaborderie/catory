@@ -58,7 +58,10 @@ python3 -B "$fan/harness.py" --dry-run
 The original run used a specific Linux binary and an exclusive lock.
 Only the offline checks above are required for checking the archive.
 The refined study requires the exact bytes of the archived `results.json`.
-The harness rejects `--out` paths that point to this file, even in `--dry-run`.
+Even in `--dry-run`, the harness rejects `--out` paths that point to the
+archived `results.json` files for Lots 4, 6 and 7 or to these frozen inputs
+under `tie2d_reference/` — `fan/data/fan.json`, `shared_edge/results.json`
+and `reference.json`.
 Use a fresh external directory. Do not retry failed checks.
 
 ```sh

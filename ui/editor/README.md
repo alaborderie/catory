@@ -70,8 +70,13 @@ modifié. L'import, l'édition et l'export ne lancent aucun calcul.
     - `validate_ready_for_solve()` : valide le modèle et vérifie, sur chaque
       composante connexe du maillage, le blocage des trois mouvements de corps
       rigide (`translation x`, `translation y`, `rotation`) avec diagnostics
-      français ; les mécanismes internes et le conditionnement restent du
-      ressort du solveur `plane`.
+      français. Un calcul rationnel exact détecte aussi les mécanismes certains
+      lorsque des sous-assemblages T3 se rejoignent en un seul nœud, même en
+      chaîne ou en arbre. Le contrôle suppose chaque bloc biconnexe rigide.
+      Cette hypothèse évite les faux refus mais peut masquer des mécanismes
+      internes aux blocs cycliques, comme un quadrilatère articulé autour d'un
+      trou. Ces mécanismes et le conditionnement numérique restent du ressort
+      de `plane`.
   - `model.save(path)` / `EditorModel.load(path)` : JSON versionné
     (`format: "catory-editor-model"`, version 1, 2 ou 3), unités SI explicites,
     écriture atomique, relecture stricte.

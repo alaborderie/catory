@@ -24,54 +24,89 @@ class ReplayOutputTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
-        study = self.root / HERE.name
-        study.mkdir()
-        paths = {"HERE": study}
-        self.archives = {study / "results.json": (HERE / "results.json").read_bytes()}
-        for archive, original in self.archives.items():
-            archive.write_bytes(original)
-        replacements = patch.multiple(harness, **paths)
-        replacements.start()
-        self.addCleanup(replacements.stop)
+        self.originals = {}
+        for relative in (
+            "linear_bounds/results.json",
+            "fan/results.json",
+            "fan_refined/results.json",
+            "fan/data/fan.json",
+            "shared_edge/results.json",
+            "reference.json",
+        ):
+            copy = self.root / relative
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            self.originals[copy] = (HERE.parent / relative).read_bytes()
+            copy.write_bytes(self.originals[copy])
 
-    def test_refuses_archived_out_before_work_in_both_modes(self) -> None:
-        for archive, original in self.archives.items():
-            folder = archive.parent
+        self.mesh = self.root / "fan/data/fan.json"
+        paths = patch.object(harness, "HERE", self.root / HERE.name)
+        paths.start()
+        self.addCleanup(paths.stop)
+        mesh_path = patch.object(geometry_cert, "DATA_PATH", self.mesh)
+        mesh_path.start()
+        self.addCleanup(mesh_path.stop)
+        self.assertEqual(set(harness.protected_paths()), set(self.originals))
+
+    def assert_copies_unchanged(self) -> None:
+        for copy, original in self.originals.items():
+            self.assertEqual(copy.read_bytes(), original, str(copy))
+
+    def assert_refused_before_work(self, target: str) -> None:
+        for mode in ("--dry-run", "--solve"):
+            with self.subTest(mode=mode, target=target):
+                argv = ["harness.py", mode, "--out", target]
+                with patch.object(sys, "argv", argv), patch.object(
+                    geometry_cert, "load_fan"
+                ) as first_step:
+                    with self.assertRaisesRegex(harness.AuditError, "--out"):
+                        harness.main()
+                    first_step.assert_not_called()
+                self.assert_copies_unchanged()
+
+    def test_refuses_protected_out_before_work_in_both_modes(self) -> None:
+        for copy in self.originals:
+            folder = copy.parent
             link = folder / "link.json"
-            link.symlink_to(archive)
+            link.symlink_to(copy)
             linked_dir = self.root / (folder.name + "-link")
             linked_dir.symlink_to(folder, target_is_directory=True)
             hard_link = folder / "hard.json"
-            os.link(archive, hard_link)
-            targets = (
-                str(archive),
-                os.path.relpath(archive),
-                str(folder / "missing" / ".." / archive.name),
-                f"{folder}/..//{folder.name}/./results.json",
+            os.link(copy, hard_link)
+            indirect = folder / "indirect.json"
+            indirect.symlink_to(hard_link)
+            for target in (
+                str(copy),
+                os.path.relpath(copy),
+                str(folder / "missing" / ".." / copy.name),
+                f"{folder}/..//./{folder.name}/{copy.name}",
                 str(link),
-                str(linked_dir / archive.name),
+                str(linked_dir / copy.name),
                 str(hard_link),
-            )
-            for mode in ("--dry-run", "--solve"):
-                for target in targets:
-                    with self.subTest(mode=mode, target=target):
-                        argv = ["harness.py", mode, "--out", target]
-                        with patch.object(sys, "argv", argv), patch.object(
-                            geometry_cert, "load_fan"
-                        ) as first_step:
-                            with self.assertRaisesRegex(harness.AuditError, "--out"):
-                                harness.main()
-                            first_step.assert_not_called()
-                        self.assertEqual(archive.read_bytes(), original)
+                str(indirect),
+            ):
+                self.assert_refused_before_work(target)
+
+    def test_refuses_dangling_symlink_to_absent_reference(self) -> None:
+        reference = self.root / "reference.json"
+        reference.unlink()
+        del self.originals[reference]
+        link = self.root / "dangling.json"
+        link.symlink_to(reference)
+        self.assert_refused_before_work(str(link))
+        self.assertTrue(link.is_symlink())
+        self.assertFalse(reference.exists())
 
     def test_dry_run_writes_distinct_replay(self) -> None:
         replay = self.root / "replay.json"
-        with patch.object(sys, "argv", ["harness.py", "--dry-run", "--out", str(replay)]):
+        argv = ["harness.py", "--dry-run", "--out", str(replay)]
+        mesh = geometry_cert.load_fan(self.mesh)
+        with patch.object(sys, "argv", argv), patch.object(
+            geometry_cert, "load_fan", return_value=mesh
+        ):
             harness.main()
         report = json.loads(replay.read_text(encoding="ascii"))
         self.assertEqual(report["status"], "dry_run_ok")
-        for archive, original in self.archives.items():
-            self.assertEqual(archive.read_bytes(), original)
+        self.assert_copies_unchanged()
 
 
 class HarnessOfflineTests(unittest.TestCase):

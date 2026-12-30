@@ -57,14 +57,26 @@ def require(cond: bool, msg: str) -> None:
         raise AuditError(msg)
 
 
+def protected_paths() -> tuple[Path, ...]:
+    root = HERE.parent
+    return (
+        root / "linear_bounds" / "results.json",
+        HERE / "results.json",
+        root / "fan_refined" / "results.json",
+        geometry_cert.DATA_PATH,
+        root / "shared_edge" / "results.json",
+        root / "reference.json",
+    )
+
+
 def validate_out_path(out: Path) -> None:
-    """Keep replay output separate from archived results, including hard links."""
+    """Keep replay output separate from archived results and frozen inputs."""
     resolved = out.resolve()
-    archive = HERE / "results.json"
-    if resolved == archive.resolve() or (
-        resolved.exists() and archive.exists() and resolved.samefile(archive)
-    ):
-        raise AuditError(f"--out would overwrite archived results: {archive}")
+    for protected in protected_paths():
+        if resolved == protected.resolve() or (
+            resolved.exists() and protected.exists() and resolved.samefile(protected)
+        ):
+            raise AuditError(f"--out would overwrite a protected file: {protected}")
 
 
 def sha256_bytes(data: bytes) -> str:

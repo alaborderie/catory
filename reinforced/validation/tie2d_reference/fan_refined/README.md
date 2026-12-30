@@ -28,8 +28,10 @@ Pre-registered verification protocol for a single global 1-to-4 red refinement o
 Run these commands from the repository root in separate processes.
 The dry run checks geometry and provenance without reconstructing the
 optional energy witness from the original coarse run.
-The harness rejects `--out` paths that point to the archived `results.json`
-of Lot 4, 6 or 7, even in `--dry-run`.
+Even in `--dry-run`, the harness rejects `--out` paths that point to the
+archived `results.json` files for Lots 4, 6 and 7 or to these frozen inputs
+under `tie2d_reference/` — `fan/data/fan.json`, `shared_edge/results.json`
+and `reference.json`.
 
 ```bash
 fan=reinforced/validation/tie2d_reference/fan_refined

@@ -117,6 +117,135 @@ def nonuniform_model():
     )
 
 
+class ArticulationMechanismTests(unittest.TestCase):
+    points = {1: (0, 0), 2: (-1, 0), 3: (0, -1), 4: (1, 0),
+              5: (0, 1), 6: (1, -1)}
+    base = ((1, 2, 3), (1, 4, 5))
+    fixed = ((2, "x"), (2, "y"), (3, "y"))
+
+    def assembly(self, cells, supports, *, points=None, scale=1, offset=0,
+                 reverse_ids=False):
+        if points is None:
+            points = self.points
+        ids = sorted({n for cell in cells for n in cell}, reverse=reverse_ids)
+        index = {n: i for i, n in enumerate(ids, 1)}
+        nodes = [Node(index[n], offset + scale * points[n][0],
+                      offset + scale * points[n][1]) for n in ids]
+        triangles = [Triangle(i, *(index[n] for n in cell))
+                     for i, cell in enumerate(cells, 1)]
+        return EditorModel(
+            nodes, triangles, ElasticMaterial(210e9, 0.3), 0.01,
+            constraints=[Constraint(index[n], axis, 0.0)
+                         for n, axis in supports])
+
+    def assert_mechanism(self, model):
+        with self.assertRaises(ModelError) as caught:
+            model.validate_ready_for_solve()
+        self.assertIn("articulation", str(caught.exception))
+        self.assertIn("nœud", str(caught.exception))
+
+    def test_pivot_geometry_scale_translation_and_orientation(self):
+        cases = (
+            ("pin", self.base, (), 1),
+            ("radial", self.base, ((4, "x"),), 1),
+            ("tangential", self.base, ((4, "y"),), 0),
+            ("two pins", self.base + ((3, 6, 4),), (), 0),
+            ("shared edge", self.base + ((1, 3, 4),), (), 0),
+            ("fix pivot", self.base, ((1, "x"), (1, "y")), 1),
+            ("x tangent", self.base, ((5, "x"),), 0),
+            ("y radial", self.base, ((5, "y"),), 1),
+        )
+        for label, cells, extra, want in cases:
+            for scale, offset in ((1, 0), (1e-3, 0), (1, 2**30)):
+                for reverse in (False, True):
+                    with self.subTest(case=label, scale=scale, offset=offset,
+                                      reverse=reverse):
+                        ordered = ([t[::-1] for t in reversed(cells)]
+                                   if reverse else cells)
+                        model = self.assembly(ordered, self.fixed + extra,
+                                              scale=scale, offset=offset)
+                        if want:
+                            self.assert_mechanism(model)
+                        else:
+                            model.validate_ready_for_solve()
+
+    def test_three_triangle_chain_all_supports(self):
+        points = {**self.points, 6: (2, 0), 7: (2, 1)}
+        cells = self.base + ((4, 6, 7),)
+        # Pour les rotations absolues b et c des deux derniers triangles,
+        # u4=(0,b), u5=(-b,0), u6=(0,b+c), u7=(-c,b+c).
+        dofs = [(n, axis) for n in range(4, 8) for axis in ("x", "y")]
+        accepted = {}
+        for mask in range(256):
+            extra = tuple(dof for i, dof in enumerate(dofs) if mask & (1 << i))
+            with self.subTest(extra=extra):
+                b = (4, "y") in extra or (5, "x") in extra
+                c = (7, "x") in extra
+                total = (6, "y") in extra or (7, "y") in extra
+                model = self.assembly(cells, self.fixed + extra, points=points)
+                if sum((b, c, total)) >= 2:
+                    model.validate_ready_for_solve()
+                    accepted[extra] = True
+                else:
+                    self.assert_mechanism(model)
+                    accepted[extra] = False
+        self.assertEqual(list(accepted.values()).count(True), 192)
+        self.assertEqual(list(accepted.values()).count(False), 64)
+        self.assertFalse(accepted[((6, "y"),)])
+        self.assertFalse(accepted[((6, "y"), (7, "y"))])
+        self.assertTrue(accepted[((6, "y"), (7, "x"))])
+        self.assertTrue(accepted[((4, "y"), (6, "y"))])
+
+    def test_three_branches_with_free_leaf_or_root(self):
+        points = {**self.points, 6: (-1, 1), 7: (-1, 2)}
+        cells = self.base + ((1, 6, 7),)
+        supports = self.fixed + ((4, "y"),)
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                ordered = cells[::-1] if reverse else cells
+                self.assert_mechanism(self.assembly(
+                    ordered, supports, points=points, reverse_ids=reverse))
+                stable = self.assembly(ordered, supports + ((6, "y"),),
+                                       points=points, reverse_ids=reverse)
+                stable.validate_ready_for_solve()
+
+    def test_stable_mesh_cycle(self):
+        points = {1: (0, 0), 2: (-1, -1), 3: (1, -1),
+                  4: (1, 1), 5: (-1, 1)}
+        cells = ((1, 2, 3), (1, 3, 4), (1, 4, 5), (1, 5, 2))
+        self.assembly(cells, self.fixed, points=points).validate_ready_for_solve()
+
+    def test_long_chain_free_then_stabilized(self):
+        count = 1200
+        points = {1: (0, 0)}
+        cells = []
+        supports = [(1, "x"), (1, "y")]
+        for i in range(count):
+            left = 2 * i + 1
+            points[left + 1] = (i, 1)
+            points[left + 2] = (i + 1, 0)
+            cells.append((left, left + 2, left + 1))
+            # Pivot gauche immobile : uy à droite vaut la rotation du
+            # maillon. L'annuler immobilise donc le pivot gauche suivant.
+            supports.append((left + 2, "y"))
+        self.assert_mechanism(self.assembly(cells, supports[:-1], points=points))
+        stable = self.assembly(cells, supports, points=points)
+        stable.validate_ready_for_solve()
+
+    def test_unsupported_assembly_remains_editable(self):
+        model = self.assembly(self.base, ())
+        model.validate()
+        plane = model.to_plane_text()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "articulation.json"
+            model.save(path)
+            loaded = EditorModel.load(path)
+        self.assertEqual(loaded.to_dict(), model.to_dict())
+        self.assertEqual(loaded.to_plane_text(), plane)
+        with self.assertRaises(ModelError):
+            loaded.validate_ready_for_solve()
+
+
 class GmshImportTests(unittest.TestCase):
     def test_valid_mm_example_import(self):
         mesh = read_gmsh(EXAMPLE_MSH, unit="mm")

@@ -171,9 +171,16 @@ Le résultat V1 et le paquet de provenance v1 conservent leurs formats.
   somme finie est contrôlée.
 - Refus avant solveur : au moins un déplacement imposé est requis et
   `validate_ready_for_solve()` est exécuté avant la prise du verrou partagé
-  (refus des translations `x`/`y` et rotations rigides libres sur chaque
-  composante connexe ; les mécanismes internes et le conditionnement restent du
-  ressort du solveur `plane`). Le modèle doit être un fichier régulier UTF-8
+  pour écarter les translations `x`/`y` et rotations rigides libres sur chaque
+  composante connexe. Quand des sous-assemblages T3 partagent un seul nœud,
+  le contrôle propage les contraintes des appuis des feuilles vers la racine
+  de l'arbre des blocs et des articulations. Ce calcul rationnel exact détecte
+  les mécanismes certains, y compris dans les chaînes et les ramifications,
+  sans matrice dense globale. Traiter les blocs biconnexes comme rigides évite
+  les faux refus. Les mécanismes internes aux blocs cycliques (par exemple un
+  quadrilatère articulé autour d'un trou) et le conditionnement numérique
+  restent du ressort de `plane`.
+  Le modèle doit être un fichier régulier UTF-8
   lisible, de taille au plus 64 Mio, avec au plus 20 000 nœuds et
   4 000 triangles (borne prudente du calcul interactif, alignée sur
   l'application native). Les collisions de chemins entre `MODEL.json`,

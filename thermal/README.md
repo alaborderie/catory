@@ -222,7 +222,19 @@ status 1. This check cannot detect every local flux error that cancels globally.
   assembled entry must be representable; an unrepresentable contrast or entry is
   refused (status 2), and an unrepresentable solve result is refused (status 1).
   The global `conductivity` is still required even when every element is overridden.
-- Single thread (`CATORY_THREADS` is not read). No anisotropy,
+- By default, thermal uses one thread (`CATORY_THREADS` unset or `1`).
+  Set `CATORY_THREADS` to a value from 2 to 4096 to enable parallel PCG.
+  `CATORY_PARALLEL_MIN` sets the minimum number of rows in each connected
+  component's subsystem for parallel PCG (default 50000). Effective tasks are
+  also bounded by the runtime pool width (`BLOOD_THREADS`) and by the number of
+  4096-row reduction blocks (a component of 4096 rows or fewer stays on 1 task).
+  Results are bit-for-bit identical to the single-threaded results. `--direct`
+  stays single-threaded. Both methods reject invalid values of either setting
+  before reading the model file, with exit status 2 and empty stdout.
+- Set `CATORY_TIMING` to print phase timings in nanoseconds and the maximum
+  task count across component solves to stderr (`pcg_ns` and `post_ns` are
+  emitted for transient runs only).
+- No anisotropy,
   temperature dependent properties, radiation, nodal point sources or
   mesh import.
 - No coupling with the mechanical solvers: temperatures do not produce thermal

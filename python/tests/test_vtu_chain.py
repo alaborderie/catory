@@ -102,7 +102,12 @@ def _check_mechanics(point, cell, dim, geometry, young, poisson):
             _close([a+b+c], [0], "plastic trace")
             p = math.sqrt(2/3) * math.hypot(a, b, c, *(math.sqrt(2)*s for s in shears))
             _check(cell["equivalent_plastic_strain"][i] >= 0, "negative plastic strain")
-            _close([cell["equivalent_plastic_strain"][i]], [p], "plastic strain")
+            if dim == 2:
+                _close([cell["equivalent_plastic_strain"][i]], [p], "plastic strain")
+            else:
+                accumulated = cell["equivalent_plastic_strain"][i]
+                _check(accumulated >= p - (1e-8 * max(p, accumulated) + 1e-13),
+                       "accumulated plastic strain below net norm")
     for data in (point, cell):
         _check(all(0 <= d <= 1 for d in data.get("damage", ())), "damage")
     _check(all(0 < g <= 1.0 + 64.0 * sys.float_info.epsilon for g in cell.get("mean_g", ())), "mean_g")
@@ -111,7 +116,8 @@ def _check_mechanics(point, cell, dim, geometry, young, poisson):
 
 def validate_vtu(path, *, dim, expected_measure=None, young=None, poisson=None,
                  conductivity=None, temperature_unit=None, expect_arrays=None,
-                 expected_groups=None):
+                 expected_groups=None, expected_plastic_strain=None,
+                 expected_equivalent_plastic_strain=None):
     """Read only the file. Young's modulus can be scalar or ordered per cell."""
     root = ET.parse(path).getroot()
     _check(dim in (2, 3) and root.tag == "VTKFile", "VTKFile")
@@ -175,6 +181,16 @@ def validate_vtu(path, *, dim, expected_measure=None, young=None, poisson=None,
     _check(set(pd) == nodes and (set(cd) - group_names) == set(labels) - nodes, "field association")
     point = {k: _values(a, "Float64", n, labels[k]) for k, a in pd.items()}
     cell = {k: _values(a, "Float64", m, labels[k]) for k, a in cd.items() if k not in group_names}
+    if expected_plastic_strain is not None:
+        _check("plastic_strain" in cell and len(expected_plastic_strain) == m, "plastic cells")
+        for actual, expected in zip(cell["plastic_strain"], expected_plastic_strain):
+            _check(len(expected) == 6, "plastic tensor width")
+            _close(actual, expected, "plastic tensor")
+    if expected_equivalent_plastic_strain is not None:
+        _check("equivalent_plastic_strain" in cell and
+               len(expected_equivalent_plastic_strain) == m, "equivalent plastic cells")
+        _close(cell["equivalent_plastic_strain"], expected_equivalent_plastic_strain,
+               "equivalent plastic strain")
     for k in sorted(group_names):
         mask = _values(cd[k], "UInt8", m)
         _check(all(v in (0, 1) for v in mask), f"non-binary mask {k}")
@@ -261,6 +277,47 @@ class VTUChain(unittest.TestCase):
                 with self.subTest(dim=dim, fields=list(fields)):
                     replace(_mechanical(mesh), **fields).write_vtu(self.path)
                     validate_vtu(self.path, dim=dim, expect_arrays=set(MECHANICAL) | set(fields))
+
+    def test_mixed_plastic_tensor_and_accumulation(self):
+        mesh = _mesh(3)
+        m = len(mesh.cells)
+        ep = tuple(3310 / 1331 * x / 12000 for x in (1, 2, -3, 2, -3, 4))
+        p = 6830 / 1331 * .001 / math.sqrt(3)
+        result = replace(_mechanical(mesh), plastic_strain=[ep]*m,
+                         equivalent_plastic_strain=[p]*m)
+        result.write_vtu(self.path)
+        expected = dict(expected_plastic_strain=[ep]*m,
+                        expected_equivalent_plastic_strain=[p]*m)
+        validate_vtu(self.path, dim=3, **expected)
+        original = self.path.read_text()
+        for field, index, value, checks in (
+                ("equivalent_plastic_strain", 0, 0, {}),
+                ("equivalent_plastic_strain", 0, 2*p, expected),
+                ("plastic_strain", 0, 0, {}),
+                ("plastic_strain", 3, 2*ep[3], expected),
+                ("plastic_strain", 3, None, expected)):
+            with self.subTest(field=field, index=index, value=value):
+                root = ET.fromstring(original)
+                array = root.find(f".//CellData/DataArray[@Name='{field}']")
+                values = array.text.split()
+                if value is None:
+                    values[3], values[4] = values[4], values[3]
+                else:
+                    values[index] = str(value)
+                array.text = " ".join(values)
+                ET.ElementTree(root).write(self.path)
+                with self.assertRaises(AssertionError):
+                    validate_vtu(self.path, dim=3, **checks)
+
+    def test_plane_equivalent_is_still_net(self):
+        mesh = _mesh(2)
+        m = len(mesh.cells)
+        result = replace(_mechanical(mesh), plastic_strain=[(1, -1, 0)]*m,
+                         equivalent_plastic_strain=[2]*m)
+        self.assertEqual(result.accumulated_plastic_strain, [])
+        result.write_vtu(self.path)
+        with self.assertRaisesRegex(AssertionError, "plastic strain"):
+            validate_vtu(self.path, dim=2)
 
     def test_extreme_scales(self):
         for dim in (2, 3):

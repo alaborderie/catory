@@ -2778,5 +2778,158 @@ class PlasticRejections(Base):
                 self.refused(text, message)
 
 
+class PlasticStateOutput(unittest.TestCase):
+    FLAG = "--plastic-state"
+    HEADER = "# element id sxx_Pa syy_Pa szz_Pa sxy_Pa syz_Pa szx_Pa von_mises_Pa"
+    EXTRA = " epxx_p epyy_p epzz_p gxy_p gyz_p gzx_p p"
+    TET = [(0., 0., 0.), (1., 0., 0.), (0., 1., 0.), (0., 0., 1.)]
+    SY = 80e6 * math.sqrt(3)
+
+    def shear(self, plane=0, fractions=None, heterogeneous=False):
+        nodes = self.TET.copy()
+        elements = [(0, 1, 2, 3)]
+        overrides = {}
+        if heterogeneous:
+            nodes.append((0., 0., -1.))
+            elements.append((0, 2, 1, 4))
+            overrides[1] = (10 * self.SY, 24e9)
+        i, j = STRAINS[3 + plane]
+        fixes = {(n, a): 0.004 * x[j] if a == i else 0.
+                 for n, x in enumerate(nodes) for a in range(3)}
+        return model_text(nodes, elements, fixes, {}, 200e9, 0.25,
+                          plastic=(self.SY, 0.), plastic_elements=overrides,
+                          fractions=fractions)
+
+    def solved(self, text, options):
+        result = run(text, options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def vector(self, actual, expected, atol):
+        self.assertEqual(len(actual), len(expected))
+        for value, target in zip(actual, expected):
+            self.assertAlmostEqual(value, target, delta=atol + 1e-8 * abs(target))
+
+    def test_default_and_extended_records(self):
+        text = self.shear(heterogeneous=True)
+        plain = self.solved(text, ())
+        extended = self.solved(text, (self.FLAG,))
+        self.assertEqual(plain.stderr, extended.stderr)
+        self.assertIn(self.HEADER + "\n", plain.stdout)
+        self.assertIn(self.HEADER + self.EXTRA + "\n", extended.stdout)
+        original = plain.stdout.splitlines(keepends=True)
+        enriched = extended.stdout.splitlines(keepends=True)
+        self.assertEqual(len(original), len(enriched))
+        self.assertEqual(sum(row.startswith("element ") for row in original), 2)
+        for old, new in zip(original, enriched):
+            if old.startswith("element "):
+                self.assertEqual(len(old.split()[2:]), 7)
+                self.assertEqual(len(new.split()[2:]), 14)
+                self.assertTrue(new.startswith(old.rstrip("\n") + " "))
+            elif not old.startswith("# element "):
+                self.assertEqual(old, new)
+
+    def test_requires_plastic(self):
+        held = {(n, a): 0. for n in range(3) for a in range(3)}
+        base = model_text(self.TET, [(0, 1, 2, 3)], held, {})
+        thermal = "expansion 1e-5 20\n" + "".join(
+            f"temperature {i} 30\n" for i in range(1, 5))
+        for extra in ("", "hyperelastic\n", "friction 4 0 0.3\n", thermal):
+            with self.subTest(extra=extra):
+                result = run(base + extra, (self.FLAG,))
+                self.assertEqual((result.returncode, result.stdout), (2, ""))
+                self.assertEqual(result.stderr, "solid: --plastic-state requires a 'plastic' model\n")
+
+    def test_invalid_options(self):
+        usage = "solid: usage: solid [--direct[=MiB]] [--plastic-state] MODEL_FILE\n"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "model.txt"
+            path.write_text(self.shear())
+            for args in [(self.FLAG, self.FLAG, path), (self.FLAG,),
+                         (self.FLAG + "=1", path), (path, self.FLAG),
+                         (self.FLAG, "--direct"), (path, self.FLAG, "--direct"),
+                         ("--direct", path, self.FLAG),
+                         (self.FLAG, "--direct=0", path)]:
+                with self.subTest(args=args):
+                    result = subprocess.run([str(BINARY), *args], capture_output=True,
+                                            text=True, timeout=120)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                     (2, "", usage))
+
+    def test_pure_shear_history_and_voigt_order(self):
+        # Yield at gamma = 0.001. Reversal and reloading each add 0.002
+        # of absolute plastic shear while leaving the final tensor unchanged.
+        for plane in range(3):
+            for history, accumulated in [([1.], 0.003), ([0.125, 1., 1., 0., 1.], 0.007)]:
+                with self.subTest(plane=plane, history=history):
+                    result = self.solved(self.shear(plane, history), (self.FLAG,))
+                    _, (row,), _ = parse(result.stdout)
+                    stress, strain = [0.] * 6, [0.] * 6
+                    stress[3 + plane] = 80e6
+                    strain[3 + plane] = 2 * 0.0015
+                    self.vector(row[:7], stress + [self.SY], 1e-5)
+                    self.vector(row[7:], strain + [accumulated / math.sqrt(3)], 1e-14)
+
+    def test_mixed_affine_history_with_free_center(self):
+        length = 0.12
+        corners = [tuple(length * x for x in point) for point in self.TET]
+        nodes = corners + [(length / 4,) * 3]
+        elements = [face + (4,) for face in itertools.combinations(range(4), 3)]
+        matrix = ((1, 2, 4), (2, 2, -3), (4, -3, -3))
+        fixes = {(n, a): dot(row, point) / 3000
+                 for n, point in enumerate(corners) for a, row in enumerate(matrix)}
+        hardening = 24e9
+        text = model_text(nodes, elements, fixes, {}, 200e9, 0.25,
+                          plastic=(self.SY, hardening), fractions=[0.125, 1., 1., 0., 1., 0.875])
+        direction = [1, 2, -3, 4, -6, 8]
+        eps = [3310 / 1331 * x / 12000 for x in direction]
+        p = 6830 / 1331 * 0.001 / math.sqrt(3)
+        # Trace-free affine strain gives sigma = 2G (epsilon - epsilon_p).
+        scale = 160e9 * (4 * 0.875 - 3310 / 1331) / 12000
+        stress = [scale * matrix[i][j] for i, j in STRAINS]
+        vm = math.sqrt(108) * scale  # M:M = 72
+        # Constant stress on the parent tetrahedron gives V sigma grad(N).
+        gradients = [(-1, -1, -1), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
+        pcg = None
+        for options in [(self.FLAG,), ("--direct", self.FLAG), (self.FLAG, "--direct=64")]:
+            with self.subTest(options=options):
+                output = self.solved(text, options).stdout
+                self.assertIn("# solver cg " if len(options) == 1 else "# solver ldlt ", output)
+                points, rows, info = parse(output)
+                self.assertEqual((len(points), len(rows), info["free"]), (5, 4, 3))
+                self.vector(points[4][3:6], [61.25e-6, 8.75e-6, -17.5e-6], 1e-13)
+                self.vector(points[4][6:], [0.] * 3, 1e-6)
+                for point, gradient in zip(points, gradients):
+                    reaction = [length**2 / 6 * scale * dot(row, gradient) for row in matrix]
+                    self.vector(point[6:], reaction, 1e-6)
+                for row in rows:
+                    self.vector(row[:7], stress + [vm], 1e-4)
+                    self.vector(row[7:], eps + [p], 1e-13)
+                    net = math.sqrt((2 * dot(row[7:10], row[7:10])
+                                     + dot(row[10:13], row[10:13])) / 3)
+                    self.assertGreater(row[13], net)
+                    self.assertGreater(row[13], (row[6] - self.SY) / hardening)
+                if pcg is None:
+                    pcg = points, rows
+                else:
+                    for point, ref in zip(points, pcg[0]):
+                        self.vector(point[3:6], ref[3:6], 1e-13)
+                        self.vector(point[6:], ref[6:], 1e-6)
+                    for row, ref in zip(rows, pcg[1]):
+                        self.vector(row[:7], ref[:7], 1e-4)
+                        self.vector(row[7:], ref[7:], 1e-13)
+
+    def test_element_override_unload_reload(self):
+        for history, shear, accumulated in [([1., 0.], 0.001, 0.005),
+                                            ([1., 0., 1.], 0.003, 0.007)]:
+            with self.subTest(history=history):
+                text = self.shear(fractions=history, heterogeneous=True)
+                _, (plastic, elastic), _ = parse(self.solved(text, (self.FLAG,)).stdout)
+                self.vector(plastic[7:], [0., 0., 0., shear, 0., 0.,
+                                          accumulated / math.sqrt(3)], 1e-14)
+                self.assertEqual(elastic[7:], [0.] * 7)
+                self.vector([elastic[3]], [320e6 * history[-1]], 1e-5)
+
+
 if __name__ == "__main__":
     unittest.main()

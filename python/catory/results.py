@@ -508,8 +508,10 @@ class MechanicalResult(_IndexedResult):
     method: str  # "cg" or "ldlt"
     factor_bytes: int  # storage of the LDLt factor, 0 with "cg"
     fraction_history: tuple = ()  # One immutable record per load fraction
-    plastic_strain: list = field(default_factory=list)  # per cell (ep_xx, ep_yy, ep_xy), tensor components
-    equivalent_plastic_strain: list = field(default_factory=list)  # per cell p = sqrt(2/3 ep:ep)
+    # Per cell, tensor shears: XX YY XY in 2D, XX YY ZZ XY YZ XZ in 3D.
+    plastic_strain: list = field(default_factory=list)
+    # Net sqrt(2/3 ep:ep) in 2D, solver's accepted cumulative p in 3D.
+    equivalent_plastic_strain: list = field(default_factory=list)
     damage: list = field(default_factory=list)  # per cell Mazars damage or per node AT2 damage, dimensionless
     kappa: list = field(default_factory=list)  # per cell irreversible Mazars history, dimensionless
     mean_g: list = field(default_factory=list)  # per cell AT2 mean degradation, dimensionless
@@ -522,6 +524,11 @@ class MechanicalResult(_IndexedResult):
     def fractions(self):
         """Alias of `fraction_history`."""
         return self.fraction_history
+
+    @property
+    def accumulated_plastic_strain(self):
+        """Final accumulated strain per solid cell, empty for plane results."""
+        return self.equivalent_plastic_strain if self.mesh.dim == 3 else []
 
     @property
     def mazars_damage(self):
@@ -2746,8 +2753,14 @@ _ENERGY = ("source_W", "boundary_flux_W", "reaction_W", "imbalance_W")
 
 
 def read_mechanical(solver, mesh, output, method="cg", fraction_history=(),
-                    plastic_strain=None, equivalent_plastic_strain=None, plane_strain=False):
+                    plastic_strain=None, equivalent_plastic_strain=None, plane_strain=False,
+                    expect_plastic_state=False):
     dim = mesh.dim
+    if expect_plastic_state and dim != 3:
+        raise OutputError("solid plastic state requires a 3D mesh")
+    solid_header = "# element id sxx_Pa syy_Pa szz_Pa sxy_Pa syz_Pa szx_Pa von_mises_Pa"
+    if expect_plastic_state:
+        solid_header += " epxx_p epyy_p epzz_p gxy_p gyz_p gzx_p p"
     if plane_strain and dim != 2:
         raise OutputError("plane_strain requires a 2D mesh")
     hypothesis = "plane_stress" if dim == 2 else None
@@ -2781,6 +2794,10 @@ def read_mechanical(solver, mesh, output, method="cg", fraction_history=(),
             energy = _named(line, ("#", "energy"), ("elastic_J",))["elastic_J"]
             if energy < 0:
                 raise OutputError("negative elastic energy in solver output")
+        elif dim == 3 and fields[:2] == ["#", "element"]:
+            if line != solid_header or (expect_plastic_state and (have_header or seen_element)):
+                raise OutputError(f"unexpected solid element header: {line!r}")
+            have_header = True
         elif plane_strain and fields[:2] == ["#", "element"]:
             if (have_header or hypothesis != "plane_strain" or energy is None
                     or seen_element or fields != header):
@@ -2788,9 +2805,17 @@ def read_mechanical(solver, mesh, output, method="cg", fraction_history=(),
             have_header = True
     if plane_strain and (hypothesis != "plane_strain" or energy is None or not have_header):
         raise OutputError("missing plane_strain hypothesis, energy or element header")
+    if expect_plastic_state and not have_header:
+        raise OutputError("missing solid plastic element header")
     components = 4 if plane_strain else (3 if dim == 2 else 6)
+    cell_values = 14 if expect_plastic_state else components + 1
     nodes, cells, diagnostic, balance = _records(
-        solver, mesh, output, method, 2 * dim, components + 1, "equilibrium", _EQUILIBRIUM[dim])
+        solver, mesh, output, method, 2 * dim, cell_values, "equilibrium", _EQUILIBRIUM[dim])
+    if expect_plastic_state:
+        equivalent_plastic_strain = [row[13] for row in cells]
+        if any(p < 0 for p in equivalent_plastic_strain):
+            raise OutputError("negative accumulated plastic strain")
+        plastic_strain = [row[7:10] + tuple(0.5 * g for g in row[10:13]) for row in cells]
     if any(row[components] < 0 for row in cells):
         raise OutputError("negative von_mises in solver output")
     return MechanicalResult(

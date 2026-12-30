@@ -10,7 +10,7 @@ from collections.abc import ItemsView, Mapping, Set
 
 from . import _check, _linear_balance, _transient_balance, engine, results
 from ._thermal_balance import verify_steady_thermal
-from .errors import ModelError, OutputError
+from .errors import InputRejected, ModelError, OutputError
 from .material import Material
 from .mesh import CellGroup, Mesh
 
@@ -1367,9 +1367,10 @@ class SolidModel(_Mechanical):
     coefficients and plastic laws may be overridden per T4 cell or CellGroup;
     loads and supports compose through mesh boundary groups. Thermal expansion
     is restricted to linear elasticity and cannot be combined with plasticity,
-    hyperelasticity or friction. On the 3D plastic path, only fields emitted by
-    the `solid` binary are populated (`plastic_strain` and
-    `equivalent_plastic_strain` stay empty).
+    hyperelasticity or friction. Final accepted `plastic_strain` uses tensor
+    shears (XX YY ZZ XY YZ XZ). `equivalent_plastic_strain` and its alias
+    `accumulated_plastic_strain` hold the solver's cumulative p. Older solid
+    binaries without --plastic-state leave these fields empty.
     """
 
     _solver = "solid"
@@ -1807,7 +1808,34 @@ class SolidModel(_Mechanical):
                 yield f"temperature {i} {value!r}"
         yield from self._load_lines()
 
-    def _read(self, output, method, stderr=""):
+    def solve(self, binary=None, workdir=None, timeout=None, direct=False, pass_fds=()):
+        """Run solid, requesting the final accepted state for plastic models."""
+        if self._plastic is None:
+            return super().solve(binary, workdir, timeout, direct, pass_fds)
+        options = _check.direct(direct)
+        text = self.to_text()
+        pass_fds = tuple(pass_fds)
+        expect_plastic_state = True
+        try:
+            output, stderr = engine.run_captured(
+                self._solver, text, binary, workdir, timeout,
+                options=(*options, "--plastic-state"), pass_fds=pass_fds)
+        except InputRejected as error:
+            if (error.returncode != 2 or error.stderr.strip() !=
+                    "solid: usage: solid [--direct[=MiB]] MODEL_FILE"):
+                raise
+            expect_plastic_state = False
+            output, stderr = engine.run_captured(
+                self._solver, text, binary, workdir, timeout,
+                options=options, pass_fds=pass_fds)
+        self._require_geometry()
+        result = self._read(output, "ldlt" if options else "cg", stderr=stderr,
+                            expect_plastic_state=expect_plastic_state)
+        if hasattr(result, "_result_geometry") and result.mesh is self.mesh:
+            result._result_geometry = self._bound_geometry
+        return result
+
+    def _read(self, output, method, stderr="", *, expect_plastic_state=False):
         if self._frictions:
             result = results.read_mechanical(self._solver, self.mesh, output, method)
             expected = self._fractions if self._fractions is not None else (1.0,)
@@ -1834,10 +1862,12 @@ class SolidModel(_Mechanical):
             expected = self._fractions if self._fractions is not None else (1.0,)
             history = _solid_plastic.parse_solid_plastic_history(stderr, expected)
             result = results.read_mechanical(
-                self._solver, self.mesh, output, method, fraction_history=history)
+                self._solver, self.mesh, output, method, fraction_history=history,
+                expect_plastic_state=expect_plastic_state)
             _solid_plastic.check_solid_plastic_final(
                 result, history, self.mesh, self._loads, self._fixed,
-                self._nodal_forces)
+                self._nodal_forces, young=self.young, poisson=self.poisson,
+                plastic=self._plastic, plastic_elements=self._plastic_elements)
             return result
         if self._fractions is not None:
             expected = self._fractions

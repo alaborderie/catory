@@ -23,6 +23,8 @@ diagnostics) using loading prefixes `(1.0,)` and `(1.0, 0.0)`:
    displacement to sigma_xx = -258.3080090 MPa (R2_x = -25830.800902 N),
    despite non-negative load fractions.
 
+When supported by solid, JSON and VTU include the final accepted plastic_strain
+(XX YY ZZ XY YZ XZ, tensor shears) and equivalent_plastic_strain (cumulative p).
 The optional JSON file stores the observable results of both cycles and the
 VTU file stores the final unloaded state of the long cycle for ParaView. With
 one `.vtu` argument the JSON is written to `plastic_solid_cycle.json`; with
@@ -74,7 +76,7 @@ def make_model(peak_strain, fractions):
 
 def _summarize_state(label, peak_strain, fractions, result):
     sxx, syy, szz, sxy, syz, szx = result.stress[0]
-    return {
+    state = {
         "label": label,
         "peak_strain": peak_strain,
         "fractions": list(fractions),
@@ -97,6 +99,10 @@ def _summarize_state(label, peak_strain, fractions, result):
             for record in result.fraction_history
         ],
     }
+    if result.plastic_strain:
+        state["plastic_strain"] = list(result.plastic_strain[0])
+        state["equivalent_plastic_strain"] = result.equivalent_plastic_strain[0]
+    return state
 
 
 def _paths(arguments):

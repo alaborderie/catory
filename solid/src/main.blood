@@ -1,6 +1,6 @@
 namespace solid;
 
-const USAGE: str = "usage: solid [--direct[=MiB]] MODEL_FILE"
+const USAGE: str = "usage: solid [--direct[=MiB]] [--plastic-state] MODEL_FILE"
 
 fn describe_element(error: ElementError) -> str {
     match error {
@@ -34,6 +34,7 @@ fn describe_support(error: SupportError) -> str {
 fn write_state(
     model: Model, method: fem.Method, u: [f64], iterations: u64, residual: f64,
     factor_bytes: u64, stresses: Vec<Stress>, reactions: [f64], balance: Balance,
+    plastic_states: Option<[PlasticState]>,
 ) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
     let out = std.bytes.Bytes.new()
     let nodes = model.nodes()
@@ -66,12 +67,21 @@ fn write_state(
         out.push_str("\n")
         fem.flush(mut out, false)?
     }
-    out.push_str("# element id sxx_Pa syy_Pa szz_Pa sxy_Pa syz_Pa szx_Pa von_mises_Pa\n")
+    out.push_str("# element id sxx_Pa syy_Pa szz_Pa sxy_Pa syz_Pa szx_Pa von_mises_Pa")
+    if plastic_states is .Some(_) {
+        out.push_str(" epxx_p epyy_p epzz_p gxy_p gyz_p gzx_p p")
+    }
+    out.push_str("\n")
     for e in 0..elements {
         let id = e + 1
         let s = stresses[e]
         out.push_str("element $id")
         for value in [s.xx, s.yy, s.zz, s.xy, s.yz, s.zx, s.von_mises] { out.push_str(" $value") }
+        if plastic_states is .Some(states) {
+            let st = states[e]
+            for value in st.eps_p { out.push_str(" $value") }
+            out.push_str(" ${st.p}")
+        }
         out.push_str("\n")
         fem.flush(mut out, false)?
     }
@@ -143,7 +153,24 @@ fn scaled_force(model: Model, fraction: f64) -> Vec<f64> fails { fem.SolveError 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let start = std.perf.now_ns()
     let args = std.os.args()
-    let Some((method, path)) = fem.arguments(args.view_of()) else {
+    // std.os.args() starts with the first user argument. Reserve the last for the path.
+    let filtered: Vec<str> = Vec.new()
+    let want_plastic_state = false
+    for i in 0..args.len() {
+        if args[i] == "--plastic-state" {
+            if want_plastic_state || i + 1 == args.len() {
+                std.sys.Stdio.eprintln("solid: $USAGE")
+                return 2
+            }
+            want_plastic_state = true
+        } else if args[i].starts_with("--plastic-state=") {
+            std.sys.Stdio.eprintln("solid: $USAGE")
+            return 2
+        } else {
+            filtered.push(args[i].clone())
+        }
+    }
+    let Some((method, path)) = fem.arguments(filtered.view_of()) else {
         std.sys.Stdio.eprintln("solid: $USAGE")
         return 2
     }
@@ -156,6 +183,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     }
     let model = try { parse(text)? } catch {
         e => { std.sys.Stdio.eprintln("solid: ${fem.describe_input(e)}"); return 2 },
+    }
+    if want_plastic_state && !model.has_plastic {
+        std.sys.Stdio.eprintln("solid: --plastic-state requires a 'plastic' model")
+        return 2
     }
     let parsed = std.perf.now_ns()
     let assembly = try { assemble(model)? } catch {
@@ -183,7 +214,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         try {
             write_state(
                 model, method, result.u.view_of(), result.iterations, result.residual,
-                result.factor_bytes, result.stresses, result.reactions.view_of(), result.balance,
+                result.factor_bytes, result.stresses, result.reactions.view_of(), result.balance, .None,
             )?
         } catch {
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("solid: cannot write results"); return 1 },
@@ -202,7 +233,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         try {
             write_state(
                 model, method, result.u.view_of(), result.iterations, result.residual,
-                result.factor_bytes, result.stresses, result.reactions.view_of(), result.balance,
+                result.factor_bytes, result.stresses, result.reactions.view_of(), result.balance, .None,
             )?
         } catch {
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("solid: cannot write results"); return 1 },
@@ -218,10 +249,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             e => { std.sys.Stdio.eprintln("solid: ${describe_nonlinear(e)}"); return 1 },
         }
         solved = std.perf.now_ns()
+        let plastic_states: Option<[PlasticState]> = if want_plastic_state {
+            .Some(result.plastic_states.view_of())
+        } else { .None }
         try {
             write_state(
                 model, method, result.u.view_of(), result.iterations, result.residual,
                 result.factor_bytes, result.stresses, result.reactions.view_of(), result.balance,
+                plastic_states,
             )?
         } catch {
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("solid: cannot write results"); return 1 },
@@ -276,7 +311,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             try {
                 write_state(
                     model, method, solution.u.view_of(), solution.iterations, solution.residual,
-                    solution.factor_bytes, stresses, reactions.view_of(), balance,
+                    solution.factor_bytes, stresses, reactions.view_of(), balance, .None,
                 )?
             } catch {
                 std.sys.IoError { .. } => { std.sys.Stdio.eprintln("solid: cannot write results"); return 1 },
@@ -288,7 +323,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             try {
                 write_state(
                     model, method, solution.u.view_of(), solution.iterations, solution.residual,
-                    solution.factor_bytes, stresses, solution.reaction.view_of(), balance,
+                    solution.factor_bytes, stresses, solution.reaction.view_of(), balance, .None,
                 )?
             } catch {
                 std.sys.IoError { .. } => { std.sys.Stdio.eprintln("solid: cannot write results"); return 1 },
@@ -388,7 +423,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         try {
             write_state(
                 model, method, final_u.view_of(), final_iterations, final_residual,
-                final_factor_bytes, final_stresses, final_reactions.view_of(), final_balance,
+                final_factor_bytes, final_stresses, final_reactions.view_of(), final_balance, .None,
             )?
         } catch {
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("solid: cannot write results"); return 1 },

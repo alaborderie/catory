@@ -34,9 +34,12 @@ pub struct StepResult {
 }
 
 pub struct TransientResults {
+    tasks: u64,
     parts: u64,
     free: u64,
     steps: Vec<StepResult>,
+    pcg_ns: u64,
+    post_ns: u64,
 }
 
 fn element_volume(model: Model, s: Simplex) -> fem.Wide {
@@ -177,8 +180,9 @@ pub fn assemble_transient(model: Model, simplices: Vec<Simplex>) -> TransientAss
 
 /// Runs `model.steps` Backward Euler time steps with consistent heat capacity.
 pub fn solve_transient(
-    model: Model, simplices: Vec<Simplex>, ta: TransientAssembly, method: fem.Method, parts: u64,
-) -> TransientResults fails { TransientError } {
+    model: Model, simplices: Vec<Simplex>, ta: TransientAssembly, method: fem.Method, plan: fem.Plan, parts: u64,
+) -> TransientResults needs { std.tasks.Tasks } fails { TransientError } {
+    let max_tasks = 1u64
     let nodes = model.nodes()
     let dim = model.dim
     let corners = model.corners()
@@ -246,6 +250,8 @@ pub fn solve_transient(
     let dt_w = fem.wide(model.dt)
     let corners_w = fem.wide(corners.to_f64())
     let history: Vec<StepResult> = Vec.new()
+    let pcg_ns = 0u64
+    let post_ns = 0u64
 
     for step in 1..model.steps + 1 {
         let time_s = step.to_f64() * model.dt
@@ -253,7 +259,7 @@ pub fn solve_transient(
 
         let field = Field {
             base: Vec.new(), offset: fem.zeros(nodes), residual_w: fem.zeros(nodes),
-            free, iterations: 0, residual: 0.0, factor_bytes: 0,
+            free, iterations: 0, residual: 0.0, factor_bytes: 0, tasks: 1u64,
         }
         let delta = fem.zeros(nodes)
         for node in 0..nodes {
@@ -352,8 +358,12 @@ pub fn solve_transient(
                 }
                 sub.start.push(sub.col.len())
             }
+            if method is .Pcg {
+                max_tasks = std.num.max(max_tasks, plan.tasks(used.len()))
+            }
+            let pcg_start = std.perf.now_ns()
             let solution = try {
-                fem.solve_with(sub, fixed.view_of(), relative.view_of(), load.view_of(), ta.factor, method)?
+                fem.solve_planned(sub, fixed.view_of(), relative.view_of(), load.view_of(), ta.factor, method, plan)?
             } catch {
                 error => {
                     let global = match error {
@@ -363,6 +373,7 @@ pub fn solve_transient(
                     fail TransientError.Solve { error: global }
                 },
             }
+            pcg_ns = pcg_ns + (std.perf.now_ns() - pcg_start)
             for i in 0..used.len() {
                 let node = used[i]
                 local[node] = nodes
@@ -377,6 +388,7 @@ pub fn solve_transient(
             field.factor_bytes = std.num.max(field.factor_bytes, solution.factor_bytes)
         }
 
+        let post_start = std.perf.now_ns()
         let temperature = fem.zeros(nodes)
         for i in 0..nodes {
             temperature[i] = field.temperature(i)
@@ -522,9 +534,10 @@ pub fn solve_transient(
         })
         prev_base = field.base
         prev_offset = field.offset
+        post_ns = post_ns + (std.perf.now_ns() - post_start)
     }
 
-    TransientResults { parts, free, steps: history }
+    TransientResults { tasks: max_tasks, parts, free, steps: history, pcg_ns, post_ns }
 }
 
 pub fn write_transient(model: Model, method: fem.Method, tr: TransientResults) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {

@@ -484,6 +484,26 @@ and the independently checked isochoric-square and strip-cycle references.
 `temperature_unit` is only a label: conduction depends on temperature
 differences, so nothing is converted.
 
+### Solid 3D plastic results
+
+For T4 cells with `plastic=(yield_pa, hardening_pa)`, `SolidModel.solve()`
+requests `solid --plastic-state`. Each cell supplies its final accepted
+`result.plastic_strain` in order `XX YY ZZ XY YZ XZ`. Python halves the
+solver's engineering shears `gxy_p gyz_p gzx_p` to obtain tensor shears.
+`result.equivalent_plastic_strain` and its read-only alias
+`result.accumulated_plastic_strain` expose the solver's cumulative scalar
+`p`. Reverse flow can increase this value while the net tensor norm falls.
+Unloading can also bring stress below the current yield surface, so stress
+alone cannot determine the accumulated strain.
+
+The [cycle example](examples/plastic_solid_cycle.py) writes both fields to
+JSON and to the VTU cell arrays `plastic_strain` and `equivalent_plastic_strain`.
+When an older binary rejects the flag with its original usage message,
+Python retries once without it. The lists remain empty and both exports
+omit these fields. For `PlaneModel`, the tensor remains `XX YY XY`,
+`equivalent_plastic_strain` retains the net norm described above, and
+`accumulated_plastic_strain` is empty.
+
 ### Solid 3D finite-strain hyperelastic results
 
 With `hyperelastic=True`, `SolidModel` runs the 3D total-Lagrangian

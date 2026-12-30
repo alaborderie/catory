@@ -66,6 +66,22 @@ def sample_model():
     )
 
 
+def articulated_model(*, chain=False):
+    nodes = [Node(1, 0, 0), Node(2, -1, 0), Node(3, 0, -1),
+             Node(4, 1, 0), Node(5, 0, 1)]
+    cells = [Triangle(1, 1, 2, 3), Triangle(2, 1, 4, 5)]
+    supports = [(2, "x"), (2, "y"), (3, "y")]
+    if chain:
+        nodes.extend([Node(6, 2, 0), Node(7, 2, 1)])
+        cells.append(Triangle(3, 4, 6, 7))
+        # Ces deux appuis bloquent la même somme de rotations.
+        supports.extend([(6, "y"), (7, "y")])
+    return EditorModel(
+        nodes, cells, ElasticMaterial(210e9, 0.3), 0.01,
+        constraints=[Constraint(n, axis, 0.0) for n, axis in supports],
+        forces=[NodalForce(5, "x", 100.0)])
+
+
 def fake_result(model, *, iterations=7, residual=1e-9):
     count = len(model.nodes)
     cells = len(model.triangles)
@@ -847,6 +863,47 @@ class LockedSolveTests(unittest.TestCase):
         self.assertEqual(
             self.result_path.read_text(encoding="utf-8"), "ancien\n")
 
+    def test_articulation_refused_before_lock_preflight_and_output(self):
+        with mock.patch.object(editor_solve, "heavy_lock") as lock, \
+                mock.patch.object(editor_solve, "preflight_memory") as preflight, \
+                mock.patch.object(editor_solve.catory, "PlaneModel") as plane:
+            for chain in (False, True):
+                articulated_model(chain=chain).save(self.model_path)
+                for existing in (False, True):
+                    for cli in (False, True):
+                        with self.subTest(chain=chain, existing=existing, cli=cli):
+                            if existing:
+                                self.result_path.write_bytes(b"ancien\n")
+                            else:
+                                self.result_path.unlink(missing_ok=True)
+                            if cli:
+                                stdout, stderr = io.StringIO(), io.StringIO()
+                                with contextlib.redirect_stdout(stdout), \
+                                        contextlib.redirect_stderr(stderr):
+                                    code = editor_run.main([
+                                        "solve", str(self.model_path), "1",
+                                        str(self.result_path)])
+                                self.assertEqual(code, 1)
+                                self.assertEqual(stdout.getvalue(), "")
+                                message = stderr.getvalue()
+                                self.assertIn("erreur :", message)
+                            else:
+                                with self.assertRaises(ModelError) as caught:
+                                    editor_solve.solve_command(
+                                        self.model_path, "1", self.result_path)
+                                message = str(caught.exception)
+                            self.assertIn("articulation", message)
+                            self.assertIn("nœud", message)
+                            lock.assert_not_called()
+                            preflight.assert_not_called()
+                            plane.assert_not_called()
+                            self.assertFalse(self.lock.exists())
+                            if existing:
+                                self.assertEqual(self.result_path.read_bytes(),
+                                                 b"ancien\n")
+                            else:
+                                self.assertFalse(self.result_path.exists())
+
     def test_invalid_result_and_atomic_write_failure_preserve_target(self):
         self.result_path.write_text("ancien\n", encoding="utf-8")
         bad = fake_result(self.model)
@@ -1000,6 +1057,27 @@ class RealSolveTests(unittest.TestCase):
         raw = output.read_bytes()
         text = raw.decode("ascii")
         return parse_result_contract(text), raw
+
+    def test_real_tangential_support_balances_horizontal_force(self):
+        model = articulated_model()
+        model.fix(4, "y", 0.0)
+        path = self.temp / "tangential.json"
+        output = self.temp / "tangential.txt"
+        model.save(path)
+        proc = self.run_solve(path, "1", output)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout, "")
+        self.assertEqual(proc.stderr, "")
+        parsed = parse_result_contract(output.read_text(encoding="ascii"))
+        self.assertEqual(parsed["nodes"], [(n.x_m, n.y_m) for n in model.nodes])
+        self.assertEqual(parsed["cells"], [(0, 1, 2), (0, 3, 4)])
+        self.assertGreaterEqual(parsed["iterations"], 0)
+        self.assertGreaterEqual(parsed["residual"], 0.0)
+        reactions = parsed["reactions"]
+        self.assertAlmostEqual(math.fsum(rx for rx, _ in reactions) + 100.0,
+                               0.0, delta=1e-6)
+        self.assertAlmostEqual(math.fsum(ry for _, ry in reactions),
+                               0.0, delta=1e-6)
 
     def test_real_traction_strip_analytic_and_contract(self):
         parsed, _raw = self.solve_ok("1", "result-a.txt")

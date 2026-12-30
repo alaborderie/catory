@@ -19,7 +19,12 @@ make test                  # build, unit tests, then tests/ against build/solid
 make example               # steel cantilever, coarse mesh
 ./build/solid MODEL_FILE > results.txt
 ./build/solid --direct MODEL_FILE > results.txt   # sparse LDLt, see ../fem/DIRECT.md
+./build/solid --plastic-state MODEL_FILE > results.txt
 ```
+
+Use `--plastic-state` once before the model path, on either side of
+`--direct[=MiB]`. It requires a `plastic` statement. Otherwise the command
+exits with status 2 and writes only a diagnostic to stderr.
 
 `../workspace.blood` links the `fem`, `plane` and `solid` packages.
 
@@ -96,6 +101,22 @@ the resultant and moment about the origin of loads plus reactions.
 node id x_m y_m z_m ux_m uy_m uz_m rx_N ry_N rz_N
 element id sxx_Pa syy_Pa szz_Pa sxy_Pa syz_Pa szx_Pa von_mises_Pa
 ```
+
+For valid invocations without `--plastic-state`, stdout and stderr remain
+byte-for-byte unchanged (the usage line now mentions `--plastic-state`, so a
+file literally named `--plastic-state` requires a path prefix such as
+`./--plastic-state`).
+With the flag, the element header and each element row append seven
+dimensionless values from the final accepted state in this order:
+
+```
+epxx_p epyy_p epzz_p gxy_p gyz_p gzx_p p
+```
+
+The first six are plastic strains in Voigt order with engineering shears
+`gxy_p = 2 * epxy_p`, `gyz_p = 2 * epyz_p` and `gzx_p = 2 * epzx_p`.
+The accumulated equivalent plastic strain `p >= 0` includes the full load
+history, even when reversed loading cancels part of the plastic strain.
 
 `rx`, `ry`, `rz` are `K u - f` on the pure mechanical linear path, and the
 internal nodal force from the corrected total stresses minus external loads

@@ -1,13 +1,13 @@
 """Private parser and final-state checks for 3D solid von Mises plasticity.
 
 Strictly enforces the `solid` binary stderr/stdout contract documented in
-`solid/README.md` without modifying `results.py` or inventing fields absent
-from the binary.
+`solid/README.md` without inventing fields absent from the binary.
 """
 
 import math
 import re
 
+from . import _linear_balance
 from .errors import OutputError
 from .results import SolidFractionRecord
 
@@ -130,7 +130,59 @@ def parse_solid_plastic_history(stderr, expected_fractions):
     return tuple(records)
 
 
-def check_solid_plastic_final(result, history, mesh, loads, fixed, nodal_forces):
+def _t4_strain(mesh, cell, index, displacement):
+    """Engineering strain from displacement differences relative to vertex 0."""
+    size, gradients, _ = _linear_balance._geometry(mesh, cell, index)
+    origin = displacement[cell[0]]
+    grad = [[sum((displacement[node][i] - origin[i]) / size * shape[j]
+                 for node, shape in zip(cell[1:], gradients[1:]))
+             for j in range(3)] for i in range(3)]
+    return (grad[0][0], grad[1][1], grad[2][2], grad[0][1] + grad[1][0],
+            grad[1][2] + grad[2][1], grad[2][0] + grad[0][2])
+
+
+def _check_state(result, mesh, young, poisson, plastic, overrides):
+    if young is None or poisson is None or plastic is None:
+        raise OutputError("missing solid plastic material")
+    if not (len(result.plastic_strain) == len(result.equivalent_plastic_strain)
+            == len(mesh.cells)):
+        raise OutputError("incomplete solid plastic state")
+    mu = young / (2 * (1 + poisson))
+    lam = 2 * mu * poisson / (1 - 2 * poisson)
+    d_norm = abs(lam + 2 * mu) + 2 * abs(lam)
+    for e, cell in enumerate(mesh.cells):
+        ep = result.plastic_strain[e]
+        p = result.equivalent_plastic_strain[e]
+        if (len(ep) != 6 or not all(map(math.isfinite, (*ep, p)))
+                or p < 0 or (p == 0 and any(ep))):
+            raise OutputError(f"invalid plastic strain in element {e}")
+        if abs(sum(ep[:3])) > 1e-7 * max(p, *map(abs, ep)):
+            raise OutputError(f"nonzero plastic trace in element {e}")
+        net = math.sqrt(2 / 3) * math.hypot(*ep, *ep[3:])
+        if not math.isfinite(net) or p + 1e-7 * max(p, net, 1e-300) < net:
+            raise OutputError(f"accumulated strain below net strain in element {e}")
+        _linear_balance._check_vm(result, e, 3)
+        sy, hardening = overrides.get(e, plastic)
+        yield_now = sy + hardening * p
+        if not math.isfinite(yield_now) or result.von_mises[e] > yield_now * (1 + 1e-6):
+            raise OutputError(f"yield condition violated in element {e}")
+
+        total = _t4_strain(mesh, cell, e, result.displacement)
+        plastic_eng = (*ep[:3], *(2 * shear for shear in ep[3:]))
+        elastic = [a - b for a, b in zip(total, plastic_eng)]
+        pressure_term = lam * sum(elastic[:3])
+        expected = [2 * mu * x + pressure_term for x in elastic[:3]]
+        expected.extend(mu * x for x in elastic[3:])
+        stress = result.stress[e]
+        strain_scale = max(map(abs, total + plastic_eng))
+        tol = max(1e-6 * max(yield_now, *map(abs, stress)), 1e-11 * d_norm * strain_scale)
+        if not math.isfinite(tol) or any(
+                not math.isfinite(b) or abs(a - b) > tol for a, b in zip(stress, expected)):
+            raise OutputError(f"inconsistent elastoplastic stress in element {e}")
+
+
+def check_solid_plastic_final(result, history, mesh, loads, fixed, nodal_forces, *,
+                              young=None, poisson=None, plastic=None, plastic_elements=None):
     """Checks final solid plastic diagnostics against solver line and balance."""
     final = history[-1]
     if (result.iterations != final.newton_iterations
@@ -139,6 +191,9 @@ def check_solid_plastic_final(result, history, mesh, loads, fixed, nodal_forces)
             "final solid plastic fraction disagrees with the solver line: "
             f"({final.newton_iterations!r}, {final.accepted_residual_norm!r}) "
             f"instead of ({result.iterations!r}, {result.residual!r})")
+
+    if result.plastic_strain or result.equivalent_plastic_strain:
+        _check_state(result, mesh, young, poisson, plastic, plastic_elements or {})
 
     nodes = len(mesh.points)
     raw = {}

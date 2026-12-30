@@ -83,6 +83,7 @@ struct Evaluation {
 struct NewtonResult {
     u: Vec<f64>,
     stresses: Vec<Stress>,
+    plastic_states: Vec<PlasticState>,
     reactions: Vec<f64>,
     balance: Balance,
     fraction: f64,
@@ -908,6 +909,7 @@ pub fn solve_plastic(
     NewtonResult {
         u: final_u,
         stresses: final_stresses,
+        plastic_states: states,
         reactions: final_reactions,
         balance: final_balance,
         fraction: final_fraction,

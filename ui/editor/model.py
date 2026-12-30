@@ -1382,11 +1382,13 @@ class EditorModel:
         return removed
 
     def validate_ready_for_solve(self):
-        """Valide le modèle et refuse les modes rigides libres par composante.
+        """Vérifie les deux translations et la rotation de chaque composante.
 
-        Vérifie les trois mouvements de corps rigide (translations x, y et
-        rotation) sur chaque composante connexe du maillage ; les mécanismes
-        internes et le conditionnement restent du ressort du solveur `plane`.
+        Détecte aussi par calcul rationnel exact les mécanismes certains des
+        sous-assemblages reliés par un seul nœud, en chaîne ou en arbre.
+        Supposer les blocs biconnexes rigides évite tout faux refus mais
+        laisse à `plane` les mécanismes internes aux blocs cycliques (tel un
+        quadrilatère articulé autour d'un trou) et le conditionnement numérique.
         """
         self.validate()
         blocked = {(item.node, item.axis) for item in self.constraints}
@@ -1406,6 +1408,7 @@ class EditorModel:
                 f"modèle non prêt pour le calcul : aucun blocage sur "
                 f"{details} ; un mode rigide reste libre")
         _check_component_supports(self.nodes, self.triangles, self.constraints)
+        _check_articulation_mechanisms(self.nodes, self.triangles, self.constraints)
         return self
 
     def to_dict(self):
@@ -1994,3 +1997,179 @@ def _check_component_supports(nodes, triangles, constraints):
                 raise ModelError(
                     f"modèle non prêt pour le calcul : composante du nœud "
                     f"{members[0]} : mode rigide libre ({mode})")
+
+
+def _component_blocks(adjacency):
+    """Tarjan itératif : produit les blocs de chaque composante connexe."""
+    discovery = {}
+    low = {}
+    for root in sorted(adjacency):
+        if root in discovery:
+            continue
+        blocks = []
+        edges = []
+        discovery[root] = low[root] = len(discovery)
+        stack = [(root, iter(adjacency[root]))]
+        while stack:
+            u, neighbors = stack[-1]
+            v = next(neighbors, None)
+            if v is not None:
+                if v not in discovery:
+                    edges.append((u, v))
+                    discovery[v] = low[v] = len(discovery)
+                    stack.append((v, iter(adjacency[v])))
+                elif (len(stack) > 1 and v != stack[-2][0]
+                      and discovery[v] < discovery[u]):
+                    edges.append((u, v))
+                    low[u] = min(low[u], discovery[v])
+                continue
+
+            stack.pop()
+            if not stack:
+                break
+            parent = stack[-1][0]
+            low[parent] = min(low[parent], low[u])
+            if low[u] >= discovery[parent]:
+                block = set()
+                while True:
+                    edge = edges.pop()
+                    block.update(edge)
+                    if edge == (parent, u):
+                        break
+                blocks.append(sorted(block))
+        yield blocks
+
+
+def _reduce_2d(rows):
+    """Base échelonnée réduite des contraintes sur les deux translations."""
+    zero, one = Fraction(0), Fraction(1)
+    basis = []
+    for a, b in rows:
+        if not (a or b):
+            continue
+        if not basis:
+            basis.append((one, Fraction(b, a)) if a else (zero, one))
+        else:
+            x, y = basis[0]
+            if x * b != y * a:
+                return [(one, zero), (zero, one)]
+    return basis
+
+
+def _eliminate_rotation(rows, pivot):
+    ak, bk, ck = pivot
+    for a, b, c in rows:
+        if c:
+            factor = Fraction(c, ck)
+            a, b = a - factor * ak, b - factor * bk
+        yield a, b
+
+
+def _rank_3d(rows):
+    pivot = next((row for row in rows if row[2]), None)
+    if pivot is None:
+        return len(_reduce_2d((a, b) for a, b, _ in rows))
+    return 1 + len(_reduce_2d(_eliminate_rotation(rows, pivot)))
+
+
+def _block_cut_tree(blocks):
+    """Numérote les articulations après les blocs et enracine au bloc 0."""
+    memberships = {}
+    for index, block in enumerate(blocks):
+        for node in block:
+            memberships.setdefault(node, []).append(index)
+    cuts = [node for node in sorted(memberships) if len(memberships[node]) >= 2]
+    neighbors = [[] for _ in blocks]
+    for node in cuts:
+        for index in memberships[node]:
+            neighbors[index].append(len(neighbors))
+        neighbors.append(memberships[node])
+
+    parent = [None] * len(neighbors)
+    children = [[] for _ in neighbors]
+    order = [0]
+    for u in order:
+        for v in neighbors[u]:
+            if v != parent[u]:
+                parent[v] = u
+                children[u].append(v)
+                order.append(v)
+    cut_ids = dict(enumerate(cuts, start=len(blocks)))
+    return cut_ids, parent, children, order
+
+
+def _articulation_error(pivot_id, member_id):
+    return ModelError(
+        f"modèle non prêt pour le calcul : mécanisme interne à l'articulation "
+        f"du nœud {pivot_id} (rotation libre du sous-assemblage du nœud {member_id})")
+
+
+def _check_articulation_mechanisms(nodes, triangles, constraints):
+    by_id = {node.id: node for node in nodes}
+    neighbors = {node: set() for node in by_id}
+    for triangle in triangles:
+        a, b, c = triangle.nodes
+        neighbors[a].update((b, c))
+        neighbors[b].update((a, c))
+        neighbors[c].update((a, b))
+    adjacency = {node: sorted(group) for node, group in neighbors.items()}
+    fixed = {}
+    for item in constraints:
+        fixed.setdefault(item.node, set()).add(item.axis)
+
+    for blocks in _component_blocks(adjacency):
+        if len(blocks) <= 1:
+            continue
+        cut_ids, parent, children, order = _block_cut_tree(blocks)
+        cuts = set(cut_ids.values())
+        coords = {}
+        supports = {}
+        zero, one = Fraction(0), Fraction(1)
+        for block in blocks:
+            for v in block:
+                if v in coords:
+                    continue
+                node = by_id[v]
+                coords[v] = Fraction(node.x_m), Fraction(node.y_m)
+                axes = fixed.get(v, ())
+                supports[v] = []
+                if "x" in axes:
+                    supports[v].append((one, zero))
+                if "y" in axes:
+                    supports[v].append((zero, one))
+
+        # Chaque sous-arbre transmet uniquement les contraintes sur le
+        # déplacement de son articulation commune avec le parent.
+        condensed = {}
+        for u in reversed(order):
+            if u in cut_ids:
+                rows = list(supports[cut_ids[u]])
+                for child in children[u]:
+                    rows.extend(condensed[child])
+                condensed[u] = _reduce_2d(rows)
+                continue
+
+            block = blocks[u]
+            ref_id = cut_ids[parent[u]] if u else min(block)
+            xp, yp = coords[ref_id]
+            equations = []
+            restrictions = [(v, supports[v]) for v in block if v not in cuts]
+            restrictions.extend((cut_ids[q], condensed[q]) for q in children[u])
+            for v, rows in restrictions:
+                x, y = coords[v]
+                dx, dy = x - xp, y - yp
+                for a, b in rows:
+                    equations.append((a, b, -a * dy + b * dx))
+
+            if u == 0:
+                if _rank_3d(equations) < 3:
+                    pivot_id = min(cut_ids[q] for q in children[u])
+                    member_id = min(v for v in block if v != pivot_id)
+                    raise _articulation_error(pivot_id, member_id)
+                continue
+
+            pivot = next((row for row in equations if row[2]), None)
+            if pivot is None:
+                member_id = min(v for v in block if v != ref_id)
+                raise _articulation_error(ref_id, member_id)
+            condensed[u] = _reduce_2d(_eliminate_rotation(equations, pivot))

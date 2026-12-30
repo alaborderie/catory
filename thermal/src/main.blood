@@ -121,10 +121,14 @@ fn write(model: Model, method: fem.Method, r: Results) -> () needs { std.sys.Std
 
 /// Exit status: 0 solved, 1 the solve or the output failed, 2 the input was rejected.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let start = std.perf.now_ns()
     let args = std.os.args()
     let Some((method, path)) = fem.arguments(args.view_of()) else {
         std.sys.Stdio.eprintln("thermal: $USAGE")
         return 2
+    }
+    let plan = try { fem.plan()? } catch {
+        e => { std.sys.Stdio.eprintln("thermal: ${fem.describe_plan(e)}"); return 2 },
     }
     let text = try { std.sys.Fs.read_text(path)? } catch {
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("thermal: cannot read '$path'"); return 2 },
@@ -139,15 +143,22 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     try { apply_heat(mut input, simplices)? } catch {
         e => { std.sys.Stdio.eprintln("thermal: ${fem.describe_input(e)}"); return 2 },
     }
+    let parsed = std.perf.now_ns()
     let model = input.model
     let parts = try { references(model)? } catch {
         e => { std.sys.Stdio.eprintln("thermal: ${describe_reference(e)}"); return 2 },
     }
+    let checked = std.perf.now_ns()
     if model.is_transient {
         let ta = try { assemble_transient(model, simplices)? } catch {
             e => { std.sys.Stdio.eprintln("thermal: ${describe_element(e)}"); return 2 },
         }
-        let tr = try { solve_transient(model, simplices, ta, method, parts)? } catch {
+        let assembled = std.perf.now_ns()
+        let tr = try {
+            provide { std.tasks.PoolTasks } {
+                solve_transient(model, simplices, ta, method, plan, parts)?
+            }
+        } catch {
             e => {
                 let reason = match e {
                     .Range => "transient temperatures or fluxes leave the f64 range",
@@ -162,18 +173,39 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 return 1
             },
         }
+        let solved = std.perf.now_ns()
         try { write_transient(model, method, tr)? } catch {
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("thermal: cannot write results"); return 1 },
+        }
+        let written = std.perf.now_ns()
+        if std.sys.Env.var("CATORY_TIMING") is .Some(_) {
+            let parse_ns = parsed - start
+            let references_ns = checked - parsed
+            let assembly_ns = assembled - checked
+            let solve_ns = solved - assembled
+            let tasks = tr.tasks
+            let pcg_ns = tr.pcg_ns
+            let post_ns = tr.post_ns
+            let write_ns = written - solved
+            let total_ns = written - start
+            std.sys.Stdio.eprintln(
+                "timing tasks=$tasks parse_ns=$parse_ns references_ns=$references_ns assembly_ns=$assembly_ns solve_ns=$solve_ns pcg_ns=$pcg_ns post_ns=$post_ns write_ns=$write_ns total_ns=$total_ns",
+            )
         }
         return 0
     }
     let assembly = try { assemble(model, simplices)? } catch {
         e => { std.sys.Stdio.eprintln("thermal: ${describe_element(e)}"); return 2 },
     }
+    let assembled = std.perf.now_ns()
 
     let length = if model.dim == 2 { model.thickness } else { assembly.length }
     let factor = fem.wide(assembly.reference).times(fem.wide(length))
-    let field = try { solve_systems(model, assembly, factor, method)? } catch {
+    let field = try {
+        provide { std.tasks.PoolTasks } {
+            solve_systems(model, assembly, factor, method, plan)?
+        }
+    } catch {
         e => { std.sys.Stdio.eprintln("thermal: ${describe_system(e)}"); return 1 },
     }
 
@@ -218,8 +250,22 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         imbalance: balance.imbalance,
         factor_bytes: field.factor_bytes,
     }
+    let solved = std.perf.now_ns()
     try { write(model, method, results)? } catch {
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("thermal: cannot write results"); return 1 },
+    }
+    let written = std.perf.now_ns()
+    if std.sys.Env.var("CATORY_TIMING") is .Some(_) {
+        let tasks = field.tasks
+        let parse_ns = parsed - start
+        let references_ns = checked - parsed
+        let assembly_ns = assembled - checked
+        let solve_ns = solved - assembled
+        let write_ns = written - solved
+        let total_ns = written - start
+        std.sys.Stdio.eprintln(
+            "timing tasks=$tasks parse_ns=$parse_ns references_ns=$references_ns assembly_ns=$assembly_ns solve_ns=$solve_ns write_ns=$write_ns total_ns=$total_ns",
+        )
     }
     0
 }

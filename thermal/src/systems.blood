@@ -32,6 +32,7 @@ pub struct Field {
     residual: f64,
     /// Largest direct factor among the systems, 0 with the conjugate gradient.
     factor_bytes: u64,
+    tasks: u64,
 }
 
 pub fn Field.temperature(f: Field, node: u64) -> f64 { f.base[node] + f.offset[node] }
@@ -52,7 +53,9 @@ pub fn Field.difference_to(f: Field, node: u64, target: f64) -> f64 {
 /// temperatures it touches), scale, residual test and heat balance, so that
 /// another system, even one sharing a prescribed node, cannot hide its heat.
 /// `factor` is the scalar taken out of `k`.
-pub fn solve_systems(model: Model, assembly: Assembly, factor: fem.Wide, method: fem.Method) -> Field fails { SystemError } {
+pub fn solve_systems(
+    model: Model, assembly: Assembly, factor: fem.Wide, method: fem.Method, plan: fem.Plan,
+) -> Field needs { std.tasks.Tasks } fails { SystemError } {
     let nodes = model.nodes()
     let dim = model.dim
     let has_conv = !model.convections.is_empty()
@@ -103,7 +106,7 @@ pub fn solve_systems(model: Model, assembly: Assembly, factor: fem.Wide, method:
 
     let field = Field {
         base: Vec.new(), offset: fem.zeros(nodes), residual_w: fem.zeros(nodes),
-        free, iterations: 0, residual: 0.0, factor_bytes: 0,
+        free, iterations: 0, residual: 0.0, factor_bytes: 0, tasks: 1u64,
     }
     for node in 0..nodes { field.base.push(model.temperature[node]) }
     // Index of a node in the system being solved, `nodes` outside it.
@@ -190,8 +193,11 @@ pub fn solve_systems(model: Model, assembly: Assembly, factor: fem.Wide, method:
             }
             sub.start.push(sub.col.len())
         }
+        if method is .Pcg {
+            field.tasks = std.num.max(field.tasks, plan.tasks(used.len()))
+        }
         let solution = try {
-            fem.solve_with(sub, fixed.view_of(), relative.view_of(), load.view_of(), factor, method)?
+            fem.solve_planned(sub, fixed.view_of(), relative.view_of(), load.view_of(), factor, method, plan)?
         } catch {
             error => {
                 // The solver names a dof of the system it was given.
