@@ -1147,7 +1147,7 @@ test "step_improves uses the size-aware force floor and refuses above-noise stal
     }
 }
 
-test "stalled_at_noise accepts force-free dofs at the size-aware floor and refuses loaded ones" {
+test "stalled_at_noise accepts force-free and well-resolved loaded dofs at the floor and refuses small loads" {
     let young = 210e9
     let nu = 0.3
     let strain = 0.003
@@ -1171,12 +1171,18 @@ test "stalled_at_noise accepts force-free dofs at the size-aware floor and refus
             terms.view_of(), evaluation.noise.view_of(), external.view_of(),
             fixed.view_of())?
         assert relaxed
-        // A loaded dof is refused even below its floor.
-        external[0] = 1.0
-        let loaded = stalled_at_noise(residual.view_of(), reference.view_of(),
+        // A small loaded dof (noise > 1e-8 * |external|) is refused even below its floor.
+        external[0] = 10.0 * evaluation.noise[0]
+        let small_loaded = stalled_at_noise(residual.view_of(), reference.view_of(),
             terms.view_of(), evaluation.noise.view_of(), external.view_of(),
             fixed.view_of())?
-        assert !loaded
+        assert !small_loaded
+        // A well-resolved loaded dof (noise <= 1e-8 * |external| and |r| <= noise) is accepted.
+        external[0] = 1e9 * evaluation.noise[0]
+        let resolved_loaded = stalled_at_noise(residual.view_of(), reference.view_of(),
+            terms.view_of(), evaluation.noise.view_of(), external.view_of(),
+            fixed.view_of())?
+        assert resolved_loaded
         external[0] = 0.0
         // Above its own floor a force-free dof is refused.
         for i in 0..dofs { residual[i] = 2.0 * evaluation.noise[i] }
@@ -1201,4 +1207,218 @@ test "stalled_at_noise accepts force-free dofs at the size-aware floor and refus
             fixed.view_of())?
         assert fixed_ignored
     }
+}
+
+test "stalled_at_noise enforces double guard on loaded dofs and rejects non-finite external" {
+    let dofs = 6u64
+    let residual: Vec<f64> = fem.zeros(dofs)
+    let reference: Vec<f64> = fem.zeros(dofs)
+    let terms: Vec<f64> = fem.zeros(dofs)
+    let noise: Vec<f64> = fem.zeros(dofs)
+    let external: Vec<f64> = fem.zeros(dofs)
+    let fixed: Vec<bool> = Vec.new()
+    for _ in 0..dofs { fixed.push(false) }
+
+    // (a) Loaded dof with |r_i| <= noise_i and noise_i <= 1e-8 * |external_i| -> accepted.
+    reference[1] = 100.0
+    terms[1] = 100.0
+    external[1] = 100.0
+    noise[1] = 5e-7
+    residual[1] = -4e-7
+    assert std.f64.abs(residual[1]) > std.num.max(NEWTON_TARGET * 100.0, NEWTON_ROUNDING * 100.0)
+    assert std.f64.abs(residual[1]) <= noise[1]
+    assert noise[1] <= LOADED_NOISE_REL_MAX * std.f64.abs(external[1])
+    assert stalled_at_noise(residual.view_of(), reference.view_of(), terms.view_of(),
+        noise.view_of(), external.view_of(), fixed.view_of())?
+
+    // Negative external force and exact boundary noise_i == LOADED_NOISE_REL_MAX * |external_i| -> accepted.
+    external[1] = -100.0
+    noise[1] = LOADED_NOISE_REL_MAX * 100.0
+    residual[1] = noise[1]
+    assert stalled_at_noise(residual.view_of(), reference.view_of(), terms.view_of(),
+        noise.view_of(), external.view_of(), fixed.view_of())?
+
+    // (b) Loaded dof with |r_i| <= noise_i but noise_i > 1e-8 * |external_i| -> refused.
+    external[1] = 100.0
+    noise[1] = 1.0001e-6
+    residual[1] = 5e-7
+    assert std.f64.abs(residual[1]) <= noise[1]
+    assert noise[1] > LOADED_NOISE_REL_MAX * std.f64.abs(external[1])
+    assert !stalled_at_noise(residual.view_of(), reference.view_of(), terms.view_of(),
+        noise.view_of(), external.view_of(), fixed.view_of())?
+
+    // Small load approaching the rounding floor -> refused.
+    external[1] = 1e-6
+    noise[1] = 5e-7
+    residual[1] = 1e-7
+    assert !stalled_at_noise(residual.view_of(), reference.view_of(), terms.view_of(),
+        noise.view_of(), external.view_of(), fixed.view_of())?
+
+    // (c) Loaded dof with noise_i <= 1e-8 * |external_i| but |r_i| > noise_i -> refused.
+    external[1] = 100.0
+    noise[1] = 5e-7
+    residual[1] = 6e-7
+    assert noise[1] <= LOADED_NOISE_REL_MAX * std.f64.abs(external[1])
+    assert std.f64.abs(residual[1]) > noise[1]
+    assert !stalled_at_noise(residual.view_of(), reference.view_of(), terms.view_of(),
+        noise.view_of(), external.view_of(), fixed.view_of())?
+
+    // (d) Non-finite external[i] (NaN, +Inf, -Inf) on a free dof -> NonlinearError.
+    residual[1] = 0.0
+    noise[1] = 1e-9
+    for bad_ext in [std.f64.NAN, std.f64.INFINITY, 0.0 - std.f64.INFINITY] {
+        external[1] = bad_ext
+        let rejected = try {
+            let _ = stalled_at_noise(residual.view_of(), reference.view_of(),
+                terms.view_of(), noise.view_of(), external.view_of(), fixed.view_of())?
+            false
+        } catch {
+            NonlinearError { .. } => true,
+        }
+        assert rejected
+    }
+}
+
+test "summarize_newton_failure classifies loaded-below-noise and unloaded-above-noise dofs" {
+    let dofs = 9u64
+    let residual: Vec<f64> = fem.zeros(dofs)
+    let reference: Vec<f64> = fem.zeros(dofs)
+    let terms: Vec<f64> = fem.zeros(dofs)
+    let noise: Vec<f64> = fem.zeros(dofs)
+    let external: Vec<f64> = fem.zeros(dofs)
+    let fixed: Vec<bool> = Vec.new()
+    for _ in 0..dofs { fixed.push(false) }
+
+    // (a) Loaded dof failing primary acceptance while sitting below its noise
+    // floor with noise > LOADED_NOISE_REL_MAX * |external| (blocks stalled_at_noise).
+    let dof_loaded = 4u64 // node 1, comp 1 (y)
+    reference[dof_loaded] = 100.0
+    terms[dof_loaded] = 100.0
+    noise[dof_loaded] = 1e-9
+    external[dof_loaded] = 0.05
+    residual[dof_loaded] = -5e-10
+    let allowed_loaded = std.num.max(NEWTON_TARGET * 100.0, NEWTON_ROUNDING * 100.0)
+    assert std.f64.abs(residual[dof_loaded]) > allowed_loaded
+    assert std.f64.abs(residual[dof_loaded]) <= noise[dof_loaded]
+    assert noise[dof_loaded] > LOADED_NOISE_REL_MAX * std.f64.abs(external[dof_loaded])
+    assert !stalled_at_noise(residual.view_of(), reference.view_of(), terms.view_of(),
+        noise.view_of(), external.view_of(), fixed.view_of())?
+
+    let s_loaded = summarize_newton_failure(residual.view_of(), reference.view_of(),
+        terms.view_of(), noise.view_of(), external.view_of(), fixed.view_of())?
+    assert s_loaded.failing_dofs == 1
+    assert s_loaded.loaded_failing_dofs == 1
+    assert s_loaded.above_noise_failing_dofs == 0
+    assert s_loaded.worst_dof == dof_loaded
+    assert s_loaded.worst_node == 1
+    assert s_loaded.worst_comp == 1
+    assert s_loaded.worst_abs_residual == 5e-10
+    assert s_loaded.worst_allowed == allowed_loaded
+    assert s_loaded.worst_noise == 1e-9
+    assert s_loaded.worst_external == 0.05
+    assert s_loaded.worst_terms == 100.0
+
+    // (b) Force-free dof failing primary acceptance above its noise floor.
+    residual[dof_loaded] = 0.0
+    external[dof_loaded] = 0.0
+    let dof_free = 8u64 // node 2, comp 2 (z)
+    reference[dof_free] = 10.0
+    terms[dof_free] = 10.0
+    noise[dof_free] = 1e-11
+    external[dof_free] = 0.0
+    residual[dof_free] = 2e-10
+    let allowed_free = std.num.max(NEWTON_TARGET * 10.0, NEWTON_ROUNDING * 10.0)
+    assert std.f64.abs(residual[dof_free]) > allowed_free
+    assert std.f64.abs(residual[dof_free]) > noise[dof_free]
+    assert !stalled_at_noise(residual.view_of(), reference.view_of(), terms.view_of(),
+        noise.view_of(), external.view_of(), fixed.view_of())?
+
+    let s_free = summarize_newton_failure(residual.view_of(), reference.view_of(),
+        terms.view_of(), noise.view_of(), external.view_of(), fixed.view_of())?
+    assert s_free.failing_dofs == 1
+    assert s_free.loaded_failing_dofs == 0
+    assert s_free.above_noise_failing_dofs == 1
+    assert s_free.worst_dof == dof_free
+    assert s_free.worst_node == 2
+    assert s_free.worst_comp == 2
+    assert s_free.worst_abs_residual == 2e-10
+    assert s_free.worst_allowed == allowed_free
+    assert s_free.worst_noise == 1e-11
+    assert s_free.worst_external == 0.0
+    assert s_free.worst_terms == 10.0
+}
+
+test "summarize_newton_failure selects worst failing dof deterministically and rejects non-finite" {
+    let dofs = 12u64
+    let residual: Vec<f64> = fem.zeros(dofs)
+    let reference: Vec<f64> = fem.zeros(dofs)
+    let terms: Vec<f64> = fem.zeros(dofs)
+    let noise: Vec<f64> = fem.zeros(dofs)
+    let external: Vec<f64> = fem.zeros(dofs)
+    let fixed: Vec<bool> = Vec.new()
+    for _ in 0..dofs { fixed.push(false) }
+
+    // Fixed dof with huge residual must be ignored.
+    fixed[0] = true
+    residual[0] = 1e100
+
+    // Failing dof 1 (node 0, comp 1): ratio 1e-10 / (NEWTON_ROUNDING * 100) ≈ 6.67
+    terms[1] = 100.0
+    noise[1] = 1e-9
+    external[1] = 1.0
+    residual[1] = 1e-10
+
+    // Failing dof 7 (node 2, comp 1): higher ratio than dof 1
+    terms[7] = 10.0
+    noise[7] = 1e-11
+    external[7] = 0.0
+    residual[7] = -1e-10
+
+    // Failing dof 11 (node 3, comp 2): exact same ratio as dof 7 -> dof 7 must win by first index
+    terms[11] = 10.0
+    noise[11] = 1e-11
+    external[11] = 2.0
+    residual[11] = 1e-10
+
+    let s_multi = summarize_newton_failure(residual.view_of(), reference.view_of(),
+        terms.view_of(), noise.view_of(), external.view_of(), fixed.view_of())?
+    assert s_multi.failing_dofs == 3
+    assert s_multi.loaded_failing_dofs == 2
+    assert s_multi.above_noise_failing_dofs == 2
+    assert s_multi.worst_dof == 7
+    assert s_multi.worst_node == 2
+    assert s_multi.worst_comp == 1
+    assert s_multi.worst_abs_residual == 1e-10
+    assert s_multi.worst_allowed == NEWTON_ROUNDING * 10.0
+    assert s_multi.worst_noise == 1e-11
+    assert s_multi.worst_external == 0.0
+    assert s_multi.worst_terms == 10.0
+
+    // Zero-allowed fallback: a failing dof with allowed == 0 beats finite ratios,
+    // and among zero-allowed dofs the larger |residual| wins (with first-index tie-break).
+    terms[5] = 0.0
+    reference[5] = 0.0
+    residual[5] = 1e-20
+    terms[9] = 0.0
+    reference[9] = 0.0
+    residual[9] = -5e-20
+    let s_zero = summarize_newton_failure(residual.view_of(), reference.view_of(),
+        terms.view_of(), noise.view_of(), external.view_of(), fixed.view_of())?
+    assert s_zero.failing_dofs == 5
+    assert s_zero.worst_dof == 9
+    assert s_zero.worst_node == 3
+    assert s_zero.worst_comp == 0
+    assert s_zero.worst_allowed == 0.0
+    assert s_zero.worst_abs_residual == 5e-20
+
+    // (d) Non-finite entry on a free dof must fail with NonlinearError.
+    residual[2] = std.f64.INFINITY
+    let rejected = try {
+        let _ = summarize_newton_failure(residual.view_of(), reference.view_of(),
+            terms.view_of(), noise.view_of(), external.view_of(), fixed.view_of())?
+        false
+    } catch {
+        NonlinearError { .. } => true,
+    }
+    assert rejected
 }

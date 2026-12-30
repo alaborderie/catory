@@ -473,9 +473,10 @@ class Article(unittest.TestCase):
                 "10.26190/unsworks/23066",
                 'data-s="wu_public_source"', 'data-s="exploratory_aggregates"',
                 'data-s="exploratory_notice"',
-                "Études exploratoires : tirant élastique Wu et bilan énergie-travail du niveau à huit millimètres",
+                "Études exploratoires : tirant élastique Wu, bilan énergie-travail à huit millimètres et vérification numérique <code>T3-NONAFF-PLAST</code>",
                 "Confrontation élastique exploratoire rétrospective du tirant Wu",
                 "Bilan incrémental énergie-travail conditionnel du niveau <code>h = 8 mm</code>",
+                "Vérification numérique exploratoire <code>",
                 "9,94", "23,04", "-18,72", "-9,04",
                 "15,58", "22,33", "-18,26", "-13,48",
                 "-29,64", "-25,27", "-1,77", "2,26", "faible retrait",
@@ -493,10 +494,19 @@ class Article(unittest.TestCase):
                 "ne mesure aucune dissipation physique",
                 "ne prouve ni stabilité",
                 "identité arithmétique sur les états",
-                "porte sur les sous-pas vrais et leur statut <code>coherent</code>",
+                "porte sur les sous-pas vrais et leur statut <code>cohérent</code>",
+                "plateaux fermés",
                 "Les repères historiques restent conservés",
                 "refusée par le solveur", "aucune relance",
-                "déduit aucun statut ni refus"):
+                "déduit aucun statut ni refus",
+                "R-L1-G1", "T-L0-G1", "T-L1-G1", "T-L2-G1", "T-L1-G2", "T-L1-G4",
+                "2\u202f956,963443396", "ACCORD_SPATIAL_DANS_TOLERANCE",
+                "INVARIANT_AU_PAS_DANS_LA_TOLERANCE", "8,168·10⁻¹⁶",
+                "BORNE_QUADRATURE_RESPECTEE", "-4,086·10⁻⁴", "-2,258·10⁻⁵",
+                "invariant exact exclu de la preuve spatiale",
+                "ΔE_total = ½ U ΔR_x",
+                "Plafond du solveur à 256 nœuds",
+                "ne résout ni les refus et chutes Ep121/h8/first2, ni les refus Mazars gxy"):
             self.assertIn(text, self.text)
         start = self.text.index('<section id="etudes-exploratoires">')
         end = self.text.index('<section id="limites">', start)
@@ -504,6 +514,8 @@ class Article(unittest.TestCase):
         for pattern in (r"\b[A-Z]{3}\d{1,2}(?:_\w+)*\b", r"\bphase\d+(?:_\w+)*\b",
                         r"\b[0-9a-f]{32,}\b", r"/(?:home|Users|root)/", r"\.t3\b"):
             self.assertIsNone(re.search(pattern, section), pattern)
+        self.assertNotIn("platen fermés", section)
+        self.assertNotIn("<code>coherent</code>", section)
         self.assertNotIn("validation expérimentale acquise", section)
         self.assertNotIn("preuve de stabilité", section)
 
@@ -2105,15 +2117,40 @@ class ExploratoryOnly(unittest.TestCase):
                 "Indépendamment de <code>H_R</code> et <code>H_D</code>",
                 "décomposition descriptive",
                 "identité arithmétique sur les états",
-                "porte sur les sous-pas vrais et leur statut <code>coherent</code>",
+                "porte sur les sous-pas vrais et leur statut <code>cohérent</code>",
+                "plateaux fermés",
                 "ne mesure aucune dissipation physique",
                 "ne prouve ni stabilité, ni convergence",
                 "du niveau <code>h = 8 mm</code>",
                 "Les repères historiques restent conservés",
                 "refusée par le solveur",
                 "dernier intervalle accepté reste celui de <code>bisect-2</code>",
-                "Décomposition descriptive du travail trapézoïdal (J)"):
+                "Décomposition descriptive du travail trapézoïdal (J)",
+                'data-p="t3_nonaff_plast/rectangle_analytic/w_exact_J"',
+                'data-p="t3_nonaff_plast/spatial_225mm/status"',
+                'data-p="t3_nonaff_plast/step_invariance_L1/max_delta_inv"',
+                'data-p="t3_nonaff_plast/quadrature/status"',
+                "R-L1-G1", "T-L0-G1", "T-L1-G1", "T-L2-G1", "T-L1-G2", "T-L1-G4",
+                "ACCORD_SPATIAL_DANS_TOLERANCE",
+                "INVARIANT_AU_PAS_DANS_LA_TOLERANCE",
+                "BORNE_QUADRATURE_RESPECTEE",
+                "vérification numérique uniquement dans les tolérances préenregistrées",
+                "aucun essai expérimental n&#x27;est comparé",
+                "ne démontre aucun ordre de convergence",
+                "Béton élastique sans fissuration et acier élastoplastique en adhérence parfaite",
+                "p_obs restant purement descriptif",
+                "maillage non tensoriel, concentrations aux extrémités de barre et bords inclinés non résolues",
+                "invariant exact exclu de la preuve spatiale",
+                "ΔE_total = ½ U ΔR_x",
+                "invariance au pas sous charge monotone sans décharge",
+                "un seuil plastique dans un pas ou un échec Newton pourrait produire FAIL ou NON_CONCLUANT sans prouver l&#x27;absence d&#x27;équilibre",
+                "borne individuelle",
+                "à titre purement descriptif",
+                "Plafond du solveur à 256 nœuds",
+                "ne résout ni les refus et chutes Ep121/h8/first2, ni les refus Mazars gxy"):
             self.assertIn(expected, text)
+        self.assertNotIn("platen fermés", text)
+        self.assertNotIn("<code>coherent</code>", text)
 
     def test_exploratory_source_and_aggregate_mutations_stop_the_section(self):
         agg = "exploratory_aggregates"
@@ -2218,6 +2255,50 @@ class ExploratoryOnly(unittest.TestCase):
             (src, lambda d: d["wu"].update(scope=("phase" + "9/rapport"))),
             (src, lambda d: d["wu"].update(scope=("phase" + "9_rapport"))),
             (src, lambda d: d["wu"].update(scope="a" * 64)),
+            (src, lambda d: d["wu"].update(scope="quatre tirants courts, intervalle 0→10 kN")),
+            (src, lambda d: d["wu"].update(scope="quatre tirants courts, intervalle 10 kN→Pcr")),
+            (agg, lambda d: d["t3_nonaff_plast"].update(verdict="FAIL")),
+            (agg, lambda d: d["t3_nonaff_plast"].update(cases_completed=5)),
+            (agg, lambda d: d["t3_nonaff_plast"].update(cumulative_steps=79)),
+            (agg, lambda d: d["t3_nonaff_plast"].update(solver_max_nodes=512)),
+            (agg, lambda d: d["t3_nonaff_plast"].update(max_residual_N=1e-7)),
+            (agg, lambda d: d["t3_nonaff_plast"].update(extra=1)),
+            (agg, lambda d: d["t3_nonaff_plast"]["cases"][0].update(steps=9)),
+            (agg, lambda d: d["t3_nonaff_plast"]["cases"][3].update(nodes=300)),
+            (agg, lambda d: d["t3_nonaff_plast"]["cases"][1].update(d_steel_cum_J=150.0)),
+            (agg, lambda d: d["t3_nonaff_plast"]["rectangle_analytic"].update(energy_diff_J=1.0)),
+            (agg, lambda d: d["t3_nonaff_plast"]["rectangle_analytic"].update(w_exact_J=2950.0)),
+            (agg, lambda d: d["t3_nonaff_plast"]["spatial_225mm"].update(status="FAIL")),
+            (agg, lambda d: d["t3_nonaff_plast"]["spatial_225mm"].update(decisive=False)),
+            (agg, lambda d: d["t3_nonaff_plast"]["spatial_225mm"].update(exception_used=True)),
+            (agg, lambda d: d["t3_nonaff_plast"]["spatial_225mm"]["observables"][0].update(d12=0.02)),
+            (agg, lambda d: d["t3_nonaff_plast"]["spatial_225mm"]["observables"][0].update(p_obs=2.5)),
+            (agg, lambda d: d["t3_nonaff_plast"]["spatial_300mm"].update(plastic_family_excluded=False)),
+            (agg, lambda d: d["t3_nonaff_plast"]["spatial_300mm"].update(e_total_rx_linked=False)),
+            (agg, lambda d: d["t3_nonaff_plast"]["spatial_300mm"].update(delta_e_total_L1_L0_J=-1.0)),
+            (agg, lambda d: d["t3_nonaff_plast"]["cases"][1].update(r_x_N=1554000.0)),
+            (agg, lambda d: d["t3_nonaff_plast"]["cases"][2].update(e_total_J=2247.0)),
+            (agg, lambda d: d["t3_nonaff_plast"]["step_invariance_L1"].update(status="CONVERGE")),
+            (agg, lambda d: d["t3_nonaff_plast"]["step_invariance_L1"].update(max_delta_inv=1e-5)),
+            (agg, lambda d: d["t3_nonaff_plast"]["step_invariance_L1"].update(monotone_no_unloading=False)),
+            (agg, lambda d: d["t3_nonaff_plast"]["quadrature"].update(status="FAIL")),
+            (agg, lambda d: d["t3_nonaff_plast"]["quadrature"].update(gap_is_physical_dissipation=True)),
+            (agg, lambda d: d["t3_nonaff_plast"]["quadrature"]["l1_sequence"][0].update(gap_J=-0.5)),
+            (agg, lambda d: d["t3_nonaff_plast"]["quadrature"]["l1_sequence"][0].update(w_trap_over_s_e=0.99)),
+            (agg, lambda d: d["t3_nonaff_plast"]["quadrature"]["l1_sequence"][0].update(abs_gap_over_s_e=1e-3)),
+            (agg, lambda d: d["t3_nonaff_plast"]["quadrature"]["cases"][0].update(abs_gap_over_s_e=0.02)),
+            (agg, lambda d: d["t3_nonaff_plast"]["quadrature"]["cases"][0].update(abs_gap_over_s_e=5e-4)),
+            (agg, lambda d: d["t3_nonaff_plast"]["quadrature"]["cases"][1].update(e_plus_d_J=2411.0)),
+            (agg, lambda d: d["t3_nonaff_plast"]["limits"].update(numerical_verification_only=False)),
+            (agg, lambda d: d["t3_nonaff_plast"]["limits"].update(experimental_validation=True)),
+            (agg, lambda d: d["t3_nonaff_plast"]["limits"].update(convergence_order_proven=True)),
+            (agg, lambda d: d["t3_nonaff_plast"]["limits"].update(p_obs_descriptive_only=False)),
+            (agg, lambda d: d["t3_nonaff_plast"]["limits"].update(elastic_concrete_no_cracking=False)),
+            (agg, lambda d: d["t3_nonaff_plast"]["limits"].update(step_convergence_proven=True)),
+            (agg, lambda d: d["t3_nonaff_plast"]["limits"].update(plastic_family_excluded_at_3mm=False)),
+            (agg, lambda d: d["t3_nonaff_plast"]["limits"].update(resolves_ep121_h8_first2=True)),
+            (agg, lambda d: d["t3_nonaff_plast"]["limits"].update(resolves_mazars_gxy=True)),
+            (agg, lambda d: d["t3_nonaff_plast"]["limits"].update(public_raw_data_available=True)),
         ]
         for index, (key, change) in enumerate(changes):
             with self.subTest(mutation=index, key=key):
@@ -2237,7 +2318,24 @@ class ExploratoryOnly(unittest.TestCase):
                 ("Le bilan énergie-travail du niveau h = 8 mm", "Le bilan énergétique"),
                 ("dissipation supplémentaire hors fissuration positive ou nulle",
                  "dissipation négative"),
-                ("durée de la série à retrait élevé", "durée")):
+                ("durée de la série à retrait élevé", "durée"),
+                ("vérification numérique uniquement dans les tolérances préenregistrées",
+                 "validation expérimentale"),
+                ("aucun essai expérimental n'est comparé", "essai comparé"),
+                ("ne démontre aucun ordre de convergence", "démontre l'ordre deux"),
+                ("Béton élastique sans fissuration et acier élastoplastique en adhérence parfaite",
+                 "béton fissuré"),
+                ("p_obs restant purement descriptif", "p_obs asymptotique"),
+                ("maillage non tensoriel, concentrations aux extrémités de barre et bords inclinés non résolues",
+                 "maillage tensoriel"),
+                ("invariant exact exclu de la preuve spatiale", "inclus dans la preuve"),
+                ("ΔE_total = ½ U ΔR_x", "indépendant"),
+                ("invariance au pas sous charge monotone sans décharge", "convergence temporelle"),
+                ("un seuil plastique dans un pas ou un échec Newton pourrait produire FAIL ou NON_CONCLUANT sans prouver l'absence d'équilibre",
+                 "prouve l'absence d'équilibre"),
+                ("Plafond du solveur à 256 nœuds", "sans plafond"),
+                ("ne résout ni les refus et chutes Ep121/h8/first2, ni les refus Mazars gxy",
+                 "résout tous les refus")):
             with self.subTest(notice=old):
                 self.refused({"exploratory_notice": notice.replace(old, new)})
         for token in (("ST" + "N99"), ("ST" + "N99_suite"),

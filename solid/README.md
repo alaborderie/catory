@@ -108,6 +108,7 @@ accepted state:
 
 ```
 # fraction V: iteration K residual_norm R        (nonlinear Newton, each evaluation)
+# fraction V: iteration K newton_failure_diag failing_dofs=F loaded_failing_dofs=L above_noise_failing_dofs=A worst_dof=D worst_node=N worst_comp=C abs_r=R allowed=T noise=E external=X terms=S   (plastic Newton failure only; worst_comp is 0/1/2 for x/y/z)
 # fraction V: newton iterations N accepted_residual_norm R
 # fraction V: newton iterations 0 accepted_residual_norm R   (linear fractions)
 ```
@@ -349,10 +350,14 @@ A closed pipe ends the program with SIGPIPE.
   bound while its response is exactly computable, so the chase always runs.
   When the chase demonstrably stalls — the line search cannot reduce the
   component norm, or the 50-iteration cap is reached — a noise relief
-  accepts the state only if every dof still failing the primary rule is
-  force-free and at or below the rounding scale of its own strain and
-  stress evaluation; a dof with external action, or any dof above its own
-  noise, keeps the primary requirement and the run fails honestly. The
+  accepts the state only if every dof still failing the primary rule sits at
+  or below the rounding scale of its own strain and stress evaluation
+  (`|r_i| <= noise_i`) and, when carrying an external load (`external_i != 0`),
+  also satisfies `noise_i <= 1e-8 * |external_i|` (guaranteeing at least 8
+  digits of relative equilibrium at the machine floor while rejecting small
+  loads near the rounding scale); any dof above its own noise, or any loaded
+  dof whose noise exceeds `1e-8 * |external_i|`, keeps the primary
+  requirement and the run fails honestly. The
   element stress noise is
   `16 eps * E (1 - nu) / ((1 + nu)(1 - 2 nu)) * sum|g| * (travel / size)` in Pa,
   multiplied by the dimensionless nodal `|g|` share and the element force area
@@ -476,7 +481,8 @@ A closed pipe ends the program with SIGPIPE.
 - **Newton, fractions and validation.** Each fraction starts from the previous
   accepted displacement and scaled forces/prescribed displacements, uses the
   same per-dof residual acceptance, component norms, bounded 50-correction
-  Newton, 40-step backtracking line search and noise relief as the plastic path,
+  Newton, 40-step backtracking line search and noise relief (restricted to
+  force-free dofs in the hyperelastic path) as the plastic path,
   and only commits accepted states after every element passes
   `hyperelastic_validate` (finite values, positive `J`, finite energy and
   tangent). A zero-target fraction returns the stress-free reference `u = 0`,
@@ -510,7 +516,9 @@ A closed pipe ends the program with SIGPIPE.
 - A small residual is not a small error on ill-conditioned models.
 - The nonlinear Newton noise floor is a per-element rounding scale in N, not an error estimate or convergence proof.
   step_improves uses it during line search; final acceptance after stagnation is separate,
-  only for force-free dofs at or below their floor, primary rule unchanged. Mixed element sizes
+  primary rule unchanged: every still-failing free dof must sit at or below its floor
+  (`|r_i| <= noise_i`), and in the plastic path a loaded dof also requires
+  `noise_i <= 1e-8 * |external_i|` (force-free only in the hyperelastic path). Mixed element sizes
   get separate size-squared contributions summed at shared nodes, so a coarse
   element's floor can dominate a fine neighbour's roundoff at a shared dof.
 - Weakly coupled systems are judged together, so a very small load can be lost in

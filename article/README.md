@@ -59,8 +59,13 @@ L'extension française des études exploratoires sépare la minuscule source pub
 dérivés originaux `article/exploratory_aggregates.json`, avec la notice
 `article/exploratory_notice.md`. Elle couvre la plage signée H1 sur 0→10 kN, la sensibilité
 d'origine H3, l'inversion de signe sur 10 kN→Pcr pour la série à retrait élevé contextualisée
-par la série à faible retrait et le bilan incrémental énergie-travail conditionnel du niveau
-h = 8 mm, sans chemins privés, empreintes
+par la série à faible retrait, le bilan incrémental énergie-travail conditionnel du niveau
+h = 8 mm et la vérification numérique `T3-NONAFF-PLAST` (6/6 cas complets en 80 pas, béton
+élastique sans fissuration et acier élastoplastique en adhérence parfaite, aucun essai
+expérimental, aucun ordre de convergence démontré, `p_obs` purement descriptif, invariance au
+pas sous charge monotone sans décharge, exclusion de la famille plastique à 3,0 mm et lien
+`ΔE_total = ½ U ΔR_x`, plafond 256 nœuds, sans résolution des problèmes ouverts
+Ep121/h8/`first2` ni Mazars `gxy`), sans chemins privés, empreintes
 privées, rapport brut ni prétention de reproductibilité publique de données absentes. Les
 tests de mutation correspondants figurent dans
 `article/test_article.py`. Aucune donnée brute ni aucun rapport privé n'est copié dans

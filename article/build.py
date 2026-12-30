@@ -5632,6 +5632,8 @@ def exploratory_studies(d):
                              "doi_url", "license", "scope", "third_party_tables_reproduced"}
           and wu_source["doi"] == "10.26190/unsworks/23066"
           and wu_source["year"] == 2010
+          and "0→10 kN" in wu_source["scope"]
+          and "10 kN→Pcr" in wu_source["scope"]
           and wu_source["third_party_tables_reproduced"] is False,
           "la notice publique Wu cite le DOI sans reproduire de tableau tiers")
     aggregates = d.data("exploratory_aggregates")
@@ -5640,7 +5642,7 @@ def exploratory_studies(d):
           and aggregates.get("kind") == "original_derived_aggregates_only"
           and set(aggregates) == {"schema", "kind", "public_replay_available",
                                   "raw_report_published", "private_paths_or_fingerprints",
-                                  "wu", "h8"}
+                                  "wu", "h8", "t3_nonaff_plast"}
           and aggregates["public_replay_available"] is False
           and aggregates["raw_report_published"] is False
           and aggregates["private_paths_or_fingerprints"] is False,
@@ -5659,7 +5661,19 @@ def exploratory_studies(d):
                    "Les refus historiques et le refus unique de bisect-3 restent conservés",
                    "supposée centrée par déduction géométrique",
                    "sous cette hypothèse",
-                   "durée de la série à retrait élevé"):
+                   "durée de la série à retrait élevé",
+                   "vérification numérique uniquement dans les tolérances préenregistrées",
+                   "aucun essai expérimental n'est comparé",
+                   "ne démontre aucun ordre de convergence",
+                   "Béton élastique sans fissuration et acier élastoplastique en adhérence parfaite",
+                   "p_obs restant purement descriptif",
+                   "maillage non tensoriel, concentrations aux extrémités de barre et bords inclinés non résolues",
+                   "invariant exact exclu de la preuve spatiale",
+                   "ΔE_total = ½ U ΔR_x",
+                   "invariance au pas sous charge monotone sans décharge",
+                   "un seuil plastique dans un pas ou un échec Newton pourrait produire FAIL ou NON_CONCLUANT sans prouver l'absence d'équilibre",
+                   "Plafond du solveur à 256 nœuds",
+                   "ne résout ni les refus et chutes Ep121/h8/first2, ni les refus Mazars gxy"):
         claim(phrase in notice_flat, "la notice conserve la limite : " + phrase)
 
     wu = aggregates["wu"]
@@ -5870,6 +5884,294 @@ def exploratory_studies(d):
           and last3["bisect3_interval"] is None,
           "le refus unique de bisect-3 et l'absence de relance restent conservés")
 
+    t3 = aggregates["t3_nonaff_plast"]
+    t3_cases = t3["cases"]
+    t3_rect = t3["rectangle_analytic"]
+    t3_s225 = t3["spatial_225mm"]
+    t3_s300 = t3["spatial_300mm"]
+    t3_step = t3["step_invariance_L1"]
+    t3_quad = t3["quadrature"]
+    t3_lim = t3["limits"]
+    claim(set(t3) == {"campaign", "verdict", "cases_total", "cases_completed", "refusals",
+                      "inconclusive", "cumulative_steps", "solver_max_nodes", "wall_time_s",
+                      "concrete_dissipation_max_J", "concrete_dissipation_tol_J",
+                      "max_residual_N", "residual_tol_N", "u_int_mm", "u_final_mm",
+                      "as_l_fy_J", "cases", "rectangle_analytic", "spatial_225mm",
+                      "spatial_300mm", "step_invariance_L1", "quadrature", "limits"}
+          and len(t3_cases) == 6
+          and all(set(item) == {"id", "domain", "level", "grid", "steps", "nodes",
+                                "t3_elements", "bar_segments", "dofs", "wall_s",
+                                "newton_total", "newton_min", "newton_max",
+                                "max_residual_N", "r_x_N", "e_total_J", "d_steel_cum_J",
+                                "eps_p_avg", "non_aff"} for item in t3_cases)
+          and set(t3_rect) == {"case_id", "w_exact_J", "e_plus_d_J", "energy_diff_J",
+                               "energy_tol_J", "r_x_exact_N", "r_x_diff_N", "r_x_tol_N",
+                               "max_abs_du_x_m", "max_abs_du_y_m", "non_aff", "non_aff_tol",
+                               "trapezoid_non_aff_min", "trapezoid_non_aff_floor"}
+          and set(t3_s225) == {"displacement_mm", "status", "decisive", "abs_tol",
+                               "decay_factor", "plastic_segments", "total_segments",
+                               "transition_documented", "exception_used", "observables"}
+          and set(t3_s300) == {"displacement_mm", "status", "decisive",
+                               "plastic_family_excluded", "plastic_identity_diff_J",
+                               "plastic_identity_tol_J", "e_total_rx_linked", "half_u_m",
+                               "delta_r_x_L1_L0_N", "delta_r_x_L2_L0_N",
+                               "delta_e_total_L1_L0_J", "delta_e_total_L2_L0_J",
+                               "observables"}
+          and set(t3_step) == {"status", "grids", "tol", "max_delta_inv",
+                               "monotone_no_unloading", "observables"}
+          and set(t3_quad) == {"status", "bound", "common_scale_L1_J", "max_grid_diff_L1",
+                               "gap_is_physical_dissipation", "l1_sequence", "cases"}
+          and set(t3_lim) == {"numerical_verification_only", "experimental_validation",
+                              "convergence_order_proven", "p_obs_descriptive_only",
+                              "elastic_concrete_no_cracking",
+                              "elastoplastic_steel_perfect_bond", "single_straight_bar",
+                              "concrete_stresses_checked",
+                              "step_invariance_monotone_no_unloading",
+                              "step_convergence_proven", "plastic_family_excluded_at_3mm",
+                              "resolves_ep121_h8_first2", "resolves_mazars_gxy",
+                              "public_raw_data_available"},
+          "les agrégats T3-NONAFF-PLAST gardent une liste fermée de clés")
+    claim(t3["campaign"] == "T3-NONAFF-PLAST" and t3["verdict"] == "PASS"
+          and t3["cases_total"] == 6 and t3["cases_completed"] == 6
+          and t3["refusals"] == 0 and t3["inconclusive"] == 0
+          and t3["cumulative_steps"] == 80 and t3["solver_max_nodes"] == 256
+          and t3["concrete_dissipation_max_J"] == 0.0
+          and t3["concrete_dissipation_max_J"] <= t3["concrete_dissipation_tol_J"]
+          and t3["max_residual_N"] <= t3["residual_tol_N"]
+          and t3["u_int_mm"] == 2.25 and t3["u_final_mm"] == 3.0
+          and [item["id"] for item in t3_cases] == [
+              "R-L1-G1", "T-L0-G1", "T-L1-G1", "T-L2-G1", "T-L1-G2", "T-L1-G4"]
+          and sum(item["steps"] for item in t3_cases) == t3["cumulative_steps"]
+          and max(item["nodes"] for item in t3_cases) <= t3["solver_max_nodes"]
+          and math.isclose(max(item["max_residual_N"] for item in t3_cases),
+                           t3["max_residual_N"], rel_tol=1e-12)
+          and all(item["newton_min"] <= item["newton_max"]
+                  and item["newton_total"] >= item["steps"] * item["newton_min"]
+                  and math.isclose(item["d_steel_cum_J"],
+                                   t3["as_l_fy_J"] * item["eps_p_avg"], rel_tol=1e-6)
+                  for item in t3_cases),
+          "les six cas T3-NONAFF-PLAST restent complets et cohérents")
+    r_case = t3_cases[0]
+    t3_cases_by_id = {item["id"]: item for item in t3_cases}
+    claim(t3_rect["case_id"] == "R-L1-G1"
+          and t3_rect["energy_diff_J"] == 0.0
+          and t3_rect["energy_diff_J"] <= t3_rect["energy_tol_J"]
+          and math.isclose(t3_rect["w_exact_J"], t3_rect["e_plus_d_J"], abs_tol=1e-12)
+          and math.isclose(t3_rect["e_plus_d_J"],
+                           r_case["e_total_J"] + r_case["d_steel_cum_J"], abs_tol=1e-5)
+          and t3_rect["r_x_diff_N"] == 0.0
+          and t3_rect["r_x_diff_N"] <= t3_rect["r_x_tol_N"]
+          and math.isclose(t3_rect["r_x_exact_N"], r_case["r_x_N"], abs_tol=1e-6)
+          and t3_rect["non_aff"] == r_case["non_aff"]
+          and t3_rect["non_aff"] <= t3_rect["non_aff_tol"]
+          and t3_rect["trapezoid_non_aff_min"] >= t3_rect["trapezoid_non_aff_floor"],
+          "le contrôle analytique rectangle R-L1-G1 reste vérifié dans ses tolérances")
+    obs_keys = {"name", "d01", "d12", "ratio", "decay_threshold",
+                "decay_margin", "abs_margin", "p_obs"}
+    claim(t3_s225["displacement_mm"] == 2.25
+          and t3_s225["status"] == "ACCORD_SPATIAL_DANS_TOLERANCE"
+          and t3_s225["decisive"] is True
+          and t3_s225["abs_tol"] == 1e-2 and t3_s225["decay_factor"] == 0.65
+          and t3_s225["plastic_segments"] == {"L0": 10, "L1": 20, "L2": 40}
+          and t3_s225["total_segments"] == {"L0": 12, "L1": 24, "L2": 48}
+          and t3_s225["transition_documented"] is True
+          and t3_s225["exception_used"] is False
+          and [item["name"] for item in t3_s225["observables"]] == [
+              "R_x", "E_total", "Famille plastique (eps_p_avg)", "non_aff"],
+          "le niveau spatial décisif à 2,25 mm reste conforme au protocole")
+    claim(t3_s300["displacement_mm"] == 3.0
+          and t3_s300["status"] == "ACCORD_SPATIAL_DANS_TOLERANCE"
+          and t3_s300["decisive"] is False
+          and t3_s300["plastic_family_excluded"] is True
+          and t3_s300["plastic_identity_diff_J"] <= t3_s300["plastic_identity_tol_J"]
+          and t3_s300["e_total_rx_linked"] is True
+          and math.isclose(t3_s300["half_u_m"], 0.0015, abs_tol=1e-12)
+          and math.isclose(t3_s300["delta_e_total_L1_L0_J"],
+                           t3_s300["half_u_m"] * t3_s300["delta_r_x_L1_L0_N"], abs_tol=1e-6)
+          and math.isclose(t3_s300["delta_e_total_L2_L0_J"],
+                           t3_s300["half_u_m"] * t3_s300["delta_r_x_L2_L0_N"], abs_tol=1e-6)
+          and math.isclose(t3_s300["delta_r_x_L1_L0_N"],
+                           t3_cases_by_id["T-L1-G1"]["r_x_N"] - t3_cases_by_id["T-L0-G1"]["r_x_N"],
+                           abs_tol=1e-5)
+          and math.isclose(t3_s300["delta_r_x_L2_L0_N"],
+                           t3_cases_by_id["T-L2-G1"]["r_x_N"] - t3_cases_by_id["T-L0-G1"]["r_x_N"],
+                           abs_tol=1e-5)
+          and math.isclose(t3_s300["delta_e_total_L1_L0_J"],
+                           t3_cases_by_id["T-L1-G1"]["e_total_J"] - t3_cases_by_id["T-L0-G1"]["e_total_J"],
+                           abs_tol=1e-5)
+          and math.isclose(t3_s300["delta_e_total_L2_L0_J"],
+                           t3_cases_by_id["T-L2-G1"]["e_total_J"] - t3_cases_by_id["T-L0-G1"]["e_total_J"],
+                           abs_tol=1e-5)
+          and [item["name"] for item in t3_s300["observables"]] == [
+              "R_x", "E_total", "non_aff"],
+          "le niveau complémentaire à 3,0 mm exclut la famille plastique et vérifie ΔE_total = ½ U ΔR_x")
+    for level_label, level_block in (("2,25 mm", t3_s225), ("3,0 mm", t3_s300)):
+        for obs in level_block["observables"]:
+            claim(set(obs) == obs_keys
+                  and obs["d12"] <= t3_s225["abs_tol"]
+                  and obs["d12"] <= obs["decay_threshold"]
+                  and obs["decay_margin"] > 0 and obs["abs_margin"] > 0
+                  and math.isclose(obs["ratio"], obs["d12"] / obs["d01"], abs_tol=1e-3)
+                  and math.isclose(obs["decay_threshold"],
+                                   t3_s225["decay_factor"] * obs["d01"], rel_tol=2e-3)
+                  and math.isclose(obs["decay_margin"],
+                                   obs["decay_threshold"] - obs["d12"], rel_tol=2e-3)
+                  and math.isclose(obs["abs_margin"],
+                                   t3_s225["abs_tol"] - obs["d12"], rel_tol=2e-3)
+                  and math.isclose(obs["p_obs"],
+                                   math.log2(obs["d01"] / obs["d12"]), abs_tol=2e-3),
+                  f"critères spatiaux cohérents à {level_label} pour {obs['name']}")
+    claim(t3_step["status"] == "INVARIANT_AU_PAS_DANS_LA_TOLERANCE"
+          and t3_step["grids"] == ["G1", "G2", "G4"]
+          and t3_step["tol"] == 1e-6
+          and t3_step["monotone_no_unloading"] is True
+          and len(t3_step["observables"]) == 4
+          and all(set(item) == {"name", "delta_225mm", "delta_300mm"}
+                  and 0.0 <= item["delta_225mm"] <= t3_step["tol"]
+                  and 0.0 <= item["delta_300mm"] <= t3_step["tol"]
+                  for item in t3_step["observables"])
+          and math.isclose(
+              max(max(item["delta_225mm"], item["delta_300mm"])
+                  for item in t3_step["observables"]),
+              t3_step["max_delta_inv"], rel_tol=1e-12)
+          and t3_step["max_delta_inv"] <= t3_step["tol"],
+          "l'invariance au pas L1 reste dans la tolérance préenregistrée")
+    l1_seq = t3_quad["l1_sequence"]
+    claim(t3_quad["status"] == "BORNE_QUADRATURE_RESPECTEE"
+          and t3_quad["bound"] == 1e-2
+          and t3_quad["gap_is_physical_dissipation"] is False
+          and [item["grid"] for item in l1_seq] == ["G1", "G2", "G4"]
+          and all(set(item) == {"grid", "w_trap_J", "gap_J", "w_trap_over_s_e",
+                                "gap_over_s_e", "abs_gap_over_s_e", "margin"}
+                  and math.isclose(item["gap_J"],
+                                   item["w_trap_J"] - t3_quad["common_scale_L1_J"],
+                                   abs_tol=1e-6)
+                  and math.isclose(item["w_trap_over_s_e"],
+                                   item["w_trap_J"] / t3_quad["common_scale_L1_J"],
+                                   rel_tol=1e-9)
+                  and math.isclose(item["gap_over_s_e"],
+                                   item["gap_J"] / t3_quad["common_scale_L1_J"],
+                                   rel_tol=2e-3)
+                  and math.isclose(item["abs_gap_over_s_e"],
+                                   abs(item["gap_J"]) / t3_quad["common_scale_L1_J"],
+                                   rel_tol=2e-3)
+                  and item["abs_gap_over_s_e"] <= t3_quad["bound"]
+                  and math.isclose(item["margin"],
+                                   t3_quad["bound"] - item["abs_gap_over_s_e"],
+                                   rel_tol=2e-3)
+                  for item in l1_seq)
+          and l1_seq[0]["abs_gap_over_s_e"] > l1_seq[1]["abs_gap_over_s_e"]
+          > l1_seq[2]["abs_gap_over_s_e"]
+          and math.isclose(t3_quad["max_grid_diff_L1"],
+                           abs(l1_seq[2]["gap_over_s_e"] - l1_seq[0]["gap_over_s_e"]),
+                           rel_tol=1e-3)
+          and len(t3_quad["cases"]) == 6
+          and all(set(item) == {"id", "e_plus_d_J", "w_trap_J", "gap_J",
+                                "abs_gap_over_s_e", "margin"}
+                  and item["id"] in t3_cases_by_id
+                  and math.isclose(
+                      item["e_plus_d_J"],
+                      t3_cases_by_id[item["id"]]["e_total_J"]
+                      + t3_cases_by_id[item["id"]]["d_steel_cum_J"],
+                      abs_tol=1e-5)
+                  and math.isclose(item["gap_J"], item["w_trap_J"] - item["e_plus_d_J"],
+                                   abs_tol=1e-6)
+                  and math.isclose(item["abs_gap_over_s_e"],
+                                   abs(item["gap_J"]) / item["e_plus_d_J"],
+                                   rel_tol=2e-3)
+                  and item["abs_gap_over_s_e"] <= t3_quad["bound"]
+                  and math.isclose(item["margin"],
+                                   t3_quad["bound"] - item["abs_gap_over_s_e"],
+                                   rel_tol=2e-3)
+                  for item in t3_quad["cases"]),
+          "le diagnostic de quadrature T3-NONAFF-PLAST respecte sa borne")
+    claim(t3_lim["numerical_verification_only"] is True
+          and t3_lim["experimental_validation"] is False
+          and t3_lim["convergence_order_proven"] is False
+          and t3_lim["p_obs_descriptive_only"] is True
+          and t3_lim["elastic_concrete_no_cracking"] is True
+          and t3_lim["elastoplastic_steel_perfect_bond"] is True
+          and t3_lim["single_straight_bar"] is True
+          and t3_lim["concrete_stresses_checked"] is False
+          and t3_lim["step_invariance_monotone_no_unloading"] is True
+          and t3_lim["step_convergence_proven"] is False
+          and t3_lim["plastic_family_excluded_at_3mm"] is True
+          and t3_lim["resolves_ep121_h8_first2"] is False
+          and t3_lim["resolves_mazars_gxy"] is False
+          and t3_lim["public_raw_data_available"] is False,
+          "les limites T3-NONAFF-PLAST restent déclarées sans sur-revendication")
+
+    t3_case_rows = []
+    for index in range(6):
+        p = f"t3_nonaff_plast/cases/{index}/"
+        t3_case_rows.append([
+            f'<code>{d.s("exploratory_aggregates", p + "id")}</code>',
+            f'{d.s("exploratory_aggregates", p + "domain")} / '
+            f'<code>{d.s("exploratory_aggregates", p + "level")}</code> / '
+            f'<code>{d.s("exploratory_aggregates", p + "grid")}</code>',
+            d.n("exploratory_aggregates", p + "steps"),
+            f'{d.n("exploratory_aggregates", p + "nodes")} / '
+            f'{d.n("exploratory_aggregates", p + "t3_elements")} / '
+            f'{d.n("exploratory_aggregates", p + "bar_segments")} / '
+            f'{d.n("exploratory_aggregates", p + "dofs")}',
+            d.n("exploratory_aggregates", p + "max_residual_N", "s4"),
+            d.n("exploratory_aggregates", p + "r_x_N", "f6"),
+            d.n("exploratory_aggregates", p + "e_total_J", "f6"),
+            d.n("exploratory_aggregates", p + "d_steel_cum_J", "f6"),
+            d.n("exploratory_aggregates", p + "eps_p_avg", "f9"),
+            d.n("exploratory_aggregates", p + "non_aff", "s4" if index == 0 else "f9"),
+        ])
+
+    t3_s225_rows = []
+    for index in range(4):
+        p = f"t3_nonaff_plast/spatial_225mm/observables/{index}/"
+        t3_s225_rows.append([
+            f'<code>{d.s("exploratory_aggregates", p + "name")}</code>',
+            d.n("exploratory_aggregates", p + "d01", "s4"),
+            d.n("exploratory_aggregates", p + "d12", "s4"),
+            d.n("exploratory_aggregates", p + "ratio", "f3"),
+            d.n("exploratory_aggregates", p + "decay_threshold", "s4"),
+            d.n("exploratory_aggregates", p + "decay_margin", "s4"),
+            d.n("exploratory_aggregates", p + "abs_margin", "s4"),
+            d.n("exploratory_aggregates", p + "p_obs", "f3"),
+        ])
+
+    t3_s300_rows = []
+    for index in range(3):
+        p = f"t3_nonaff_plast/spatial_300mm/observables/{index}/"
+        t3_s300_rows.append([
+            f'<code>{d.s("exploratory_aggregates", p + "name")}</code>',
+            d.n("exploratory_aggregates", p + "d01", "s4"),
+            d.n("exploratory_aggregates", p + "d12", "s4"),
+            d.n("exploratory_aggregates", p + "ratio", "f3"),
+            d.n("exploratory_aggregates", p + "decay_threshold", "s4"),
+            d.n("exploratory_aggregates", p + "decay_margin", "s4"),
+            d.n("exploratory_aggregates", p + "abs_margin", "s4"),
+            d.n("exploratory_aggregates", p + "p_obs", "f3"),
+        ])
+
+    t3_step_rows = []
+    for index in range(4):
+        p = f"t3_nonaff_plast/step_invariance_L1/observables/{index}/"
+        t3_step_rows.append([
+            f'<code>{d.s("exploratory_aggregates", p + "name")}</code>',
+            d.n("exploratory_aggregates", p + "delta_225mm", "s4"),
+            d.n("exploratory_aggregates", p + "delta_300mm", "s4"),
+        ])
+
+    t3_quad_rows = []
+    for index in range(3):
+        p = f"t3_nonaff_plast/quadrature/l1_sequence/{index}/"
+        t3_quad_rows.append([
+            f'<code>{d.s("exploratory_aggregates", p + "grid")}</code>',
+            d.n("exploratory_aggregates", p + "w_trap_J", "f9"),
+            d.n("exploratory_aggregates", p + "gap_J", "f9"),
+            d.n("exploratory_aggregates", p + "w_trap_over_s_e", "f12"),
+            d.n("exploratory_aggregates", p + "gap_over_s_e", "s6"),
+            d.n("exploratory_aggregates", p + "abs_gap_over_s_e", "s4"),
+            d.n("exploratory_aggregates", p + "margin", "s4"),
+        ])
+
     rows = []
     for index in range(3):
         p = f"h8/intervals/{index}/"
@@ -5893,7 +6195,7 @@ def exploratory_studies(d):
     ])
 
     return f"""
-<section id="etudes-exploratoires"><h2>Études exploratoires : tirant élastique Wu et bilan énergie-travail du niveau à huit millimètres</h2>
+<section id="etudes-exploratoires"><h2>Études exploratoires : tirant élastique Wu, bilan énergie-travail à huit millimètres et vérification numérique <code>T3-NONAFF-PLAST</code></h2>
 <p>Cette extension sépare une minuscule source publique bibliographique
 <code>article/wu_elastic_source.json</code> {d.ref("wu_public_source")} des agrégats dérivés originaux
 <code>article/exploratory_aggregates.json</code> {d.ref("exploratory_aggregates")}, avec la notice
@@ -5995,12 +6297,12 @@ L'unique tentative <code>bisect-3</code> est refusée par le solveur avec le cod
 <code>{d.n("exploratory_aggregates", "h8/window_max", "f2")}</code>, les
 {d.n("exploratory_aggregates", "h8/substeps_total")} sous-pas vrais
 ({d.n("exploratory_aggregates", "h8/substeps_bisect1")} pour <code>bisect-1</code> et
-{d.n("exploratory_aggregates", "h8/substeps_bisect2")} pour <code>bisect-2</code>) sont tous
-<code>coherent</code> sous les seules hypothèses <code>H_R</code> (résultante entre les bornes imprimées
+{d.n("exploratory_aggregates", "h8/substeps_bisect2")} pour <code>bisect-2</code>) reçoivent tous le statut
+<code>cohérent</code> sous les seules hypothèses <code>H_R</code> (résultante entre les bornes imprimées
 sur le sous-pas non imprimé), <code>H_D</code> (dissipation supplémentaire hors fissuration positive ou nulle) et d'équilibre supposé. Indépendamment de <code>H_R</code> et <code>H_D</code>, les
 {d.n("exploratory_aggregates", "h8/energy_recomposition_states")} états de recomposition d'énergie et
 les {d.n("exploratory_aggregates", "h8/reaction_controls")} contrôles de réaction réussissent tous, avec
-{d.n("exploratory_aggregates", "h8/closed_platens")} platen fermés et
+{d.n("exploratory_aggregates", "h8/closed_platens")} plateaux fermés et
 {d.n("exploratory_aggregates", "h8/open_platens")} ouvert {d.ref("exploratory_aggregates")}. Ni
 <code>H_R</code> ni <code>H_D</code> ne sont observables depuis la sortie standard. La marge minimale
 <code>M − B</code> vaut {d.n("exploratory_aggregates", "h8/min_margin_M_minus_B_J", "s9")} J, avec
@@ -6012,7 +6314,7 @@ n'est pas une borne d'erreur.</p>
 <p>La décomposition descriptive du travail trapézoïdal entre <code>bisect-2</code> complet, <code>bisect-2</code>
 restreint aux bornes communes et <code>bisect-1</code> est une identité arithmétique sur les états
 imprimés ; elle ne déduit aucun statut ni refus. La cohérence conditionnelle sous <code>H_R</code>,
-<code>H_D</code> et l'équilibre supposé porte sur les sous-pas vrais et leur statut <code>coherent</code>,
+<code>H_D</code> et l'équilibre supposé porte sur les sous-pas vrais et leur statut <code>cohérent</code>,
 pas sur cette identité arithmétique {d.ref("exploratory_aggregates")}. L'écart total de
 {d.n("exploratory_aggregates", "h8/work_J/total_difference", "s9")} J se décompose en
 {d.n("exploratory_aggregates", "h8/work_J/quadrature_difference", "s9")} J de quadrature et
@@ -6027,10 +6329,140 @@ sans dépassement, mais ne prouvent pas <code>H_R</code>.</p>
        ["intervalle", "base", "fin restreint", "fin complet", "Δ quadrature", "Δ états", "Δ total"],
        rows, d.ref("exploratory_aggregates"))}
 <p>Limites : seuls les états finaux acceptés sont disponibles, sans chemin de force, itérés Newton ni
-historique de résidus ; seule la résultante verticale des platen fermés travaille ; aucun contrôle de
+historique de résidus ; seule la résultante verticale des plateaux fermés travaille ; aucun contrôle de
 <code>gap</code> n'est appliqué et la décomposition ne sépare pas les erreurs internes non imprimées. Ce
 bilan énergie-travail ne mesure aucune dissipation physique et ne prouve ni stabilité, ni convergence
 spatiale ou temporelle, ni snap-back, ni validation expérimentale, ni causalité
+{d.ref("exploratory_notice")}.</p>
+
+<h3>Vérification numérique exploratoire <code>{d.s("exploratory_aggregates", "t3_nonaff_plast/campaign")}</code></h3>
+<p>Cette sous-section intègre les agrégats dérivés hors ligne de la campagne
+<code>{d.s("exploratory_aggregates", "t3_nonaff_plast/campaign")}</code>
+({d.n("exploratory_aggregates", "t3_nonaff_plast/cases_completed")}/{d.n("exploratory_aggregates", "t3_nonaff_plast/cases_total")}
+cas complets, {d.n("exploratory_aggregates", "t3_nonaff_plast/cumulative_steps")} pas cumulés,
+{d.n("exploratory_aggregates", "t3_nonaff_plast/refusals")} refus,
+{d.n("exploratory_aggregates", "t3_nonaff_plast/inconclusive")} cas non conclus, durée murale cumulée
+{d.n("exploratory_aggregates", "t3_nonaff_plast/wall_time_s", "f3")} s) au verdict agrégé
+<code>{d.s("exploratory_aggregates", "t3_nonaff_plast/verdict")}</code> {d.ref("exploratory_aggregates")}.
+Il s'agit d'une {d.lit("exploratory_notice", "vérification numérique uniquement dans les tolérances préenregistrées")} :
+{d.lit("exploratory_notice", "aucun essai expérimental n'est comparé")} et ce statut
+{d.lit("exploratory_notice", "ne démontre aucun ordre de convergence")}. Tous les cas vérifient une dissipation
+béton nulle ({d.n("exploratory_aggregates", "t3_nonaff_plast/concrete_dissipation_max_J", "f0")} J ≤
+{d.n("exploratory_aggregates", "t3_nonaff_plast/concrete_dissipation_tol_J", "s1")} J) et un résidu maximal
+de {d.n("exploratory_aggregates", "t3_nonaff_plast/max_residual_N", "s4")} N sous le plancher de tolérance
+{d.n("exploratory_aggregates", "t3_nonaff_plast/residual_tol_N", "s1")} N.</p>
+{table("Six cas T3-NONAFF-PLAST et états finaux à déplacement final imposé",
+       ["cas", "domaine / niveau / grille", "pas", "nœuds / T3 / segments / DDL", "résidu max (N)",
+        "<code>R_x</code> (N)", "<code>E_total</code> (J)", "<code>D_steel_cum</code> (J)",
+        "<code>eps_p_avg</code>", "<code>non_aff</code>"],
+       t3_case_rows, d.ref("exploratory_aggregates"))}
+<p>Contrôle analytique rectangle (<code>{d.s("exploratory_aggregates", "t3_nonaff_plast/rectangle_analytic/case_id")}</code>) :
+<code>W_exact</code> = {d.n("exploratory_aggregates", "t3_nonaff_plast/rectangle_analytic/w_exact_J", "f9")} J et
+<code>E_total + D_steel_cum</code> =
+{d.n("exploratory_aggregates", "t3_nonaff_plast/rectangle_analytic/e_plus_d_J", "f9")} J, soit un écart de
+{d.n("exploratory_aggregates", "t3_nonaff_plast/rectangle_analytic/energy_diff_J", "f0")} J
+(≤ {d.n("exploratory_aggregates", "t3_nonaff_plast/rectangle_analytic/energy_tol_J", "s7")} J) ; réaction
+analytique et pilotée {d.n("exploratory_aggregates", "t3_nonaff_plast/rectangle_analytic/r_x_exact_N", "f6")} N
+(écart {d.n("exploratory_aggregates", "t3_nonaff_plast/rectangle_analytic/r_x_diff_N", "f0")} N ≤
+{d.n("exploratory_aggregates", "t3_nonaff_plast/rectangle_analytic/r_x_tol_N", "f6")} N) ; erreurs maximales de
+déplacement <code>|Δu_x|</code> =
+{d.n("exploratory_aggregates", "t3_nonaff_plast/rectangle_analytic/max_abs_du_x_m", "s4")} m et
+<code>|Δu_y|</code> =
+{d.n("exploratory_aggregates", "t3_nonaff_plast/rectangle_analytic/max_abs_du_y_m", "s4")} m ;
+<code>non_aff</code> = {d.n("exploratory_aggregates", "t3_nonaff_plast/rectangle_analytic/non_aff", "s4")}
+(≤ {d.n("exploratory_aggregates", "t3_nonaff_plast/rectangle_analytic/non_aff_tol", "s1")}). Sur les trapèzes,
+<code>non_aff</code> reste au moins égal à
+{d.n("exploratory_aggregates", "t3_nonaff_plast/rectangle_analytic/trapezoid_non_aff_min", "f5")}
+(≥ {d.n("exploratory_aggregates", "t3_nonaff_plast/rectangle_analytic/trapezoid_non_aff_floor", "s1")})
+{d.ref("exploratory_aggregates")}.</p>
+<p>Évaluation spatiale décisive à
+{d.n("exploratory_aggregates", "t3_nonaff_plast/spatial_225mm/displacement_mm", "f2")} mm : la plastification
+partielle est vérifiée sur les trois maillages
+({d.n("exploratory_aggregates", "t3_nonaff_plast/spatial_225mm/plastic_segments/L0")}/{d.n("exploratory_aggregates", "t3_nonaff_plast/spatial_225mm/total_segments/L0")}
+segments en <code>L0</code>,
+{d.n("exploratory_aggregates", "t3_nonaff_plast/spatial_225mm/plastic_segments/L1")}/{d.n("exploratory_aggregates", "t3_nonaff_plast/spatial_225mm/total_segments/L1")}
+en <code>L1</code> et
+{d.n("exploratory_aggregates", "t3_nonaff_plast/spatial_225mm/plastic_segments/L2")}/{d.n("exploratory_aggregates", "t3_nonaff_plast/spatial_225mm/total_segments/L2")}
+en <code>L2</code>). Les critères préenregistrés d'accord absolu
+(<code>d12</code> ≤ {d.n("exploratory_aggregates", "t3_nonaff_plast/spatial_225mm/abs_tol", "s1")}) et de
+décroissance (<code>d12</code> ≤
+{d.n("exploratory_aggregates", "t3_nonaff_plast/spatial_225mm/decay_factor", "f2")} <code>d01</code>) sont
+satisfaits directement sans exception, donnant le statut
+<code>{d.s("exploratory_aggregates", "t3_nonaff_plast/spatial_225mm/status")}</code> ;
+<code>p_obs</code> reste purement descriptif {d.ref("exploratory_aggregates")}.</p>
+{table(f'Évaluation spatiale décisive à {d.n("exploratory_aggregates", "t3_nonaff_plast/spatial_225mm/displacement_mm", "f2")} mm (statut <code>{d.s("exploratory_aggregates", "t3_nonaff_plast/spatial_225mm/status")}</code>)',
+       ["observable", "<code>d01</code>", "<code>d12</code>", "ratio <code>d12/d01</code>",
+        f'seuil {d.n("exploratory_aggregates", "t3_nonaff_plast/spatial_225mm/decay_factor", "f2")} <code>d01</code>',
+        "marge décroissance", "marge absolue",
+        "<code>p_obs</code> descriptif"],
+       t3_s225_rows, d.ref("exploratory_aggregates"))}
+<p>Évaluation spatiale complémentaire à
+{d.n("exploratory_aggregates", "t3_nonaff_plast/spatial_300mm/displacement_mm", "f1")} mm : sous
+plastification totale monotone, l'identité plastique est exacte à
+{d.n("exploratory_aggregates", "t3_nonaff_plast/spatial_300mm/plastic_identity_diff_J", "s4")} J
+(≤ {d.n("exploratory_aggregates", "t3_nonaff_plast/spatial_300mm/plastic_identity_tol_J", "s4")} J) ; la
+famille plastique est donc un {d.lit("exploratory_notice", "invariant exact exclu de la preuve spatiale")}.
+De plus, <code>E_total</code> et <code>R_x</code> vérifient la dépendance
+<code>{d.lit("exploratory_notice", "ΔE_total = ½ U ΔR_x")}</code> avec <code>½ U</code> =
+{d.n("exploratory_aggregates", "t3_nonaff_plast/spatial_300mm/half_u_m", "f4")} m :
+{d.n("exploratory_aggregates", "t3_nonaff_plast/spatial_300mm/delta_e_total_L1_L0_J", "f6")} J pour
+{d.n("exploratory_aggregates", "t3_nonaff_plast/spatial_300mm/delta_r_x_L1_L0_N", "f6")} N entre
+<code>L1</code> et <code>L0</code>, et
+{d.n("exploratory_aggregates", "t3_nonaff_plast/spatial_300mm/delta_e_total_L2_L0_J", "f6")} J pour
+{d.n("exploratory_aggregates", "t3_nonaff_plast/spatial_300mm/delta_r_x_L2_L0_N", "f6")} N entre
+<code>L2</code> et <code>L0</code>. Elles sont donc rapportées comme une famille liée, en complément du niveau
+décisif, au statut <code>{d.s("exploratory_aggregates", "t3_nonaff_plast/spatial_300mm/status")}</code>
+{d.ref("exploratory_aggregates")}.</p>
+{table(f'Évaluation spatiale complémentaire à {d.n("exploratory_aggregates", "t3_nonaff_plast/spatial_300mm/displacement_mm", "f1")} mm (famille plastique exclue, statut <code>{d.s("exploratory_aggregates", "t3_nonaff_plast/spatial_300mm/status")}</code>)',
+       ["observable", "<code>d01</code>", "<code>d12</code>", "ratio <code>d12/d01</code>",
+        f'seuil {d.n("exploratory_aggregates", "t3_nonaff_plast/spatial_225mm/decay_factor", "f2")} <code>d01</code>',
+        "marge décroissance", "marge absolue",
+        "<code>p_obs</code> descriptif"],
+       t3_s300_rows, d.ref("exploratory_aggregates"))}
+<p>Invariance au pas de chargement en <code>L1</code> (grilles <code>G1</code>, <code>G2</code>,
+<code>G4</code>) : sous charge monotone sans décharge, l'écart normalisé maximal <code>Δ_inv</code> atteint
+{d.n("exploratory_aggregates", "t3_nonaff_plast/step_invariance_L1/max_delta_inv", "s4")} sous le seuil
+{d.n("exploratory_aggregates", "t3_nonaff_plast/step_invariance_L1/tol", "s1")}, au statut
+<code>{d.s("exploratory_aggregates", "t3_nonaff_plast/step_invariance_L1/status")}</code> ; cette
+{d.lit("exploratory_notice", "invariance au pas sous charge monotone sans décharge")} ne démontre jamais une
+convergence temporelle {d.ref("exploratory_aggregates")}.</p>
+{table('Invariance au pas en <code>L1</code> sur les grilles <code>G1</code>, <code>G2</code> et <code>G4</code>',
+       ["observable",
+        f'<code>Δ_inv</code> à {d.n("exploratory_aggregates", "t3_nonaff_plast/spatial_225mm/displacement_mm", "f2")} mm',
+        f'<code>Δ_inv</code> à {d.n("exploratory_aggregates", "t3_nonaff_plast/spatial_300mm/displacement_mm", "f1")} mm'],
+       t3_step_rows, d.ref("exploratory_aggregates"))}
+<p>Diagnostic de quadrature et bilan de travail : chacun des
+{d.n("exploratory_aggregates", "t3_nonaff_plast/cases_total")} cas vérifie la borne individuelle
+<code>|gap_J|/S_E,case</code> ≤
+{d.n("exploratory_aggregates", "t3_nonaff_plast/quadrature/bound", "s1")}, donnant le statut
+<code>{d.s("exploratory_aggregates", "t3_nonaff_plast/quadrature/status")}</code>. Sur l'échelle commune
+<code>L1</code> <code>S_E</code> =
+{d.n("exploratory_aggregates", "t3_nonaff_plast/quadrature/common_scale_L1_J", "f9")} J, le rapport
+<code>gap_J/S_E</code> passe de
+{d.n("exploratory_aggregates", "t3_nonaff_plast/quadrature/l1_sequence/0/gap_over_s_e", "s4")}
+(<code>G1</code>) à
+{d.n("exploratory_aggregates", "t3_nonaff_plast/quadrature/l1_sequence/1/gap_over_s_e", "s4")}
+(<code>G2</code>) puis
+{d.n("exploratory_aggregates", "t3_nonaff_plast/quadrature/l1_sequence/2/gap_over_s_e", "s4")}
+(<code>G4</code>) ; à titre purement descriptif, l'écart maximal entre grilles <code>L1</code> (paire
+<code>G1</code>–<code>G4</code>) vaut
+{d.n("exploratory_aggregates", "t3_nonaff_plast/quadrature/max_grid_diff_L1", "s6")}, et <code>gap_J</code>
+n'est pas une dissipation physique {d.ref("exploratory_aggregates")}.</p>
+{table(f'Séquence de quadrature en <code>L1</code> (statut <code>{d.s("exploratory_aggregates", "t3_nonaff_plast/quadrature/status")}</code>)',
+       ["grille", "<code>W_trap</code> (J)", "<code>gap_J</code> (J)", "<code>W_trap/S_E</code>",
+        "<code>gap_J/S_E</code>", "<code>|gap_J|/S_E</code>", "marge"],
+       t3_quad_rows, d.ref("exploratory_aggregates"))}
+<p>Limites de <code>{d.s("exploratory_aggregates", "t3_nonaff_plast/campaign")}</code> :
+{d.lit("exploratory_notice", "Béton élastique sans fissuration et acier élastoplastique en adhérence parfaite")}
+sur une seule barre droite, sans endommagement ni contrôle des contraintes béton ; trois maillages emboîtés
+seulement, {d.lit("exploratory_notice", "p_obs restant purement descriptif")}, avec
+{d.lit("exploratory_notice", "maillage non tensoriel, concentrations aux extrémités de barre et bords inclinés non résolues")} ;
+trois grilles de pas seulement sans convergence de pas démontrée, et
+{d.lit("exploratory_notice", "un seuil plastique dans un pas ou un échec Newton pourrait produire FAIL ou NON_CONCLUANT sans prouver l'absence d'équilibre")} ;
+agrégats dérivés hors ligne sans publication du rapport brut ;
+{d.lit("exploratory_notice", "Plafond du solveur à 256 nœuds")} en dense direct sans raffinement au-delà de
+<code>L2</code> ; enfin, cette vérification
+{d.lit("exploratory_notice", "ne résout ni les refus et chutes Ep121/h8/first2, ni les refus Mazars gxy")}
 {d.ref("exploratory_notice")}.</p>
 </section>"""
 

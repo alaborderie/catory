@@ -35,6 +35,13 @@ const NEWTON_STRAIN_ROUNDOFF: f64 = 16.0
 /// IEEE-754 f64 machine epsilon, 2^-52 (same value as PLASTIC_MACHINE_EPS).
 const NEWTON_MACHINE_EPS: f64 = 2.220446049250313e-16
 
+/// Maximum ratio of per-dof rounding noise to external force magnitude for
+/// which a loaded free dof may be accepted by `stalled_at_noise` after a
+/// stalled chase. Combined with `|r_i| <= noise_i`, this guarantees at least
+/// 8 significant digits of relative equilibrium (`|r_i| <= 1e-8 * |external_i|`)
+/// while continuing to reject small loads near the rounding floor.
+const LOADED_NOISE_REL_MAX: f64 = 1e-8
+
 /// Failure of the nonlinear solve. `fraction` and `iteration` are always named
 /// in the diagnostic.
 pub struct NonlinearError {
@@ -417,11 +424,14 @@ fn step_improves(
     progress
 }
 
-/// Noise relief after a stalled chase: true when every dof that fails the
-/// primary acceptance is force-free and sits at or below the rounding scale
-/// of its own strain and stress evaluation. A dof with external action, or
-/// any dof above its own noise, keeps the primary requirement and the run
-/// fails honestly.
+/// Noise relief after a stalled chase: true when every free dof that fails the
+/// primary acceptance sits at or below the rounding scale of its own strain
+/// and stress evaluation (`|r_i| <= noise_i`), and any loaded dof among them
+/// also satisfies `noise_i <= LOADED_NOISE_REL_MAX * |external_i|` (guaranteeing
+/// `|r_i| <= noise_i <= 1e-8 * |external_i|`, at least 8 digits of relative
+/// equilibrium at the machine floor). Any dof above its own noise, or any
+/// loaded dof whose noise exceeds `1e-8 * |external_i|`, keeps the primary
+/// requirement and the run fails honestly.
 fn stalled_at_noise(
     residual: [f64], reference: [f64], terms: [f64], noise: [f64],
     external: [f64], fixed: [bool],
@@ -430,7 +440,8 @@ fn stalled_at_noise(
     for i in 0..count {
         if fixed[i] { continue }
         if !std.f64.is_finite(residual[i]) || !std.f64.is_finite(terms[i])
-            || !std.f64.is_finite(reference[i]) || !std.f64.is_finite(noise[i]) {
+            || !std.f64.is_finite(reference[i]) || !std.f64.is_finite(noise[i])
+            || !std.f64.is_finite(external[i]) {
             fail NonlinearError { fraction: 0.0, iteration: 0, reason: "non-finite residual" }
         }
         let allowed = std.num.max(
@@ -438,11 +449,118 @@ fn stalled_at_noise(
             NEWTON_ROUNDING * terms[i],
         )
         if !(std.f64.abs(residual[i]) <= allowed) {
-            if external[i] != 0.0 { return false }
             if !(std.f64.abs(residual[i]) <= noise[i]) { return false }
+            if external[i] != 0.0 {
+                let bound = LOADED_NOISE_REL_MAX * std.f64.abs(external[i])
+                if !(noise[i] <= bound) { return false }
+            }
         }
     }
     true
+}
+
+struct NewtonFailureSummary {
+    failing_dofs: u64,
+    loaded_failing_dofs: u64,
+    above_noise_failing_dofs: u64,
+    worst_dof: u64,
+    worst_node: u64,
+    worst_comp: u64,
+    worst_abs_residual: f64,
+    worst_allowed: f64,
+    worst_noise: f64,
+    worst_external: f64,
+    worst_terms: f64,
+}
+
+/// Read-only per-dof summary for a Newton non-convergence diagnostic.
+/// Counts free dofs failing the primary acceptance rule and identifies the
+/// worst failing dof (maximizing |residual| / allowed when allowed > 0, or
+/// |residual| with deterministic first-index tie-breaking).
+fn summarize_newton_failure(
+    residual: [f64], reference: [f64], terms: [f64], noise: [f64],
+    external: [f64], fixed: [bool],
+) -> NewtonFailureSummary fails { NonlinearError } {
+    let count = residual.len()
+    let failing_dofs = 0u64
+    let loaded_failing_dofs = 0u64
+    let above_noise_failing_dofs = 0u64
+    let worst_dof = 0u64
+    let worst_abs_residual = 0.0f64
+    let worst_allowed = 0.0f64
+    let worst_noise = 0.0f64
+    let worst_external = 0.0f64
+    let worst_terms = 0.0f64
+    for i in 0..count {
+        if fixed[i] { continue }
+        if !std.f64.is_finite(residual[i]) || !std.f64.is_finite(terms[i])
+            || !std.f64.is_finite(reference[i]) || !std.f64.is_finite(noise[i])
+            || !std.f64.is_finite(external[i]) {
+            fail NonlinearError { fraction: 0.0, iteration: 0, reason: "non-finite residual" }
+        }
+        let allowed = std.num.max(
+            NEWTON_TARGET * std.f64.abs(reference[i]),
+            NEWTON_ROUNDING * terms[i],
+        )
+        let abs_r = std.f64.abs(residual[i])
+        if abs_r > allowed {
+            let is_worse = false
+            if failing_dofs == 0 {
+                is_worse = true
+            } else if allowed > 0.0 && worst_allowed > 0.0 {
+                let ratio = abs_r / allowed
+                let worst_ratio = worst_abs_residual / worst_allowed
+                if std.f64.is_finite(ratio) && std.f64.is_finite(worst_ratio) {
+                    if ratio > worst_ratio {
+                        is_worse = true
+                    }
+                } else if !std.f64.is_finite(ratio) && std.f64.is_finite(worst_ratio) {
+                    is_worse = true
+                } else if !std.f64.is_finite(ratio) && !std.f64.is_finite(worst_ratio) {
+                    if abs_r > worst_abs_residual {
+                        is_worse = true
+                    }
+                }
+            } else if allowed == 0.0 && worst_allowed > 0.0 {
+                let worst_ratio = worst_abs_residual / worst_allowed
+                if std.f64.is_finite(worst_ratio) || abs_r > worst_abs_residual {
+                    is_worse = true
+                }
+            } else if allowed == 0.0 && worst_allowed == 0.0 {
+                if abs_r > worst_abs_residual {
+                    is_worse = true
+                }
+            }
+            if is_worse {
+                worst_dof = i
+                worst_abs_residual = abs_r
+                worst_allowed = allowed
+                worst_noise = noise[i]
+                worst_external = external[i]
+                worst_terms = terms[i]
+            }
+            failing_dofs = failing_dofs + 1
+            if external[i] != 0.0 {
+                loaded_failing_dofs = loaded_failing_dofs + 1
+            }
+            if abs_r > noise[i] {
+                above_noise_failing_dofs = above_noise_failing_dofs + 1
+            }
+        }
+    }
+    NewtonFailureSummary {
+        failing_dofs,
+        loaded_failing_dofs,
+        above_noise_failing_dofs,
+        worst_dof,
+        worst_node: worst_dof / DIM,
+        worst_comp: worst_dof % DIM,
+        worst_abs_residual,
+        worst_allowed,
+        worst_noise,
+        worst_external,
+        worst_terms,
+    }
 }
 
 fn fail_eval(error: EvalError, fraction: f64, iteration: u64) -> NonlinearError {
@@ -560,6 +678,37 @@ pub fn solve_plastic(
                     if relaxed {
                         break
                     } else {
+                        try {
+                            let summary = summarize_newton_failure(
+                                evaluation_now.residual.view_of(),
+                                reference.view_of(),
+                                terms.view_of(),
+                                evaluation_now.noise.view_of(),
+                                external.view_of(),
+                                model.fixed.view_of(),
+                            )?
+                            let failing_dofs = summary.failing_dofs
+                            let loaded_failing_dofs = summary.loaded_failing_dofs
+                            let above_noise_failing_dofs = summary.above_noise_failing_dofs
+                            let worst_dof = summary.worst_dof
+                            let worst_node = summary.worst_node
+                            let worst_comp = summary.worst_comp
+                            let worst_abs_r = summary.worst_abs_residual
+                            let worst_allowed = summary.worst_allowed
+                            let worst_noise = summary.worst_noise
+                            let worst_external = summary.worst_external
+                            let worst_terms = summary.worst_terms
+                            std.sys.Stdio.eprintln(
+                                "# fraction $fraction: iteration $iteration newton_failure_diag failing_dofs=$failing_dofs loaded_failing_dofs=$loaded_failing_dofs above_noise_failing_dofs=$above_noise_failing_dofs worst_dof=$worst_dof worst_node=$worst_node worst_comp=$worst_comp abs_r=$worst_abs_r allowed=$worst_allowed noise=$worst_noise external=$worst_external terms=$worst_terms",
+                            )
+                        } catch {
+                            err => {
+                                let diag_reason = err.reason
+                                std.sys.Stdio.eprintln(
+                                    "# fraction $fraction: iteration $iteration newton_failure_diag unavailable ($diag_reason)",
+                                )
+                            }
+                        }
                         fail NonlinearError {
                             fraction,
                             iteration,
