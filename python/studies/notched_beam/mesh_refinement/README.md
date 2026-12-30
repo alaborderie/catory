@@ -89,29 +89,41 @@ Recommended per-solve timeouts and outer shell limits:
 | baseline h = 10 mm | **1500 s** | 3600 s |
 | h-0.008 | 1500 s | 3600 s |
 
+For a read-only review, inspect [the mesh manifest](mesh_manifest.json),
+[the four-level summary](results.json) and [the separate 8 mm run](h8_direct.json).
+
+For a replay from the repository root, replace `ARCHIVE.zip` and
+`BASELINE.json` with the verified archive and an existing baseline proof.
+Omit `--baseline BASELINE.json` if no proof is available. Preflight and
+`run --dry-run` also generate mesh files. Use a fresh external directory
+for these meshes, the new manifest, histories and comparisons.
+
 `run` applies the recommended per-solve timeout when `--timeout` is omitted.
 Keep the `h = 10 mm` baseline in its own invocation with the frozen 1500 s
 per-solve timeout:
 
 ```sh
+work=$(mktemp -d /tmp/catory-mesh.XXXXXXXX) || exit 1
+export work
+
 # Preflight: archive geometry, binary, lock tool, baseline validation and
 # generation of all candidate meshes (no solve).
 PYTHONPATH=python python3 -I \
   python/studies/notched_beam/mesh_refinement/mesh_refinement.py preflight \
   --archive ARCHIVE.zip --binary plane/build/plane \
-  --work-dir /tmp/WORK --baseline /tmp/WORK/baseline.json
+  --work-dir "$work" --baseline BASELINE.json
 
-# Regenerate the committed aggregate mesh proof.
+# Generate a separate mesh manifest.
 PYTHONPATH=python python3 -I \
   python/studies/notched_beam/mesh_refinement/mesh_refinement.py meshes \
-  --work-dir /tmp/WORK \
-  --output python/studies/notched_beam/mesh_refinement/mesh_manifest.json
+  --work-dir "$work" \
+  --output "$work/mesh_manifest.json"
 
 # Baseline h = 10 mm alone: frozen 1500 s per solve, outer 3600 s.
 PYTHONPATH=python timeout 3600s bash -c 'ulimit -c 0 -f 65536 -v 1048576;
   python3 -I python/studies/notched_beam/mesh_refinement/mesh_refinement.py \
   run --archive ARCHIVE.zip --binary plane/build/plane \
-  --work-dir /tmp/WORK --levels baseline --timeout 1500'
+  --work-dir "$work" --levels baseline --timeout 1500'
 
 # Coarser levels one at a time, with their recommended per-solve timeouts.
 for level in h-0.020 h-0.015 h-0.0125; do
@@ -119,7 +131,7 @@ for level in h-0.020 h-0.015 h-0.0125; do
   PYTHONPATH=python timeout 1500s bash -c 'ulimit -c 0 -f 65536 -v 1048576;
     python3 -I python/studies/notched_beam/mesh_refinement/mesh_refinement.py \
     run --archive ARCHIVE.zip --binary plane/build/plane \
-    --work-dir /tmp/WORK --levels "$level"'
+    --work-dir "$work" --levels "$level"'
 done
 ```
 
@@ -170,16 +182,19 @@ An isolated PID namespace can also hide locks held outside that namespace
 from `/proc/locks`. Run with visibility of all relevant lock owners and
 use a work directory outside the repository.
 
-Summarize preserved simulation JSON files (baseline plus selected levels):
+To recompute the summary without a solve, use the same shell after replay
+or set `work` to an external directory containing the four preserved
+simulation files. The new summary goes into a separate directory.
 
 ```sh
+out=$(mktemp -d) || exit 1
 PYTHONPATH=python python3 -I \
   python/studies/notched_beam/mesh_refinement/mesh_refinement.py summarize \
-  --case baseline=/tmp/WORK/baseline.json \
-  --case h-0.020=/tmp/WORK/h-0.020.json \
-  --case h-0.015=/tmp/WORK/h-0.015.json \
-  --case h-0.0125=/tmp/WORK/h-0.0125.json \
-  --output python/studies/notched_beam/mesh_refinement/results.json
+  --case baseline="$work/baseline.json" \
+  --case h-0.020="$work/h-0.020.json" \
+  --case h-0.015="$work/h-0.015.json" \
+  --case h-0.0125="$work/h-0.0125.json" \
+  --output "$out/results.json"
 ```
 
 The recorded run used archive SHA-256

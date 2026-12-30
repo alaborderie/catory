@@ -2,7 +2,7 @@
 
 Frozen pre-measurement protocol for qualifying the linear-elastic, non-affine
 partial-drive 2D coupled reinforced concrete tie on the `fan.json` isosceles
-right-triangle mesh against the Lot 4 continuum bracket
+right-triangle mesh against the [Lot 4](../linear_bounds/README.md) continuum bracket
 `[14 605.65, 14 665.05] N` at the 1% accuracy target.
 
 ## Frozen candidate & model
@@ -57,8 +57,8 @@ python3 -B "$fan/harness.py" --dry-run
 
 The original run used a specific Linux binary and an exclusive lock.
 Only the offline checks above are required for checking the archive.
-The following example keeps the output separate from the archived
-`results.json`, whose exact bytes are required by the refined study.
+The refined study requires the exact bytes of the archived `results.json`.
+The harness rejects `--out` paths that point to this file, even in `--dry-run`.
 Use a fresh external directory. Do not retry failed checks.
 
 ```sh

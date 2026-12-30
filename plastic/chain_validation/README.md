@@ -88,12 +88,18 @@ valeurs fait échouer la validation, même si un autre élément atteint son seu
 
 ## Commandes
 
-Depuis la racine du dépôt :
+Pour une relecture sans calcul, consulter le verdict et les écarts dans
+[le rapport archivé](results.json). Les commandes de la rubrique
+`provenance` décrivent la mesure d’origine.
+
+Pour un rejeu depuis la racine du dépôt, écrire le nouveau rapport dans
+un répertoire temporaire. Les tests relancent aussi le binaire et comparent
+les mesures au rapport archivé.
 
 ```sh
 make -C plastic plastic
-python3 -I plastic/chain_validation/measure.py \
-  --json plastic/chain_validation/results.json
+out=$(mktemp -d) || exit 1
+python3 -I plastic/chain_validation/measure.py --json "$out/results.json"
 python3 -m unittest discover -s plastic/chain_validation -v
 ```
 

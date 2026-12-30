@@ -50,40 +50,52 @@ paths replace the local archive, work directory and binary path. The
 original archive is acquired and verified outside the repository before any
 calculation; no download happens in these commands.
 
+For a read-only review, inspect [the archived aggregate](results.json).
+For a solver replay from the repository root, replace `ARCHIVE.zip` and
+`BASELINE.json` with the verified archive and the preserved 20-step proof.
+Choose **one** of the two commands below. Each creates a fresh directory
+outside the repository for the simulation and comparison files.
+
 Run the refined case with a shared heavy lock, memory/file bounds and a
 generous outer timeout. The per-solve timeout remains the frozen `1500 s`.
 
 ```sh
+work=$(mktemp -d /tmp/catory-step.XXXXXXXX) || exit 1
+export work
 flock /tmp/catory-heavy.lock bash -c 'ulimit -c 0 -f 65536 -v 1048576;
   timeout -k 5 3600 env PYTHONPATH=python python3 -I \
   python/studies/notched_beam/refinement/step_refinement.py run \
-    --archive ARCHIVE.zip --binary plane/build/plane --out-dir WORK \
-    --baseline WORK/baseline.json --cases refined-0.01 --timeout 1500'
+    --archive ARCHIVE.zip --binary plane/build/plane --out-dir "$work" \
+    --baseline BASELINE.json --cases refined-0.01 --timeout 1500'
 ```
 
 The direct invocation it reconstructs, with the same frozen solver protocol,
 is:
 
 ```sh
+work=$(mktemp -d /tmp/catory-step.XXXXXXXX) || exit 1
+export work
 flock /tmp/catory-heavy.lock bash -c 'ulimit -c 0 -f 65536 -v 1048576;
   timeout -k 3 1580 env PYTHONPATH=python python3 \
-  python/studies/notched_beam/bending_path.py ARCHIVE.zip WORK/refined-0.01.json \
-    --comparison WORK/refined-0.01-cmp.json --specimen Ep121 \
+  python/studies/notched_beam/bending_path.py ARCHIVE.zip "$work/refined-0.01.json" \
+    --comparison "$work/refined-0.01-cmp.json" --specimen Ep121 \
     --unilateral --align-pad --gc 9.51638246386917 \
     --travel 3.084863443309796e-05 --steps 20 \
     --extra-fractions .91 .92 .93 .94 .96 .97 .98 .99 \
     --timeout 1500 --binary plane/build/plane'
 ```
 
-The helper writes full simulation JSON only to `WORK`, outside the
-repository. The publishable aggregate report contains only simulated scalars
-and protocol metadata and is regenerated from the preserved proofs with:
+To recompute the aggregate without a solve, replace `BASELINE.json` and
+`REFINED.json` with the two preserved proofs. After a replay, the new
+refined proof is `$work/refined-0.01.json`. The aggregate contains only
+simulated scalars and protocol metadata.
 
 ```sh
+out=$(mktemp -d) || exit 1
 python3 -I python/studies/notched_beam/refinement/step_refinement.py summarize \
-  --case baseline=WORK/baseline.json \
-  --case refined-0.01=WORK/refined-0.01.json \
-  --output python/studies/notched_beam/refinement/results.json
+  --case baseline=BASELINE.json \
+  --case refined-0.01=REFINED.json \
+  --output "$out/results.json"
 ```
 
 ## Measured quantities

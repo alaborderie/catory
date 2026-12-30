@@ -176,12 +176,18 @@ repeated studies both retain this negative verdict.
 
 ## Build and run
 
+For a read-only review, open the archived reports linked from each study.
+The examples below replay calculations from the repository root. Tests
+can also run solvers. Commands recorded in report metadata describe the
+original runs and may name the archived files as outputs.
+
 ### Reproduce a fracture cycle
 
 ```sh
 make -C damage check test
 damage/build/damage damage/examples/bar_rupture.txt
-python3 -I benchmarks/cohesive/measure.py --json /tmp/cohesive.json
+out=$(mktemp -d) || exit 1
+python3 -I benchmarks/cohesive/measure.py --json "$out/cohesive.json"
 ```
 
 The [cyclic study](benchmarks/cohesive/README.md) checks the opening,
@@ -194,7 +200,8 @@ snap-back are outside the model.
 
 ```sh
 make -C thermal thermal && make -C plane plane
-PYTHONPATH=python python3 python/examples/thermoelastic.py plate.vtu
+out=$(mktemp -d) || exit 1
+PYTHONPATH=python python3 python/examples/thermoelastic.py "$out/plate.vtu"
 ```
 
 The [plate example](python/examples/thermoelastic.py) transfers nodal temperatures
@@ -212,9 +219,10 @@ a [bilayer section](article/catory.html#bicouche). Reproduce it from the reposit
 
 ```sh
 make -C plane plane && make -C thermal thermal
-python3 -I plane/validation/bilayer/measure.py --json plane/validation/bilayer/results.new.json
+out=$(mktemp -d) || exit 1
+python3 -I plane/validation/bilayer/measure.py --json "$out/bilayer.json"
 python3 -m unittest discover -s plane/validation/bilayer -v
-PYTHONPATH=python python3 python/examples/bilayer.py bilayer.vtu
+PYTHONPATH=python python3 python/examples/bilayer.py "$out/bilayer.vtu"
 ```
 
 ### Yield, unload and reverse a 2D strip
@@ -251,14 +259,16 @@ single material point, not a finite element model or a global plastic FE solver.
 [validation notice](plastic/validation/README.md) records eight cases, exact rational work
 references split at yield thresholds, the stored and dissipated balance, null and positive
 hardening, tangent, normalized errors, limits and negative checks; the generated French
-article has a [plastic point section](article/catory.html#plastique). Reproduce it from the
-repository root with:
+article has a [plastic point section](article/catory.html#plastique).
+Inspect the [archived point report](plastic/validation/results.json) for the
+original verdict. The replay below writes a separate report and final state.
 
 ```sh
 make -C plastic plastic
-python3 -I plastic/validation/measure.py --json plastic/validation/results.json
+out=$(mktemp -d) || exit 1
+python3 -I plastic/validation/measure.py --json "$out/results.json"
 python3 -m unittest discover -s plastic/validation -v
-PYTHONPATH=python python3 python/examples/plastic_cycle.py cycle.vtu
+PYTHONPATH=python python3 python/examples/plastic_cycle.py "$out/cycle.vtu"
 ```
 
 ### Load, unload and reverse an elastoplastic bar
@@ -294,7 +304,8 @@ dynamic history from a saved displacement and velocity field.
 
 ```sh
 make -C dynamics check test
-PYTHONPATH=python python3 python/examples/dynamic_bar.py vibration.vtu
+out=$(mktemp -d) || exit 1
+PYTHONPATH=python python3 python/examples/dynamic_bar.py "$out/vibration.vtu"
 python3 -I -m unittest discover -s dynamics/validation -v
 ```
 
@@ -351,8 +362,9 @@ make -C plane plane      # plane/build/plane
 make -C solid solid      # solid/build/solid
 ./plane/build/plane plane/examples/cantilever.txt
 ./solid/build/solid solid/examples/block.txt
-./plane/build/plane MODEL_FILE > results.txt
-./solid/build/solid MODEL_FILE > results.txt
+out=$(mktemp -d) || exit 1
+./plane/build/plane MODEL_FILE > "$out/plane.txt"
+./solid/build/solid MODEL_FILE > "$out/solid.txt"
 ```
 
 Model and output formats, method and limits: [plane/README.md](plane/README.md) and
@@ -376,20 +388,21 @@ Python 3.9+, standard library only. The package runs the solvers built above and
 ```sh
 make -C plane plane && make -C solid solid && make -C thermal thermal && make -C plastic plastic
 make -C dynamics dynamics
-PYTHONPATH=python python3 python/examples/plastic_bar.py chain.vtu
-PYTHONPATH=python python3 python/examples/dynamic_bar.py vibration.vtu
-PYTHONPATH=python python3 python/examples/plane_cantilever.py beam.vtu
-PYTHONPATH=python python3 python/examples/solid_tension.py block.vtu
-PYTHONPATH=python python3 python/examples/thermal_plate.py plate.vtu
-PYTHONPATH=python python3 python/examples/plastic_cycle.py cycle.vtu
-PYTHONPATH=python python3 python/examples/plastic_curve.py curve.json strip.vtu
-PYTHONPATH=python python3 python/examples/at2_strip.py at2.json at2.vtu
-PYTHONPATH=python python3 python/examples/mazars_strip.py mazars.json mazars.vtu
-PYTHONPATH=python python3 python/examples/friction_cycle.py friction.json friction.vtu
-PYTHONPATH=python python3 python/examples/friction_solid_cycle.py solid-contact.json solid-contact.vtu
-PYTHONPATH=python python3 python/examples/hyperelastic_strip.py stretch.json stretch.vtu
-PYTHONPATH=python python3 python/examples/hyperelastic_block.py block.json stretch3d.vtu
-PYTHONPATH=python python3 python/examples/gmsh_plate.py imported.vtu
+out=$(mktemp -d) || exit 1
+PYTHONPATH=python python3 python/examples/plastic_bar.py "$out/chain.vtu"
+PYTHONPATH=python python3 python/examples/dynamic_bar.py "$out/vibration.vtu"
+PYTHONPATH=python python3 python/examples/plane_cantilever.py "$out/beam.vtu"
+PYTHONPATH=python python3 python/examples/solid_tension.py "$out/block.vtu"
+PYTHONPATH=python python3 python/examples/thermal_plate.py "$out/plate.vtu"
+PYTHONPATH=python python3 python/examples/plastic_cycle.py "$out/cycle.vtu"
+PYTHONPATH=python python3 python/examples/plastic_curve.py "$out/curve.json" "$out/strip.vtu"
+PYTHONPATH=python python3 python/examples/at2_strip.py "$out/at2.json" "$out/at2.vtu"
+PYTHONPATH=python python3 python/examples/mazars_strip.py "$out/mazars.json" "$out/mazars.vtu"
+PYTHONPATH=python python3 python/examples/friction_cycle.py "$out/friction.json" "$out/friction.vtu"
+PYTHONPATH=python python3 python/examples/friction_solid_cycle.py "$out/solid-contact.json" "$out/solid-contact.vtu"
+PYTHONPATH=python python3 python/examples/hyperelastic_strip.py "$out/stretch.json" "$out/stretch.vtu"
+PYTHONPATH=python python3 python/examples/hyperelastic_block.py "$out/block.json" "$out/stretch3d.vtu"
+PYTHONPATH=python python3 python/examples/gmsh_plate.py "$out/imported.vtu"
 ```
 
 Meshes can also come from ASCII Gmsh `.msh` files, versions 2.2 and 4.1,
@@ -607,7 +620,12 @@ End to end on `./build/bar`, 27 December 2026: steel bar, `L=2 m`, `A=1e-4 m2`, 
 | 100,000 | 41.6 ms (37.3 to 44.6) | at most 11.4 MiB | 9.5e-15 | 1.4e-11 | 0 |
 | 1,000,000 | 759 ms (757 to 863) | 47.7 MiB | 2.5e-12 | 1.4e-10 | 1.1e-16 |
 
-Errors and residuals are normalised, as defined in [benchmarks/README.md](benchmarks/README.md). The raw figures are in [linux-x86_64-318f9fc.json](benchmarks/results/linux-x86_64-318f9fc.json). Its commit id belongs to the private development history; the solver sources and `Makefile` did not change between that commit and the preparation of this text. The public snapshot `958709affccf0e8d10da3d07ba6b2042c28cb1bb` holds the same solver sources and `Makefile`: to reproduce, build them there; `python3 benchmarks/bench.py` on the current tree measures the current binary.
+Errors and residuals are normalised, as defined in [benchmarks/README.md](benchmarks/README.md). The raw figures are in [linux-x86_64-318f9fc.json](benchmarks/results/linux-x86_64-318f9fc.json). Its commit id belongs to the private development history; the solver sources and `Makefile` did not change between that commit and the preparation of this text. The public snapshot `958709affccf0e8d10da3d07ba6b2042c28cb1bb` holds the same solver sources and `Makefile`. To reproduce the historical run, build there. On the current tree the following command measures the current binary. Specify a fresh output because the default filename depends on the platform and commit and can match an archived report.
+
+```sh
+out=$(mktemp -d) || exit 1
+python3 benchmarks/bench.py --output "$out/bar.json"
+```
 
 Environment: Linux 7.0.0-48 x86_64, Ryzen 7 3700X (8 cores, 16 threads), 30 GiB, `blood 0.0.22`, clang 23.1.7, Python 3.15.3.
 

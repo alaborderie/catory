@@ -1,0 +1,422 @@
+# Éditeur de modèle ingénieur `ui/editor`
+
+Adaptateur Python standard (bibliothèque standard seule, aucune dépendance) entre
+un maillage Gmsh MSH 2.2 ASCII 2D, un modèle ingénieur versionné en unités SI
+et l'entrée texte réelle du solveur Blood `plane`. Le cœur Blood n'est pas
+modifié. L'import, l'édition et l'export ne lancent aucun calcul.
+
+## Contrat d'intégration
+
+- Point d'entrée bibliothèque : `ui.editor`.
+  - `read_gmsh(path, *, unit)` et `parse_gmsh_text(text, *, unit)` :
+    import strict MSH 2.2 ASCII 2D. `unit` est obligatoire et vaut `"m"` ou
+    `"mm"`; les coordonnées sont converties en mètres SI.
+  - `import_gmsh(path, *, unit, E_Pa, nu, thickness_m)` : renvoie un
+    `EditorModel` SI complet (maillage, groupes physiques, matériau élastique
+    en contraintes planes, épaisseur).
+  - `EditorModel` : modèle éditable. Nœuds, triangles T3, matériau élastique
+    (`E_Pa`, `nu`), épaisseur (`thickness_m`), contraintes nodales
+    (`fix`), charges nodales (`force`), groupes physiques.
+    `fix(node, axis, value_m)`, `force(node, axis, value_N)`,
+    `add_node`, `add_triangle`, `set_material`, `set_thickness`,
+    `nodes_in_group`, `fix_group` (`fix_group` est atomique : si un DDL est
+    déjà fixé ou invalide, aucune contrainte n'est ajoutée).
+  - Édition des charges, appuis et groupes (toutes les opérations sont
+    strictement atomiques en cas d'erreur de validation) :
+    - `force_group(name, axis, value_N, *, mode="per_node")` :
+      `per_node` applique `value_N` à chaque nœud unique du groupe,
+      `total_uniform` répartit `value_N` également sur ces nœuds, et
+      `edge_traction` (groupe d'arêtes uniquement) répartit la résultante selon
+      les longueurs d'arêtes `value_N * L_e / (2 * L_tot)` sur chaque extrémité
+      (charge consistante T3, y compris bord raffiné non uniforme).
+    - `pressure_group(name, pressure_Pa, *, unit="Pa")` applique une pression
+      normale uniforme sur les seules arêtes extérieures T3. Une pression
+      positive pousse vers l'intérieur, une pression négative vers l'extérieur,
+      quels que soient le sens des arêtes et l'orientation des triangles.
+      Chaque extrémité reçoit la moitié de la résultante normale de l'arête
+      (`pressure_Pa * thickness_m * L_e`). Les contributions sont cumulées
+      exactement par nœud et par axe avant conversion en forces nodales (N).
+      La méthode ajoute et renvoie uniquement les composantes non nulles,
+      figées en N dans `forces` à l'épaisseur de l'appel. Ce contrat v1
+      reste inchangé. La méthode laisse `pressures` intacte et les changements
+      ultérieurs d'épaisseur ne modifient pas ces forces.
+      Elle refuse toute unité autre que `Pa`, une pression invalide, un modèle
+      invalide, un groupe inconnu, vide ou d'une autre dimension, et toute
+      arête absente, répétée ou interne. L'ajout est atomique, y compris en
+      cas de sous-flux ou de débordement f64 ou de somme non finie avec les
+      forces existantes.
+    - `add_pressure(name, group, pressure_Pa, *, unit="Pa")` crée une
+      `EdgePressure(name, group, pressure_Pa)` persistante. Son nom est
+      unique et son groupe contient uniquement des arêtes extérieures.
+      La convention de signe est celle de `pressure_group`.
+      `set_pressure(name, pressure_Pa, *, group=None, unit="Pa")` modifie
+      la valeur et, si précisé, le groupe. `remove_pressure(name)` la retire.
+      Ces opérations atomiques renvoient la pression créée, modifiée ou retirée.
+      Renommer un groupe met à jour ses références. Sa suppression reste
+      interdite tant qu'une pression le référence.
+    - `resolved_forces()` renvoie une nouvelle liste des forces figées suivies
+      des forces des pressions par ordre de nom, calculées à l'épaisseur
+      courante. L'export et le calcul utilisent cette liste sans modifier
+      `forces`. Si une charge devient non représentable, `set_thickness`
+      conserve l'épaisseur précédente.
+    - `remove_fix(node, axis)`, `clear_group_fixes(name, axis=None)`,
+      `remove_force(index)`, `clear_node_forces(node, axis=None)`,
+      `clear_group_forces(name, axis=None)` ; les `clear_*` renvoient le nombre
+      d'éléments supprimés.
+    - `add_node_group(name, nodes)`, `add_edge_group(name, edges)`,
+      `add_cell_group(name, cells)` (nom libre toutes dimensions, membres non
+      vides, arêtes réelles de triangles), `rename_group(old_name, new_name)`,
+      `remove_group(name)`.
+    - `validate_ready_for_solve()` : valide le modèle et vérifie, sur chaque
+      composante connexe du maillage, le blocage des trois mouvements de corps
+      rigide (`translation x`, `translation y`, `rotation`) avec diagnostics
+      français ; les mécanismes internes et le conditionnement restent du
+      ressort du solveur `plane`.
+  - `model.save(path)` / `EditorModel.load(path)` : JSON versionné
+    (`format: "catory-editor-model"`, version 1, 2 ou 3), unités SI explicites,
+    écriture atomique, relecture stricte.
+  - `model.to_plane_text()` / `model.write_plane(path)` : entrée texte
+    complète pour `plane`, sans commentaire, lignes LF, ordre canonique
+    `thickness`, `material`, `node`, `element`, `material_element`, `fix`, `force`.
+- Ligne de commande (mêmes conventions que `ui/bridge` : code 0 et stdout vide
+  en succès, erreur française sur stderr et code non nul, écriture atomique) :
+
+```sh
+python3 ui/editor/run.py import MSH --unit m|mm --E PA --nu NU --thickness M \
+  --model MODEL.json [--plane MODEL.txt]
+python3 ui/editor/run.py edit MODEL.json --ops OPS.json --out OUT.json [--plane OUT.txt]
+python3 ui/editor/run.py export MODEL.json MODEL.txt
+python3 ui/editor/run.py validate MODEL.json
+```
+
+La commande `edit` applique atomiquement un lot fermé d'opérations JSON SI
+(`format: "catory-editor-edits"`, `version: 1`, champ `"operations"` non vide)
+sur une copie du modèle (appuis, charges, pressions persistantes, matériaux par
+groupe, gestion de groupes), sans interprétation de code ni dispatch libre. Elle
+refuse les clés JSON dupliquées, booléens numériques, nombres non finis et
+collisions source/lot/cible/verrou partagé, signale l'indice (1-based) de
+l'opération fautive (ou le diagnostic de validation finale pour une somme de
+forces en débordement) et ne laisse aucune écriture partielle en cas d'échec
+Python, même tardif (mêmes limites que `import` en cas d'arrêt brutal `SIGKILL`).
+
+- Collisions : `import` refuse avant toute écriture que `--model` ou
+  `--plane` désigne le maillage source ou que les deux sorties soient le même
+  fichier ; `export` refuse que la sortie plane désigne le modèle source.
+  Les alias relatifs, liens symboliques et liens physiques sont détectés.
+  Une sortie unique est écrite par remplacement atomique. Pour `import` avec
+  `--plane`, chaque cible est remplacée atomiquement et reste visible : les
+  anciennes versions sont copiées en `.bak` sans être déplacées, puis les
+  `.bak` sont supprimés après succès. Sur échec ou interruption Python
+  (`KeyboardInterrupt`, `MemoryError`, etc.), les cibles déjà remplacées sont
+  restaurées depuis leur `.bak` ; si cette restauration échoue ou est
+  elle-même interrompue, le `.bak` encore nécessaire est conservé et son
+  chemin est signalé sur stderr lorsque l'exception peut porter une note. Une
+  interruption après le remplacement d'une sortie unique laisse la nouvelle
+  cible complète ; avant le remplacement, l'ancienne cible reste intacte et le
+  temporaire est nettoyé. Un arrêt brutal (`SIGKILL`, `SIGTERM`) n'est pas
+  rattrapé : chaque cible reste ancienne ou nouvelle, jamais absente, et des
+  `.tmp`/`.bak` peuvent subsister. Aucune atomicité multi-fichier n'est
+  promise entre les deux cibles.
+- Tests sans solveur ni build (désactivation explicite des tests Blood réels) :
+
+```sh
+CATORY_EDITOR_REAL_TESTS=0 python3 -m unittest discover -s ui/editor/tests -v
+```
+
+### Parcours CLI reproductible sans écrire de Python (`series_bimaterial.msh`)
+
+Les fichiers autonomes `ui/editor/examples/series_bimaterial.msh`,
+`series_ops_a.json` et `series_ops_b.json` permettent de rejouer un cas
+bimatériau A/B complet (pression persistante 21 MPa, permutation des zones
+`west`/`east` à 70 GPa, écart interne `+100 µm` et extrémité chargée inchangée)
+uniquement par ligne de commande (les deux appels `solve` exigent un créneau
+libre sur `/tmp/catory-heavy.lock` et un binaire `plane` validé) :
+
+```sh
+(
+set -eu
+OUT=$(mktemp -d "${TMPDIR:-/tmp}/catory-series.XXXXXXXX")
+printf 'Dossier de cette exécution %s\n' "$OUT"
+python3 ui/editor/run.py import ui/editor/examples/series_bimaterial.msh \
+  --unit mm --E 210e9 --nu 0.3 --thickness 0.01 --model "$OUT/base.json"
+python3 ui/editor/run.py edit "$OUT/base.json" \
+  --ops ui/editor/examples/series_ops_a.json \
+  --out "$OUT/model-a.json" --plane "$OUT/model-a.plane.txt"
+python3 ui/editor/run.py edit "$OUT/base.json" \
+  --ops ui/editor/examples/series_ops_b.json \
+  --out "$OUT/model-b.json" --plane "$OUT/model-b.plane.txt"
+python3 ui/editor/run.py solve "$OUT/model-a.json" 1 "$OUT/result-a.txt" \
+  --bundle "$OUT/bundle-a.json" --role A
+python3 ui/editor/run.py solve "$OUT/model-b.json" 1 "$OUT/result-b.txt" \
+  --bundle "$OUT/bundle-b.json" --role B
+python3 ui/editor/run.py verify-ab \
+  --model-a "$OUT/model-a.json" --factor-a 1 --bundle-a "$OUT/bundle-a.json" --result-a "$OUT/result-a.txt" \
+  --model-b "$OUT/model-b.json" --factor-b 1 --bundle-b "$OUT/bundle-b.json" --result-b "$OUT/result-b.txt" \
+  --check-mechanics --comparison "$OUT/delta.csv"
+printf 'Comparaison vérifiée dans %s\n' "$OUT/delta.csv"
+)
+```
+
+## Du maillage au calcul
+
+Cet exemple suppose un maillage connecté avec un groupe de nœuds `appui`
+contenant deux points distincts, un groupe de triangles `insert` et un
+groupe d'arêtes extérieures `bord`.
+
+```python
+from ui.editor import import_gmsh
+
+model = import_gmsh("piece.msh", unit="mm", E_Pa=70e9, nu=0.33, thickness_m=0.002)
+model.fix_group("appui", "x")
+model.fix_group("appui", "y")
+model.assign_material("insert", 210e9, 0.3)
+model.add_pressure("vent", "bord", 1200)
+model.validate_ready_for_solve()
+model.save("model.json")
+```
+
+`assign_material(group, E_Pa, nu)` crée ou remplace une affectation et
+renvoie le `MaterialAssignment` enregistré. `remove_material(group)` renvoie
+l'affectation retirée et refuse son absence. Les cellules sans affectation
+utilisent le matériau global, modifiable par `set_material`.
+`resolved_cell_materials()` renvoie uniquement les affectations explicites
+par numéro de cellule croissant, à partir de 1.
+
+Seuls les groupes de cellules existants sont admis. Deux groupes peuvent
+couvrir une même cellule si leurs valeurs de E et de nu sont identiques.
+Tout conflit annule l'édition. Le renommage conserve les affectations.
+Retirer l'affectation avant de supprimer son groupe. Pour calculer deux
+cas et contrôler les résultats, suivre les commandes de comparaison ci-dessous.
+
+## Format du modèle versionné (SI)
+
+Le JSON UTF-8 impose les clés exactes de chaque version.
+
+- La v1 ci-dessous interdit la clé `pressures`. La lecture conserve chaque
+  force telle quelle, sans en déduire une pression.
+- La v2 exige en plus `pressures`, une liste d'objets ayant exactement les
+  trois clés de cet exemple `{"name": "vent", "group": "bord", "pressure_Pa": 1200}`.
+  Seule l'unité Pa est admise. Les forces issues des pressions persistantes
+  ne figurent jamais dans `forces`.
+
+- La v3 exige `pressures` (éventuellement vide) et `material_assignments`.
+  Cette dernière liste contient un objet par groupe affecté, avec exactement
+  les clés de cet exemple `{"group": "insert", "E_Pa": 210000000000.0, "nu": 0.3}`.
+  Les doublons de groupe sont refusés. Les v1 et v2 interdisent cette clé.
+
+Toute autre version est refusée. L'écriture trie les affectations par groupe
+et utilise la v3 dès qu'il en existe une. Sans affectation, elle conserve
+la v2 avec pressions persistantes et la v1 sans pression persistante.
+
+```json
+{
+  "format": "catory-editor-model",
+  "version": 1,
+  "units": {"system": "SI", "length": "m", "force": "N", "stress": "Pa"},
+  "nodes": [{"id": 1, "x_m": 0.0, "y_m": 0.0}],
+  "triangles": [{"id": 1, "nodes": [1, 2, 3]}],
+  "material": {"E_Pa": 210000000000.0, "nu": 0.3},
+  "thickness_m": 0.01,
+  "constraints": [{"node": 1, "axis": "x", "value_m": 0.0}],
+  "forces": [{"node": 2, "axis": "x", "value_N": 1000.0}],
+  "groups": {
+    "nodes": {"nom": [1]},
+    "edges": {"nom": [[1, 2]]},
+    "cells": {"nom": [1]}
+  }
+}
+```
+
+Les identifiants de nœuds et d'éléments sont la suite `1..n` dans l'ordre du
+fichier. Les groupes sont facultatifs mais toujours présents à l'écriture
+(`{"nodes": {}, "edges": {}, "cells": {}}` par défaut). Les contraintes sont
+uniques par couple `(nœud, axe)` et triées ; les charges peuvent être répétées
+sur un même DDL (elles s'additionnent comme dans `plane`, somme finie exigée).
+Les nombres sont finis et, s'ils sont non nuls, dans la plage normale `f64`
+(`abs(x) >= 2.2250738585072014e-308`), comme l'accepte `plane` ; `-0.0` est
+normalisé en `0.0`. Seuls les chiffres ASCII `0-9` sont acceptés dans les
+jetons numériques (les chiffres Unicode comme `０.３` ou `٥` sont refusés).
+Un texte décimal non nul qui sous-flue vers zéro ou vers un sous-normal est
+refusé (`1e-400`, `1e-320`) au lieu d'être confondu avec zéro ; un zéro exact
+(`0`, `-0.0`, `0e-400`) est conservé normalisé en `0.0`. La somme des charges
+d'un DDL suit la somme exacte de `plane` : elle reste acceptée quand sa valeur
+exacte est finie même si des termes intermédiaires débordent
+(`1e308 + 1e308 - 1e308 - 1e308 = 0`) ; une somme exacte hors plage `f64` est
+refusée. Un JSON trop profondément imbriqué est refusé par `ModelError`.
+Les références de nœuds ou d'éléments dans les structures mutées doivent être
+des entiers (`int`, jamais `bool` ni `float`) et sont contrôlées avant
+`save`, `write_plane` ou `to_plane_text`.
+
+## Import Gmsh MSH 2.2 ASCII 2D
+
+Sections acceptées uniquement : `$MeshFormat` (`2.2 0 8`), `$PhysicalNames`
+facultative, `$Nodes`, `$Elements`. Toute autre section (par exemple
+`$Periodic`, `$NodeData`) est refusée, ainsi que les doublons, sections
+manquantes, lignes mal formées, en-têtes ou compteurs incohérents.
+
+- Nœuds : identifiants Gmsh entiers positifs uniques, coordonnées finies ;
+  tous les `z` égaux (maillage planaire, `z` ignoré). L'ordre du fichier est
+  conservé et les nœuds sont renumérotés `1..n` dans le modèle.
+- Éléments linéaires acceptés : type `15` point (groupe de nœuds), type `1`
+  segment (arête de bord, doit être une arête d'un triangle), type `2`
+  triangle T3 (cellule `plane`). Les autres types (quadratiques, quads,
+  tétraèdres, etc.) sont refusés. Un même élément ne peut référencer deux fois
+  le même nœud.
+- Groupes physiques : premier tag = tag physique (`0` ou absent = aucun),
+  les autres tags sont vérifiés entiers puis ignorés. Noms depuis
+  `$PhysicalNames`, sinon le tag numérique en texte. Un nom ne peut désigner
+  qu'une seule dimension ; un même nom ne peut apparaître pour deux tags.
+  Tout nom physique déclaré doit être référencé par au moins un élément de sa
+  dimension : sinon le fichier est refusé avec un diagnostic, sans perdre
+  silencieusement le nom. Les arêtes de groupe sont canonisées `(min, max)`,
+  triées et dédupliquées. Un entier Gmsh (compteur, identifiant ou tag) est
+  limité à 19 chiffres ; au-delà, le fichier est refusé par `GmshError` (les
+  noms ou textes contenant un surrogate isolé sont aussi refusés).
+- Connectivité stricte : au moins un triangle ; nœuds tous utilisés par au
+  moins un triangle ; pas de triangle répété (même ensemble de sommets) ; pas
+  de triangle dégénéré au sens `plane`
+  (`|produit vectoriel| <= 1e-10 * plus_grande_arête²`) ; coordonnées et aires
+  finies. Un groupe d'arêtes référence une arête réelle de triangle.
+  La validation refuse les arêtes partagées par plus de deux triangles et
+  les replis où deux triangles occupent le même côté d'une arête commune.
+  Une arête intérieure avec un triangle de chaque côté reste licite, y compris
+  dans un groupe, et les recouvrements sans arête commune ne sont pas détectés.
+- Unités explicites : `unit="m"` conserve les coordonnées, `unit="mm"`
+  multiplie par `1e-3`. Toute autre valeur ou absence d'unité est refusée.
+  La conversion refuse un non-zéro qui devient sous-normal ou nul (sous-flux)
+  et conserve exactement les zéros (`0`, `-0.0`, `0e-400`).
+
+## Conversion `plane`
+
+Le texte produit est directement celui lu par `plane/src/input.blood` :
+`thickness` et `material` uniques, `node`/`element` aux identifiants `1..n`
+dans l'ordre du modèle, puis une ligne `material_element ID E_Pa nu` par
+cellule explicitement affectée, par ID croissant, avant `fix`/`force`.
+Un recouvrement compatible produit une seule ligne. Les groupes physiques restent dans
+le modèle JSON pour l'édition et ne sont pas écrits dans l'entrée `plane`.
+`to_plane_text()` refuse tout modèle invalide. Les nombres sont écrits avec
+`repr(float)` comme le fait l'API Python `catory.PlaneModel.to_text()`.
+
+## Vérifier la provenance avant comparaison
+
+Le V1 nu, sans paquet de provenance, ne distingue pas toujours deux calculs.
+Par exemple, 1 000 N multipliés par 2 et 2 000 N multipliés par 1 peuvent
+donner exactement les mêmes octets. Conserver les modèles attendus et
+produire les paquets dès le calcul.
+
+```sh
+python3 ui/editor/run.py solve model.json 1 a.txt --bundle a.json --role A
+python3 ui/editor/run.py solve model.json 0.5 b.txt --bundle b.json --role B
+python3 ui/editor/run.py verify-bundle --model model.json --factor 1 --bundle a.json --role A --result a.txt
+python3 ui/editor/run.py verify-ab \
+  --model-a model.json --factor-a 1 --bundle-a a.json --result-a a.txt \
+  --model-b model.json --factor-b 0.5 --bundle-b b.json --result-b b.txt \
+  --check-mechanics --extract-a vue-a.txt --extract-b vue-b.txt
+```
+
+Utiliser les deux extractions après succès. Le paquet JSON
+`catory-editor-provenance` v1 lie rôle, modèle complet, facteur et V1 par
+SHA-256 **non authentifié**. Une personne pouvant tout réécrire peut aussi
+recalculer ces empreintes. Un ancien V1 nu ne peut jamais être certifié
+rétroactivement. Voir [le contrat et les options](SOLVE.md#provenance-et-comparaison-ab).
+
+## Exemple analytique reproductible
+
+`ui/editor/examples/traction_strip.msh` est une bande 1000 × 200 mm (épaisseur
+10 mm, acier E = 210 GPa, ν = 0,3), maillage T3 à 2 triangles, en millimètres.
+Le script suivant importe en `mm`, fixe le bord gauche en x, le coin inférieur
+gauche en y, applique 42 kN répartis sur les deux nœuds du bord droit (21 kN
+chacun), vérifie l'aller-retour JSON et écrit `model.json` et `model.plane.txt` :
+
+```sh
+python3 ui/editor/examples/traction_strip.py /tmp/catory-editor-example
+```
+
+Solution analytique en traction uniaxiale plane (exacte aux nœuds pour ce T3) :
+
+- contrainte `σxx = F / (H t) = 21 MPa` ;
+- déplacement `ux(x) = σxx x / E`, donc `ux(1 m) = 1e-4 m` (0,1 mm) ;
+- contraction `uy(y) = -ν σxx y / E`, donc `uy(0,2 m) = -6e-6 m`.
+
+Le test contrôle aussi les charges nodales par équilibre indépendant :
+21 kN en x sur chacun des deux nœuds du bord droit, résultante 42 kN,
+moment `-4,2 kN·m` par rapport à l'origine, aucun effort transverse.
+
+## Exemple Gmsh 2D multi-éléments : poutre console
+
+`ui/editor/examples/cantilever_2d.msh` décrit une poutre console
+1000 × 200 mm (épaisseur 10 mm) en maillage Gmsh 2.2 ASCII millimétrique :
+grille régulière 8 × 2 (27 nœuds, 32 triangles T3 positifs non dégénérés),
+groupes physiques `clamp` (2 segments à `x = 0`), `tip_load` (2 segments à
+`x = 1000 mm`) et `beam` (32 triangles). Le script
+`ui/editor/examples/cantilever_2d.py DOSSIER_SORTIE` importe en `mm`, encastre
+`clamp` (`ux = uy = 0`), applique `F_y = -10 000 N` par
+`force_group("tip_load", "y", -10000.0, mode="edge_traction")` — répartition
+exacte `-2500, -5000, -2500 N` et équilibre global `-10 000 N` /
+`-10 000 N·m` —, vérifie `validate_ready_for_solve()` et l'aller-retour JSON,
+puis écrit les variantes A (acier `E = 210 GPa`) et B (aluminium
+`E = 70 GPa`) : `model-a.json`, `model-a.plane.txt`, `model-b.json`,
+`model-b.plane.txt`. La référence analytique imprimée est Euler-Bernoulli
+`delta_eb = F L^3 / (3 E I)` avec `I = t H^3 / 12`.
+
+## Choix et cas valides
+
+- Bibliothèque standard seule, comme le pont `ui/bridge` : aucune dépendance,
+  aucun calcul, aucun binaire Blood. Le modèle est un JSON versionné lisible,
+  éditable via `EditorModel`, et l'entrée `plane` est produite sans état
+  caché. Les identifiants Gmsh non contigus sont renumérotés `1..n` dans
+  l'ordre du fichier (nœuds puis triangles de type 2) ; les identifiants
+  d'éléments de bord ne décalent pas les triangles.
+- Sont valides : un maillage avec nœuds non contigus, coordonnées `z`
+  constantes (même non nulles), retours CRLF, lignes blanches entre sections,
+  noms physiques entre guillemets avec espaces, groupes de nœuds (type 15),
+  d'arêtes (type 1) et de cellules (type 2), tags physiques numériques sans
+  `$PhysicalNames`, triangles d'orientation quelconque sans doublon, modèle
+  JSON avec contraintes et charges répétées. L'exemple `traction_strip.msh`
+  couvre les unités `mm`, les groupes `bottom_left`/`left`/`right`/`body` et
+  l'aller-retour complet.
+- Les tests unitaires couvrent l'aller-retour JSON exact (flottants compris),
+  l'égalité octet pour octet avec `catory.PlaneModel.to_text()`, les erreurs
+  de format, de compteurs, de types d'éléments, de connectivité, de groupes et
+  d'unités (`cm`, `in`, unités JSON altérées), le seuil réel de
+  dégénérescence et les diagnostics d'ambiguïté, les sous-flux numériques et
+  zéros exacts, les chiffres Unicode refusés, les collisions de chemins,
+  l'écriture multi-cible sans cible absente, les interruptions et la
+  restauration `.bak`, les noms surrogate et entiers géants, l'imbrication
+  JSON profonde, les erreurs d'écriture et les codes de sortie CLI. Ils
+  couvrent aussi `force_group` (`per_node`, `total_uniform`, `edge_traction`
+  sur bord non uniforme et refus atomiques), les suppressions et le CRUD des
+  groupes, `validate_ready_for_solve`, ainsi que le cas `cantilever_2d`
+  (import, équilibre, aller-retour JSON et variantes A/B).
+
+## Refus et limites
+
+- Seule la commande `solve` lance le solveur Blood.
+- Matériau élastique isotrope en contraintes planes uniquement (`E > 0`,
+  `-1 < nu < 0.5`), épaisseur unique `> 0`. Pas de plasticité, thermique,
+  AT2, endommagement, contact, anisotropie, éléments quadratiques ou 3D.
+- Les fichiers Gmsh version 4.1, binaires, non planaires ou avec sections
+  supplémentaires sont refusés explicitement ; aucun champ n'est ignoré
+  silencieusement hormis les tags Gmsh au-delà du tag physique et `z` constant.
+- Groupes : un nom ne peut être utilisé que pour une seule dimension ; une
+  arête de groupe doit être l'arête d'un triangle ; tout nœud doit appartenir
+  à au moins un triangle ; un triangle doit être non dégénéré au critère de
+  `plane`. Un nom physique déclaré mais sans élément est refusé. Sans
+  `$PhysicalNames`, le nom est le tag numérique en texte : un même entier
+  utilisé à la fois en 1D (arêtes) et en 2D (cellules), ou pour deux tags
+  différents, est donc ambigu et refusé ; les tags numériques 1D et 2D sans
+  noms doivent rester distincts (c'est une limite du format de noms de groupe
+  à espace unique). Les groupes ne sont pas écrits dans l'entrée `plane`.
+- Nombres : seuls les chiffres ASCII sont acceptés (les chiffres Unicode sont
+  refusés dans les nombres, entiers et tags Gmsh). Un jeton décimal non nul
+  hors plage normale `f64` est refusé, même s'il arrondit à zéro ou à un
+  sous-normal (`1e-400`, `1e-320`, ou produit d'une conversion `mm`). Les
+  zéros exacts restent nuls.
+- Écriture : en cas d'échec ou d'interruption Python, les anciennes cibles
+  sont restaurées et les temporaires nettoyés au mieux ; une restauration
+  impossible ou interrompue laisse le `.bak` nécessaire et son chemin est
+  signalé lorsque l'exception peut porter une note. Une sortie unique
+  interrompue après son remplacement reste nouvelle et complète. Un modèle ou
+  un maillage invalide n'écrit aucune cible. Un arrêt brutal laisse chaque
+  cible ancienne ou nouvelle sans la supprimer, avec d'éventuels `.tmp`/`.bak`
+  résiduels. Aucune collision avec l'entrée ou entre sorties n'est permise.

@@ -1,0 +1,10 @@
+{
+  "format": "catory-editor-edits",
+  "version": 1,
+  "operations": [
+    {"op": "fix_group", "group": "support", "axis": "x", "value_m": 0.0},
+    {"op": "fix", "node": 1, "axis": "y", "value_m": 0.0},
+    {"op": "add_pressure", "name": "p", "group": "loaded", "pressure_Pa": 21000000.0, "unit": "Pa"},
+    {"op": "assign_material", "group": "west", "E_Pa": 70000000000.0, "nu": 0.1}
+  ]
+}

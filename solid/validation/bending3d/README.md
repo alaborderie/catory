@@ -73,7 +73,9 @@ All pre-registered criteria passed on the first run (`24/24` tests in `test_bend
 
 ## Reproducible commands
 
-Offline static/analytical/negative-control tests (no solver build required):
+For a read-only review, inspect `passed`, `failures` and the level metrics in
+[the archived report](results.json). The following offline tests check the
+analysis and negative controls without building or running the solver.
 
 ```sh
 python3 -IB solid/validation/bending3d/test_bending.py -v \
@@ -81,10 +83,13 @@ python3 -IB solid/validation/bending3d/test_bending.py -v \
   TestSyntheticAndNegativeControls TestVerdictNegativeControls
 ```
 
-Full build, test suite, and acquisition (single-threaded):
+For a single-threaded replay, build the solver and run the full suite,
+including solver tests. Use a fresh directory for acquisition. The driver
+refuses an existing report by default.
 
 ```sh
 make -C solid solid
 CATORY_THREADS=1 python3 -IB -m unittest discover -s solid/validation/bending3d -v
-CATORY_THREADS=1 python3 -IB solid/validation/bending3d/bending.py --json solid/validation/bending3d/results.json
+out=$(mktemp -d) || exit 1
+CATORY_THREADS=1 python3 -IB solid/validation/bending3d/bending.py --json "$out/results.json"
 ```

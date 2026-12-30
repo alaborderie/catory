@@ -24,11 +24,15 @@ control history and solver fingerprint against the frozen calibration
 parameters, and writes only aggregates. Raw inputs stay outside the
 repository.
 
-From the repository root, with local placeholders for the verified archive
-and preserved Catory outputs:
+For a read-only review, inspect the controls and diagnostics in
+[`results.json`](results.json). To replay the calculations offline, run
+from the repository root with the input variables set to the verified
+archive and preserved Catory outputs. The manifest and h8 history are
+inputs. The new aggregate goes to a fresh temporary directory.
 
 ```sh
 study=python/studies/notched_beam
+out=$(mktemp -d) || exit 1
 python3 -I "$study/uncertainty/confrontation.py" \
   --archive "$ARCHIVE" \
   --reference "$EP134_REFERENCE" \
@@ -43,7 +47,7 @@ python3 -I "$study/uncertainty/confrontation.py" \
   --case Ep121-h8-direct="$study/mesh_refinement/h8_direct.json" \
   --case Ep121-h10-refined28-direct="$EP121_REFINED28" \
   --provenance "$study/uncertainty/provenance.json" \
-  --output "$study/uncertainty/results.json"
+  --output "$out/results.json"
 ```
 The committed portable [`provenance.json`](provenance.json) manifest maps every
 labelled input file to its SHA-256 and verified Catory solver binary SHA-256

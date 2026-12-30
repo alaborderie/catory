@@ -1,0 +1,28 @@
+$MeshFormat
+2.2 0 8
+$EndMeshFormat
+$PhysicalNames
+4
+1 9 "support"
+1 10 "loaded"
+2 41 "west"
+2 73 "east"
+$EndPhysicalNames
+$Nodes
+6
+11 0 0 0
+23 500 0 0
+37 1000 0 0
+44 0 200 0
+53 500 200 0
+68 1000 200 0
+$EndNodes
+$Elements
+6
+201 1 2 9 101 44 11
+202 1 2 10 102 68 37
+305 2 2 41 201 11 23 53
+401 2 2 73 202 23 37 68
+509 2 2 41 201 11 53 44
+602 2 2 73 202 23 68 53
+$EndElements

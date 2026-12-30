@@ -57,6 +57,16 @@ def require(cond: bool, msg: str) -> None:
         raise AuditError(msg)
 
 
+def validate_out_path(out: Path) -> None:
+    """Keep replay output separate from archived results, including hard links."""
+    resolved = out.resolve()
+    archive = HERE / "results.json"
+    if resolved == archive.resolve() or (
+        resolved.exists() and archive.exists() and resolved.samefile(archive)
+    ):
+        raise AuditError(f"--out would overwrite archived results: {archive}")
+
+
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -462,6 +472,8 @@ def main() -> None:
     parser.add_argument("--raw-dir", type=Path)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
+    if args.out is not None:
+        validate_out_path(args.out)
 
     X, Y, P, T, _, _ = geometry_cert.load_fan()
     cert = geometry_cert.certify_geometry(X, Y, P, T)

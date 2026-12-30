@@ -32,18 +32,30 @@ In the recorded `results.json` campaign (three repetitions per orientation),
 both diagonal orientations classify descriptively as **`X_dominant`** on these
 four grids (`X/|Y| = 6.72` standard, `7.76` flipped).
 
-Run from the repository root with the Lot 2 results and
-matching executable in place.
+For a read-only review, inspect the reactions and factorial comparisons in
+[the archived report](results.json). From the repository root, run the unit
+tests below without any solver binary. Because the archived Lot 2 report is
+present in the repository, `--dry-run` also checks the matching `reinforced`
+executable by default; pass `--lot2-results` to a nonexistent path to run the
+geometry and exact-bending dry run without provenance checking.
 
 ```sh
 python3 -m unittest discover -s reinforced/tests -p 'test_tie2d_cross.py'
-python3 reinforced/validation/tie2d_cross/cross.py --dry-run
+python3 reinforced/validation/tie2d_cross/cross.py --dry-run --binary reinforced/build/reinforced
+python3 reinforced/validation/tie2d_cross/cross.py --dry-run --lot2-results /nonexistent/lot2.json
+```
+
+For a replay, supply the Lot 2 results and matching executable. Use a fresh
+directory because even a failed measurement can write a partial report.
+
+```sh
+out=$(mktemp -d) || exit 1
 python3 reinforced/validation/tie2d_cross/cross.py \
   --binary reinforced/build/reinforced \
   --lot2-results reinforced/validation/tie2d_nested/results.json \
   --lock /tmp/reinforced-tie2d.lock --min-mem-gib 6 \
   --budget-seconds 35 --repeat 3 \
-  --out reinforced/validation/tie2d_cross/results.json
+  --out "$out/results.json"
 ```
 
 Dry run checks geometry and exact bending in both orientations and checks

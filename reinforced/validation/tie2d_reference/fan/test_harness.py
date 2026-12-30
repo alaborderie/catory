@@ -1,10 +1,14 @@
 """Pure offline unit tests for the Lot 6 fan CLI harness (no Blood execution)."""
 from __future__ import annotations
 
+import json
+import os
 import sys
+import tempfile
 import unittest
 from fractions import Fraction
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -13,6 +17,61 @@ if str(HERE) not in sys.path:
 import exact_eval  # noqa: E402
 import geometry_cert  # noqa: E402
 import harness  # noqa: E402
+
+
+class ReplayOutputTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        study = self.root / HERE.name
+        study.mkdir()
+        paths = {"HERE": study}
+        self.archives = {study / "results.json": (HERE / "results.json").read_bytes()}
+        for archive, original in self.archives.items():
+            archive.write_bytes(original)
+        replacements = patch.multiple(harness, **paths)
+        replacements.start()
+        self.addCleanup(replacements.stop)
+
+    def test_refuses_archived_out_before_work_in_both_modes(self) -> None:
+        for archive, original in self.archives.items():
+            folder = archive.parent
+            link = folder / "link.json"
+            link.symlink_to(archive)
+            linked_dir = self.root / (folder.name + "-link")
+            linked_dir.symlink_to(folder, target_is_directory=True)
+            hard_link = folder / "hard.json"
+            os.link(archive, hard_link)
+            targets = (
+                str(archive),
+                os.path.relpath(archive),
+                str(folder / "missing" / ".." / archive.name),
+                f"{folder}/..//{folder.name}/./results.json",
+                str(link),
+                str(linked_dir / archive.name),
+                str(hard_link),
+            )
+            for mode in ("--dry-run", "--solve"):
+                for target in targets:
+                    with self.subTest(mode=mode, target=target):
+                        argv = ["harness.py", mode, "--out", target]
+                        with patch.object(sys, "argv", argv), patch.object(
+                            geometry_cert, "load_fan"
+                        ) as first_step:
+                            with self.assertRaisesRegex(harness.AuditError, "--out"):
+                                harness.main()
+                            first_step.assert_not_called()
+                        self.assertEqual(archive.read_bytes(), original)
+
+    def test_dry_run_writes_distinct_replay(self) -> None:
+        replay = self.root / "replay.json"
+        with patch.object(sys, "argv", ["harness.py", "--dry-run", "--out", str(replay)]):
+            harness.main()
+        report = json.loads(replay.read_text(encoding="ascii"))
+        self.assertEqual(report["status"], "dry_run_ok")
+        for archive, original in self.archives.items():
+            self.assertEqual(archive.read_bytes(), original)
 
 
 class HarnessOfflineTests(unittest.TestCase):

@@ -5,6 +5,11 @@ Interface ingénieur en français : `ui/static/` (HTML, CSS, JavaScript, sans d�
 Prototype local, essayé sous Linux sur deux exemples de 8 triangles. Il ne constitue pas une validation.
 Prérequis : Python 3, Blood et Clang pour compiler `plane`.
 
+L’[éditeur en ligne de commande](editor/README.md) importe un maillage Gmsh 2.2 ASCII 2D
+et applique des opérations JSON sur les appuis, les charges et les matériaux par groupe.
+Le [guide du calcul](editor/SOLVE.md) décrit le lancement du solveur sous Linux
+et la comparaison mécanique de deux résultats. Ce parcours fonctionne sans interface graphique.
+
 Autres interfaces : [application native](native/README.md), [pont texte](bridge/README.md),
 [export GLB](glb/README.md), [rendu hors ligne](bloodshot/README.md).
 
