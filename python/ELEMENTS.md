@@ -1018,6 +1018,62 @@ masse cohérente ou HRZ, types VTK 22/23/24). Les sept solveurs sont documentés
 dans [HARMONIC.md](HARMONIC.md), partagent la limite de `120` DDL libres et
 `500` fréquences, et n'exportent pas de VTU/PVD.
 
+## Raffinement uniforme et conversions conformes (`mesh_refine.py`)
+
+`catory.mesh_refine` (réexporté par `catory`) fournit le raffinement uniforme
+T3, T4, Q4 et H8 et deux conversions conformes entre familles. Les fonctions
+sont en Python standard, ne modifient jamais le maillage d'entrée et lèvent
+`ModelError` sur une entrée invalide. Tous les milieux de bord, centres de face
+et centres d'élément sont calculés en `Fraction` exactes puis arrondis une
+seule fois en binary64 ; un milieu non représentable à mieux que `1e-12` de
+l'étendue locale (par exemple près de `2**52`) ou hors plage finie est refusé
+plutôt que de déformer la géométrie. `MAX_REFINEMENT_LEVELS = 4` borne
+`levels` (entier strict de `1` à `4`), et `MAX_OUTPUT_CELLS = 200_000` borne
+le nombre de cellules final, contrôlé avant tout calcul.
+
+- `refine_t3(mesh, levels=1) -> Mesh` : raffinement rouge uniforme 1-vers-4
+  d'un T3 2D ; les milieux d'arêtes partagées sont mutualisés, les triangles
+  enfants sont strictement positifs et chaque facette limite est divisée en
+  deux sous-facettes orientées (les arêtes intérieures n'entrent pas dans les
+  groupes limites).
+- `refine_t4(mesh, levels=1) -> Mesh` : raffinement conforme de Bey 1-vers-8
+  d'un T4 3D ; quatre coins et quatre tétraèdres issus de l'octaèdre intérieur
+  coupé selon sa plus courte diagonale (départage déterministe par indices de
+  milieux), faces limites subdivisées en quatre sous-triangles orientés.
+- `refine_q4(mesh, levels=1) -> MeshQ4` : raffinement uniforme 1-vers-4 d'un
+  Q4 ; milieux d'arêtes partagés et un nœud central par élément (moyenne exacte
+  des quatre coins), enfants Q4 strictement positifs.
+- `refine_h8(mesh, levels=1) -> MeshH8` : raffinement uniforme 1-vers-8 d'un
+  H8 ; milieux d'arêtes et centres de face mutualisés, un centre propre par
+  hexaèdre, et certification globale du jacobien par base de Bernstein sur
+  l'entrée, chaque enfant et le maillage final (éléments inversés, pliés ou
+  dégénérés refusés).
+- `q4_to_t3(mesh) -> Mesh` : deux T3 contre-rotatifs (CCW) par Q4 le long de
+  la plus courte diagonale (`(0, 2)` en cas d'égalité), avec repli sur l'autre
+  diagonale si la première produit un triangle non positif (quadrilatère
+  concave) ; somme d'aires exacte conservée, contrôle exact des coins par
+  `Fraction` et refus si aucune diagonale ne donne deux triangles strictement
+  positifs.
+- `h8_to_t4(mesh) -> Mesh` : douze T4 positifs par H8, formés du centre exact
+  de l'hexaèdre et des deux triangles de chacune de ses six faces ; chaque face
+  est coupée selon la diagonale incidente à son plus petit indice global de
+  sommet, donc deux hexaèdres adjacents choisissent la même diagonale sur leur
+  face commune (maillage conforme sans conflit de parité). Le volume est
+  conservé exactement pour les faces planes ; un tétraèdre enfant d'orientation
+  négative est réorienté positivement et un tétraèdre de volume nul est refusé.
+
+```python
+import catory
+
+t3 = catory.refine_t3(catory.rectangle(1.0, 1.0, 1, 1), 2)
+q4 = catory.refine_q4(catory.rectangle_q4(1.0, 1.0, 1, 1), 1)
+h8 = catory.refine_h8(catory.box_h8(1.0, 1.0, 1.0, 1, 1, 1), 1)
+tri = catory.q4_to_t3(q4)
+tet = catory.h8_to_t4(h8)
+print(len(t3.cells), len(q4.cells), len(h8.cells),
+      len(tri.cells), len(tet.cells))
+```
+
 ## Limites communes
 
 Ces modules sont conçus pour la validation, le prototypage et les petits ou

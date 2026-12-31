@@ -180,6 +180,11 @@ class FrameMode2D:
     max_amplitude_m: float
     relative_residual: float
 
+    @property
+    def frequency_Hz(self) -> float:
+        """Natural frequency in Hz (alias of ``frequency_hz`` matching 3D API)."""
+        return self.frequency_hz
+
     def to_dict(self):
         """Strictly JSON-serialisable dictionary (no NaN or infinity)."""
         if (isinstance(self.mode_index, bool)

@@ -91,6 +91,13 @@ messages count from 1.
 | `catory.polygon.polygon_with_holes(outer, holes=(), *, outer_boundaries=None, hole_boundaries=None, refine=0, max_vertices=4096, max_cells=200_000)` | T3 2D polygon with holes ([perforated plate](examples/polygon_perforated_plate.py)) | `outer_boundaries` + `hole_boundaries` |
 | `Mesh(points, cells, boundaries=None)` | your own | your own |
 
+`catory.refine_t3`, `refine_t4`, `refine_q4` and `refine_h8` return uniformly
+refined meshes (1-to-4 for T3/Q4, 1-to-8 for T4/H8, up to
+`MAX_REFINEMENT_LEVELS = 4` and `MAX_OUTPUT_CELLS = 200_000`); `q4_to_t3` and
+`h8_to_t4` produce conforming T3/T4 meshes (with exact area conservation for
+Q4 and exact volume conservation for planar-faced H8).
+See [ELEMENTS.md](ELEMENTS.md).
+
 Generated meshes are conforming and positively oriented. `Mesh` also rejects
 T3/T4 cells folded on the same side of a shared facet (exact determinant sign,
 preserving input connectivity and orientation) and retains references to the
@@ -1227,7 +1234,9 @@ Six guides cover the additional Python modules:
   scope by element, dense node/DOF limits, `PlaneModel(..., axisymmetric=True)`,
   `mesh_quality` for T3/T4 meshes, `mesh_quality_q4/h8/t6/q8/t10` and
   `mesh_quality_element` for higher-order meshes, higher-order Gmsh readers
-  `read_gmsh_q4/h8/t6/q8/t10`, and 2D/3D Newmark dynamics with atomic
+  `read_gmsh_q4/h8/t6/q8/t10`, uniform mesh refinement and conforming
+  conversions (`refine_t3`, `refine_t4`, `refine_q4`, `refine_h8`, `q4_to_t3`,
+  `h8_to_t4`), and 2D/3D Newmark dynamics with atomic
   ParaView `.pvd`/`.vtu` export (`solve_transient_2d`, `solve_transient_3d`,
   `write_pvd`, `write_vtu`). T3/T4 static elasticity and thermal conduction
   remain the Blood-backed `PlaneModel`/`SolidModel`/`ThermalModel` paths.
