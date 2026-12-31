@@ -31,6 +31,7 @@ MODULES = {
     "catory/_transient_balance.py",
     "catory/bar.py",
     "catory/buckling2d.py",
+    "catory/buckling3d.py",
     "catory/chain.py",
     "catory/contact.py",
     "catory/damage.py",
@@ -41,6 +42,7 @@ MODULES = {
     "catory/errors.py",
     "catory/finite_strain.py",
     "catory/gmsh.py",
+    "catory/h8.py",
     "catory/material.py",
     "catory/mesh.py",
     "catory/modal.py",
@@ -51,6 +53,8 @@ MODULES = {
     "catory/quality.py",
     "catory/reinforced.py",
     "catory/results.py",
+    "catory/t10.py",
+    "catory/t6.py",
 }
 
 

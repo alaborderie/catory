@@ -23,7 +23,7 @@ sparse solver is required.  The mesh is read-only; supports are homogeneous
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 import operator
 import sys
@@ -86,6 +86,7 @@ class TransientResult2D:
     rayleigh_alpha: float
     rayleigh_beta: float
     total_mass_kg: float
+    _mesh_fingerprint: str = field(default="", repr=False, compare=False)
 
     def to_dict(self):
         """Strictly JSON-serialisable dictionary (no NaN or infinity)."""
@@ -101,6 +102,17 @@ class TransientResult2D:
             "rayleigh_beta": self.rayleigh_beta,
             "total_mass_kg": self.total_mass_kg,
         }
+
+    def write_pvd(self, mesh, path, *, cell_groups=None):
+        """Write one VTU frame per step and a ParaView PVD collection.
+
+        The collection is written atomically at `path`; frames are written
+        beside it with deterministic per-step names. Symbolic links and the
+        shared `/tmp/catory-heavy.lock` target are refused.
+        """
+        from . import results
+        return results._write_dynamics_pvd(
+            self, mesh, path, dim=2, cell_groups=cell_groups)
 
 
 def _validate_mesh(mesh):
@@ -654,6 +666,7 @@ def solve_transient_2d(
         steps.append(step)
         u, v, a = u_new, v_new, a_new
 
+    from . import results as _results
     return TransientResult2D(
         steps=tuple(steps),
         dt_s=dt,
@@ -665,4 +678,5 @@ def solve_transient_2d(
         rayleigh_alpha=alpha,
         rayleigh_beta=beta_damp,
         total_mass_kg=total_mass,
+        _mesh_fingerprint=_results._mesh_geometry_fingerprint(mesh),
     )

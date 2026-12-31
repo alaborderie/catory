@@ -4,9 +4,15 @@ Every node and element record must be present, in order, finite and for the
 expected mesh. Anything else raises OutputError.
 """
 
+import hashlib
 import math
+import os
 import re
+import shutil
+import struct
 import sys
+import tempfile
+import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping
 from contextlib import suppress
@@ -3248,8 +3254,8 @@ def _group_masks(mesh, groups, geometry=None):
             raise OutputError(f"{name}: expected a CellGroup from this mesh")
         rows = [(0,)] * count
         for index in group._indices_for(geometry, error=OutputError):
-            if not 0 <= index < count:
-                raise OutputError(f"{name}: cell index {index} outside mesh")
+            if type(index) is not int or not 0 <= index < count:
+                raise OutputError(f"{name}: cell index outside mesh")
             rows[index] = (1,)
         yield "group_" + name, rows
 
@@ -3308,3 +3314,179 @@ def _write_vtu(path, mesh, point_data, cell_data, *, cell_groups=None, field_dat
     vtk_type = 5 if dim == 2 else 10  # VTK_TRIANGLE, VTK_TETRA
     _array(cell_arrays, "UInt8", "types", [(vtk_type,)] * len(cells))
     ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
+
+
+_HEAVY_LOCK = Path("/tmp/catory-heavy.lock")
+
+
+def _check_dynamics_output(target):
+    """Refuse symbolic links anywhere on target or its ancestors, and lock collisions."""
+    if target.is_symlink() or any(parent.is_symlink() for parent in target.parents):
+        raise ModelError("refusing to write PVD/VTU through a symbolic link")
+    normalized = Path(os.path.abspath(os.fspath(target)))
+    lock = Path(os.path.abspath(os.fspath(_HEAVY_LOCK)))
+    if normalized == lock or lock in normalized.parents:
+        raise ModelError(
+            "refusing to write PVD/VTU over the heavy lock /tmp/catory-heavy.lock")
+    try:
+        if lock.exists() and target.exists() and os.path.samefile(target, lock):
+            raise ModelError(
+                "refusing to write PVD/VTU over the heavy lock /tmp/catory-heavy.lock")
+    except OSError:
+        pass
+
+
+def _mesh_geometry_fingerprint(mesh):
+    """Exact SHA-256 digest of a Mesh's dimension, coordinates, and connectivity."""
+    try:
+        dim = mesh.dim
+        points = mesh.points
+        cells = mesh.cells
+    except AttributeError:
+        raise ModelError("invalid mesh storage, rebuild the Mesh") from None
+    if type(dim) is not int or dim not in (2, 3):
+        raise ModelError("invalid mesh dimension")
+    digest = hashlib.sha256()
+    digest.update(struct.pack("<III", dim, len(points), len(cells)))
+    for point in points:
+        if len(point) != dim:
+            raise ModelError("invalid mesh point dimension")
+        for coord in point:
+            if not _finite(coord):
+                raise ModelError("mesh coordinates must be finite")
+            value = float(coord)
+            if value == 0.0:
+                value = 0.0
+            digest.update(struct.pack("<d", value))
+    width = dim + 1
+    for cell in cells:
+        if len(cell) != width:
+            raise ModelError("invalid mesh cell connectivity")
+        for node in cell:
+            if type(node) is not int or node < 0 or node >= len(points):
+                raise ModelError("invalid mesh cell node index")
+            digest.update(struct.pack("<I", node))
+    return digest.hexdigest()
+
+
+def _write_dynamics_pvd(result, mesh, path, *, dim, cell_groups=None):
+    """Write a ParaView PVD collection and one VTU frame per transient step."""
+    if not isinstance(mesh, Mesh):
+        raise ModelError("mesh must be a catory.Mesh")
+    if type(mesh.dim) is not int or mesh.dim != dim:
+        raise ModelError(f"transient {dim}D PVD export needs a {dim}D mesh")
+    try:
+        points = mesh.points
+        cells = mesh.cells
+        n_nodes, n_elements = len(points), len(cells)
+    except (TypeError, AttributeError):
+        raise ModelError("invalid mesh storage, rebuild the Mesh") from None
+    if n_nodes != result.n_nodes or n_elements != result.n_elements:
+        raise ModelError("mesh size does not match the transient result")
+    expected_fp = getattr(result, "_mesh_fingerprint", "")
+    if expected_fp and _mesh_geometry_fingerprint(mesh) != expected_fp:
+        raise ModelError("mesh geometry does not match the transient result")
+    if not isinstance(path, (str, os.PathLike)):
+        raise ModelError(
+            f"path must be a filesystem path ({type(path).__name__})")
+    raw_path = os.fspath(path)
+    if (not isinstance(raw_path, str) or not raw_path.strip()
+            or raw_path.endswith("/")
+            or (os.sep != "/" and raw_path.endswith(os.sep))):
+        raise ModelError("invalid PVD output path")
+    target = Path(raw_path)
+    if target.name in ("", ".", ".."):
+        raise ModelError("invalid PVD output path")
+    _check_dynamics_output(target)
+    if target.exists() and target.is_dir():
+        raise ModelError("PVD output path is a directory")
+    parent = target.parent
+    if not parent.exists() or not parent.is_dir():
+        raise ModelError("PVD output parent directory does not exist")
+
+    steps = result.steps
+    if not isinstance(steps, (tuple, list)) or not steps:
+        raise OutputError("invalid transient history")
+    if len(steps) > 100001:
+        raise OutputError("invalid transient history")
+    # Validate the mesh, groups and every step before creating any output.
+    prepared = (list(_connectivity(mesh)),
+                list(_group_masks(mesh, cell_groups)))
+    series = ET.Element("VTKFile", type="Collection", version="0.1",
+                        byte_order="LittleEndian")
+    collection = ET.SubElement(series, "Collection")
+    gen_dir_name = f"{target.stem}_vtu_{uuid.uuid4().hex[:12]}"
+    frame_dir = parent / gen_dir_name
+    _check_dynamics_output(frame_dir)
+    frame_specs = []
+    prev_time = None
+    for expected, step in enumerate(steps):
+        if type(getattr(step, "step", None)) is not int or step.step != expected:
+            raise OutputError(f"invalid transient step at index {expected}")
+        time_val = getattr(step, "time_s", None)
+        if not _finite(time_val) or float(time_val) < 0.0:
+            raise OutputError(f"invalid transient time at step {step.step}")
+        time_f = float(time_val)
+        if prev_time is not None and not time_f > prev_time:
+            raise OutputError(
+                f"non-increasing transient chronology at step {step.step}")
+        prev_time = time_f
+        for name in ("displacements", "velocities", "accelerations"):
+            _rows(name, getattr(step, name, None), n_nodes, dim)
+        for name in ("kinetic_energy_J", "strain_energy_J", "total_energy_J"):
+            if not _finite(getattr(step, name, None)):
+                raise OutputError(
+                    f"invalid transient energy {name} at step {step.step}")
+        frame_name = f"step_{step.step:06d}.vtu"
+        frame = frame_dir / frame_name
+        frame_specs.append((frame, step))
+        ET.SubElement(collection, "DataSet",
+                      timestep=repr(time_f),
+                      group="", part="0",
+                      file=f"{gen_dir_name}/{frame_name}")
+
+    pvd_temp = None
+    dir_created = False
+    try:
+        frame_dir.mkdir(exist_ok=False)
+        dir_created = True
+        for frame, step in frame_specs:
+            def vectors(name):
+                rows = getattr(step, name)
+                if dim == 2:
+                    return [(row[0], row[1], 0.0) for row in rows]
+                return [(row[0], row[1], row[2]) for row in rows]
+
+            point_data = [
+                ("displacement_m", vectors("displacements"), ("X", "Y", "Z")),
+                ("velocity_m_s", vectors("velocities"), ("X", "Y", "Z")),
+                ("acceleration_m_s2", vectors("accelerations"), ("X", "Y", "Z")),
+            ]
+            field_data = {
+                "step": float(step.step),
+                "time_s": float(step.time_s),
+                "kinetic_energy_J": float(step.kinetic_energy_J),
+                "strain_energy_J": float(step.strain_energy_J),
+                "total_energy_J": float(step.total_energy_J),
+            }
+            _write_vtu(frame, mesh, point_data, [], field_data=field_data,
+                       prepared=prepared)
+        fd, temp_name = tempfile.mkstemp(
+            dir=parent, prefix=f".{target.name}.", suffix=".tmp")
+        os.close(fd)
+        pvd_temp = Path(temp_name)
+        ET.ElementTree(series).write(pvd_temp, encoding="utf-8",
+                                     xml_declaration=True)
+        # Recheck target immediately before atomically publishing the collection.
+        _check_dynamics_output(target)
+        _check_dynamics_output(frame_dir)
+        os.replace(pvd_temp, target)
+        pvd_temp = None
+    except BaseException:
+        if pvd_temp is not None:
+            with suppress(OSError):
+                pvd_temp.unlink()
+        if dir_created:
+            shutil.rmtree(frame_dir, ignore_errors=True)
+        raise
+    return target

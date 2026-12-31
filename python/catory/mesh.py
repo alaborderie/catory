@@ -334,9 +334,10 @@ class CellGroup:
                     or type(rows) not in (list, tuple) or type(points) not in (list, tuple)):
                 raise error("cell group connectivity or dimension changed, rebuild the group")
             for i, member in zip(self._cells, self._members):
-                if (i >= len(rows) or max(member) >= len(points)
+                if (type(i) is not int or i < 0 or i >= len(rows)
+                        or max(member) >= len(points)
                         or not self._same_nodes(rows[i], member)):
-                    raise error(f"cell group connectivity changed at cell {i}, rebuild the group")
+                    raise error("cell group connectivity changed, rebuild the group")
         return self._cells
 
     @property
