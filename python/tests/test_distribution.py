@@ -33,6 +33,8 @@ MODULES = {
     "catory/bar.py",
     "catory/buckling2d.py",
     "catory/buckling3d.py",
+    "catory/buckling_h8.py",
+    "catory/buckling_q4.py",
     "catory/chain.py",
     "catory/contact.py",
     "catory/damage.py",
@@ -57,6 +59,7 @@ MODULES = {
     "catory/modal3d.py",
     "catory/modal_h8.py",
     "catory/modal_q4.py",
+    "catory/modal_t6.py",
     "catory/models.py",
     "catory/plastic.py",
     "catory/polygon.py",
@@ -71,6 +74,7 @@ MODULES = {
     "catory/thermal_h8.py",
     "catory/thermal_q4.py",
     "catory/truss.py",
+    "catory/truss_buckling.py",
     "catory/truss_modal.py",
 }
 

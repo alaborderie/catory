@@ -403,13 +403,14 @@ def _reference_gradients(points, cell, xi, eta, element_index):
     return dndx, dndy, det
 
 
-def _elastic_matrix(young, poisson, plane_strain):
+def _elastic_matrix_unit(poisson, plane_strain):
+    """Dimensionless constitutive entries (E = 1) so small E never underflows."""
     if plane_strain:
         denominator = (1.0 + poisson) * (1.0 - 2.0 * poisson)
     else:
         denominator = 1.0 - poisson * poisson
     try:
-        factor = young / denominator
+        factor = 1.0 / denominator
         if plane_strain:
             c11 = factor * (1.0 - poisson)
             c12 = factor * poisson
@@ -427,7 +428,23 @@ def _elastic_matrix(young, poisson, plane_strain):
     return c11, c12, c33
 
 
-def _element_stiffness(points, cell, c11, c12, c33, thickness, element_index):
+def _elastic_matrix(young, poisson, plane_strain):
+    c11_u, c12_u, c33_u = _elastic_matrix_unit(poisson, plane_strain)
+    try:
+        c11 = young * c11_u
+        c12 = young * c12_u
+        c33 = young * c33_u
+    except OverflowError:
+        raise ModelError(
+            "elastic stiffness coefficients outside the finite range") from None
+    if not all(math.isfinite(value) for value in (c11, c12, c33)):
+        raise ModelError(
+            "elastic stiffness coefficients outside the finite range")
+    return c11, c12, c33
+
+
+def _element_stiffness(points, cell, c11, c12, c33, thickness, element_index,
+                       *, young=1.0):
     for xi, eta in _JACOBIAN_CHECK_POINTS:
         _reference_gradients_scaled(points, cell, xi, eta, element_index)
     d_scale = max(abs(c11), abs(c12), abs(c33))
@@ -438,9 +455,10 @@ def _element_stiffness(points, cell, c11, c12, c33, thickness, element_index):
     c12_n = c12 / d_scale
     c33_n = c33 / d_scale
     tm, te = math.frexp(thickness)
+    ym, ye = math.frexp(young)
     dm, de = math.frexp(d_scale)
-    scale_m = tm * dm
-    scale_e = te + de
+    scale_m = tm * ym * dm
+    scale_e = te + ye + de
     gauss_data = []
     for xi, eta in _GAUSS_POINTS:
         # Length scale cancels analytically in B^T D B * det(J) in 2D.
@@ -783,7 +801,7 @@ def solve_q4(
     thickness = _check.number(thickness_m, "thickness_m")
     if not thickness > 0.0:
         raise ModelError("thickness_m must be greater than zero")
-    c11, c12, c33 = _elastic_matrix(young, nu, plane_strain)
+    c11_u, c12_u, c33_u = _elastic_matrix_unit(nu, plane_strain)
 
     points, cells = _validate_mesh_q4(mesh)
     n_nodes = len(points)
@@ -827,7 +845,8 @@ def solve_q4(
     elements = []
     for element_index, cell in enumerate(cells):
         ke = _element_stiffness(
-            points, cell, c11, c12, c33, thickness, element_index)
+            points, cell, c11_u, c12_u, c33_u, thickness, element_index,
+            young=young)
         elements.append((cell, ke))
         local_dofs = []
         for node in cell:
@@ -879,6 +898,10 @@ def solve_q4(
         raise ModelError(
             "stiffness matrix K_ff is degenerate; a mechanism or "
             "unconstrained rigid-body mode is present, check fixed_dofs")
+    if k_scale < sys.float_info.min:
+        raise SolveFailed(
+            "stiffness matrix K_ff is subnormal and cannot be resolved "
+            "accurately")
     try:
         stiffness_scaled = [
             [value / k_scale for value in row] for row in stiffness]
@@ -888,6 +911,12 @@ def solve_q4(
     if not all(math.isfinite(value)
                for row in stiffness_scaled for value in row):
         raise SolveFailed("scaled stiffness matrix is not finite")
+    for i in range(n_free):
+        if (stiffness[i][i] != 0.0
+                and abs(stiffness_scaled[i][i]) < sys.float_info.min):
+            raise SolveFailed(
+                "scaled stiffness matrix diagonal underflowed to subnormal "
+                "precision")
     if not all(math.isfinite(value) for value in rhs_scaled):
         raise SolveFailed("scaled load vector is not finite")
     lower_scaled = _cholesky(stiffness_scaled, "stiffness matrix K_ff")
@@ -996,9 +1025,9 @@ def solve_q4(
             raise SolveFailed(
                 "element strain calculation overflowed f64") from None
         try:
-            sxx = math.fsum((c11 * exx, c12 * eyy))
-            syy = math.fsum((c12 * exx, c11 * eyy))
-            sxy = c33 * gamma_xy
+            sxx = young * math.fsum((c11_u * exx, c12_u * eyy))
+            syy = young * math.fsum((c12_u * exx, c11_u * eyy))
+            sxy = young * (c33_u * gamma_xy)
             if plane_strain:
                 szz = nu * math.fsum((sxx, syy))
             else:

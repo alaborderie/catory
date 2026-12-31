@@ -7,8 +7,12 @@ in the binaries.
 
 from .buckling2d import (BucklingMode2D, BucklingResult2D,
                          solve_buckling_2d)
+from .buckling_q4 import (Q4BucklingMode, Q4BucklingResult,
+                          solve_buckling_q4)
 from .buckling3d import (BucklingMode3D, BucklingResult3D,
                          solve_buckling_3d)
+from .buckling_h8 import (H8BucklingMode, H8BucklingResult,
+                          solve_buckling_h8)
 from .chain import (ChainElement, ChainElementState, ChainHistory, ChainNodeState,
                     ChainStep, PlasticChain)
 from .contact import (ContactBar, ContactElement, ContactElementState,
@@ -52,6 +56,7 @@ from .modal3d import (ModeShape3D, ModalResult3D, modal_3d_from_model,
                       solve_modal_3d)
 from .modal_h8 import H8ModalResult, H8ModeShape, solve_modal_h8
 from .modal_q4 import (Q4ModalResult, Q4ModeShape, solve_modal_q4)
+from .modal_t6 import (T6ModalResult, T6ModeShape, solve_modal_t6)
 from .models import PlaneModel, SolidModel, ThermalModel
 from .plastic import PlasticHistory, PlasticMaterial, PlasticState, PlasticStep
 from .q4 import MeshQ4, Q4Result, rectangle_q4, solve_q4
@@ -78,6 +83,9 @@ from .thermal_q4 import (ThermalQ4Result, ThermalQ4TransientResult,
                          solve_thermal_transient_q4)
 from .truss import (TrussElementResult, TrussMember, TrussResult,
                     solve_truss_2d, solve_truss_3d)
+from .truss_buckling import (TrussBucklingMode, TrussBucklingResult,
+                             solve_truss_buckling_2d,
+                             solve_truss_buckling_3d)
 from .truss_modal import (TrussModalMember, TrussModalResult, TrussMode,
                           solve_truss_modal_2d, solve_truss_modal_3d)
 
@@ -106,7 +114,8 @@ __all__ = [
     "FrameModalResult3D", "FrameMode2D", "FrameMode3D",
     "FrameResult2D", "FrameResult3D",
     "FrictionFractionRecord",
-    "FrictionNodeRecord", "H8ModalResult", "H8ModeShape", "H8Result",
+    "FrictionNodeRecord", "H8BucklingMode", "H8BucklingResult",
+    "H8ModalResult", "H8ModeShape", "H8Result",
     "HarmonicResult", "HarmonicStep",
     "HyperelasticFractionRecord", "InputRejected",
     "Material", "MazarsElementRecord", "MazarsFractionRecord",
@@ -116,15 +125,18 @@ __all__ = [
     "ModeShape3D", "ModelError",
     "OutputError", "PlaneModel",
     "PlasticChain", "PlasticHistory", "PlasticMaterial", "PlasticState", "PlasticStep",
-    "PrincipalStress2D", "PrincipalStress3D", "Q4ModalResult", "Q4ModeShape",
+    "PrincipalStress2D", "PrincipalStress3D", "Q4BucklingMode",
+    "Q4BucklingResult", "Q4ModalResult", "Q4ModeShape",
     "Q4Result", "Q8Result",
     "SolidFractionRecord", "SolidFrictionFractionRecord",
     "SolidFrictionNodeRecord", "SolidHyperelasticFractionRecord", "SolidModel",
-    "SolveFailed", "SolverError", "T10Result", "T6Result",
+    "SolveFailed", "SolverError", "T10Result", "T6ModalResult", "T6ModeShape",
+    "T6Result",
     "ThermalH8Result", "ThermalH8TransientResult", "ThermalH8TransientStep",
     "ThermalModel", "ThermalQ4Result", "ThermalQ4TransientResult", "ThermalQ4TransientStep",
     "ThermalResult", "ThermalStepResult", "ThermalTransientResult",
     "TransientResult2D", "TransientResult3D",
+    "TrussBucklingMode", "TrussBucklingResult",
     "TrussElementResult", "TrussMember", "TrussModalMember",
     "TrussModalResult", "TrussMode", "TrussResult",
     "box", "box_h8",
@@ -132,15 +144,17 @@ __all__ = [
     "modal_2d_from_model", "modal_3d_from_model", "nodal_stress_average",
     "principal_stresses_2d", "principal_stresses_3d", "read_gmsh",
     "q4_to_q8", "rectangle", "rectangle_q4", "solve_buckling_2d",
-    "solve_buckling_3d", "solve_frame_2d", "solve_frame_3d",
+    "solve_buckling_3d", "solve_buckling_h8", "solve_buckling_q4", "solve_frame_2d", "solve_frame_3d",
     "solve_frame_buckling_2d", "solve_frame_buckling_3d",
     "solve_frame_modal_2d",
     "solve_frame_modal_3d", "solve_h8",
     "solve_harmonic_2d", "solve_harmonic_3d", "solve_modal_2d",
-    "solve_modal_3d", "solve_modal_h8", "solve_modal_q4", "solve_q4", "solve_q8", "solve_t10",
+    "solve_modal_3d", "solve_modal_h8", "solve_modal_q4", "solve_modal_t6",
+    "solve_q4", "solve_q8", "solve_t10",
     "solve_t6", "solve_thermal_h8", "solve_thermal_q4",
     "solve_thermal_transient_h8", "solve_thermal_transient_q4",
     "solve_transient_2d", "solve_transient_3d", "solve_truss_2d",
-    "solve_truss_3d", "solve_truss_modal_2d", "solve_truss_modal_3d",
+    "solve_truss_3d", "solve_truss_buckling_2d", "solve_truss_buckling_3d",
+    "solve_truss_modal_2d", "solve_truss_modal_3d",
     "t3_to_t6", "t4_to_t10",
 ]
