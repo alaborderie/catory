@@ -248,6 +248,117 @@ print(result.element_forces[0].forces_i)
 print(result.relative_residual, result.equilibrium_N)
 ```
 
+## Sections transversales (`catory.sections`)
+
+Le module `catory.sections` fournit six sections standard sous forme de
+dataclass gelée `CrossSection`. Les longueurs sont en m, les aires en m², les
+moments d'inertie et la constante de torsion en m⁴, les modules élastiques en
+m³ et les rayons de giration en m. Les axes suivent `frame2d`/`frame3d` :
+`iy_m4` est le moment d'inertie par rapport à l'axe centroïde horizontal `y`,
+`iz_m4` par rapport à l'axe centroïde vertical `z` (un `height_m >= width_m`
+ne garantit donc pas `iy_m4 >= iz_m4` pour toute forme, par exemple une section
+en T à semelle large et âme mince).
+
+Champs de `CrossSection` : `shape` (`"rectangle"`, `"hollow_rectangle"`,
+`"circle"`, `"tube"`, `"i_beam"` ou `"t_section"`), `area_m2`, `iy_m4`,
+`iz_m4`, `j_torsion_m4` (constante de Saint-Venant `J`), `wy_el_m3` et
+`wz_el_m3` (modules élastiques minimaux, fibre extrême la plus éloignée),
+`ry_m` et `rz_m` (`sqrt(Iy/A)`, `sqrt(Iz/A)`), `centroid_z_m` (distance
+verticale du bas de la section au centroïde), `height_m` et `width_m`.
+Toutes les valeurs sont finies, strictement positives et normales ; la
+validation vérifie aussi `centroid_z_m <= height_m` et `J <= Iy + Iz` (à une
+tolérance numérique de `1e-12`). `to_dict()` renvoie les douze champs en JSON
+strict et rejette toute valeur non flottante, NaN, infinie, non positive,
+sous-normale ou violant ces bornes (`centroid_z_m <= height_m`, `J <= Iy + Iz`).
+
+Constructeurs (arguments uniquement par mot-clé, longueurs en m) :
+
+```text
+rectangle_section(*, width_m, height_m) -> CrossSection
+hollow_rectangle_section(*, width_m, height_m, wall_thickness_m) -> CrossSection
+circle_section(*, diameter_m) -> CrossSection
+tube_section(*, outer_diameter_m, wall_thickness_m) -> CrossSection
+i_beam_section(*, height_m, flange_width_m, web_thickness_m, flange_thickness_m) -> CrossSection
+t_section(*, height_m, flange_width_m, web_thickness_m, flange_thickness_m) -> CrossSection
+```
+
+- **Rectangle** : `A = b h`, `Iy = b h³/12`, `Iz = h b³/12`. La torsion `J`
+  est la série de Fourier exacte de Saint-Venant pour le rectangle, de côté
+  court `a` et de côté long `b` :
+  `J = a³ b [1/3 - (64/pi⁵)(a/b) sum_{n impair} tanh(n pi b/(2a))/n⁵]`,
+  évaluée avec la queue haute précision de `sum 1/n⁵` sur les entiers impairs.
+- **Rectangle creux** : paroi uniforme `t` strictement inférieure à la moitié
+  de `width_m` et de `height_m`. `A = 2 t (b + h - 2 t)`,
+  `Iy = (b h³ - (b - 2 t)(h - 2 t)³)/12` et
+  `Iz = (h b³ - (h - 2 t)(b - 2 t)³)/12`, calculés exactement en
+  `Fraction`. La torsion est la formule de Bredt-Batho en cellule fermée
+  `J = 4 A_m² t / P_m` avec `A_m = (b - t)(h - t)` et
+  `P_m = 2(b + h - 2 t)` (exacte à la limite parois minces).
+- **Cercle** : `A = pi D²/4`, `Iy = Iz = pi D⁴/64`, `J = 2 Iy = pi D⁴/32`.
+- **Tube** : paroi uniforme `t` strictement inférieure à `D/2`, diamètre
+  intérieur `d = D - 2 t`. Les propriétés polynomiales sont évaluées
+  exactement en `Fraction` avec la forme factorisée
+  `D⁴ - d⁴ = (D - d)(D + d)(D² + d²)` (aucune annulation catastrophique même
+  pour `t / D = 1e-10`), puis `A = pi(D² - d²)/4`,
+  `Iy = Iz = pi(D⁴ - d⁴)/64` et `J = 2 Iy`.
+- **Poutre en I** : deux membrures égales et âme centrée, avec
+  `web_thickness_m < flange_width_m` et `flange_thickness_m < height_m / 2`.
+  Hauteur d'âme `h_w = h - 2 t_f`, `A = 2 b_f t_f + h_w t_w`,
+  `Iy = (b_f h³ - (b_f - t_w) h_w³)/12`,
+  `Iz = (2 t_f b_f³ + h_w t_w³)/12`, centroïde `h/2`. La torsion est la somme
+  exacte des constantes de Saint-Venant des rectangles constitutifs :
+  `J = 2 J_rect(b_f, t_f) + J_rect(t_w, h_w)`, qui tend vers
+  `(2 b_f t_f³ + h_w t_w³)/3` pour parois minces et respecte toujours
+  `0 < J <= Iy + Iz`.
+- **Section en T** : semelle supérieure et âme centrée, avec
+  `web_thickness_m < flange_width_m` et `flange_thickness_m < height_m`.
+  Hauteur d'âme `h_w = h - t_f`, aires `A_f = b_f t_f` et `A_w = t_w h_w`,
+  `A = A_f + A_w`. Le centroïde est mesuré depuis le bas de l'âme :
+  `z_c = (A_f (h - t_f/2) + A_w h_w/2) / A`. `Iy` est la somme exacte par le
+  théorème des axes parallèles (sans soustraction de grands termes) :
+  `Iy = b_f t_f³/12 + A_f (z_c - (h - t_f/2))² + t_w h_w³/12 + A_w (z_c - h_w/2)²`,
+  et `Iz = (t_f b_f³ + h_w t_w³)/12`. La torsion est
+  `J = J_rect(b_f, t_f) + J_rect(t_w, h_w)`, qui tend vers
+  `(b_f t_f³ + h_w t_w³)/3` pour parois minces et respecte toujours
+  `0 < J <= Iy + Iz`.
+
+Les propriétés polynomiales sont évaluées en arithmétique rationnelle exacte
+(`Fraction`, directement sur les entrées pour les rectangles creux et tubes, ou
+après redimensionnement en puissance de deux pour les autres formes), avec rejet
+de tout débordement, sous-débordement ou résultat sous-normal (`ModelError`). Toute longueur non
+finie, booléenne ou non positive, toute épaisseur hors domaine ou tout conflit
+d'invariants lève `ModelError`.
+
+```python
+import math
+import catory
+
+E, G, L = 210e9, 80e9, 3.0
+beam = catory.i_beam_section(
+    height_m=0.20, flange_width_m=0.12,
+    web_thickness_m=0.008, flange_thickness_m=0.012)
+post = catory.rectangle_section(width_m=0.10, height_m=0.20)
+result = catory.solve_frame_3d(
+    [(0.0, 0.0, 0.0), (L, 0.0, 0.0), (2.0 * L, 0.0, 0.0)],
+    [
+        catory.FrameMember3D(
+            0, 1, E, G, beam.area_m2, beam.iy_m4, beam.iz_m4,
+            beam.j_torsion_m4),
+        catory.FrameMember3D(
+            1, 2, E, G, post.area_m2, post.iy_m4, post.iz_m4,
+            post.j_torsion_m4),
+    ],
+    fixed_dofs={(0, axis): 0.0
+                for axis in ("x", "y", "z", "rx", "ry", "rz")},
+    nodal_forces={(2, "z"): -1000.0},
+)
+P = -1000.0
+expected_uz = P * L ** 3 / (3.0 * E) * (7.0 / beam.iy_m4 + 1.0 / post.iy_m4)
+print(math.isclose(result.displacements[2][2], expected_uz, rel_tol=1e-12))
+print(result.relative_residual, result.equilibrium_N)
+print(beam.j_torsion_m4 <= beam.iy_m4 + beam.iz_m4)
+```
+
 ## Treillis 2D et 3D (`catory.truss`)
 
 ### Modèle

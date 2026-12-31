@@ -1246,7 +1246,11 @@ Six guides cover the additional Python modules:
   `solve_truss_modal_2d/3d`), buckling (`solve_frame_buckling_2d/3d`,
   `solve_truss_buckling_2d/3d`), transient dynamics
   (`solve_frame_dynamics_2d/3d`, `solve_truss_dynamics_2d/3d`) and harmonic FRF
-  (`solve_frame_harmonic_2d/3d`, `solve_truss_harmonic_2d/3d`).
+  (`solve_frame_harmonic_2d/3d`, `solve_truss_harmonic_2d/3d`) — plus the
+  `catory.sections` cross-section properties library (`CrossSection`,
+  `rectangle_section`, `hollow_rectangle_section`, `circle_section`,
+  `tube_section`, `i_beam_section`, `t_section`) feeding `FrameMember3D`
+  directly.
 - [Harmonic response](HARMONIC.md): steady-state FRF of all seven continuum
   elements — 2D T3/Q4/T6/Q8 and 3D T4/H8/T10 — with Rayleigh and structural
   damping, complex loads, exact undamped resonance detection, 120 free-DOF and
