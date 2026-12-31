@@ -43,6 +43,7 @@ MODULES = {
     "catory/models.py",
     "catory/plastic.py",
     "catory/polygon.py",
+    "catory/quality.py",
     "catory/reinforced.py",
     "catory/results.py",
 }

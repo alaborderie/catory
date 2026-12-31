@@ -1772,9 +1772,15 @@ fn at2_spectral_mechanics(
                             let part = fem.wide(trial_eval.residual[i]).times(fem.wide(solution.u[i]))
                             work = wide_add(work, part)
                         }
-                        if limited && rounded && work.mantissa <= 0.0 && trial_eval.worst >= eval.worst
-                            && eval.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
-                            && !eval.unresolved_load {
+                        if limited && rounded && work.mantissa <= 0.0 && trial_eval.worst >= eval.worst {
+                            if eval.unresolved_load {
+                                fail At2SpectralError.Mechanical {
+                                    fraction,
+                                    iteration: outer_iteration,
+                                    newton: newton + 1,
+                                    reason: "cannot resolve the applied nodal load within the displacement roundoff floor",
+                                }
+                            }
                             return At2SpectralMechanics {
                                 u, eval, linear_iterations, factor_bytes,
                             }
@@ -1808,9 +1814,15 @@ fn at2_spectral_mechanics(
             }
         }
         if !accepted {
-            if eval.force_residual <= AT2_SPECTRAL_MECHANICAL_TOL
-                && eval.worst <= AT2_SPECTRAL_MECHANICAL_TOL
-                && !eval.unresolved_load {
+            if eval.worst <= AT2_SPECTRAL_MECHANICAL_TOL {
+                if eval.unresolved_load {
+                    fail At2SpectralError.Mechanical {
+                        fraction,
+                        iteration: outer_iteration,
+                        newton: newton + 1,
+                        reason: "cannot resolve the applied nodal load within the displacement roundoff floor",
+                    }
+                }
                 return At2SpectralMechanics {
                     u, eval, linear_iterations, factor_bytes,
                 }
