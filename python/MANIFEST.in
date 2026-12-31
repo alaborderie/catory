@@ -24,6 +24,7 @@ include examples/cohesive_bar.py
 include examples/contact_bar.py
 include examples/dynamic_bar.py
 include examples/finite_strain.py
+include examples/frame_analysis.py
 include examples/friction_cycle.py
 include examples/friction_solid_cycle.py
 include examples/gmsh_plate.py
@@ -38,12 +39,15 @@ include examples/plastic_solid_cycle.py
 include examples/polygon_l_bracket.py
 include examples/polygon_perforated_plate.py
 include examples/preload_branches.py
+include examples/quadratic_continuum.py
 include examples/reinforced_tie.py
 include examples/robin_convection.py
 include examples/solid_tension.py
+include examples/stress_and_harmonic.py
 include examples/thermal_plate.py
 include examples/thermoelastic.py
 include examples/thermoelastic_solid.py
+include examples/truss_analysis.py
 include tests/data/multiblock_v41.msh
 include tests/data/rectangle_2x1_v22.msh
 include tests/data/series_2d_v41.msh

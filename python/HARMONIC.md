@@ -1,11 +1,45 @@
 # Réponse harmonique en régime permanent (`catory.harmonic`)
 
 Le module `catory.harmonic` résout la réponse fréquentielle (FRF) en régime
-permanent de maillages élastiques linéaires 2D T3 et 3D T4. Il est écrit
-uniquement avec la bibliothèque standard Python, ne fait appel à aucun binaire
-Blood et ne modifie jamais le maillage fourni. Indices Python à 0, unités SI :
-longueurs en m, modules et contraintes en Pa, masse volumique en kg/m³, masses
-en kg, fréquences en Hz, pulsations en rad/s.
+permanent de maillages élastiques linéaires 2D T3 et 3D T4 via
+`solve_harmonic_2d` et `solve_harmonic_3d`. Il est écrit uniquement avec la
+bibliothèque standard Python, ne fait appel à aucun binaire Blood et ne modifie
+jamais le maillage fourni. Indices Python à 0, unités SI : longueurs en m,
+modules et contraintes en Pa, masse volumique en kg/m³, masses en kg,
+fréquences en Hz, pulsations en rad/s.
+
+Les portiques et treillis disposent de leurs propres solveurs harmoniques
+dédiés, documentés dans [STRUCTURES.md](STRUCTURES.md) :
+`solve_frame_harmonic_2d`/`solve_frame_harmonic_3d` (`catory.frame_harmonic`,
+membres `FrameModalMember2D`/`FrameModalMember3D`, 120 DDL libres, 500
+fréquences, résidu `<= 1e-8`) et
+`solve_truss_harmonic_2d`/`solve_truss_harmonic_3d` (`catory.truss_dynamics`,
+membres `TrussModalMember`, 120 DDL libres, 500 fréquences, résidu `<= 1e-10`).
+Ils partagent l'équation `Z(omega) U = F` avec amortissement de Rayleigh et
+structurel et chargement complexe, mais utilisent les formulations de membres
+de portiques/treillis et non un maillage continu T3/T4.
+
+Les commandes `ui/editor` ajoutent deux sous-commandes facultatives :
+
+```sh
+python3 ui/editor/run.py harmonic MODEL.json --density RHO \
+  --freq F1,F2,... | --fmin FMIN --fmax FMAX --nfreq N \
+  [--rayleigh-alpha A] [--rayleigh-beta B] \
+  [--structural-damping ETA] [--mass consistent|lumped] [--json]
+python3 ui/editor/run.py stress MODEL.json --result RESULT.txt|json [--json]
+```
+
+`harmonic` convertit le modèle éditeur 2D T3 en `catory.Mesh` et délègue à
+`catory.solve_harmonic_2d` (via `ui.editor.run_harmonic_analysis`) ; il refuse
+notamment l'axisymétrie, les matériaux hétérogènes, les déplacements prescrits
+non nuls, les chargements thermiques, les modèles sans DDL libre ou au-delà de
+120 DDL libres, et les résonances exactes non amorties. `stress` post-traite un
+résultat statique `ui/editor` (`CATORY-EDITOR-RESULT` ou JSON) avec
+`ui.editor.run_stress_analysis` et `catory.principal_stresses_2d`/`3d` pour
+produire contraintes principales, von Mises, Tresca, pression hydrostatique,
+cisaillement maximal, angle principal et moyenne nodale pondérée par aire. Le
+détail des options et refus est dans
+[ui/editor/README.md](../ui/editor/README.md).
 
 ## Équation résolue
 
@@ -255,8 +289,14 @@ lève alors `SolveFailed`.
 
 ## Limites
 
-Le module dense est conçu pour la validation, le prototypage et les petits
-modèles (mémoire `O(n²)`, coût `O(n³)` par fréquence). Limite explicite :
-120 DDL libres et 500 fréquences par appel ; au-delà, un solveur creux ou une
-synthèse modale est requis. Il n'y a ni éléments T6/T10/H8, ni amortissement non
-proportionnel, ni pré-contrainte, ni intégration temporelle, ni export VTU/PVD.
+Le module dense `catory.harmonic` est conçu pour la validation, le prototypage
+et les petits modèles (mémoire `O(n²)`, coût `O(n³)` par fréquence). Limite
+explicite : 120 DDL libres et 500 fréquences par appel ; au-delà, un solveur
+creux ou une synthèse modale est requis. Ce module continu couvre uniquement
+T3/T4 ; il n'y a ni éléments continus T6/T10/H8 dans `catory.harmonic` (les
+éléments d'ordre supérieur restent couverts en statique, modal, flambement et
+thermique via [ELEMENTS.md](ELEMENTS.md), [MODAL.md](MODAL.md) et
+[BUCKLING.md](BUCKLING.md)), ni amortissement non proportionnel, ni
+pré-contrainte, ni intégration temporelle, ni export VTU/PVD. Les portiques et
+treillis ont leurs propres solveurs harmoniques dans
+[STRUCTURES.md](STRUCTURES.md).

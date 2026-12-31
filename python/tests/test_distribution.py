@@ -44,6 +44,7 @@ MODULES = {
     "catory/dynamics.py",
     "catory/dynamics2d.py",
     "catory/dynamics3d.py",
+    "catory/dynamics_q4_h8.py",
     "catory/engine.py",
     "catory/errors.py",
     "catory/finite_strain.py",
@@ -58,6 +59,7 @@ MODULES = {
     "catory/gmsh.py",
     "catory/h8.py",
     "catory/harmonic.py",
+    "catory/harmonic_q4_h8.py",
     "catory/material.py",
     "catory/mesh.py",
     "catory/modal.py",
@@ -104,7 +106,7 @@ class TestDistributionManifest(unittest.TestCase):
         self.assertEqual(files("*.md"), GUIDES)
         self.assertEqual(files("catory/*.py"), MODULES)
         for pattern, count in (
-            ("examples/*.py", 27),
+            ("examples/*.py", 31),
             ("tests/data/*.msh", 5),
         ):
             with self.subTest(pattern=pattern):

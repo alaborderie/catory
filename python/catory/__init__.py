@@ -33,6 +33,9 @@ from .dynamics2d import (DynamicStep2D, TransientResult2D,
                          solve_transient_2d)
 from .dynamics3d import (DynamicStep3D, TransientResult3D,
                          solve_transient_3d)
+from .dynamics_q4_h8 import (DENSE_DOF_LIMIT, MAX_STEPS, VTK_HEXAHEDRON,
+                             VTK_QUAD, Q4H8DynamicStep, Q4H8TransientResult,
+                             solve_transient_h8, solve_transient_q4)
 from .errors import (BinaryNotFoundError, CatoryError, InputRejected, ModelError,
                      OutputError, SolveFailed, SolverError)
 from .finite_strain import (FiniteStrainBar, FiniteStrainElement,
@@ -60,6 +63,9 @@ from .gmsh import read_gmsh
 from .h8 import H8Result, MeshH8, box_h8, solve_h8
 from .harmonic import (HarmonicResult, HarmonicStep, solve_harmonic_2d,
                        solve_harmonic_3d)
+from .harmonic_q4_h8 import (HarmonicQ4H8Result, HarmonicQ4H8Step,
+                             Q4H8HarmonicResult, Q4H8HarmonicStep,
+                             solve_harmonic_h8, solve_harmonic_q4)
 from .material import Material
 from .mesh import CellGroup, Mesh, box, rectangle
 from .modal import (ModeShape, ModalResult, modal_2d_from_model,
@@ -140,8 +146,10 @@ __all__ = [
     "FiniteStrainBar",
     "FiniteStrainElement", "FiniteStrainElementState", "FiniteStrainHistory",
     "FiniteStrainNodeState", "FiniteStrainStep", "FractionRecord",
-    "DENSE_DOF_LIMIT", "DENSE_NODE_LIMIT", "FrameBucklingMode2D",
-    "FrameBucklingMode3D",
+    "DENSE_DOF_LIMIT", "DENSE_NODE_LIMIT", "Q4H8DynamicStep",
+    "Q4H8TransientResult", "VTK_HEXAHEDRON", "VTK_QUAD",
+    "solve_transient_q4", "solve_transient_h8",
+    "FrameBucklingMode2D", "FrameBucklingMode3D",
     "FrameBucklingResult2D", "FrameBucklingResult3D",
     "FrameDynamicsResult", "FrameDynamicsStep", "FrameElementResult2D",
     "FrameElementResult3D", "FrameHarmonicResult", "FrameHarmonicStep",
@@ -152,7 +160,8 @@ __all__ = [
     "FrictionFractionRecord",
     "FrictionNodeRecord", "H8BucklingMode", "H8BucklingResult",
     "H8ModalResult", "H8ModeShape", "H8Result",
-    "HARMONIC_DOF_LIMIT", "HarmonicResult", "HarmonicStep",
+    "HARMONIC_DOF_LIMIT", "HarmonicQ4H8Result", "HarmonicQ4H8Step",
+    "HarmonicResult", "HarmonicStep",
     "HyperelasticFractionRecord", "InputRejected",
     "Material", "MazarsElementRecord", "MazarsFractionRecord",
     "MechanicalResult", "Mesh", "MeshH8", "MeshQ4", "MeshQ8",
@@ -162,7 +171,8 @@ __all__ = [
     "OutputError", "PlaneModel",
     "PlasticChain", "PlasticHistory", "PlasticMaterial", "PlasticState", "PlasticStep",
     "PrincipalStress2D", "PrincipalStress3D", "Q4BucklingMode",
-    "Q4BucklingResult", "Q4ModalResult", "Q4ModeShape",
+    "Q4BucklingResult", "Q4H8HarmonicResult", "Q4H8HarmonicStep",
+    "Q4ModalResult", "Q4ModeShape",
     "Q4Result", "Q8BucklingMode", "Q8BucklingResult",
     "Q8ModalResult", "Q8ModeShape", "Q8Result",
     "SolidFractionRecord", "SolidFrictionFractionRecord",
@@ -197,7 +207,8 @@ __all__ = [
     "solve_frame_harmonic_2d", "solve_frame_harmonic_3d",
     "solve_frame_modal_2d",
     "solve_frame_modal_3d", "solve_h8",
-    "solve_harmonic_2d", "solve_harmonic_3d", "solve_modal_2d",
+    "solve_harmonic_2d", "solve_harmonic_3d", "solve_harmonic_h8",
+    "solve_harmonic_q4", "solve_modal_2d",
     "solve_modal_3d", "solve_modal_h8", "solve_modal_q4", "solve_modal_q8",
     "solve_modal_t10", "solve_modal_t6",
     "solve_q4", "solve_q8", "solve_t10",

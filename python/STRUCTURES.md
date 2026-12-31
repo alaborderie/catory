@@ -1,22 +1,29 @@
-# Structures : portiques, treillis, modal et flambement de portiques
+# Structures : portiques et treillis 2D/3D (statique, modal, flambement, dynamique, FRF)
 
-Ce guide couvre les cinq modules Python d'analyse structurale livrés avec le
+Ce guide couvre la suite complète d'analyse structurale Python livrée avec le
 paquet :
 
-- `catory.frame2d` : portiques et poutres 2D (`solve_frame_2d`) ;
-- `catory.frame3d` : portiques 3D (`solve_frame_3d`) ;
-- `catory.truss` : treillis 2D et 3D (`solve_truss_2d`, `solve_truss_3d`) ;
-- `catory.frame_modal` : analyse modale de portiques 2D (`solve_frame_modal_2d`) ;
-- `catory.frame_buckling` : flambement linéaire de portiques 2D
-  (`solve_frame_buckling_2d`).
+- **Portiques / poutres** : `catory.frame2d` (`solve_frame_2d`), `frame3d`
+  (`solve_frame_3d`), `frame_modal` (`solve_frame_modal_2d`), `frame_modal3d`
+  (`solve_frame_modal_3d`), `frame_buckling` (`solve_frame_buckling_2d`),
+  `frame_buckling3d` (`solve_frame_buckling_3d`), `frame_dynamics`
+  (`solve_frame_dynamics_2d`, `solve_frame_dynamics_3d`) et `frame_harmonic`
+  (`solve_frame_harmonic_2d`, `solve_frame_harmonic_3d`) ;
+- **Treillis** : `catory.truss` (`solve_truss_2d`, `solve_truss_3d`),
+  `truss_modal` (`solve_truss_modal_2d`, `solve_truss_modal_3d`),
+  `truss_buckling` (`solve_truss_buckling_2d`, `solve_truss_buckling_3d`) et
+  `truss_dynamics` (`solve_truss_dynamics_2d`, `solve_truss_dynamics_3d`,
+  `solve_truss_harmonic_2d`, `solve_truss_harmonic_3d`).
 
 Tous sont écrits en Python standard, sans dépendance externe et sans appel aux
 binaires Blood. Ils reposent sur une factorisation dense de Cholesky (états
-statiques) ou une diagonalisation cyclique de Jacobi (problèmes aux valeurs
-propres), avec des limites explicites de degrés de liberté libres. Les indices
-Python commencent à 0. Les unités sont SI : longueurs en m, forces en N,
-moments en N·m, modules en Pa, masses volumiques en kg/m³, déplacements en m,
-rotations en rad, fréquences en Hz et pulsations en rad/s.
+statiques et dynamique transitoire), une diagonalisation cyclique de Jacobi
+(problèmes aux valeurs propres modaux et flambement) ou une élimination de
+Gauss complexe avec pivotage partiel (FRF harmoniques), avec des limites
+explicites de degrés de liberté libres. Les indices Python commencent à 0. Les
+unités sont SI : longueurs en m, forces en N, moments en N·m, modules en Pa,
+masses volumiques en kg/m³, déplacements en m, rotations en rad, fréquences en
+Hz, pulsations en rad/s, énergies en J.
 
 ## Portiques 2D (`catory.frame2d`)
 
@@ -452,6 +459,79 @@ print(result.total_mass_kg, result.max_m_orthogonality_error)
 print(result.modes[0].displacements[n], result.modes[0].relative_residual)
 ```
 
+## Analyse modale de portiques 3D (`catory.frame_modal3d`)
+
+`solve_frame_modal_3d` résout `K_ff phi = omega² M_ff phi` pour un portique 3D
+d'Euler-Bernoulli à six DDL par nœud `(ux, uy, uz, rx, ry, rz)` (translations
+en m, rotations droitières en rad). Les éléments sont des
+`FrameModalMember3D` :
+
+```text
+FrameModalMember3D(
+    n0, n1,
+    young_Pa, shear_modulus_Pa,
+    area_m2, inertia_y_m4, inertia_z_m4, torsion_J_m4,
+    density_kg_m3,
+    ref_axis=None,
+)
+```
+
+`inertia_y_m4` gouverne la flexion dans le plan local `(e_x, e_z)` (rotation
+`ry`) et `inertia_z_m4` la flexion dans `(e_x, e_y)` (rotation `rz`) ;
+`torsion_J_m4` est la constante de torsion de Saint-Venant. Les propriétés de compatibilité
+`node_i`/`node_j`, `shear_Pa`, `iy_m4`, `iz_m4`, `j_torsion_m4` sont exposées.
+Le repère local est construit par différences directes de coordonnées puis
+`e_x = (p_j - p_i)/L`, `e_y = normalise(ref_axis × e_x)`,
+`e_z = e_x × e_y`, avec Gram-Schmidt et `det([e_x,e_y,e_z]) = +1`. Si
+`ref_axis` est omis (`None`), un axe global non colinéaire est choisi
+automatiquement ; un `ref_axis` fourni doit être non nul et non colinéaire à
+l'élément (`ModelError` sinon).
+
+```text
+solve_frame_modal_3d(
+    nodes, members,
+    fixed_dofs=(),
+    *,
+    n_modes=6,
+    mass_formulation="consistent",
+    tol=1e-10,
+    max_sweeps=60,
+) -> FrameModalResult3D
+```
+
+`fixed_dofs` accepte un mapping homogène nul `{(node, axis): 0.0}` ou un
+itérable de paires ; seuls des appuis homogènes nuls sont admis (`ModelError`
+sinon). Axes `"x"`, `"y"`, `"z"`, `"rx"`, `"ry"`, `"rz"` ou `0..5`. Avec
+`m_el = rho A L` :
+
+- `"consistent"` : masse cohérente exacte d'Euler-Bernoulli. Axial
+  `(m_el/6)[[2,1],[1,2]]` ; torsion autour de `e_x` avec l'inertie polaire
+  **`I_p = inertia_y_m4 + inertia_z_m4`** (et non `torsion_J_m4`, qui ne sert
+  qu'à la rigidité), soit `rho I_p L [[1/3,1/6],[1/6,1/3]]` ; flexion dans
+  chaque plan principal avec la matrice de Hermite `m_el/420` (signes conjugués
+  par `theta_y = -dw/dx` dans le plan `(x, z)`).
+- `"lumped"` : masse diagonale strictement positive : `m_el/2` sur chaque
+  translation, `m_el L²/420` sur chaque rotation de flexion (`ry`, `rz`),
+  `rho I_p L/2` sur les rotations de torsion (`rx`).
+
+Chaque composante connexe doit bloquer ses six modes de corps rigide
+(`ModelError` sinon), `K_ff` doit être strictement définie positive, `1 <=
+n_modes <= n_free_dofs`, `0 < tol <= 1`, `1 <= max_sweeps <= 100000`. La résolution passe par factorisation de Cholesky normalisée de `M_ff /
+m_scale` et diagonalisation cyclique de Jacobi de tolérance `min(tol,
+1e-12)` ; chaque mode
+est normalisé en masse (`phi^T M phi = 1`), affiné, ré-orthogonalisé, vérifié
+(résidu relatif et M-orthonormalité `<= 1e-10`, sinon `SolveFailed`) et reçoit
+un signe déterministe. **Limite dense : 240 DDL libres** (`DENSE_DOF_LIMIT =
+240`).
+
+`FrameModalResult3D` (gelé) expose `modes` (tuple de `FrameMode3D`),
+`total_mass_kg`, `mass_formulation`, `n_nodes`, `n_members`, `n_free_dofs`,
+`n_requested_modes`, `max_relative_residual`, `max_orthogonality_error` et
+`to_dict()`. Chaque `FrameMode3D` expose `mode_index` (1-based),
+`frequency_Hz`, `angular_frequency_rad_s`, `period_s`, `generalized_mass_kg`,
+`generalized_stiffness_N_m`, `relative_residual`, `displacements` (six-uplets
+par nœud) et `to_dict()`. Il n'existe pas d'export VTU.
+
 ## Flambement linéaire de portiques 2D (`catory.frame_buckling`)
 
 ### Principe et charges axiales réparties
@@ -580,12 +660,406 @@ print(result.modes[0].load_factor, expected)
 print(result.modes[0].relative_residual)
 ```
 
+## Flambement linéaire de portiques 3D (`catory.frame_buckling3d`)
+
+`solve_frame_buckling_3d` réutilise `FrameMember3D` (y compris ses charges
+réparties locales `distributed_x_N_m`, `distributed_y_N_m`,
+`distributed_z_N_m`) et calcule l'état statique de pré-flambement par
+`solve_frame_3d` avec appuis homogènes nuls. Les efforts axiaux de référence
+sont extraits des forces locales d'extrémité (`n_i = -forces_i[0]`,
+`n_j = forces_j[0]`, positif en traction, négatif en compression). La matrice de
+rigidité géométrique cohérente exacte est assemblée dans les deux plans de
+flexion locaux `(x, y)` et `(x, z)` (avec les signes conjugués
+`diag(1,-1,1,-1)` du plan `(x,z)`), y compris la partie linéaire exacte d'un
+effort normal variant le long d'un élément sous charge axiale répartie. Le
+problème `(K_ff + lambda K_g_ff) phi = 0` est résolu sous forme normalisée
+Cholesky + Jacobi (tolérance plafonnée à `min(tol, 1e-12)`), avec facteurs
+positifs triés par ordre croissant.
+
+```text
+solve_frame_buckling_3d(
+    nodes, members,
+    fixed_dofs=(),
+    *,
+    nodal_forces=None,
+    n_modes=4,
+    tol=1e-10,
+    max_sweeps=60,
+) -> FrameBucklingResult3D
+```
+
+`fixed_dofs` n'accepte que des appuis homogènes nuls ; un chargement doit être
+présent (au moins une force nodale non nulle sur un DDL libre ou une charge
+répartie non nulle dans les membres), sinon `ModelError`. `nodal_forces` est un
+mapping `{(node, axis): valeur}` en N ou N·m. `n_modes >= 1`,
+`n_modes <= n_free_dofs`, `0 < tol <= 1` ; s'il existe moins de `n_modes` modes
+positifs (par exemple traction pure), `ModelError`. Chaque mode est affiné et
+vérifié (résidu relatif `<= 1e-10`, K-orthogonalité `<= 1e-8`), normalisé à
+`max(|phi|) = 1` avec signe déterministe.
+**Limite dense : 240 DDL libres**.
+
+`FrameBucklingResult3D` (gelé) expose `modes` (tuple de
+`FrameBucklingMode3D`), `prebuckling` (`FrameResult3D`), `n_nodes`,
+`n_members`, `n_free_dofs`, `n_requested_modes`, `max_relative_residual`,
+`max_orthogonality_error` et `to_dict()`. Chaque `FrameBucklingMode3D` expose
+`mode_index` (1-based), `load_factor`, `relative_residual`,
+`displacements` (six-uplets `(ux, uy, uz, rx, ry, rz)` par nœud) et
+`to_dict()`. Il n'existe pas d'export VTU.
+
+## Dynamique transitoire de portiques 2D/3D (`catory.frame_dynamics`)
+
+`frame_dynamics` réutilise les membres et les formulations de raideur/masse de
+`frame_modal` (`FrameModalMember2D`) et `frame_modal3d`
+(`FrameModalMember3D`). Le système libre
+
+```text
+M_ff a + C_ff v + K_ff u = f(t),    C_ff = alpha M_ff + beta K_ff
+```
+
+est intégré par Newmark à accélération moyenne (`beta = 1/4`, `gamma = 1/2`),
+avec accélération initiale exacte à `t = 0` et matrice effective
+`K_eff = (4/dt²) M_ff + (2/dt) C_ff + K_ff` factorisée une fois par Cholesky
+normalisée puis réutilisée à chaque pas. La limite dense est de **240 DDL
+libres** et `1 <= n_steps <= 2000` ; chaque pas vérifie le résidu dynamique
+relatif `<= 1e-8` (`SolveFailed` sinon).
+
+```text
+solve_frame_dynamics_2d(
+    nodes, members, *,
+    fixed_dofs=(), dt_s, n_steps,
+    mass_formulation="consistent",
+    rayleigh_alpha=0.0, rayleigh_beta=0.0,
+    initial_displacements=None, initial_velocities=None,
+    nodal_forces=None, force_history=None,
+) -> FrameDynamicsResult
+
+solve_frame_dynamics_3d(
+    nodes, members, *,
+    fixed_dofs=(), dt_s, n_steps,
+    mass_formulation="consistent",
+    rayleigh_alpha=0.0, rayleigh_beta=0.0,
+    initial_displacements=None, initial_velocities=None,
+    nodal_forces=None, force_history=None,
+) -> FrameDynamicsResult
+```
+
+- `fixed_dofs` : mapping homogène nul ou paires `(node, axis)` ; axes 2D
+  `"x"`, `"y"`, `"rz"` ou `0..2`, 3D `"x"`, `"y"`, `"z"`, `"rx"`, `"ry"`,
+  `"rz"` ou `0..5`. Chaque composante connexe doit bloquer ses modes de corps
+  rigide (`ModelError` sinon).
+- `initial_displacements` et `initial_velocities` : mappings
+  `{(node, axis): valeur}` en m (translations) ou rad (rotations), et en m/s
+  (translations) ou rad/s (rotations) ; une valeur non nulle sur un DDL fixé
+  est refusée.
+- `nodal_forces` est un chargement constant `{(node, axis): force}` (N ou N·m)
+  ou `None` ; `force_history` est soit un appelable `f(t)` retournant un
+  mapping, évalué à `t = 0` et à chaque instant, soit une séquence de
+  `n_steps + 1` mappings. `nodal_forces` et `force_history` sont mutuellement
+  exclusifs ; si les deux sont absents, le chargement est nul.
+- `mass_formulation` vaut `"consistent"` ou `"lumped"` (voir les formulations
+  des membres ci-dessus), `rayleigh_alpha`, `rayleigh_beta` sont finis et
+  `>= 0`, `dt_s > 0`, `n_steps` entier `1..2000`.
+
+`FrameDynamicsResult` (gelé) expose `dimension` (2 ou 3), `n_nodes`,
+`n_members`, `n_dofs`, `n_free_dofs`, `mass_formulation`, `dt_s`, `n_steps`,
+`rayleigh_alpha_s_inv`, `rayleigh_beta_s`, `total_mass_kg`,
+`max_relative_residual`, `steps` et `to_dict()`. Chaque `FrameDynamicsStep`
+expose `step_index` (0 à `n_steps`), `time_s`, `displacements`, `velocities`,
+`accelerations` (triplets 2D ou six-uplets 3D par nœud),
+`kinetic_energy_J`, `strain_energy_J`, `total_energy_J`, `relative_residual`
+et `to_dict()`. Il n'existe pas d'export VTU/PVD.
+
+```python
+import catory
+
+E, A, I, RHO, L = 210e9, 0.01, 1e-4, 7850.0, 2.0
+n = 4
+nodes = [(L * i / n, 0.0) for i in range(n + 1)]
+members = [catory.FrameModalMember2D(i, i + 1, E, A, I, RHO)
+           for i in range(n)]
+fixed = [(0, "x"), (0, "y"), (0, "rz")]
+result = catory.solve_frame_dynamics_2d(
+    nodes, members,
+    fixed_dofs=fixed,
+    dt_s=1e-4,
+    n_steps=10,
+    nodal_forces={(n, "y"): -1000.0},
+    rayleigh_alpha=2.0,
+    rayleigh_beta=1e-6,
+)
+print(len(result.steps), result.n_free_dofs, result.total_mass_kg)
+print(result.steps[-1].displacements[-1], result.max_relative_residual)
+```
+
+## Réponse harmonique FRF de portiques 2D/3D (`catory.frame_harmonic`)
+
+`frame_harmonic` résout la réponse fréquentielle permanente de portiques
+Euler-Bernoulli avec les mêmes membres et masses que `frame_modal` /
+`frame_modal3d`. À chaque fréquence `f` (Hz), `omega = 2 pi f`, le système
+complexe est
+
+```text
+Z(omega) U(omega) = F,
+Z(omega) = (K_ff - omega² M_ff)
+           + i (omega (alpha M_ff + beta K_ff) + eta K_ff)
+```
+
+où `alpha = rayleigh_alpha` (s⁻¹), `beta = rayleigh_beta` (s) et
+`eta = structural_damping` (sans dimension) sont finis et `>= 0`.
+`nodal_forces` associe `(node, axis)` à une force en N ou un moment en N·m
+réel ou `complex` (la partie imaginaire est acceptée directement dans la
+valeur). La matrice complexe est normalisée, factorisée par élimination de
+Gauss avec pivotage partiel, raffinée une fois et contrôlée avec un résidu
+relatif `<= 1e-8` (`SolveFailed` sinon). Une résonance exacte non amortie lève
+`SolveFailed`. **Limite dense : 120 DDL libres et 1 à 500 fréquences**.
+
+```text
+solve_frame_harmonic_2d(
+    nodes, members, *,
+    fixed_dofs, frequencies_Hz, nodal_forces,
+    mass_formulation="consistent",
+    rayleigh_alpha=0.0, rayleigh_beta=0.0,
+    structural_damping=0.0,
+) -> FrameHarmonicResult
+
+solve_frame_harmonic_3d(
+    nodes, members, *,
+    fixed_dofs, frequencies_Hz, nodal_forces,
+    mass_formulation="consistent",
+    rayleigh_alpha=0.0, rayleigh_beta=0.0,
+    structural_damping=0.0,
+) -> FrameHarmonicResult
+```
+
+`fixed_dofs` est un keyword obligatoire et n'accepte que des appuis homogènes
+nuls ; `frequencies_Hz` est une séquence de 1 à 500 fréquences réelles finies
+`>= 0`, retournées dans l'ordre demandé. `FrameHarmonicResult` (gelé) expose
+`dimension`, `n_nodes`, `n_members`, `n_dofs`, `n_free_dofs`,
+`mass_formulation`, `rayleigh_alpha_s_inv`, `rayleigh_beta_s`,
+`structural_damping`, `total_mass_kg`, `max_relative_residual`, `steps` et
+`to_dict()`. Chaque `FrameHarmonicStep` expose `frequency_Hz`,
+`angular_frequency_rad_s`, `displacements_real`, `displacements_imag`,
+`amplitudes`, `max_amplitude`, `relative_residual` et `to_dict()`. Il n'existe
+pas d'export VTU/PVD.
+
+```python
+import catory
+
+E, A, I, RHO, L = 210e9, 0.01, 1e-4, 7850.0, 2.0
+nodes = [(0.0, 0.0), (L, 0.0), (2.0 * L, 0.0)]
+members = [catory.FrameModalMember2D(i, i + 1, E, A, I, RHO)
+           for i in range(2)]
+fixed = [(0, "x"), (0, "y"), (0, "rz")]
+result = catory.solve_frame_harmonic_2d(
+    nodes, members,
+    fixed_dofs=fixed,
+    frequencies_Hz=[0.0, 10.0, 50.0],
+    nodal_forces={(2, "y"): complex(0.0, -1000.0)},
+    structural_damping=0.05,
+)
+print([round(step.max_amplitude, 12) for step in result.steps])
+print(result.n_free_dofs, result.max_relative_residual)
+```
+
+## Analyse modale de treillis 2D/3D (`catory.truss_modal`)
+
+`solve_truss_modal_2d` et `solve_truss_modal_3d` résolvent la vibration libre
+de treillis articulés à deux ou trois DDL par nœud. Les barres sont des
+`TrussModalMember` :
+
+```text
+TrussModalMember(n0, n1, young_Pa, area_m2, density_kg_m3)
+```
+
+Les propriétés de compatibilité `node_i`/`node_j` sont exposées. Les longueurs et directions sont
+calculées par différences directes de coordonnées (invariance par translation
+`2**52`). Un test de rang de la matrice de compatibilité libre `B_free`
+(tolérance relative `1e-10`) refuse tout mécanisme ou mode de corps rigide
+indépendamment de `E`, `A` et `rho` (`ModelError`). Avec `m_el = rho A L` :
+
+- `"consistent"` : `(m_el/6) * [[2 I_d, I_d], [I_d, 2 I_d]]` ;
+- `"lumped"` : `(m_el/2) * I_{2d}` sur la diagonale.
+
+```text
+solve_truss_modal_2d(
+    nodes, members, fixed_dofs=(),
+    *, n_modes=6, mass_formulation="consistent",
+    tol=1e-12, max_sweeps=60,
+) -> TrussModalResult
+
+solve_truss_modal_3d(
+    nodes, members, fixed_dofs=(),
+    *, n_modes=6, mass_formulation="consistent",
+    tol=1e-12, max_sweeps=60,
+) -> TrussModalResult
+```
+
+`fixed_dofs` n'accepte que des appuis homogènes nuls ; axes `"x"`, `"y"`,
+`"z"` ou indices selon la dimension. Les modes sont normalisés en masse
+(`phi^T M phi = 1`), affinés, ré-orthogonalisés et vérifiés (résidu relatif et
+M-orthonormalité `<= 1e-10`, `SolveFailed` sinon), triés par fréquence
+croissante. **Limite dense : 240 DDL libres**. `TrussModalResult` expose
+`dimension`, `modes`, `total_mass_kg`, `mass_formulation`, `n_nodes`,
+`n_members`, `n_free_dofs`, `n_requested_modes`, `max_relative_residual`,
+`max_orthogonality_error` et `to_dict()`. Chaque `TrussMode` expose
+`mode_index` (1-based), `frequency_Hz`, `angular_frequency_rad_s`,
+`period_s`, `generalized_mass_kg`, `generalized_stiffness_N_m`,
+`relative_residual`, `displacements` (paires ou triplets par nœud) et
+`to_dict()`. Il n'existe pas d'export VTU.
+
+## Flambement linéaire de treillis 2D/3D (`catory.truss_buckling`)
+
+`solve_truss_buckling_2d` et `solve_truss_buckling_3d` réutilisent les barres
+`TrussMember` (avec déformation thermique libre éventuelle) et l'état de
+pré-flambement de `solve_truss_2d`/`solve_truss_3d` sous appuis homogènes nuls.
+L'effort axial `N` de chaque barre (positif en traction, négatif en
+compression) construit la raideur géométrique transverse exacte
+
+```text
+K_g,e = (N / L) * [[P, -P], [-P, P]],    P = I_d - u u^T
+```
+
+où `u` est la direction unitaire de la barre. En compression, la matrice
+assemblée est semi-définie négative et les facteurs critiques positifs sont
+triés par ordre croissant.
+
+```text
+solve_truss_buckling_2d(
+    nodes, members, fixed_dofs=(),
+    *, nodal_forces=None, n_modes=4,
+    tol=1e-10, max_sweeps=60,
+) -> TrussBucklingResult
+
+solve_truss_buckling_3d(
+    nodes, members, fixed_dofs=(),
+    *, nodal_forces=None, n_modes=4,
+    tol=1e-10, max_sweeps=60,
+) -> TrussBucklingResult
+```
+
+`fixed_dofs` homogène nul uniquement ; un chargement doit être présent et un
+chargement de traction pure ne produit aucun facteur positif (`ModelError`).
+Le test de compatibilité cinématique refuse les mécanismes, `K_ff` doit être
+définie positive, `n_modes <= n_free_dofs`, `0 < tol <= 1`, tolérance de Jacobi
+plafonnée à `min(tol, 1e-12)`. Chaque mode est affiné, vérifié (résidu
+`<= 1e-10`, K-orthogonalité `<= 1e-8`), normalisé à `max(|phi|) = 1` avec signe
+déterministe. **Limite dense : 240 DDL libres**. `TrussBucklingResult` expose
+`dimension`, `modes`, `prebuckling` (`TrussResult`), `n_nodes`, `n_members`,
+`n_free_dofs`, `n_requested_modes`, `max_relative_residual`,
+`max_orthogonality_error` et `to_dict()`. Chaque `TrussBucklingMode` expose
+`mode_index`, `load_factor`, `relative_residual`, `displacements` (paires ou
+triplets) et `to_dict()`. Il n'existe pas d'export VTU.
+
+## Dynamique transitoire et FRF harmonique de treillis (`catory.truss_dynamics`)
+
+`truss_dynamics` regroupe les solveurs transitoires et harmoniques des
+treillis articulés 2D/3D, réutilisant `TrussModalMember` et la même matrice de
+compatibilité `B_free`. La dynamique transitoire utilise Newmark à
+accélération moyenne (`beta = 1/4`, `gamma = 1/2`), l'accélération initiale
+exacte et une factorisation unique de `K_eff` ; la FRF harmonique résout
+`(K - omega² M + i(omega C + eta K)) U = F` avec les mêmes amortissements
+Rayleigh et structurel que les portiques. Limites : dynamique **240 DDL
+libres** et `1..2000` pas (résidu `<= 1e-8`) ; harmonique **120 DDL libres** et
+`1..500` fréquences (résidu `<= 1e-10`, résonance exacte non amortie ->
+`SolveFailed`).
+
+```text
+solve_truss_dynamics_2d/3d(
+    nodes, members, *,
+    fixed_dofs, dt_s, n_steps,
+    mass_formulation="consistent",
+    rayleigh_alpha=0.0, rayleigh_beta=0.0,
+    initial_displacements=None, initial_velocities=None,
+    nodal_forces=None, force_history=None,
+) -> TrussDynamicsResult
+
+solve_truss_harmonic_2d/3d(
+    nodes, members, *,
+    fixed_dofs, frequencies_Hz, nodal_forces,
+    mass_formulation="consistent",
+    rayleigh_alpha=0.0, rayleigh_beta=0.0,
+    structural_damping=0.0,
+) -> TrussHarmonicResult
+```
+
+`fixed_dofs` est un keyword obligatoire homogène nul dans les deux familles ;
+axes `"x"`, `"y"`, `"z"` ou indices selon la dimension. En dynamique,
+`nodal_forces` (mapping constant) et `force_history` (appelable ou séquence de
+`n_steps + 1` mappings) sont mutuellement exclusifs ; les champs initiaux sont
+des mappings `{(node, axis): valeur}`. En harmonique, `nodal_forces` associe
+une force réelle ou `complex` à `(node, axis)`, et `frequencies_Hz` contient
+1 à 500 fréquences réelles finies `>= 0`.
+
+Résultats : `TrussDynamicsResult` expose `dimension`, `n_nodes`, `n_members`,
+`n_dofs`, `n_free_dofs`, `mass_formulation`, `dt_s`, `n_steps`,
+`rayleigh_alpha_s_inv`, `rayleigh_beta_s`, `total_mass_kg`,
+`max_relative_residual`, `steps` et `to_dict()` ; chaque `TrussDynamicsStep`
+expose `step_index` (0 à `n_steps`), `time_s`, `displacements`, `velocities`,
+`accelerations` (paires 2D ou triplets 3D par nœud), `kinetic_energy_J`,
+`strain_energy_J`, `total_energy_J`, `relative_residual` et `to_dict()`.
+`TrussHarmonicResult` expose `dimension`, `n_nodes`, `n_members`, `n_dofs`,
+`n_free_dofs`, `mass_formulation`, `rayleigh_alpha_s_inv`,
+`rayleigh_beta_s`, `structural_damping`, `total_mass_kg`,
+`max_relative_residual`, `steps` et `to_dict()` ; chaque `TrussHarmonicStep`
+expose `frequency_Hz`, `angular_frequency_rad_s`, `displacements_real`,
+`displacements_imag`, `amplitudes`, `max_amplitude`, `relative_residual` et
+`to_dict()`. Il n'existe pas d'export VTU/PVD.
+
+```python
+import catory
+
+nodes = [(0.0, 0.0), (4.0, 0.0), (2.0, 3.0)]
+members = [catory.TrussModalMember(0, 2, 210e9, 0.01, 7850.0),
+           catory.TrussModalMember(1, 2, 210e9, 0.01, 7850.0)]
+fixed = [(0, "x"), (0, "y"), (1, "x"), (1, "y")]
+result = catory.solve_truss_dynamics_2d(
+    nodes, members,
+    fixed_dofs=fixed,
+    dt_s=1e-4,
+    n_steps=20,
+    nodal_forces={(2, "y"): -1000.0},
+    rayleigh_alpha=0.5,
+)
+print(len(result.steps), result.n_free_dofs, result.total_mass_kg)
+print(result.steps[-1].displacements[2], result.max_relative_residual)
+```
+
+```python
+import catory
+
+nodes = [(0.0, 0.0), (4.0, 0.0), (2.0, 3.0)]
+members = [catory.TrussModalMember(0, 2, 210e9, 0.01, 7850.0),
+           catory.TrussModalMember(1, 2, 210e9, 0.01, 7850.0)]
+fixed = [(0, "x"), (0, "y"), (1, "x"), (1, "y")]
+result = catory.solve_truss_harmonic_2d(
+    nodes, members,
+    fixed_dofs=fixed,
+    frequencies_Hz=[0.0, 50.0, 100.0],
+    nodal_forces={(2, "y"): complex(0.0, -1000.0)},
+    structural_damping=0.05,
+)
+print([round(step.max_amplitude, 12) for step in result.steps])
+print(result.n_free_dofs, result.max_relative_residual)
+```
+
 ## Limites et refus communs
 
 Ces solveurs denses visent la validation, le prototypage et les petits ou
-moyens modèles (mémoire `O(n_free²)`, factorisation `O(n_free³)`). Limites de
-DDL libres : `300` pour `frame2d`, `frame3d`, `truss` ; `240` pour
-`frame_modal` et `frame_buckling`. Aucun ne remplace un solveur creux pour les
-grands maillages ; chaque barre porte son propre matériau et sa propre section,
-mais il n'y a ni estimation d'erreur ni grands déplacements. Les dataclasses
-sont gelées et les entrées ne sont jamais modifiées.
+moyens modèles (mémoire `O(n_free²)`, factorisation `O(n_free³)`). Limites
+explicites de DDL libres :
+
+| Famille | Limite dense | Autres limites |
+| --- | --- | --- |
+| Statique `frame2d`, `frame3d`, `truss` | 300 DDL libres | au moins un DDL libre |
+| Modal `frame_modal`, `frame_modal3d`, `truss_modal` | 240 DDL libres | `1 <= n_modes <= n_free_dofs`, `0 < tol <= 1` |
+| Flambement `frame_buckling`, `frame_buckling3d`, `truss_buckling` | 240 DDL libres | `1 <= n_modes <= n_free_dofs`, `0 < tol <= 1` |
+| Dynamique `frame_dynamics`, `truss_dynamics` | 240 DDL libres | `1 <= n_steps <= 2000`, `dt_s > 0` |
+| Harmonique `frame_harmonic`, `truss_harmonic` | 120 DDL libres | 1 à 500 fréquences, résidu `<= 1e-8` (portiques) ou `<= 1e-10` (treillis) |
+
+Aucun ne remplace un solveur creux pour les grands maillages ; chaque barre
+porte son propre matériau et sa propre section, mais il n'y a ni estimation
+d'erreur, ni grands déplacements, ni plasticité, ni export VTU/PVD pour les
+résultats modaux, de flambement, transitoires ou harmoniques. Les dataclasses
+sont gelées et les entrées ne sont jamais modifiées. Les renvois vers les
+guides continus sont [MODAL.md](MODAL.md), [BUCKLING.md](BUCKLING.md),
+[ELEMENTS.md](ELEMENTS.md) et [HARMONIC.md](HARMONIC.md).

@@ -1,13 +1,117 @@
-# Éléments d'ordre supérieur, axisymétrie, qualité et dynamique transitoire
+# Éléments, conduction thermique, axisymétrie, qualité et dynamique transitoire
 
-Ce guide couvre les modules Python d'analyse dense livrés avec le paquet :
-éléments quadratiques T6 (2D) et T10 (3D), hexaèdres H8 (3D), élasticité
-axisymétrique 2D de `PlaneModel`, diagnostic `mesh_quality`, et dynamique
-transitoire 2D/3D avec export ParaView PVD. Tous les modules d'analyse de ce guide
-(`t6`, `t10`, `h8`, `quality`, `dynamics2d`, `dynamics3d`) sont écrits en
-Python standard, sans dépendance externe et sans appel aux binaires Blood ;
-seule l'élasticité axisymétrique passe par le binaire compilé `plane`.
-Indices Python à 0, unités SI.
+Ce guide couvre la matrice complète des **7 éléments continus** livrés avec le
+paquet Python — T3, T6, Q4, Q8, T4, T10 et H8 — pour l'élasticité statique,
+l'analyse modale, le flambement linéaire et la conduction thermique
+stationnaire et transitoire. Il documente aussi l'élasticité axisymétrique 2D
+de `PlaneModel`, le diagnostic `mesh_quality` et la dynamique transitoire
+2D/3D avec export ParaView PVD.
+
+Tous les modules d'analyse denses de ce guide (`t6`, `t10`, `h8`, `q4`, `q8`,
+`thermal_q4`, `thermal_h8`, `thermal_t6`, `thermal_q8`, `thermal_t10`,
+`quality`, `dynamics2d`, `dynamics3d`) sont écrits en Python standard, sans
+dépendance externe et sans appel aux binaires Blood. Seules l'élasticité
+statique T3/T4 de `PlaneModel`/`SolidModel`, la conduction T3/T4 de
+`ThermalModel` et l'élasticité axisymétrique passent par les binaires compilés
+`plane`, `solid` et `thermal`. Indices Python à 0, unités SI.
+
+## Matrice des 7 éléments continus
+
+| Élément | VTK | Élasticité statique | Analyse modale | Flambement linéaire | Conduction thermique |
+| --- | ---: | --- | --- | --- | --- |
+| **T3** triangle linéaire 2D | 5 | `PlaneModel` (binaire `plane`) | `solve_modal_2d`, `modal_2d_from_model` (voir [MODAL.md](MODAL.md)) | `solve_buckling_2d` (voir [BUCKLING.md](BUCKLING.md)) | `ThermalModel` (binaire `thermal`), stationnaire et transitoire |
+| **T6** triangle quadratique 2D | 22 | `solve_t6` | `solve_modal_t6` | `solve_buckling_t6` | `solve_thermal_t6`, `solve_thermal_transient_t6` |
+| **Q4** quadrilatère bilinéaire 2D | 9 | `solve_q4` | `solve_modal_q4` | `solve_buckling_q4` | `solve_thermal_q4`, `solve_thermal_transient_q4` |
+| **Q8** quadrilatère quadratique 2D | 23 | `solve_q8` | `solve_modal_q8` | `solve_buckling_q8` | `solve_thermal_q8`, `solve_thermal_transient_q8` |
+| **T4** tétraèdre linéaire 3D | 10 | `SolidModel` (binaire `solid`) | `solve_modal_3d`, `modal_3d_from_model` (voir [MODAL.md](MODAL.md)) | `solve_buckling_3d` (voir [BUCKLING.md](BUCKLING.md)) | `ThermalModel` (binaire `thermal`), stationnaire et transitoire |
+| **T10** tétraèdre quadratique 3D | 24 | `solve_t10` | `solve_modal_t10` | `solve_buckling_t10` | `solve_thermal_t10`, `solve_thermal_transient_t10` |
+| **H8** hexaèdre trilinéaire 3D | 12 | `solve_h8` | `solve_modal_h8` | `solve_buckling_h8` | `solve_thermal_h8`, `solve_thermal_transient_h8` |
+
+Les solveurs T3/T4 statiques et thermiques sont les chemins compilés
+`PlaneModel`, `SolidModel` et `ThermalModel` (solveur creux Blood) ; tous les
+autres chemins du tableau sont des solveurs denses Python standard. Les
+portiques et treillis (éléments de barre/poutre, sans maillage continu) sont
+documentés séparément dans [STRUCTURES.md](STRUCTURES.md).
+
+## Certification de positivité du jacobien
+
+Les solveurs refusent un élément dégénéré, inversé, concave ou localement
+inversé par `ModelError`. Deux niveaux de contrôle sont distingués :
+
+- **Certification globale exacte** (le déterminant du jacobien est un
+  polynôme sur l'élément de référence ; le minimum est borné sur tout le
+  domaine fermé, pas seulement en quelques points) :
+  - **T6** : `solve_thermal_t6`, `solve_thermal_transient_t6` et
+    `solve_buckling_t6` reconstruisent les coefficients exacts du polynôme
+    quadratique `det J(xi, eta)` à partir des sommets et des milieux d'arêtes,
+    puis vérifient le minimum global sur le triangle fermé : sommets, points
+    stationnaires des trois arêtes et point stationnaire intérieur. Le seuil
+    est `1e-12 * max_det`.
+  - **Q8** : `solve_q8`, `solve_modal_q8`, `solve_buckling_q8` (via le module
+    `q8`), `solve_thermal_q8` et `solve_thermal_transient_q8` convertissent
+    `det J` en base de Bernstein-Bézier bicubique 4x4 sur `[0, 1]^2` et
+    appliquent une subdivision adaptative de de Casteljau jusqu'à certifier
+    `det J > 1e-12 * max_det` partout sur le carré fermé. Le maillage est
+    refusé si la profondeur ou le nombre de patchs ne permet pas de certifier.
+  - **T10** : `solve_buckling_t10`, `solve_thermal_t10` et
+    `solve_thermal_transient_t10` calculent les 20 coefficients de
+    Bernstein-Bézier cubiques (lattice tétraédrique 20x20) de `det J` sur le
+    tétraèdre de référence et subdivisent chaque tétraèdre en 8 jusqu'à
+    certifier `det J > 1e-12 * max_det` partout. Le tétraèdre est refusé si la
+    certification n'aboutit pas.
+- **Contrôles en points finis** (strictement positifs aux points testés, sans
+  preuve polynomiale globale) :
+  - **T3/T4** : aire T3 strictement positive / volume T4 non nul selon le
+    solveur.
+  - **Q4** : 4 coins, centroïde et 4 points de Gauss 2x2 (tous les solveurs
+    Q4 statiques, modaux, flambement et thermiques).
+  - **H8** : 8 coins, centroïde et 8 points de Gauss 2x2x2, soit 17 points
+    (tous les solveurs H8 statiques, modaux, flambement et thermiques).
+  - **T6 statique et modal** : 3 sommets, 3 milieux d'arêtes et centroïde,
+    plus les 3 points de Hammer (et les 6 points de Dunavant pour la masse
+    modale). La certification globale des T6 s'applique aux solveurs thermiques
+    et au flambement listés ci-dessus.
+  - **T10 statique et modal** : 4 sommets, 6 milieux d'arêtes et centroïde,
+    plus les 4 points de Hammer-Stroud (et les 14 points de Keast pour la
+    masse modale). La certification globale des T10 s'applique au flambement et
+    aux solveurs thermiques listés ci-dessus.
+
+## Quadrature et portée exacte
+
+Les règles de quadrature ci-dessous sont exactes pour les éléments **droits ou
+affines** (T6/T10 droits, Q4/Q8 parallélogrammes, H8 parallélépipèdes) dans la
+limite du degré indiqué. **Aucune exactitude polynomiale n'est revendiquée sur
+des éléments courbes arbitraires** : sur un T6, Q8 ou T10 courbe, la même règle
+est appliquée, avec la précision de quadrature correspondante, et la
+certification du jacobien reste un contrôle de positivité géométrique.
+
+| Élément | Rigidité / conduction | Masse cohérente / capacité | Exactitude revendiquée |
+| --- | --- | --- | --- |
+| T3/T4 | intégration exacte sur simplexe affine | intégration exacte sur simplexe affine | exact pour la géométrie affine des éléments linéaires |
+| Q4 | Gauss 2x2 (4 points, poids 1) | Gauss 2x2 | exact sur Q4 affine (parallélogramme) ; pas d'exactitude sur Q4 distordu |
+| H8 | Gauss 2x2x2 (8 points, poids 1) | Gauss 2x2x2 | exact sur H8 affine (parallélépipède) ; pas d'exactitude sur H8 distordu |
+| T6 | Hammer 3 points (degré 2) | Dunavant 6 points (degré 4) | exact pour un T6 droit : rigidité de degré 2, produits `N_i N_j` de degré 4 ; pas exact sur T6 courbe |
+| Q8 | Gauss 3x3 (9 points, exact jusqu'au degré 5) | Gauss 3x3 | exact pour un Q8 affine (parallélogramme) ; pas exact sur Q8 courbe |
+| T10 | Hammer-Stroud 4 points (degré 2) | Keast 14 points (degré 5) | exact pour un T10 droit : rigidité de degré 2, produits `N_i N_j` de degré 4 ; pas exact sur T10 courbe |
+
+Les contraintes d'élasticité et les flux thermiques sont évalués au centroïde
+de chaque élément (dérivées des fonctions de forme au point de référence
+centroïdal) ; ils ne sont pas extrapolés aux nœuds.
+
+## Limites denses
+
+| Famille de solveurs Python denses | Limite explicite |
+| --- | --- |
+| Élasticité statique T6, Q4, Q8 | 300 DDL libres (`DENSE_DOF_LIMIT = 300`) |
+| Élasticité statique T10, H8 | 360 DDL libres (`DENSE_DOF_LIMIT = 360`) |
+| Analyse modale continue T3, T4, Q4, H8, T6, Q8, T10 | 240 DDL libres (`DENSE_DOF_LIMIT = 240`) |
+| Flambement linéaire continu T3, T4, Q4, H8, T6, Q8, T10 | 240 DDL libres (`DENSE_DOF_LIMIT = 240`) |
+| Conduction thermique Q4, H8, T6, Q8, T10 | 300 nœuds/DDL thermiques libres (`DENSE_NODE_LIMIT` ou `DENSE_DOF_LIMIT = 300`) ; transitoire : `1 <= n_steps <= 2000` |
+| Dynamique transitoire T3/T4 (`dynamics2d`, `dynamics3d`) | 240 DDL libres ; `1 <= n_steps <= 100000` |
+
+Les chemins compilés `PlaneModel`, `SolidModel` et `ThermalModel` ne sont pas
+soumis à ces limites denses Python. Au-delà d'une limite dense, `ModelError`
+est levé.
 
 ## T6 : triangle quadratique 2D (`catory.t6`)
 
@@ -46,7 +150,9 @@ fixed_dofs=(), nodal_forces=None) -> T6Result` :
   dupliqués (même ensemble de 6 nœuds) ou avec nœuds répétés sont refusés, et
   le jacobien isoparamétrique doit être strictement positif aux points de
   contrôle et aux 3 points de Hammer (quadrature exacte pour les polynômes de
-  degré 2).
+  degré 2 sur un T6 droit). La certification globale du jacobien sur le
+  triangle T6 fermé est utilisée par les solveurs thermiques et le flambement
+  T6 (voir plus haut).
 - `fixed_dofs` accepte un dictionnaire `{(node, axis): valeur}` avec
   déplacements imposés éventuellement **non nuls**, ou un itérable de paires
   `(node, axis)` pour des appuis nuls. Axes `"x"`, `"y"` ou `0`, `1`.
@@ -82,6 +188,8 @@ positif aux points de contrôle (sommets, milieux d'arêtes, centroïde) et aux 
 points de quadrature de Hammer-Stroud.
 
 ```python
+import catory
+
 mesh_t10 = catory.t4_to_t10(catory.box(1.0, 0.1, 0.1, 2, 1, 1))
 fixed = [(node, axis) for node, point in enumerate(mesh_t10.points)
          if point[0] <= 1e-12 for axis in ("x", "y", "z")]
@@ -96,6 +204,11 @@ result = catory.solve_t10(
 )
 result.write_vtu(mesh_t10, "t10.vtu")
 ```
+
+Le contrôle du jacobien T10 statique et modal porte sur les nœuds, le
+centroïde et les points de quadrature ; la certification globale de Bernstein-
+Bézier cubique est utilisée par le flambement et les solveurs thermiques T10
+(voir plus haut).
 
 `solve_t10(mesh, *, young_Pa, poisson, fixed_dofs=(), nodal_forces=None) ->
 T10Result` : pas d'épaisseur (solide 3D), même convention que T6 pour
@@ -123,6 +236,8 @@ puis `z`. Chaque cellule suit l'ordre `VTK_HEXAHEDRON = 12` : face inférieure
 face supérieure `(n4,n5,n6,n7)` à `zeta = +1` au-dessus.
 
 ```python
+import catory
+
 mesh_h8 = catory.box_h8(1.0, 0.1, 0.1, 4, 1, 1)
 fixed = [(node, axis) for node, point in enumerate(mesh_h8.points)
          if point[0] == 0.0 for axis in ("x", "y", "z")]
@@ -243,13 +358,260 @@ result.write_vtu(mesh, "q8.vtu")
 fixed_dofs=(), nodal_forces=None) -> Q8Result` : mêmes arguments, conventions
 et gardes que `solve_q4` ; formulation isoparamétrique sérendipité quadratique
 sur `[-1, 1]^2` avec quadrature de Gauss 3x3 (9 points, exacte jusqu'au degré
-5), jacobien strictement positif aux 4 coins, aux 4 milieux d'arêtes, au
-centroïde et aux 9 points de Gauss. **Limite dense : 300 DDL libres**.
+5 sur un Q8 affine), et certification globale exacte du jacobien par
+Bernstein-Bézier bicubique 4x4 et subdivision de de Casteljau (voir
+« Certification de positivité du jacobien »). **Limite dense : 300 DDL
+libres**.
 `Q8Result` a la même structure que `Q4Result` : déplacements, réactions,
 `element_stresses_Pa` `(sxx, syy, sxy, von_mises)` au centroïde, compteurs,
 `relative_residual`, `equilibrium_N`, `moment_equilibrium_N_m`,
 `plane_strain`, `thickness_m` et `to_dict()`. `write_vtu(mesh, path)` exige le
 `MeshQ8` correspondant et écrit les mêmes champs avec le type de cellule 23.
+
+## Conduction thermique stationnaire et transitoire
+
+Les cinq modules denses `thermal_q4`, `thermal_h8`, `thermal_t6`, `thermal_q8`
+et `thermal_t10` résolvent la conduction scalaire isotrope `q = -k grad T` en
+Python standard. La conductivité `conductivity_W_mK` (W/(m K)) est strictement
+positive ; les éléments 2D Q4/Q8/T6 acceptent une épaisseur `thickness_m > 0`
+(par défaut `1.0`), les éléments 3D H8/T10 n'ont pas d'épaisseur. Unités SI :
+températures en K, réactions et puissances en W, sources en W/m³, flux
+centroïdaux en W/m².
+
+Conventions communes :
+
+- `fixed_temperatures` / `fixed_temperatures_K` accepte un mapping
+  `{nœud: température}` ou un itérable de paires `(nœud, température)` ; un
+  nœud seul impose `T = 0`. Chaque composante connexe du maillage doit
+  contenir au moins un nœud de Dirichlet (`ModelError` sinon).
+- `heat_source_W_m3` est une source volumétrique positive (chaleur générée),
+  scalaire uniforme, mapping `{élément: q}` ou séquence par élément selon le
+  solveur. Les charges nodales (`nodal_heat_loads_W` ou `nodal_fluxes_W`, selon
+  le module) sont des puissances nodales entrantes positives en W, en mapping
+  `{nœud: P}` ou séquence dans l'ordre des nœuds.
+- Les réactions nodales sont le résidu `K T - f` en W (`reactions_W` ou
+  `nodal_heat_reactions_W`) ; les flux par élément sont `q = -k grad T`
+  évalués au centroïde, en `(qx, qy)` (2D) ou `(qx, qy, qz)` (3D).
+- Pour les solveurs stationnaires, le bilan thermique global est contrôlé à
+  `1e-8` relatif et exposé (`energy_balance_W` ou `heat_balance_error_W`) ;
+  pour tous les solveurs (stationnaires et transitoires), le résidu relatif du
+  système résolu doit être `<= 1e-10` (`SolveFailed` sinon). Les entrées
+  invalides, un maillage invalide, l'absence de condition de Dirichlet, un
+  jacobien non certifié ou le dépassement de la limite dense lèvent
+  `ModelError` ; les valeurs sous-normales, non finies, un résidu ou un bilan
+  hors tolérance lèvent `SolveFailed`.
+- **Limite dense : 300 nœuds libres** pour les cinq modules (`DENSE_NODE_LIMIT
+  = 300` ou `DENSE_DOF_LIMIT = 300`). Les maillages et les entrées ne sont
+  jamais modifiés.
+
+### Q4 (`catory.thermal_q4`)
+
+```text
+solve_thermal_q4(
+    mesh: MeshQ4, *,
+    conductivity_W_mK,          # alias k_W_mK
+    thickness_m=1.0,
+    fixed_temperatures=(),      # alias dirichlet_temperatures
+    heat_source_W_m3=0.0,
+    nodal_fluxes_W=None,
+) -> ThermalQ4Result
+```
+
+Formulation bilinéaire Q4, quadrature de Gauss 2x2 (4 points) pour la
+conductivité, la capacité cohérente et la source ; exacte sur un Q4 affine
+(parallélogramme), pas sur un Q4 distordu. `ThermalQ4Result` expose
+`temperatures_K`, `reactions_W`, `element_fluxes_W_m2` (paires `(qx, qy)`),
+`relative_residual`, `energy_balance_W`, `thickness_m`, `n_nodes`,
+`n_elements`, `n_free_dofs` et `to_dict()`. `write_vtu(mesh, path)` exige le
+`MeshQ4` correspondant et écrit le type de cellule 9 avec `temperature_K`,
+`reaction_W` (1 composante) et `heat_flux_W_m2` (X, Y).
+
+Le transitoire `solve_thermal_transient_q4` résout `C T_dot + K T = f` avec
+`backward_euler` (theta = 1) ou `crank_nicolson` (theta = 0.5) ; la matrice
+effective `C / dt + theta K` est factorisée une fois et réutilisée. Capacité
+cohérente ou concentrée par somme des lignes (row-sum, strictement positive)
+de la matrice cohérente. Arguments clés : `conductivity_W_mK` (alias
+`k_W_mK`), `density_kg_m3` (alias `rho_kg_m3`), `specific_heat_J_kgK` (alias
+`cp_J_kgK`), `thickness_m=1.0`, `fixed_temperatures=()` (alias
+`dirichlet_temperatures`), `initial_temperatures=None` (alias
+`initial_temperature_K`), `heat_source_W_m3=0.0`, `nodal_fluxes_W=None`,
+`dt_s`, `n_steps` (`1..2000`), `scheme="backward_euler"`,
+`capacity_formulation="consistent"`. Le pas 0 à `t = 0` est inclus, soit
+`n_steps + 1` pas. `ThermalQ4TransientResult` expose `steps`, `dt_s`,
+`scheme`, `capacity_formulation`, `n_nodes`, `n_elements`, `n_free_dofs` et
+`to_dict()` ; chaque `ThermalQ4TransientStep` expose `step`, `time_s`,
+`temperatures_K`, `min_temperature_K`, `max_temperature_K` et
+`relative_residual`. Il n'y a pas de `write_vtu` sur les résultats transitoires
+Q4.
+
+### H8 (`catory.thermal_h8`)
+
+```text
+solve_thermal_h8(
+    mesh: MeshH8, *,
+    conductivity_W_mK,
+    fixed_temperatures_K=(),
+    heat_source_W_m3=0.0,
+    nodal_fluxes_W=None,
+) -> ThermalH8Result
+```
+
+Formulation trilinéaire H8, quadrature de Gauss 2x2x2 (8 points), exacte sur
+un H8 affine (parallélépipède), pas sur un H8 distordu. `ThermalH8Result`
+expose `temperatures_K`, `reactions_W`, `element_fluxes_W_m2` (triplets
+`(qx, qy, qz)`), `relative_residual`, `energy_balance_W`, `n_nodes`,
+`n_elements`, `n_free_dofs` et `to_dict()`. `write_vtu(mesh, path)` exige le
+`MeshH8` correspondant et écrit le type de cellule 12 avec `temperature_K`,
+`reaction_W` et `heat_flux_W_m2` (X, Y, Z).
+
+Le transitoire `solve_thermal_transient_h8` accepte `conductivity_W_mK`,
+`density_kg_m3`, `specific_heat_J_kgK`, `fixed_temperatures_K=()`,
+`initial_temperatures_K=0.0` (scalaire, mapping ou séquence),
+`heat_source_W_m3=0.0`, `nodal_fluxes_W=None`, `dt_s`, `n_steps` (`1..2000`),
+`scheme="backward_euler"`, `capacity_formulation="consistent"` (capacité
+concentrée par row-sum). Le résultat inclut le pas 0 (`n_steps + 1` pas) et
+expose `steps`, `dt_s`, `scheme`, `capacity_formulation`, `n_nodes`,
+`n_elements`, `n_free_dofs` ; chaque pas expose `step`, `time_s`,
+`temperatures_K`, `min_temperature_K`, `max_temperature_K` et
+`relative_residual`. Il n'y a pas de `write_vtu` sur les résultats transitoires
+H8.
+
+### T6 (`catory.thermal_t6`)
+
+```text
+solve_thermal_t6(
+    mesh: MeshT6, *,
+    conductivity_W_mK: float,
+    fixed_temperatures_K,
+    thickness_m: float = 1.0,
+    heat_source_W_m3=0.0,
+    nodal_heat_loads_W=None,
+) -> ThermalT6Result
+```
+
+Formulation quadratique T6 avec certification globale exacte du jacobien sur
+le triangle fermé (minimum quadratique exact). La conductivité utilise la
+règle de Hammer à 3 points (degré 2, exacte pour un T6 droit ; sur un T6
+affine le module utilise en plus sa forme fermée exacte), la capacité cohérente
+et les intégrales de source utilisent Dunavant à 6 points (degré 4, exact pour
+les produits de degré 4 d'un T6 droit) ; sur un T6 courbe, ces règles sont
+appliquées sans exactitude polynomiale revendiquée. `ThermalT6Result` expose
+`n_nodes`, `n_elements`, `n_free_nodes`, `thickness_m`, `conductivity_W_mK`,
+`temperatures_K`, `nodal_heat_reactions_W`, `element_fluxes_W_m2` (paires
+`(qx, qy)`), `heat_balance_error_W`, `relative_residual` et `to_dict()`.
+`write_vtu(mesh, path)` exige le `MeshT6` correspondant, écrit le type de
+cellule 22 et les champs `temperature_K`, `reaction_W` et `heat_flux_W_m2`
+(X, Y).
+
+Le transitoire `solve_thermal_transient_t6` accepte `conductivity_W_mK`,
+`density_kg_m3`, `specific_heat_J_kgK`, `dt_s`, `n_steps` (`1..2000`),
+`initial_temperatures_K` (scalaire ou séquence de longueur `n_nodes`),
+`fixed_temperatures_K=None`, `thickness_m=1.0`, `heat_source_W_m3=0.0`,
+`nodal_heat_loads_W=None`, `scheme="backward_euler"`,
+`capacity_formulation="consistent"`. La capacité concentrée utilise le HRZ
+strictement positif (et non le row-sum, dont les sommes de ligne des coins
+s'annulent sur un T6 droit). Le résultat expose `n_nodes`, `n_elements`,
+`n_free_nodes`, `thickness_m`, `conductivity_W_mK`, `density_kg_m3`,
+`specific_heat_J_kgK`, `capacity_formulation`, `scheme`, `dt_s`, `n_steps`,
+`max_relative_residual`, `steps` et `to_dict()` ; chaque pas
+`ThermalT6TransientStep` expose `step_index`, `time_s`, `temperatures_K`,
+`element_fluxes_W_m2` et `relative_residual`. Il n'y a pas de `write_vtu` sur
+les résultats transitoires T6.
+
+```python
+import catory
+
+mesh = catory.t3_to_t6(catory.rectangle(1.0, 0.1, 4, 1))
+fixed = {}
+for node, (x, _) in enumerate(mesh.points):
+    if abs(x) <= 1e-12:
+        fixed[node] = 300.0
+    elif abs(x - 1.0) <= 1e-12:
+        fixed[node] = 400.0
+
+steady = catory.solve_thermal_t6(
+    mesh, conductivity_W_mK=1.0, thickness_m=0.01,
+    fixed_temperatures_K=fixed)
+print(steady.relative_residual, steady.element_fluxes_W_m2[0])
+
+initial = [300.0 + 100.0 * x for x, _ in mesh.points]
+transient = catory.solve_thermal_transient_t6(
+    mesh, conductivity_W_mK=1.0, density_kg_m3=1.0,
+    specific_heat_J_kgK=1.0, thickness_m=0.01,
+    dt_s=1e-3, n_steps=5,
+    initial_temperatures_K=initial,
+    fixed_temperatures_K=fixed,
+    scheme="backward_euler", capacity_formulation="consistent")
+print(len(transient.steps), transient.steps[-1].time_s,
+      transient.max_relative_residual)
+```
+
+### Q8 (`catory.thermal_q8`)
+
+```text
+solve_thermal_q8(
+    mesh: MeshQ8, *,
+    conductivity_W_mK,
+    fixed_temperatures_K,
+    thickness_m=1.0,
+    heat_source_W_m3=0.0,
+    nodal_heat_loads_W=None,
+) -> ThermalQ8Result
+```
+
+Formulation sérendipité Q8 avec certification globale exacte du jacobien par
+Bernstein-Bézier bicubique 4x4 et de Casteljau. Rigidité, capacité et source
+utilisent Gauss 3x3 (exact jusqu'au degré 5 pour un Q8 affine, pas pour un Q8
+courbe). `ThermalQ8Result` expose `n_nodes`, `n_elements`, `n_free_nodes`,
+`thickness_m`, `conductivity_W_mK`, `temperatures_K`,
+`nodal_heat_reactions_W`, `element_fluxes_W_m2`, `heat_balance_error_W`,
+`relative_residual` et `to_dict()`. `write_vtu(mesh, path)` exige le `MeshQ8`
+correspondant et écrit le type de cellule 23 avec `temperature_K`,
+`reaction_W` et `heat_flux_W_m2` (X, Y).
+
+Le transitoire `solve_thermal_transient_q8` reprend les paramètres du
+transitoire T6 avec `thickness_m=1.0` (et accepte les températures initiales
+comme scalaire, mapping ou séquence), capacité cohérente ou HRZ strictement
+positive. Le résultat expose les mêmes champs que celui de T6 (`n_free_nodes`,
+`thickness_m` inclus) et chaque pas `ThermalQ8TransientStep` expose
+`step_index`, `time_s`, `temperatures_K`, `element_fluxes_W_m2`,
+`relative_residual`. Particularité :
+`ThermalQ8TransientStep.write_vtu(mesh, path)` et
+`ThermalQ8TransientResult.write_vtu(mesh, path)` écrivent respectivement un
+pas ou le dernier pas en VTU type 23 (champs `temperature_K` et
+`heat_flux_W_m2`, sans réaction).
+
+### T10 (`catory.thermal_t10`)
+
+```text
+solve_thermal_t10(
+    mesh: MeshT10, *,
+    conductivity_W_mK: float,
+    fixed_temperatures_K,
+    heat_source_W_m3=0.0,
+    nodal_heat_loads_W=None,
+) -> ThermalT10Result
+```
+
+Formulation T10 3D sans épaisseur, avec certification globale exacte du
+jacobien par Bernstein-Bézier cubique tétraédrique 20x20 et subdivision 1-vers-
+8. La conductivité utilise Hammer-Stroud à 4 points (degré 2, exact pour un
+T10 droit), la capacité cohérente et les sources utilisent Keast à 14 points
+(degré 5, exact pour les produits de degré 4 d'un T10 droit) ; pas
+d'exactitude revendiquée sur un T10 courbe. `ThermalT10Result` expose
+`n_nodes`, `n_elements`, `n_free_nodes`, `conductivity_W_mK`,
+`temperatures_K`, `nodal_heat_reactions_W`, `element_fluxes_W_m2` (triplets
+`(qx, qy, qz)`), `heat_balance_error_W`, `relative_residual` et `to_dict()`
+(pas de `thickness_m`). `write_vtu(mesh, path)` exige le `MeshT10`
+correspondant et écrit le type de cellule 24 avec `temperature_K`,
+`reaction_W` et `heat_flux_W_m2` (X, Y, Z).
+
+Le transitoire `solve_thermal_transient_t10` reprend les arguments du
+transitoire T6 sans `thickness_m`, avec capacité cohérente ou HRZ strictement
+positive ; le résultat n'expose pas `thickness_m`. Chaque pas expose
+`step_index`, `time_s`, `temperatures_K`, `element_fluxes_W_m2` et
+`relative_residual`. Il n'y a pas de `write_vtu` sur les résultats transitoires
+T10.
 
 ## Élasticité axisymétrique 2D (`PlaneModel(..., axisymmetric=True)`)
 
@@ -440,14 +802,21 @@ champs malformés ou non finis) lève `OutputError`. `write_pvd` retourne le
 
 Ces modules sont conçus pour la validation, le prototypage et les petits ou
 moyens maillages (facteurs denses en `O(n^2)` mémoire, factorisation en
-`O(n^3)`) sans dépendance externe. Les limites de DDL libres sont explicites :
-`240` pour modal (T3/T4/H8) et dynamique transitoire, `300` pour T6, Q4 et Q8,
-`360` pour T10 et H8 statique. Aucun de ces solveurs Python denses ne remplace
-les solveurs Blood compilés pour les grands maillages ; il n'y a ni estimation
+`O(n^3)`) sans dépendance externe. Les limites de DDL/nœuds libres sont
+explicites : `240` pour tous les solveurs modaux et de flambement continus et
+pour la dynamique transitoire T3/T4, `300` pour l'élasticité statique T6, Q4
+et Q8 et pour les cinq solveurs thermiques denses, `360` pour l'élasticité
+statique T10 et H8. Aucun de ces solveurs Python denses ne remplace les
+solveurs Blood compilés pour les grands maillages ; il n'y a ni estimation
 d'erreur, ni maillage adaptatif, ni parallélisation. La qualité de maillage
 n'est calculée que pour T3/T4 et n'influence pas automatiquement les solveurs.
 Les exemples et tests correspondants sont dans `python/tests/test_modal_2d.py`,
-`test_modal_3d.py`, `test_modal_h8.py`, `test_buckling_2d.py`,
-`test_buckling_3d.py`, `test_t6.py`, `test_t10.py`, `test_h8.py`,
-`test_q4.py`, `test_q8.py`, `test_axisymmetric.py`, `test_mesh_quality.py`,
-`test_dynamics_2d.py`, `test_dynamics_3d.py` et `test_dynamics_pvd.py`.
+`test_modal_3d.py`, `test_modal_q4.py`, `test_modal_h8.py`,
+`test_modal_t6.py`, `test_modal_q8.py`, `test_modal_t10.py`,
+`test_buckling_2d.py`, `test_buckling_3d.py`, `test_buckling_q4.py`,
+`test_buckling_q8.py`, `test_buckling_t6.py`, `test_buckling_t10.py`,
+`test_buckling_h8.py`, `test_t6.py`, `test_t10.py`, `test_h8.py`,
+`test_q4.py`, `test_q8.py`, `test_thermal_q4.py`, `test_thermal_h8.py`,
+`test_thermal_t6.py`, `test_thermal_q8.py`, `test_thermal_t10.py`,
+`test_axisymmetric.py`, `test_mesh_quality.py`, `test_dynamics_2d.py`,
+`test_dynamics_3d.py` et `test_dynamics_pvd.py`.

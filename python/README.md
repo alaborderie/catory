@@ -8,10 +8,14 @@ point, bar chain, unilateral contact, plane and 3D nodal Coulomb friction,
 finite strain, cohesive fracture and elastic dynamics,
 runs the Catory Blood binaries on them and exports finite element results for
 ParaView. No dependency beyond Python 3.9+. The Blood wrappers write the
-binaries' text model files and read their text output; the package also ships
-pure-Python dense modules for modal and buckling analysis, T6/T10/H8 elasticity,
-transient 2D/3D dynamics, mesh quality diagnostics and PVD export, with explicit
-small-model DOF limits documented below.
+binaries' text model files and read their text output (including T3/T4 static
+elasticity and T3/T4 steady/transient heat conduction); the package also ships
+pure-Python dense modules covering T6/Q4/Q8/T10/H8 static elasticity and
+steady/transient heat conduction, all seven continuum elements (T3, T6, Q4, Q8,
+T4, T10, H8) for modal analysis and linear buckling, plus 2D/3D frame and truss
+statics, modal, buckling, transient dynamics and harmonic FRF, mesh quality
+diagnostics and PVD export, with explicit small-model DOF/node limits
+documented below.
 
 ## Install
 
@@ -1171,43 +1175,61 @@ and elastic moduli from a `PlasticChain` and supplies densities in kg/m³.
 
 Six guides cover the additional Python modules:
 
-- [Modal analysis](MODAL.md): free-vibration analysis of linear T3 2D, T4 3D
-  and H8 3D meshes (`solve_modal_2d`, `modal_2d_from_model`, `solve_modal_3d`,
-  `modal_3d_from_model`, `solve_modal_h8`), consistent or lumped mass,
-  mass-normalised modes, VTU export for T3/T4/H8 and the 240 free-DOF dense
-  limit.
-- [Linear buckling](BUCKLING.md): 2D T3 and 3D T4 linear prebuckling response,
-  geometric stiffness `K_g`, positive critical load factors, VTU export and
-  the 240 free-DOF dense limit (`solve_buckling_2d`, `solve_buckling_3d`).
-- [Higher-order elements, axisymmetry, quality and transient dynamics](ELEMENTS.md):
-  quadratic T6/T10, hexahedral H8 and quadrilateral Q4/Q8 solvers (`t3_to_t6`,
-  `solve_t6`, `t4_to_t10`, `solve_t10`, `box_h8`, `solve_h8`, `rectangle_q4`,
-  `solve_q4`, `q4_to_q8`, `solve_q8`), `PlaneModel(...,
-  axisymmetric=True)`, `mesh_quality` for T3/T4 meshes, and transient 2D/3D
-  Newmark dynamics with atomic ParaView `.pvd` export (`solve_transient_2d`,
-  `solve_transient_3d`, `write_pvd`).
-- [Structures](STRUCTURES.md): 2D and 3D Euler-Bernoulli frames, 2D/3D
-  pin-jointed trusses with thermal strain, 2D frame modal analysis and 2D
-  frame linear buckling with exact distributed axial loads
-  (`solve_frame_2d`, `solve_frame_3d`, `solve_truss_2d`, `solve_truss_3d`,
-  `solve_frame_modal_2d`, `solve_frame_buckling_2d`).
-- [Harmonic response](HARMONIC.md): steady-state FRF of T3/T4 meshes with
-  Rayleigh and structural damping, complex loads, exact undamped resonance
-  detection, 120 free-DOF and 500-frequency limits (`solve_harmonic_2d`,
-  `solve_harmonic_3d`).
+- [Modal analysis](MODAL.md): free-vibration analysis of every continuum
+  element — 2D T3/Q4/T6/Q8 and 3D T4/H8/T10 — via `solve_modal_2d`,
+  `modal_2d_from_model`, `solve_modal_q4`, `solve_modal_t6`, `solve_modal_q8`,
+  `solve_modal_3d`, `modal_3d_from_model`, `solve_modal_h8` and
+  `solve_modal_t10`, with consistent/HRZ/row-sum mass, mass-normalised modes,
+  VTU export for all element types and the 240 free-DOF dense limit. It
+  cross-references the structural modal solvers in [STRUCTURES.md](STRUCTURES.md).
+- [Linear buckling](BUCKLING.md): linear prebuckling response, geometric
+  stiffness `K_g`, positive critical load factors, VTU export and the 240
+  free-DOF dense limit for every continuum element — 2D T3/Q4/T6/Q8 and 3D
+  T4/H8/T10 — via `solve_buckling_2d`, `solve_buckling_q4`,
+  `solve_buckling_t6`, `solve_buckling_q8`, `solve_buckling_3d`,
+  `solve_buckling_h8` and `solve_buckling_t10`, with cross-references to
+  structural frame/truss buckling.
+- [Elements, heat conduction, axisymmetry, quality and transient dynamics](ELEMENTS.md):
+  the complete 7-element continuum matrix (T3, T6, Q4, Q8, T4, T10, H8)
+  across static elasticity, modal analysis, buckling and steady/transient
+  conduction (`t3_to_t6`, `solve_t6`, `t4_to_t10`, `solve_t10`, `box_h8`,
+  `solve_h8`, `rectangle_q4`, `solve_q4`, `q4_to_q8`, `solve_q8`,
+  `solve_thermal_q4`, `solve_thermal_h8`, `solve_thermal_t6`,
+  `solve_thermal_q8`, `solve_thermal_t10` and their `solve_thermal_transient_*`
+  counterparts), exact Jacobian positivity certification and quadrature scope
+  by element, dense node/DOF limits, `PlaneModel(..., axisymmetric=True)`,
+  `mesh_quality` for T3/T4 meshes, and transient 2D/3D Newmark dynamics with
+  atomic ParaView `.pvd` export (`solve_transient_2d`, `solve_transient_3d`,
+  `write_pvd`).
+- [Structures](STRUCTURES.md): the complete 2D/3D frame and truss suite —
+  static (`solve_frame_2d`, `solve_frame_3d`, `solve_truss_2d`,
+  `solve_truss_3d`), modal (`solve_frame_modal_2d/3d`,
+  `solve_truss_modal_2d/3d`), buckling (`solve_frame_buckling_2d/3d`,
+  `solve_truss_buckling_2d/3d`), transient dynamics
+  (`solve_frame_dynamics_2d/3d`, `solve_truss_dynamics_2d/3d`) and harmonic FRF
+  (`solve_frame_harmonic_2d/3d`, `solve_truss_harmonic_2d/3d`).
+- [Harmonic response](HARMONIC.md): steady-state FRF of continuum T3/T4 meshes
+  with Rayleigh and structural damping, complex loads, exact undamped
+  resonance detection, 120 free-DOF and 500-frequency limits
+  (`solve_harmonic_2d`, `solve_harmonic_3d`), with cross-references to the
+  structural harmonic solvers and the `ui/editor` `harmonic` and `stress` CLI
+  subcommands.
 - [Stress post-processing](STRESS.md): 2D/3D principal stresses and invariants,
   exact hydrostatic/deviatoric separation, element principal stresses for
   Catory results and area/volume-weighted nodal averaging
   (`principal_stresses_2d`, `principal_stresses_3d`,
   `element_principal_stresses`, `nodal_stress_average`).
 
-The modal, buckling, frame, truss, harmonic, stress, T6/T10/H8, Q4/Q8, quality,
-transient and PVD modules use only the Python standard library and call no
-Blood binary; axisymmetric elasticity uses the compiled `plane` binary. Dense
-limits are 120 free DOFs for harmonic, 240 for frame modal/buckling, modal
-(T3/T4/H8) and transient, 300 for frame 2D/3D, truss, T6, Q4 and Q8, and 360
-for T10 and static H8. They target validation, prototyping and small or
-moderate meshes, not large-scale production replacing the compiled solvers.
+The modal, buckling, frame, truss, harmonic, stress, T6/T10/H8, Q4/Q8, thermal
+Q4/H8/T6/Q8/T10, quality, transient and PVD modules use only the Python
+standard library and call no Blood binary; axisymmetric elasticity uses the
+compiled `plane` binary. Dense limits are 120 free DOFs for harmonic (continuum
+T3/T4, frames and trusses), 240 for modal and buckling (all seven continuum
+elements, frames and trusses) and transient dynamics (T3/T4, frames and
+trusses), 300 for frame 2D/3D, truss static, static T6/Q4/Q8 and all five
+thermal dense solvers (free temperatures/nodes), and 360 for static T10 and H8.
+They target validation, prototyping and small or moderate meshes, not
+large-scale production replacing the compiled solvers.
 
 ## Tests
 
