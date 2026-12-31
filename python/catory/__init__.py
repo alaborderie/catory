@@ -15,6 +15,8 @@ from .buckling3d import (BucklingMode3D, BucklingResult3D,
                          solve_buckling_3d)
 from .buckling_h8 import (H8BucklingMode, H8BucklingResult,
                           solve_buckling_h8)
+from .buckling_t10 import (T10BucklingMode, T10BucklingResult,
+                           solve_buckling_t10)
 from .buckling_t6 import (T6BucklingMode, T6BucklingResult,
                           solve_buckling_t6)
 from .chain import (ChainElement, ChainElementState, ChainHistory, ChainNodeState,
@@ -44,6 +46,12 @@ from .frame_buckling import (FrameBucklingMode2D, FrameBucklingResult2D,
                              solve_frame_buckling_2d)
 from .frame_buckling3d import (FrameBucklingMode3D, FrameBucklingResult3D,
                                solve_frame_buckling_3d)
+from .frame_dynamics import (DENSE_DOF_LIMIT, MAX_STEPS, FrameDynamicsResult,
+                             FrameDynamicsStep, solve_frame_dynamics_2d,
+                             solve_frame_dynamics_3d)
+from .frame_harmonic import (FrameHarmonicResult, FrameHarmonicStep,
+                             solve_frame_harmonic_2d,
+                             solve_frame_harmonic_3d)
 from .frame_modal import (FrameModalMember2D, FrameModalResult2D, FrameMode2D,
                           solve_frame_modal_2d)
 from .frame_modal3d import (FrameModalMember3D, FrameModalResult3D,
@@ -113,9 +121,11 @@ __all__ = [
     "FiniteStrainBar",
     "FiniteStrainElement", "FiniteStrainElementState", "FiniteStrainHistory",
     "FiniteStrainNodeState", "FiniteStrainStep", "FractionRecord",
-    "FrameBucklingMode2D", "FrameBucklingMode3D",
-    "FrameBucklingResult2D", "FrameBucklingResult3D", "FrameElementResult2D",
-    "FrameElementResult3D", "FrameMember2D", "FrameMember3D",
+    "DENSE_DOF_LIMIT", "FrameBucklingMode2D", "FrameBucklingMode3D",
+    "FrameBucklingResult2D", "FrameBucklingResult3D",
+    "FrameDynamicsResult", "FrameDynamicsStep", "FrameElementResult2D",
+    "FrameElementResult3D", "FrameHarmonicResult", "FrameHarmonicStep",
+    "FrameMember2D", "FrameMember3D", "MAX_STEPS",
     "FrameModalMember2D", "FrameModalMember3D", "FrameModalResult2D",
     "FrameModalResult3D", "FrameMode2D", "FrameMode3D",
     "FrameResult2D", "FrameResult3D",
@@ -137,9 +147,9 @@ __all__ = [
     "Q8ModalResult", "Q8ModeShape", "Q8Result",
     "SolidFractionRecord", "SolidFrictionFractionRecord",
     "SolidFrictionNodeRecord", "SolidHyperelasticFractionRecord", "SolidModel",
-    "SolveFailed", "SolverError", "T10ModalResult", "T10ModeShape",
-    "T10Result", "T6BucklingMode", "T6BucklingResult", "T6ModalResult",
-    "T6ModeShape",
+    "SolveFailed", "SolverError", "T10BucklingMode", "T10BucklingResult",
+    "T10ModalResult", "T10ModeShape", "T10Result", "T6BucklingMode",
+    "T6BucklingResult", "T6ModalResult", "T6ModeShape",
     "T6Result",
     "ThermalH8Result", "ThermalH8TransientResult", "ThermalH8TransientStep",
     "ThermalModel", "ThermalQ4Result", "ThermalQ4TransientResult", "ThermalQ4TransientStep",
@@ -154,9 +164,11 @@ __all__ = [
     "principal_stresses_2d", "principal_stresses_3d", "read_gmsh",
     "q4_to_q8", "rectangle", "rectangle_q4", "solve_buckling_2d",
     "solve_buckling_3d", "solve_buckling_h8", "solve_buckling_q4",
-    "solve_buckling_q8", "solve_buckling_t6", "solve_frame_2d",
-    "solve_frame_3d",
+    "solve_buckling_q8", "solve_buckling_t10", "solve_buckling_t6",
+    "solve_frame_2d", "solve_frame_3d",
     "solve_frame_buckling_2d", "solve_frame_buckling_3d",
+    "solve_frame_dynamics_2d", "solve_frame_dynamics_3d",
+    "solve_frame_harmonic_2d", "solve_frame_harmonic_3d",
     "solve_frame_modal_2d",
     "solve_frame_modal_3d", "solve_h8",
     "solve_harmonic_2d", "solve_harmonic_3d", "solve_modal_2d",
