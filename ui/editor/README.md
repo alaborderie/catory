@@ -386,6 +386,57 @@ cible ou ses parents, les collisions avec `MODEL.json` (même chemin, chemin
 résolu ou même inode) et le verrou partagé `/tmp/catory-heavy.lock` ; toute
 erreur donne un code de retour 1 et un diagnostic français sur stderr.
 
+### Analyse dynamique transitoire 2D Newmark-β facultative
+
+La troisième analyse linéaire opt-in est la dynamique transitoire 2D
+Newmark-β, sans modifier le modèle JSON ni lancer Blood `plane` :
+
+```sh
+python3 ui/editor/run.py transient MODEL.json --density RHO --dt DT \
+  --steps N [--mass consistent|lumped] [--alpha A] [--beta B] \
+  [--json] [--pvd OUT.pvd]
+```
+
+En Python :
+
+```python
+from ui.editor import run_transient_analysis
+
+result = run_transient_analysis(
+    model, density_kg_m3=7850.0, dt_s=1e-6, n_steps=20,
+    mass_formulation="consistent", rayleigh_alpha=0.0,
+    rayleigh_beta=0.0)
+```
+
+`run_transient_analysis` renvoie un `catory.TransientResult2D` (pas 0 à
+`t = 0` puis `N` pas constant, déplacements, vitesses, accélérations et
+énergies cinétique, de déformation et totale) en déléguant à
+`catory.solve_transient_2d`. La conversion `EditorModel -> catory.Mesh`,
+les appuis homogènes et les charges nodales exactes combinées de
+`EditorModel.resolved_forces()` (forces fixes, pressions et forces volumiques)
+sont réutilisés ; le chargement est appliqué en échelon constant
+`f(t) = f_resolved`. Le modèle n'est jamais modifié.
+
+L'analyse refuse explicitement avec `ModelError` : un modèle invalide
+(`model.validate()` est appelé d'abord), l'hypothèse `axisymmetric`, les
+matériaux hétérogènes, les déplacements prescrits non nuls, un chargement
+thermique, une masse volumique, un pas de temps ou un nombre de pas non
+strictement positifs, des coefficients de Rayleigh négatifs, les entrées
+booléennes, non finies, non numériques ou hors plage (par exemple
+`10**5000`), ainsi que les maillages dépassant 240 DDL libres.
+
+Par défaut, la CLI affiche un compte rendu français lisible (pas, temps final,
+déplacement maximal, énergies cinétique, de déformation et totale, résidu
+relatif maximal) ; `--json` produit un JSON strict (`allow_nan=False`) issu de
+`result.to_dict()`. Avec `--pvd OUT.pvd`, la série temporelle est exportée via
+`result.write_pvd(mesh, OUT.pvd)` (collection PVD et un VTU par pas, y compris
+le pas 0). Avant toute écriture, la CLI refuse les liens symboliques sur la
+cible ou ses parents (et l'exporteur revérifie avant publication), les
+collisions avec `MODEL.json` (même chemin, chemin résolu, inode ou lien
+physique), le verrou partagé `/tmp/catory-heavy.lock`, une cible qui est un
+répertoire existant ou un répertoire parent absent ; toute erreur donne un
+code de retour 1 et un diagnostic français sur stderr.
+
 ## Choisir l'hypothèse 2D
 
 Par défaut, `plane_stress` impose une contrainte hors plan nulle (contraintes

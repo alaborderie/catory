@@ -9,6 +9,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import struct
 import sys
 import tempfile
@@ -3395,11 +3396,22 @@ def _write_dynamics_pvd(result, mesh, path, *, dim, cell_groups=None):
             or (os.sep != "/" and raw_path.endswith(os.sep))):
         raise ModelError("invalid PVD output path")
     target = Path(raw_path)
-    if target.name in ("", ".", ".."):
+    if (target.name in ("", ".", "..")
+            or not _valid_array_name(target.name)
+            or not _valid_array_name(target.stem)):
         raise ModelError("invalid PVD output path")
     _check_dynamics_output(target)
-    if target.exists() and target.is_dir():
-        raise ModelError("PVD output path is a directory")
+    try:
+        st = target.lstat()
+    except FileNotFoundError:
+        st = None
+    except OSError:
+        raise ModelError("invalid PVD output path") from None
+    if st is not None:
+        if stat.S_ISDIR(st.st_mode):
+            raise ModelError("PVD output path is a directory")
+        if not stat.S_ISREG(st.st_mode):
+            raise ModelError("PVD output path is not a regular file")
     parent = target.parent
     if not parent.exists() or not parent.is_dir():
         raise ModelError("PVD output parent directory does not exist")
@@ -3480,8 +3492,31 @@ def _write_dynamics_pvd(result, mesh, path, *, dim, cell_groups=None):
         # Recheck target immediately before atomically publishing the collection.
         _check_dynamics_output(target)
         _check_dynamics_output(frame_dir)
+        old_gen_dirs = []
+        try:
+            st_pre = target.lstat()
+        except FileNotFoundError:
+            st_pre = None
+        if st_pre is not None:
+            if not stat.S_ISREG(st_pre.st_mode):
+                raise ModelError("PVD output path is not a regular file")
+            with suppress(OSError, ET.ParseError):
+                old_root = ET.parse(target).getroot()
+                prefix = f"{target.stem}_vtu_"
+                seen = set()
+                for ds in old_root.findall("./Collection/DataSet"):
+                    rel = ds.get("file", "")
+                    parts = Path(rel).parts
+                    if (len(parts) == 2 and parts[0].startswith(prefix)
+                            and parts[0] != gen_dir_name and parts[0] not in seen):
+                        cand = parent / parts[0]
+                        if not cand.is_symlink() and cand.is_dir():
+                            seen.add(parts[0])
+                            old_gen_dirs.append(cand)
         os.replace(pvd_temp, target)
         pvd_temp = None
+        for old_dir in old_gen_dirs:
+            shutil.rmtree(old_dir, ignore_errors=True)
     except BaseException:
         if pvd_temp is not None:
             with suppress(OSError):

@@ -27,7 +27,9 @@ from .quality import (
     QualityError, QualityReport, TriangleQuality, check_mesh_quality,
 )
 from .vtu import VTK_TRIANGLE, VtuError, render_vtu, write_vtu
-from .analysis import run_buckling_analysis, run_modal_analysis
+from .analysis import (
+    run_buckling_analysis, run_modal_analysis, run_transient_analysis,
+)
 
 __all__ = [
     "QualityError", "QualityReport", "TriangleQuality", "check_mesh_quality",
@@ -35,7 +37,7 @@ __all__ = [
     "check_interface_conformity", "require_interface_conformity",
     "MAX_SVG_BYTES", "render_conformity_svg", "write_conformity_svg",
     "VTK_TRIANGLE", "VtuError", "render_vtu", "write_vtu",
-    "run_modal_analysis", "run_buckling_analysis",
+    "run_modal_analysis", "run_buckling_analysis", "run_transient_analysis",
     "DEFAULT_HYPOTHESIS", "HYPOTHESES", "HYPOTHESIS_FORMAT_VERSION",
     "EDITS_FORMAT_NAME", "EDITS_FORMAT_VERSION", "EditError",
     "apply_operations", "edit_command", "load_operations",

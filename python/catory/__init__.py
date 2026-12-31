@@ -28,8 +28,14 @@ from .errors import (BinaryNotFoundError, CatoryError, InputRejected, ModelError
 from .finite_strain import (FiniteStrainBar, FiniteStrainElement,
                             FiniteStrainElementState, FiniteStrainHistory,
                             FiniteStrainNodeState, FiniteStrainStep)
+from .frame2d import (FrameElementResult2D, FrameMember2D, FrameResult2D,
+                      solve_frame_2d)
+from .frame3d import (FrameElementResult3D, FrameMember3D, FrameResult3D,
+                      solve_frame_3d)
 from .gmsh import read_gmsh
 from .h8 import H8Result, MeshH8, box_h8, solve_h8
+from .harmonic import (HarmonicResult, HarmonicStep, solve_harmonic_2d,
+                       solve_harmonic_3d)
 from .material import Material
 from .mesh import CellGroup, Mesh, box, rectangle
 from .modal import (ModeShape, ModalResult, modal_2d_from_model,
@@ -38,6 +44,7 @@ from .modal3d import (ModeShape3D, ModalResult3D, modal_3d_from_model,
                       solve_modal_3d)
 from .models import PlaneModel, SolidModel, ThermalModel
 from .plastic import PlasticHistory, PlasticMaterial, PlasticState, PlasticStep
+from .q4 import MeshQ4, Q4Result, rectangle_q4, solve_q4
 from .quality import ElementQuality, MeshQualityReport, mesh_quality
 from .results import (At2ElementRecord, At2FractionRecord, At2NodeRecord,
                       ConvectionResult, FractionRecord, FrictionFractionRecord,
@@ -71,16 +78,18 @@ __all__ = [
     "FiniteStrainBar",
     "FiniteStrainElement", "FiniteStrainElementState", "FiniteStrainHistory",
     "FiniteStrainNodeState", "FiniteStrainStep", "FractionRecord",
+    "FrameElementResult2D", "FrameElementResult3D", "FrameMember2D",
+    "FrameMember3D", "FrameResult2D", "FrameResult3D",
     "FrictionFractionRecord",
-    "FrictionNodeRecord", "H8Result", "HyperelasticFractionRecord",
-    "InputRejected",
+    "FrictionNodeRecord", "H8Result", "HarmonicResult", "HarmonicStep",
+    "HyperelasticFractionRecord", "InputRejected",
     "Material", "MazarsElementRecord", "MazarsFractionRecord",
-    "MechanicalResult", "Mesh", "MeshH8", "MeshQualityReport", "MeshT10",
-    "MeshT6", "ModalResult", "ModalResult3D", "ModeShape", "ModeShape3D",
-    "ModelError",
+    "MechanicalResult", "Mesh", "MeshH8", "MeshQ4", "MeshQualityReport",
+    "MeshT10", "MeshT6", "ModalResult", "ModalResult3D", "ModeShape",
+    "ModeShape3D", "ModelError",
     "OutputError", "PlaneModel",
     "PlasticChain", "PlasticHistory", "PlasticMaterial", "PlasticState", "PlasticStep",
-    "PrincipalStress2D", "PrincipalStress3D",
+    "PrincipalStress2D", "PrincipalStress3D", "Q4Result",
     "SolidFractionRecord", "SolidFrictionFractionRecord",
     "SolidFrictionNodeRecord", "SolidHyperelasticFractionRecord", "SolidModel",
     "SolveFailed", "SolverError", "T10Result", "T6Result", "ThermalModel",
@@ -88,8 +97,10 @@ __all__ = [
     "TransientResult2D", "TransientResult3D", "box", "box_h8",
     "element_principal_stresses", "mesh_quality",
     "modal_2d_from_model", "modal_3d_from_model", "nodal_stress_average",
-    "principal_stresses_2d", "principal_stresses_3d", "read_gmsh", "rectangle",
-    "solve_buckling_2d", "solve_buckling_3d", "solve_h8", "solve_modal_2d",
-    "solve_modal_3d", "solve_t10", "solve_t6", "solve_transient_2d",
+    "principal_stresses_2d", "principal_stresses_3d", "read_gmsh",
+    "rectangle", "rectangle_q4", "solve_buckling_2d", "solve_buckling_3d",
+    "solve_frame_2d", "solve_frame_3d", "solve_h8", "solve_harmonic_2d",
+    "solve_harmonic_3d", "solve_modal_2d", "solve_modal_3d", "solve_q4",
+    "solve_t10", "solve_t6", "solve_transient_2d",
     "solve_transient_3d", "t3_to_t6", "t4_to_t10",
 ]

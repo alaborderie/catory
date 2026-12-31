@@ -15,6 +15,9 @@ Usage depuis la racine du dépôt :
         [--mass consistent|lumped] [--json] [--vtu OUT.vtu]
     python3 ui/editor/run.py buckling MODEL.json [--modes N] [--json] \
         [--vtu OUT.vtu]
+    python3 ui/editor/run.py transient MODEL.json --density RHO --dt DT \
+        --steps N [--mass consistent|lumped] [--alpha A] [--beta B] \
+        [--json] [--pvd OUT.pvd]
     python3 ui/editor/run.py edit MODEL.json --ops OPS.json --out OUT.json [--plane OUT.txt]
     python3 ui/editor/run.py solve MODEL.json FACTOR RESULT.txt \
         [--bundle BUNDLE.json --role A|B|single]
@@ -44,7 +47,8 @@ from ui.editor import (  # noqa: E402
     DEFAULT_HYPOTHESIS,
     EditorError, EditorModel, OutputError, check_mesh_quality, edit_command,
     import_gmsh, length_scale, require_interface_conformity,
-    run_buckling_analysis, run_modal_analysis, write_conformity_svg, write_vtu,
+    run_buckling_analysis, run_modal_analysis, run_transient_analysis,
+    write_conformity_svg, write_vtu,
 )
 from ui.editor.analysis import build_analysis_mesh  # noqa: E402
 from ui.editor.model import (  # noqa: E402
@@ -264,6 +268,61 @@ def _write_analysis_vtu(result, mesh, output_path, model_path):
         raise OutputError(f"écriture VTU impossible : {error}") from None
 
 
+def _check_transient_pvd_target(output_path, model_path):
+    target = Path(output_path)
+    raw = os.fspath(output_path)
+    if (not raw or not target.name or raw.endswith(os.sep)
+            or target.name in (".", "..")):
+        raise OutputError(f"chemin de sortie PVD invalide : {raw!r}")
+    try:
+        if target.is_symlink() or any(
+                parent.is_symlink() for parent in target.parents):
+            raise OutputError(
+                "la sortie PVD ne peut pas être un lien symbolique ni "
+                f"traverser un lien symbolique : {output_path}")
+        if target.exists() and target.is_dir():
+            raise OutputError(f"la cible PVD est un répertoire : {target}")
+        parent = target.parent
+        if not parent.exists() or not parent.is_dir():
+            raise OutputError(
+                f"le répertoire parent de la sortie PVD est absent : {parent}")
+    except OutputError:
+        raise
+    except OSError as error:
+        raise OutputError(
+            f"chemin de sortie PVD inaccessible : {error}") from None
+    _refuse_collisions([
+        ("modèle source", model_path),
+        ("sortie PVD", output_path),
+    ])
+    lock = Path("/tmp/catory-heavy.lock")
+    if _same_target(output_path, lock):
+        raise OutputError(
+            "collision de chemins : la sortie PVD "
+            f"{str(output_path)!r} désigne le verrou partagé")
+    try:
+        resolved_target = target.resolve(strict=False)
+        resolved_lock = lock.resolve(strict=False)
+    except (OSError, RuntimeError):
+        resolved_target = resolved_lock = None
+    if resolved_target is not None and (
+            resolved_target == resolved_lock
+            or resolved_lock in resolved_target.parents):
+        raise OutputError(
+            "collision de chemins : la sortie PVD "
+            f"{str(output_path)!r} désigne le verrou partagé")
+
+
+def _write_transient_pvd(result, mesh, output_path, model_path):
+    # Revalider juste avant l'écriture pour couvrir un lien ou une collision
+    # créé pendant la résolution ; l'exporteur revérifie aussi avant de publier.
+    _check_transient_pvd_target(output_path, model_path)
+    try:
+        result.write_pvd(mesh, output_path)
+    except Exception as error:  # noqa: BLE001
+        raise OutputError(f"écriture PVD impossible : {error}") from None
+
+
 def _modal_text(result):
     lines = [
         "Analyse modale 2D :",
@@ -302,6 +361,84 @@ def _buckling_text(result):
             f"{mode.max_displacement_m:.12g} m, résidu relatif "
             f"{mode.relative_residual:.3g}")
     return "\n".join(lines)
+
+
+def _transient_text(result):
+    steps = result.steps
+    last = steps[-1]
+    max_residual = max(step.relative_residual for step in steps)
+    lines = [
+        "Analyse dynamique transitoire 2D (Newmark-β) :",
+        f"nœuds : {result.n_nodes}, éléments : {result.n_elements}, "
+        f"DDL libres : {result.n_free_dofs}",
+        "hypothèse : "
+        + ("déformations planes" if result.plane_strain
+           else "contraintes planes"),
+        f"masse : {result.mass_formulation}, "
+        f"masse totale : {result.total_mass_kg:.12g} kg",
+        f"amortissement de Rayleigh : alpha "
+        f"{result.rayleigh_alpha:.12g}, bêta {result.rayleigh_beta:.12g}",
+        f"pas : {len(steps)} (pas 0 à {last.step}), "
+        f"pas de temps : {result.dt_s:.12g} s",
+        f"temps final : {last.time_s:.12g} s",
+        f"déplacement max : {last.max_displacement_m:.12g} m",
+        f"énergie cinétique : {last.kinetic_energy_J:.12g} J",
+        f"énergie de déformation : {last.strain_energy_J:.12g} J",
+        f"énergie totale : {last.total_energy_J:.12g} J",
+        f"résidu max (relatif) : {max_residual:.3g}",
+    ]
+    return "\n".join(lines)
+
+
+def _transient_steps(text):
+    token = text
+    digits = token[1:] if token[:1] in ("+", "-") else token
+    if not digits or not digits.isascii() or not digits.isdigit():
+        raise UsageError("--steps : entier attendu")
+    try:
+        return int(token)
+    except ValueError:
+        # Chaîne entière démesurée : laisser l'analyse refuser la plage.
+        return -1000000 if token.startswith("-") else 1000000
+
+
+def _transient_command(args):
+    if not args or not args[0] or args[0].startswith("--"):
+        raise UsageError(
+            "usage attendu : transient MODEL.json --density RHO --dt DT "
+            "--steps N [--mass consistent|lumped] [--alpha A] [--beta B] "
+            "[--json] [--pvd OUT.pvd]")
+    model_path = args[0]
+    opts = _options(
+        args[1:], ("--density", "--dt", "--steps"),
+        ("--mass", "--alpha", "--beta", "--pvd"),
+        flags=("--json",))
+    density = _parse_number(opts["--density"], "--density")
+    dt = _parse_number(opts["--dt"], "--dt")
+    steps = _transient_steps(opts["--steps"])
+    mass = opts.get("--mass", "consistent")
+    if mass not in ("consistent", "lumped"):
+        raise UsageError("--mass attendu : consistent ou lumped")
+    alpha = (_parse_number(opts["--alpha"], "--alpha")
+             if "--alpha" in opts else 0.0)
+    beta = (_parse_number(opts["--beta"], "--beta")
+            if "--beta" in opts else 0.0)
+    pvd_path = opts.get("--pvd")
+    if pvd_path is not None:
+        _check_transient_pvd_target(pvd_path, model_path)
+    model = EditorModel.load(model_path)
+    result = run_transient_analysis(
+        model, density_kg_m3=density, dt_s=dt, n_steps=steps,
+        mass_formulation=mass, rayleigh_alpha=alpha, rayleigh_beta=beta)
+    if pvd_path is not None:
+        mesh = build_analysis_mesh(model)
+        _write_transient_pvd(result, mesh, pvd_path, model_path)
+    if opts.get("--json"):
+        print(json.dumps(
+            result.to_dict(), ensure_ascii=False, allow_nan=False, indent=2,
+            sort_keys=True))
+    else:
+        print(_transient_text(result))
 
 
 def _modal_command(args):
@@ -366,8 +503,8 @@ def _buckling_command(args):
 def run(argv):
     if not argv:
         raise UsageError("commande manquante (import, export, validate, quality, "
-                         "edit, vtu, modal, buckling, solve, verify-bundle ou "
-                         "verify-ab)")
+                         "edit, vtu, modal, buckling, transient, solve, "
+                         "verify-bundle ou verify-ab)")
     command = argv[0]
     if command == "import":
         parsed = _parse_import(argv[1:])
@@ -427,6 +564,9 @@ def run(argv):
         return
     if command == "buckling":
         _buckling_command(argv[1:])
+        return
+    if command == "transient":
+        _transient_command(argv[1:])
         return
     if command == "edit":
         if len(argv) < 2 or not argv[1] or argv[1].startswith("--"):
@@ -514,7 +654,7 @@ def run(argv):
     raise UsageError(
         f"commande inconnue : {command!r} "
         "(attendu : import, export, validate, quality, edit, vtu, modal, "
-        "buckling, solve, verify-bundle ou verify-ab)")
+        "buckling, transient, solve, verify-bundle ou verify-ab)")
 
 
 def _report(error):

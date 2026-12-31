@@ -1,11 +1,12 @@
-"""Analyse modale 2D et flambement linéaire 2D opt-in pour l'éditeur.
+"""Analyse modale 2D, flambement linéaire 2D et dynamique transitoire opt-in.
 
 Le module est strictement en lecture seule : il valide un ``EditorModel``,
 le convertit vers l'API ``catory.Mesh`` / ``solve_modal_2d`` /
-``solve_buckling_2d`` sans modifier le modèle, et renvoie directement les
-objets de résultat de ``catory``. Les appuis non homogènes, les matériaux
-hétérogènes, l'axisymétrique et les chargements thermiques en flambement sont
-refusés explicitement avant tout appel au solveur.
+``solve_buckling_2d`` / ``solve_transient_2d`` sans modifier le modèle, et
+renvoie directement les objets de résultat de ``catory``. Les appuis non
+homogènes, les matériaux hétérogènes, l'axisymétrique et les chargements
+thermiques en flambement ou en dynamique transitoire sont refusés
+explicitement avant tout appel au solveur.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from .model import ModelError  # noqa: E402
 MIN_NORMAL = sys.float_info.min
 _MODAL_LABEL = "analyse modale 2D"
 _BUCKLING_LABEL = "flambement linéaire 2D"
+_TRANSIENT_LABEL = "analyse dynamique transitoire 2D"
 
 
 def _positive_number(value, label):
@@ -46,6 +48,25 @@ def _positive_number(value, label):
     if not number > 0.0:
         raise ModelError(f"{label} doit être strictement positif")
     return number
+
+
+def _nonnegative_number(value, label):
+    """Valide un nombre réel fini positif ou nul, sans formatage."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ModelError(
+            f"{label} doit être un nombre ({type(value).__name__})")
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        raise ModelError(
+            f"{label} doit être un nombre fini ({type(value).__name__})"
+        ) from None
+    if not math.isfinite(number):
+        raise ModelError(
+            f"{label} doit être un nombre fini ({type(value).__name__})")
+    if number < 0.0:
+        raise ModelError(f"{label} doit être supérieur ou égal à 0")
+    return 0.0 if number == 0.0 else number
 
 
 def _finite_number(value, label):
@@ -72,6 +93,18 @@ def _mode_count(value):
             f"({type(value).__name__})")
     if value < 1:
         raise ModelError("n_modes doit être supérieur ou égal à 1")
+    return value
+
+
+def _step_count(value):
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ModelError(
+            f"n_steps doit être un entier strictement positif "
+            f"({type(value).__name__})")
+    if value < 1:
+        raise ModelError("n_steps doit être supérieur ou égal à 1")
+    if value > 100000:
+        raise ModelError("n_steps doit être inférieur ou égal à 100000")
     return value
 
 
@@ -258,7 +291,8 @@ def run_modal_analysis(model, *, density_kg_m3, n_modes=4,
             f"({type(error).__name__})") from None
 
 
-def _combined_nodal_forces(model, index, fixed_set, label):
+def _combined_nodal_forces(model, index, fixed_set, label, *,
+                           require_free_load=True):
     resolved = getattr(model, "resolved_forces", None)
     if not callable(resolved):
         raise ModelError(f"{label} : charges nodales du modèle indisponibles")
@@ -299,16 +333,17 @@ def _combined_nodal_forces(model, index, fixed_set, label):
         if number == 0.0 or abs(number) < MIN_NORMAL:
             raise ModelError(f"{label} : somme des charges en sous-flux f64")
         nodal_forces[key] = number
-    if not nodal_forces:
-        raise ModelError(
-            f"{label} : aucun chargement nodal non nul n'est présent")
-    has_free = any(
-        key not in fixed_set and value != 0.0
-        for key, value in nodal_forces.items())
-    if not has_free:
-        raise ModelError(
-            f"{label} : aucune charge nodale non nulle sur un degré de "
-            "liberté libre")
+    if require_free_load:
+        if not nodal_forces:
+            raise ModelError(
+                f"{label} : aucun chargement nodal non nul n'est présent")
+        has_free = any(
+            key not in fixed_set and value != 0.0
+            for key, value in nodal_forces.items())
+        if not has_free:
+            raise ModelError(
+                f"{label} : aucune charge nodale non nulle sur un degré de "
+                "liberté libre")
     return nodal_forces
 
 
@@ -347,4 +382,58 @@ def run_buckling_analysis(model, *, n_modes=4):
     except (OverflowError, ValueError) as error:
         raise ModelError(
             f"{_BUCKLING_LABEL} : paramètre ou résultat hors plage f64 "
+            f"({type(error).__name__})") from None
+
+
+def run_transient_analysis(model, *, density_kg_m3, dt_s, n_steps,
+                           mass_formulation="consistent", rayleigh_alpha=0.0,
+                           rayleigh_beta=0.0):
+    """Lance l'analyse dynamique transitoire 2D Newmark-β d'un ``EditorModel``.
+
+    Le chargement nodal exact combiné du modèle (forces fixes, pressions et
+    forces volumiques via ``resolved_forces()``) est appliqué en échelon
+    constant ``f(t) = f_resolved`` avec des appuis homogènes. Le résultat est
+    un ``catory.TransientResult2D`` et le modèle reste strictement inchangé.
+    """
+    _validate_analysis_model(model, _TRANSIENT_LABEL)
+    if getattr(model, "thermal_load", None) is not None:
+        raise ModelError(
+            f"{_TRANSIENT_LABEL} : chargement thermique non supporté")
+    density = _positive_number(density_kg_m3, "density_kg_m3")
+    dt = _positive_number(dt_s, "dt_s")
+    steps = _step_count(n_steps)
+    if (not isinstance(mass_formulation, str)
+            or mass_formulation not in ("consistent", "lumped")):
+        raise ModelError(
+            "mass_formulation doit être 'consistent' ou 'lumped' "
+            f"({type(mass_formulation).__name__})")
+    alpha = _nonnegative_number(rayleigh_alpha, "rayleigh_alpha")
+    beta_damp = _nonnegative_number(rayleigh_beta, "rayleigh_beta")
+    index = _node_index(model, _TRANSIENT_LABEL)
+    mesh = _build_mesh(model, _TRANSIENT_LABEL, index)
+    fixed, fixed_set = _fixed_dofs(model, index, _TRANSIENT_LABEL)
+    nodal_forces = _combined_nodal_forces(
+        model, index, fixed_set, _TRANSIENT_LABEL, require_free_load=False)
+    plane_strain = model.hypothesis == "plane_strain"
+    try:
+        return catory.solve_transient_2d(
+            mesh,
+            young_Pa=float(model.material.E_Pa),
+            poisson=float(model.material.nu),
+            density_kg_m3=density,
+            thickness_m=float(model.thickness_m),
+            plane_strain=plane_strain,
+            fixed_dofs=fixed,
+            dt_s=dt,
+            n_steps=steps,
+            nodal_forces=nodal_forces,
+            mass_formulation=mass_formulation,
+            rayleigh_alpha=alpha,
+            rayleigh_beta=beta_damp,
+        )
+    except catory.CatoryError as error:
+        raise _wrap_catory_error(error, _TRANSIENT_LABEL) from None
+    except (OverflowError, ValueError) as error:
+        raise ModelError(
+            f"{_TRANSIENT_LABEL} : paramètre ou résultat hors plage f64 "
             f"({type(error).__name__})") from None
