@@ -165,10 +165,11 @@ def _validated_result(model, result):
     _check_identifiers(model, result)
 
     strain = model.hypothesis == "plane_strain"
+    axisymmetric = model.hypothesis == "axisymmetric"
     hypothesis = _lookup(result, "hypothesis")
     if hypothesis is _MISSING:
         hypothesis = "plane_stress"
-    if hypothesis not in ("plane_stress", "plane_strain"):
+    if hypothesis not in ("plane_stress", "plane_strain", "axisymmetric"):
         raise VtuError(f"hypothèse du résultat invalide : {hypothesis!r}")
     if hypothesis != model.hypothesis:
         raise VtuError(
@@ -211,12 +212,29 @@ def _validated_result(model, result):
     ]
 
     stress_zz = None
+    stress_tt = None
     if strain:
         raw = _lookup(result, "stress_zz")
         if raw is _MISSING or raw is None:
             raise VtuError(
                 "résultat en déformations planes : contrainte szz absente")
         stress_zz = _scalars(raw, len(model.triangles), "stress_zz")
+    elif axisymmetric:
+        raw = _lookup(result, "stress_tt")
+        if raw is _MISSING or raw is None:
+            raw = _lookup(result, "stress_theta")
+        if raw is _MISSING or raw is None:
+            raw = _lookup(result, "s_theta")
+        if raw is _MISSING or raw is None:
+            raise VtuError(
+                "résultat axisymétrique : contrainte circonférentielle "
+                "stress_tt absente")
+        stress_tt = _scalars(raw, len(model.triangles), "stress_tt")
+        raw_zz = _lookup(result, "stress_zz")
+        if raw_zz is not _MISSING and raw_zz is not None:
+            if not isinstance(raw_zz, (list, tuple)) or len(raw_zz):
+                raise VtuError(
+                    "contrainte szz hors plan interdite en axisymétrique")
     else:
         raw = _lookup(result, "stress_zz")
         if raw is not _MISSING and raw is not None:
@@ -227,10 +245,16 @@ def _validated_result(model, result):
     for index, ((sxx, syy, sxy), vm) in enumerate(zip(stresses, von_mises)):
         if vm < 0.0:
             raise VtuError(f"von Mises[{index}] négatif : {vm!r}")
-        szz = stress_zz[index] if strain else 0.0
-        expected = _expected_von_mises(
-            sxx, syy, sxy, szz, strain=strain, index=index)
-        scale = max(abs(sxx), abs(syy), abs(sxy), abs(szz) if strain else 0.0)
+        if axisymmetric:
+            szz = stress_tt[index]
+            expected = _expected_von_mises(
+                sxx, syy, sxy, szz, strain=True, index=index)
+            scale = max(abs(sxx), abs(syy), abs(sxy), abs(szz))
+        else:
+            szz = stress_zz[index] if strain else 0.0
+            expected = _expected_von_mises(
+                sxx, syy, sxy, szz, strain=strain, index=index)
+            scale = max(abs(sxx), abs(syy), abs(sxy), abs(szz) if strain else 0.0)
         tolerance = VON_MISES_REL_TOL * max(scale, abs(vm), abs(expected))
         if abs(vm - expected) > tolerance:
             raise VtuError(
@@ -242,8 +266,10 @@ def _validated_result(model, result):
         "reactions": reactions,
         "stresses": stresses,
         "stress_zz": stress_zz if strain else None,
+        "stress_tt": stress_tt if axisymmetric else None,
         "von_mises": von_mises,
         "strain": strain,
+        "axisymmetric": axisymmetric,
     }
 
 
@@ -316,18 +342,31 @@ def _build_vtu(model, result):
             point_data, "Float64", "reaction_N",
             [(rx, ry, 0.0) for rx, ry in validated["reactions"]],
             components=("X", "Y", "Z"))
-        _data_array(
-            cell_data, "Float64", "sxx_Pa",
-            [stress[0] for stress in validated["stresses"]])
-        _data_array(
-            cell_data, "Float64", "syy_Pa",
-            [stress[1] for stress in validated["stresses"]])
-        _data_array(
-            cell_data, "Float64", "sxy_Pa",
-            [stress[2] for stress in validated["stresses"]])
-        if validated["strain"]:
+        if validated["axisymmetric"]:
             _data_array(
-                cell_data, "Float64", "szz_Pa", validated["stress_zz"])
+                cell_data, "Float64", "srr_Pa",
+                [stress[0] for stress in validated["stresses"]])
+            _data_array(
+                cell_data, "Float64", "szz_Pa",
+                [stress[1] for stress in validated["stresses"]])
+            _data_array(
+                cell_data, "Float64", "stt_Pa", validated["stress_tt"])
+            _data_array(
+                cell_data, "Float64", "srz_Pa",
+                [stress[2] for stress in validated["stresses"]])
+        else:
+            _data_array(
+                cell_data, "Float64", "sxx_Pa",
+                [stress[0] for stress in validated["stresses"]])
+            _data_array(
+                cell_data, "Float64", "syy_Pa",
+                [stress[1] for stress in validated["stresses"]])
+            _data_array(
+                cell_data, "Float64", "sxy_Pa",
+                [stress[2] for stress in validated["stresses"]])
+            if validated["strain"]:
+                _data_array(
+                    cell_data, "Float64", "szz_Pa", validated["stress_zz"])
         _data_array(
             cell_data, "Float64", "von_mises_Pa", validated["von_mises"])
 
@@ -362,9 +401,10 @@ def _build_vtu(model, result):
         cell_data, "Float64", "poisson",
         [[resolved.get(triangle.id, model.material).nu]
          for triangle in model.triangles])
-    _data_array(
-        cell_data, "Float64", "thickness_m",
-        [[model.thickness_m] for _ in model.triangles])
+    if model.hypothesis != "axisymmetric":
+        _data_array(
+            cell_data, "Float64", "thickness_m",
+            [[model.thickness_m] for _ in model.triangles])
     if model.groups.cells:
         _data_array(
             cell_data, "Int64", "material_group_id",

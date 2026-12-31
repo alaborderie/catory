@@ -15,13 +15,14 @@ from .model import (
     _loads_strict_json,
 )
 from .solve import (
-    MAX_MODEL_BYTES, MAX_RESULT_BYTES, RESULT_HEADER, RESULT_HEADER_V2, SolveError,
-    _refuse_path_collision, load_model, parse_factor,
+    MAX_MODEL_BYTES, MAX_RESULT_BYTES, RESULT_HEADER, RESULT_HEADER_V2,
+    RESULT_HEADER_V3, SolveError, _refuse_path_collision, load_model, parse_factor,
 )
 
 PROVENANCE_FORMAT = "catory-editor-provenance"
 PROVENANCE_VERSION = 1
 PROVENANCE_VERSION_V2 = 2
+PROVENANCE_VERSION_V3 = 3
 PROVENANCE_INTEGRITY = "unauthenticated-sha256"
 PROVENANCE_ROLES = ("A", "B", "single")
 MAX_BUNDLE_BYTES = 128 * 1024 * 1024
@@ -52,6 +53,7 @@ def parse_result_v1(text, expected_model):
 def parse_result(text, expected_model):
     """Relit les champs et exige la sérialisation canonique du solveur."""
     strain = expected_model.hypothesis == "plane_strain"
+    axisymmetric = expected_model.hypothesis == "axisymmetric"
     version, header, _ = _contract(expected_model)
     _result_bytes(text, version)
     label = f"V{version}"
@@ -79,6 +81,8 @@ def parse_result(text, expected_model):
     expect(header)
     if strain:
         expect("HYPOTHESIS plane_strain")
+    elif axisymmetric:
+        expect("HYPOTHESIS axisymmetric")
     nodes = len(expected_model.nodes)
     cells = len(expected_model.triangles)
     expect(f"NODES {nodes}")
@@ -98,14 +102,20 @@ def parse_result(text, expected_model):
             if tag != "ENERGY":
                 raise ProvenanceError("ligne ENERGY invalide")
             result.elastic_energy = float(energy)
+        elif axisymmetric:
+            result.hypothesis = "axisymmetric"
         expect(f"DISPLACEMENTS {nodes}")
         result.displacement = [numbers(2) for _ in range(nodes)]
         expect(f"REACTIONS {nodes}")
         result.reaction = [numbers(2) for _ in range(nodes)]
         expect(f"STRESSES {cells}")
-        rows = [numbers(5 if strain else 4) for _ in range(cells)]
+        rows = [numbers(5 if (strain or axisymmetric) else 4)
+                for _ in range(cells)]
         if strain:
             result.stress_zz = [row[2] for row in rows]
+            result.stress = [(row[0], row[1], row[3]) for row in rows]
+        elif axisymmetric:
+            result.stress_tt = [row[2] for row in rows]
             result.stress = [(row[0], row[1], row[3]) for row in rows]
         else:
             result.stress = [row[:3] for row in rows]
@@ -122,13 +132,17 @@ def parse_result(text, expected_model):
 def _contract(model):
     if model.hypothesis == "plane_strain":
         return PROVENANCE_VERSION_V2, RESULT_HEADER_V2, "result_v2"
+    if model.hypothesis == "axisymmetric":
+        return PROVENANCE_VERSION_V3, RESULT_HEADER_V3, "result_v3"
     return PROVENANCE_VERSION, RESULT_HEADER, "result_v1"
 
 
 def compute_binding_sha256(role, factor_hex, model_sha256, result_sha256,
                            version=PROVENANCE_VERSION, result_format=RESULT_HEADER):
     if type(version) is not int or (version, result_format) not in (
-            (PROVENANCE_VERSION, RESULT_HEADER), (PROVENANCE_VERSION_V2, RESULT_HEADER_V2)):
+            (PROVENANCE_VERSION, RESULT_HEADER),
+            (PROVENANCE_VERSION_V2, RESULT_HEADER_V2),
+            (PROVENANCE_VERSION_V3, RESULT_HEADER_V3)):
         raise ProvenanceError("version et format du résultat incompatibles")
     binding = (f"{PROVENANCE_FORMAT}\n{version}\n{role}\n{factor_hex}\n"
                f"{model_sha256}\n{result_format}\n{result_sha256}\n")
@@ -308,6 +322,9 @@ def _check_bundle_mechanics(bundle):
             f"vérification mécanique indisponible : {error}") from error
 
     model = bundle["model"]
+    if model.hypothesis == "axisymmetric":
+        raise ProvenanceError(
+            "vérification mécanique indisponible en axisymétrique")
     factor = bundle["factor_value"]
     try:
         constraints, forces = solve.scaled_loads(model, factor)
@@ -344,7 +361,8 @@ def verify_bundle(bundle_path, *, model_path, factor_text, expected_role=None,
     if result_path is not None:
         raw = _read(result_path, MAX_RESULT_BYTES, "résultat")
         if sha256(raw).hexdigest() != bundle["result_sha256"]:
-            label = "V2" if bundle["result_format"] == RESULT_HEADER_V2 else "V1"
+            labels = {RESULT_HEADER_V2: "V2", RESULT_HEADER_V3: "V3"}
+            label = labels.get(bundle["result_format"], "V1")
             raise ProvenanceError(f"résultat {label} périmé ou altéré")
     if check_mechanics:
         _check_bundle_mechanics(bundle)

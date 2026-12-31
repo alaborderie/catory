@@ -4,12 +4,17 @@
 Usage depuis la racine du dépôt :
 
     python3 ui/editor/run.py import MSH --unit m|mm --E PA --nu NU \
-        --thickness M --model MODEL.json [--plane MODEL.txt] [--hypothesis plane_stress|plane_strain]
+        --thickness M --model MODEL.json [--plane MODEL.txt] \
+        [--hypothesis plane_stress|plane_strain|axisymmetric]
     python3 ui/editor/run.py export MODEL.json MODEL.txt
     python3 ui/editor/run.py validate MODEL.json [--check-conformity] [--svg OUT.svg]
     python3 ui/editor/run.py vtu MODEL.json --out OUT.vtu [--result RESULT.txt]
     python3 ui/editor/run.py quality MODEL.json [--json] [--min-angle ...] \
         [--max-angle ...] [--max-aspect ...] [--min-mean-ratio ...]
+    python3 ui/editor/run.py modal MODEL.json --density RHO [--modes N] \
+        [--mass consistent|lumped] [--json] [--vtu OUT.vtu]
+    python3 ui/editor/run.py buckling MODEL.json [--modes N] [--json] \
+        [--vtu OUT.vtu]
     python3 ui/editor/run.py edit MODEL.json --ops OPS.json --out OUT.json [--plane OUT.txt]
     python3 ui/editor/run.py solve MODEL.json FACTOR RESULT.txt \
         [--bundle BUNDLE.json --role A|B|single]
@@ -39,8 +44,9 @@ from ui.editor import (  # noqa: E402
     DEFAULT_HYPOTHESIS,
     EditorError, EditorModel, OutputError, check_mesh_quality, edit_command,
     import_gmsh, length_scale, require_interface_conformity,
-    write_conformity_svg, write_vtu,
+    run_buckling_analysis, run_modal_analysis, write_conformity_svg, write_vtu,
 )
+from ui.editor.analysis import build_analysis_mesh  # noqa: E402
 from ui.editor.model import (  # noqa: E402
     _atomic_write_many, _number_text,
 )
@@ -208,10 +214,160 @@ def _quality_command(args):
         print(_quality_text(report))
 
 
+def _parse_modes(text, label="--modes"):
+    token = text
+    digits = token[1:] if token.startswith("+") else token
+    if (not digits or not digits.isascii() or not digits.isdigit()):
+        raise UsageError(f"{label} : entier strictement positif attendu")
+    try:
+        value = int(digits)
+    except ValueError:
+        raise UsageError(f"{label} : entier strictement positif attendu") from None
+    if value < 1:
+        raise UsageError(f"{label} doit être supérieur ou égal à 1")
+    return value
+
+
+def _check_analysis_vtu_target(output_path, model_path):
+    target = Path(output_path)
+    raw = os.fspath(output_path)
+    if not raw or not target.name or raw.endswith(os.sep):
+        raise OutputError(f"chemin de sortie VTU invalide : {raw!r}")
+    try:
+        if target.is_symlink() or any(
+                parent.is_symlink() for parent in target.parents):
+            raise OutputError(
+                "la sortie VTU ne peut pas être un lien symbolique ni "
+                f"traverser un lien symbolique : {output_path}")
+        if target.exists() and target.is_dir():
+            raise OutputError(f"la cible VTU est un répertoire : {target}")
+    except OutputError:
+        raise
+    except OSError as error:
+        raise OutputError(
+            f"chemin de sortie VTU inaccessible : {error}") from None
+    _refuse_collisions([
+        ("modèle source", model_path),
+        ("sortie VTU", output_path),
+    ])
+    if _same_target(output_path, "/tmp/catory-heavy.lock"):
+        raise OutputError(
+            "collision de chemins : la sortie VTU "
+            f"{str(output_path)!r} désigne le verrou partagé")
+
+
+def _write_analysis_vtu(result, mesh, output_path, model_path):
+    _check_analysis_vtu_target(output_path, model_path)
+    try:
+        result.write_vtu(mesh, output_path)
+    except Exception as error:  # noqa: BLE001
+        raise OutputError(f"écriture VTU impossible : {error}") from None
+
+
+def _modal_text(result):
+    lines = [
+        "Analyse modale 2D :",
+        f"nœuds : {result.n_nodes}, éléments : {result.n_elements}, "
+        f"DDL libres : {result.n_free_dofs}",
+        "hypothèse : "
+        + ("déformations planes" if result.plane_strain
+           else "contraintes planes"),
+        f"masse : {result.mass_formulation}, "
+        f"masse totale : {result.total_mass_kg:.12g} kg",
+        f"modes : {len(result.modes)}",
+    ]
+    for mode in result.modes:
+        lines.append(
+            f"  mode {mode.mode_index} : fréquence "
+            f"{mode.frequency_hz:.12g} Hz, pulsation "
+            f"{mode.omega_rad_s:.12g} rad/s, résidu relatif "
+            f"{mode.relative_residual:.3g}")
+    return "\n".join(lines)
+
+
+def _buckling_text(result):
+    lines = [
+        "Analyse de flambement linéaire 2D :",
+        f"nœuds : {result.n_nodes}, éléments : {result.n_elements}, "
+        f"DDL libres : {result.n_free_dofs}",
+        "hypothèse : "
+        + ("déformations planes" if result.plane_strain
+           else "contraintes planes"),
+        f"modes : {len(result.modes)}",
+    ]
+    for mode in result.modes:
+        lines.append(
+            f"  mode {mode.mode_index} : facteur de charge critique "
+            f"{mode.load_factor:.12g}, déplacement max "
+            f"{mode.max_displacement_m:.12g} m, résidu relatif "
+            f"{mode.relative_residual:.3g}")
+    return "\n".join(lines)
+
+
+def _modal_command(args):
+    if not args or not args[0] or args[0].startswith("--"):
+        raise UsageError(
+            "usage attendu : modal MODEL.json --density RHO [--modes N] "
+            "[--mass consistent|lumped] [--json] [--vtu OUT.vtu]")
+    model_path = args[0]
+    opts = _options(
+        args[1:], ("--density",), ("--modes", "--mass", "--vtu"),
+        flags=("--json",))
+    density = _parse_number(opts["--density"], "--density")
+    modes = (_parse_modes(opts["--modes"])
+             if "--modes" in opts else 4)
+    mass = opts.get("--mass", "consistent")
+    if mass not in ("consistent", "lumped"):
+        raise UsageError("--mass attendu : consistent ou lumped")
+    vtu_path = opts.get("--vtu")
+    if vtu_path is not None:
+        _check_analysis_vtu_target(vtu_path, model_path)
+    model = EditorModel.load(model_path)
+    result = run_modal_analysis(
+        model, density_kg_m3=density, n_modes=modes,
+        mass_formulation=mass)
+    if vtu_path is not None:
+        mesh = build_analysis_mesh(model)
+        _write_analysis_vtu(result, mesh, vtu_path, model_path)
+    if opts.get("--json"):
+        print(json.dumps(
+            result.to_dict(), ensure_ascii=False, allow_nan=False, indent=2,
+            sort_keys=True))
+    else:
+        print(_modal_text(result))
+
+
+def _buckling_command(args):
+    if not args or not args[0] or args[0].startswith("--"):
+        raise UsageError(
+            "usage attendu : buckling MODEL.json [--modes N] [--json] "
+            "[--vtu OUT.vtu]")
+    model_path = args[0]
+    opts = _options(
+        args[1:], (), ("--modes", "--vtu"), flags=("--json",))
+    modes = (_parse_modes(opts["--modes"])
+             if "--modes" in opts else 4)
+    vtu_path = opts.get("--vtu")
+    if vtu_path is not None:
+        _check_analysis_vtu_target(vtu_path, model_path)
+    model = EditorModel.load(model_path)
+    result = run_buckling_analysis(model, n_modes=modes)
+    if vtu_path is not None:
+        mesh = build_analysis_mesh(model)
+        _write_analysis_vtu(result, mesh, vtu_path, model_path)
+    if opts.get("--json"):
+        print(json.dumps(
+            result.to_dict(), ensure_ascii=False, allow_nan=False, indent=2,
+            sort_keys=True))
+    else:
+        print(_buckling_text(result))
+
+
 def run(argv):
     if not argv:
         raise UsageError("commande manquante (import, export, validate, quality, "
-                         "edit, vtu, solve, verify-bundle ou verify-ab)")
+                         "edit, vtu, modal, buckling, solve, verify-bundle ou "
+                         "verify-ab)")
     command = argv[0]
     if command == "import":
         parsed = _parse_import(argv[1:])
@@ -265,6 +421,12 @@ def run(argv):
         return
     if command == "quality":
         _quality_command(argv[1:])
+        return
+    if command == "modal":
+        _modal_command(argv[1:])
+        return
+    if command == "buckling":
+        _buckling_command(argv[1:])
         return
     if command == "edit":
         if len(argv) < 2 or not argv[1] or argv[1].startswith("--"):
@@ -351,8 +513,8 @@ def run(argv):
         return
     raise UsageError(
         f"commande inconnue : {command!r} "
-        "(attendu : import, export, validate, quality, edit, vtu, solve, "
-        "verify-bundle ou verify-ab)")
+        "(attendu : import, export, validate, quality, edit, vtu, modal, "
+        "buckling, solve, verify-bundle ou verify-ab)")
 
 
 def _report(error):

@@ -137,7 +137,7 @@ class PlaneStrainModelAndCliTests(CliCase):
         return model
 
     def test_round_trip_and_downgrade(self):
-        self.assertEqual(HYPOTHESES, (STRESS, STRAIN))
+        self.assertEqual(HYPOTHESES, (STRESS, STRAIN, "axisymmetric"))
         self.assertEqual(DEFAULT_HYPOTHESIS, STRESS)
         keys = set(self.legacy(3).to_dict()) | {"hypothesis"}
         for version in (1, 2, 3):
@@ -163,7 +163,7 @@ class PlaneStrainModelAndCliTests(CliCase):
                 EditorModel.from_dict(dict(data, hypothesis=STRESS))
         model = strip(STRAIN)
         data = model.to_dict()
-        for value in ("axisymmetric", 123, True, None):
+        for value in ("3d", 123, True, None):
             with self.subTest(hypothesis=value):
                 with self.assertRaises(ModelError):
                     model.set_hypothesis(value)
@@ -198,7 +198,7 @@ class PlaneStrainModelAndCliTests(CliCase):
         self.cli(*args, "--hypothesis", STRAIN)
         self.assertEqual(EditorModel.load(base).hypothesis, STRAIN)
         saved = base.read_bytes()
-        self.cli(*args, "--hypothesis", "axisymmetric", success=False)
+        self.cli(*args, "--hypothesis", "3d", success=False)
         self.assertEqual(base.read_bytes(), saved)
         self.cli(*args)
         self.assertEqual(EditorModel.load(base).hypothesis, STRESS)
@@ -217,7 +217,7 @@ class PlaneStrainModelAndCliTests(CliCase):
         self.assertEqual(EditorModel.load(base).hypothesis, STRESS)
         self.assertNotIn(STRAIN, plane.read_text())
         before = base.read_bytes(), plane.read_bytes()
-        for fields in ({}, {"hypothesis": "axisymmetric"},
+        for fields in ({}, {"hypothesis": "3d"},
                        {"hypothesis": STRAIN, "extra": True}):
             with self.subTest(fields=fields):
                 ops = self.root / "ops.json"

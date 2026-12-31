@@ -37,6 +37,7 @@ from .model import EditorError, EditorModel, OutputError, _atomic_write  # noqa:
 RESULT_FORMAT_VERSION = 1
 RESULT_HEADER = f"CATORY-EDITOR-RESULT {RESULT_FORMAT_VERSION}"
 RESULT_HEADER_V2 = "CATORY-EDITOR-RESULT 2"
+RESULT_HEADER_V3 = "CATORY-EDITOR-RESULT 3"
 
 DEFAULT_HEAVY_LOCK = "/tmp/catory-heavy.lock"
 LOCK_PATH = Path(DEFAULT_HEAVY_LOCK)
@@ -509,9 +510,13 @@ def build_plane_model(model, constraints, forces):
         for triangle in model.triangles
     ]
     mesh = catory.Mesh(points, cells)
-    plane = catory.PlaneModel(
-        mesh, model.material.E_Pa, model.material.nu, model.thickness_m,
-        plane_strain=(model.hypothesis == "plane_strain"))
+    if model.hypothesis == "axisymmetric":
+        plane = catory.PlaneModel(
+            mesh, model.material.E_Pa, model.material.nu, axisymmetric=True)
+    else:
+        plane = catory.PlaneModel(
+            mesh, model.material.E_Pa, model.material.nu, model.thickness_m,
+            plane_strain=(model.hypothesis == "plane_strain"))
     for item in model.material_assignments:
         group = mesh.cell_group([c - 1 for c in model.groups.cells[item.group]])
         plane.assign_material(group, catory.Material(
@@ -610,9 +615,11 @@ def validate_result(model, result):
     if result is None:
         raise ResultError("aucun résultat reçu du solveur")
     strain = model.hypothesis == "plane_strain"
+    axisymmetric = model.hypothesis == "axisymmetric"
     if getattr(result, "hypothesis", "plane_stress") != model.hypothesis:
         raise ResultError("hypothèse du résultat incompatible avec le modèle")
     extra = {}
+    stress_tt = None
     if strain:
         energy = _finite_number(getattr(result, "elastic_energy", None), "elastic_energy")
         if energy < 0.0:
@@ -621,6 +628,27 @@ def validate_result(model, result):
         stress_zz = [_finite_number(value, f"stress_zz[{i}]") for i, value in enumerate(zz)]
         extra = {"hypothesis": model.hypothesis, "elastic_energy": energy,
                  "stress_zz": stress_zz}
+    elif axisymmetric:
+        raw_zz = getattr(result, "stress_zz", None)
+        if raw_zz is not None and (
+                not isinstance(raw_zz, (list, tuple)) or len(raw_zz)):
+            raise ResultError(
+                "contrainte szz hors plan interdite en axisymétrique")
+        raw_tt = getattr(result, "stress_tt", None)
+        if raw_tt is None:
+            raw_tt = getattr(result, "stress_theta", None)
+        if raw_tt is None:
+            raw_tt = getattr(result, "s_theta", None)
+        if raw_tt is None:
+            raise ResultError(
+                "résultat axisymétrique : contrainte circonférentielle "
+                "stress_tt absente")
+        tt = _sequence(raw_tt, len(model.triangles), "stress_tt")
+        stress_tt = [
+            _finite_number(value, f"stress_tt[{i}]")
+            for i, value in enumerate(tt)
+        ]
+        extra = {"hypothesis": model.hypothesis, "stress_tt": stress_tt}
     try:
         iterations = result.iterations
         residual = result.residual
@@ -658,6 +686,8 @@ def validate_result(model, result):
         scale = max(abs(sxx), abs(syy), abs(sxy))
         if strain:
             scale = max(scale, abs(stress_zz[index]))
+        elif axisymmetric:
+            scale = max(scale, abs(stress_tt[index]))
         if scale == 0.0:
             expected = 0.0
         else:
@@ -667,9 +697,13 @@ def validate_result(model, result):
             if strain:
                 z = stress_zz[index] / scale
                 squared = 0.5 * ((a - b)**2 + (b - z)**2 + (z - a)**2) + 3.0 * c * c
+            elif axisymmetric:
+                z = stress_tt[index] / scale
+                squared = 0.5 * ((a - b)**2 + (b - z)**2 + (z - a)**2) + 3.0 * c * c
             else:
                 squared = a * a - a * b + b * b + 3.0 * c * c
-            if not math.isfinite(squared) or (not strain and squared <= 0.0):
+            if not math.isfinite(squared) or (
+                    not (strain or axisymmetric) and squared <= 0.0):
                 raise ResultError(
                     f"contraintes du triangle {index} invalides pour von Mises")
             expected = scale * math.sqrt(squared)
@@ -678,7 +712,12 @@ def validate_result(model, result):
                     f"von Mises[{index}] hors plage après contrôle de cohérence")
         tolerance = VON_MISES_REL_TOL * max(scale, abs(vm), abs(expected))
         if abs(vm - expected) > tolerance:
-            components = "contraintes 3D" if strain else "contraintes planes"
+            if axisymmetric:
+                components = "contraintes axisymétriques"
+            elif strain:
+                components = "contraintes 3D"
+            else:
+                components = "contraintes planes"
             raise ResultError(
                 f"von Mises[{index}] incohérent avec les {components} : "
                 f"{vm!r} au lieu de {expected!r}")
@@ -701,7 +740,13 @@ def format_result(model, result):
     """Sérialise le résultat ASCII V1 (contraintes) ou V2 (déformations)."""
     data = validate_result(model, result)
     strain = model.hypothesis == "plane_strain"
-    lines = [RESULT_HEADER_V2, "HYPOTHESIS plane_strain"] if strain else [RESULT_HEADER]
+    axisymmetric = model.hypothesis == "axisymmetric"
+    if axisymmetric:
+        lines = [RESULT_HEADER_V3, "HYPOTHESIS axisymmetric"]
+    elif strain:
+        lines = [RESULT_HEADER_V2, "HYPOTHESIS plane_strain"]
+    else:
+        lines = [RESULT_HEADER]
     lines.append(f"NODES {len(model.nodes)}")
     for node in model.nodes:
         lines.append(
@@ -722,7 +767,14 @@ def format_result(model, result):
         lines.append(f"{_number_text(rx)} {_number_text(ry)}")
     lines.append(f"STRESSES {len(model.triangles)}")
     for index, (sxx, syy, sxy) in enumerate(data["stresses"]):
-        values = (sxx, syy, data["stress_zz"][index], sxy) if strain else (sxx, syy, sxy)
+        if strain:
+            third = data["stress_zz"][index]
+        elif axisymmetric:
+            third = data["stress_tt"][index]
+        else:
+            third = None
+        values = ((sxx, syy, third, sxy) if third is not None
+                  else (sxx, syy, sxy))
         lines.append(" ".join(map(_number_text, (*values, data["von_mises"][index]))))
     lines.append("END")
     text = "\n".join(lines) + "\n"

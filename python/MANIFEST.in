@@ -1,10 +1,13 @@
 include AT2.md
 include BAR.md
+include BUCKLING.md
 include CONTACT.md
 include DAMAGE.md
 include DYNAMICS.md
+include ELEMENTS.md
 include FINITE_STRAIN.md
 include MAZARS.md
+include MODAL.md
 include POLYGON.md
 include REINFORCED.md
 include ROBIN.md

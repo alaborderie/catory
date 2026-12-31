@@ -25,7 +25,7 @@ MATERIAL_FORMAT_VERSION = 3
 HYPOTHESIS_FORMAT_VERSION = 4
 BODY_FORCE_FORMAT_VERSION = 5
 THERMAL_FORMAT_VERSION = 6
-HYPOTHESES = ("plane_stress", "plane_strain")
+HYPOTHESES = ("plane_stress", "plane_strain", "axisymmetric")
 DEFAULT_HYPOTHESIS = "plane_stress"
 UNITS = {"system": "SI", "length": "m", "force": "N", "stress": "Pa"}
 PLANE_STRESS = "linear_elastic_plane_stress"
@@ -602,7 +602,16 @@ def _normalize_groups(groups):
 
 def _check_hypothesis(hypothesis):
     if not isinstance(hypothesis, str) or hypothesis not in HYPOTHESES:
-        raise ModelError("hypothèse invalide : plane_stress ou plane_strain attendu")
+        raise ModelError(
+            "hypothèse invalide : plane_stress, plane_strain ou axisymmetric attendu")
+
+
+def _check_axisymmetric_poisson(nu, label):
+    """Refuse un coefficient de Poisson trop proche des limites singulières."""
+    if not (1.0 + nu >= 1e-6 and 1.0 - 2.0 * nu >= 1e-6):
+        raise ModelError(
+            f"axisymétrie : matériau {label} : nu trop proche des limites "
+            "singulières -1 ou 0.5")
 
 
 def import_gmsh(path, *, unit, E_Pa, nu, thickness_m, hypothesis=DEFAULT_HYPOTHESIS):
@@ -680,6 +689,7 @@ class EditorModel:
                 f"trop de triangles : {len(self.triangles)} "
                 f"(maximum {MAX_ELEMENTS})")
         _check_hypothesis(self.hypothesis)
+        axisymmetric = self.hypothesis == "axisymmetric"
         material = _coerce_material(self.material)
         if material != self.material:
             raise ModelError("matériau non canonique")
@@ -688,6 +698,25 @@ class EditorModel:
             raise ModelError("thickness_m doit être strictement positif")
         if thickness != self.thickness_m:
             raise ModelError("épaisseur non canonique")
+        if axisymmetric:
+            _check_axisymmetric_poisson(self.material.nu, "global")
+            if self.pressures:
+                raise ModelError(
+                    "axisymétrie : les pressions sur arêtes ne sont pas "
+                    "supportées (intégrale surfacique 2*pi*r indisponible)")
+            if self.body_forces:
+                raise ModelError(
+                    "axisymétrie : les forces volumiques ne sont pas "
+                    "supportées (intégrale volumique 2*pi*r indisponible)")
+            if self.thermal_load is not None:
+                raise ModelError(
+                    "axisymétrie : le chargement thermique (expansion) est "
+                    "interdit par le solveur plane")
+
+        def _safe_id(value):
+            if isinstance(value, int) and not isinstance(value, bool) and abs(value) > 10**18:
+                return "entier hors plage"
+            return repr(value)
 
         node_map = {}
         for index, node in enumerate(self.nodes, 1):
@@ -696,11 +725,15 @@ class EditorModel:
             if type(node.id) is not int or node.id != index:
                 raise ModelError(
                     f"les identifiants de nœuds doivent être 1..n dans "
-                    f"l'ordre, attendu {index}, reçu {node.id!r}")
+                    f"l'ordre, attendu {index}, reçu {_safe_id(node.id)}")
             x = _number(node.x_m, f"x_m du nœud {index}")
             y = _number(node.y_m, f"y_m du nœud {index}")
             if x != node.x_m or y != node.y_m:
                 raise ModelError(f"coordonnées non canoniques au nœud {index}")
+            if axisymmetric and x < 0.0:
+                raise ModelError(
+                    f"axisymétrie : le rayon r = x_m du nœud {index} doit "
+                    "être supérieur ou égal à 0")
             node_map[index] = (x, y)
 
         # Côté du premier triangle (+1 ou -1), puis 0 dès le deuxième.
@@ -714,7 +747,7 @@ class EditorModel:
             if type(triangle.id) is not int or triangle.id != index:
                 raise ModelError(
                     f"les identifiants de triangles doivent être 1..n dans "
-                    f"l'ordre, attendu {index}, reçu {triangle.id!r}")
+                    f"l'ordre, attendu {index}, reçu {_safe_id(triangle.id)}")
             corners = triangle.nodes
             if len(set(corners)) != 3:
                 raise ModelError(
@@ -722,7 +755,7 @@ class EditorModel:
             for corner in corners:
                 if type(corner) is not int or corner not in node_map:
                     raise ModelError(
-                        f"triangle {index} : nœud {corner!r} inexistant")
+                        f"triangle {index} : nœud {_safe_id(corner)} inexistant")
             key = triangle.key
             if key in seen_triangles:
                 raise ModelError(
@@ -751,6 +784,17 @@ class EditorModel:
             longest = max(edges)
             if abs(cross) <= 1e-10 * longest or abs(cross) == 0.0:
                 raise ModelError(f"triangle {index} : triangle dégénéré")
+            if axisymmetric:
+                centroid_radius = (ax + bx + cx) / 3.0
+                size = max(abs(bx - ax), abs(by - ay),
+                           abs(cx - ax), abs(cy - ay))
+                if (not math.isfinite(centroid_radius)
+                        or not math.isfinite(size)
+                        or not centroid_radius > 0.0
+                        or centroid_radius <= 1e-12 * size):
+                    raise ModelError(
+                        f"triangle {index} : rayon centroïde axisymétrique "
+                        "strictement positif et non négligeable requis")
             # Le signe de l'aire situe le sommet opposé par rapport à
             # chaque arête orientée. Le sens canonique peut l'inverser.
             winding = 1 if cross > 0 else -1
@@ -793,6 +837,11 @@ class EditorModel:
             value = _number(item.value_m, "value_m de contrainte")
             if value != item.value_m:
                 raise ModelError("valeur de contrainte non canonique")
+            if (axisymmetric and item.axis == "x" and value != 0.0
+                    and node_map[item.node][0] == 0.0):
+                raise ModelError(
+                    f"axisymétrie : le déplacement radial x prescrit sur le "
+                    f"nœud d'axe {item.node} (r = 0) doit être nul")
             key = (item.node, AXIS_INDEX[item.axis])
             if key in seen_fix:
                 raise ModelError(
@@ -893,6 +942,9 @@ class EditorModel:
         for item in self.material_assignments:
             if _coerce_material_assignment(item) != item:
                 raise ModelError("affectation de matériau non canonique")
+            if axisymmetric:
+                _check_axisymmetric_poisson(
+                    item.material.nu, f"du groupe {item.group!r}")
             if previous == item.group:
                 raise ModelError(
                     f"affectation de matériau en double : {item.group!r}")
@@ -964,11 +1016,13 @@ class EditorModel:
         node_id = len(self.nodes) + 1
         if node_id > MAX_NODES:
             raise ModelError(f"plus de {MAX_NODES} nœuds")
-        self.nodes.append(Node(
-            node_id,
-            _number(x_m, "x_m du nouveau nœud"),
-            _number(y_m, "y_m du nouveau nœud"),
-        ))
+        x = _number(x_m, "x_m du nouveau nœud")
+        y = _number(y_m, "y_m du nouveau nœud")
+        if self.hypothesis == "axisymmetric" and x < 0.0:
+            raise ModelError(
+                "axisymétrie : le rayon r = x_m du nouveau nœud doit être "
+                "supérieur ou égal à 0")
+        self.nodes.append(Node(node_id, x, y))
         return node_id
 
     def add_triangle(self, n1, n2, n3):
@@ -989,7 +1043,10 @@ class EditorModel:
         return element_id
 
     def set_material(self, E_Pa, nu):
-        self.material = _coerce_material(ElasticMaterial(E_Pa, nu))
+        material = _coerce_material(ElasticMaterial(E_Pa, nu))
+        if self.hypothesis == "axisymmetric":
+            _check_axisymmetric_poisson(material.nu, "global")
+        self.material = material
 
     def _material_cells(self, group):
         dimension, members = self._find_group(group)
@@ -1034,7 +1091,18 @@ class EditorModel:
 
     def set_hypothesis(self, hypothesis):
         _check_hypothesis(hypothesis)
+        previous = getattr(self, "hypothesis", None)
         self.hypothesis = hypothesis
+        if (hypothesis == "axisymmetric"
+                and hasattr(self, "nodes") and hasattr(self, "pressures")):
+            try:
+                self.validate()
+            except BaseException:
+                if previous is None:
+                    del self.hypothesis
+                else:
+                    self.hypothesis = previous
+                raise
         return self
 
     def set_thickness(self, thickness_m):
@@ -1054,6 +1122,11 @@ class EditorModel:
             raise ModelError(f"contrainte : nœud {node_id} inexistant")
         axis = _axis(axis, "axe de contrainte")
         value = _number(value_m, "value_m de contrainte")
+        if (self.hypothesis == "axisymmetric" and axis == "x"
+                and value != 0.0 and self.nodes[node_id - 1].x_m == 0.0):
+            raise ModelError(
+                f"axisymétrie : le déplacement radial x prescrit sur le "
+                f"nœud d'axe {node_id} (r = 0) doit être nul")
         for item in self.constraints:
             if item.node == node_id and item.axis == axis:
                 raise ModelError(
@@ -1102,6 +1175,12 @@ class EditorModel:
             node_ids.append(node_id)
         axis = _axis(axis, "axe de contrainte")
         value = _number(value_m, "value_m de contrainte")
+        if self.hypothesis == "axisymmetric" and axis == "x" and value != 0.0:
+            for node_id in node_ids:
+                if self.nodes[node_id - 1].x_m == 0.0:
+                    raise ModelError(
+                        f"axisymétrie : le déplacement radial x prescrit sur "
+                        f"le nœud d'axe {node_id} (r = 0) doit être nul")
         fixed = {
             (item.node, item.axis) for item in self.constraints
             if isinstance(item, Constraint)
@@ -1509,6 +1588,10 @@ class EditorModel:
         """Applique une pression uniforme positive vers l'intérieur du bord T3."""
         _pressure_unit(unit)
         pressure = _number(pressure_Pa, "pression pressure_Pa")
+        if self.hypothesis == "axisymmetric":
+            raise ModelError(
+                "axisymétrie : pressure_group n'est pas supporté "
+                "(intégrale surfacique 2*pi*r indisponible)")
         self.validate()
         positions = {n.id: (n.x_m, n.y_m) for n in self.nodes}
         additions = self._pressure_forces_for_group(
@@ -1726,6 +1809,10 @@ class EditorModel:
                 "(attendu : per_node, total_uniform ou edge_traction)")
         axis = _axis(axis, "axe de charge")
         value = _number(value_N, "value_N de charge")
+        if mode == "edge_traction" and self.hypothesis == "axisymmetric":
+            raise ModelError(
+                "axisymétrie : le mode edge_traction n'est pas supporté "
+                "(intégrale de bord 2*pi*r indisponible)")
         if mode == "edge_traction":
             if not isinstance(name, str) or name not in self.groups.edges:
                 if isinstance(name, str) and (
@@ -1863,6 +1950,11 @@ class EditorModel:
         d'aire nulle restent admis par ce contrôle.
         """
         self.validate()
+        if self.hypothesis == "axisymmetric":
+            _check_axisymmetric_component_supports(
+                self.nodes, self.triangles, self.constraints)
+            _check_triangle_overlaps(self.nodes, self.triangles)
+            return self
         blocked = {(item.node, item.axis) for item in self.constraints}
         count = len(blocked)
         if count < 3:
@@ -1922,21 +2014,21 @@ class EditorModel:
                           for name, members in self.groups.cells.items()},
             },
         }
-        strain = self.hypothesis == "plane_strain"
+        explicit_hypothesis = self.hypothesis != DEFAULT_HYPOTHESIS
         thermal = self.thermal_load is not None
-        if (self.pressures or self.material_assignments or strain
+        if (self.pressures or self.material_assignments or explicit_hypothesis
                 or self.body_forces or thermal):
             data["version"] = PRESSURE_FORMAT_VERSION
             data["pressures"] = [
                 {"name": p.name, "group": p.group, "pressure_Pa": p.pressure_Pa}
                 for p in self.pressures]
-        if (self.material_assignments or strain or self.body_forces
-                or thermal):
+        if (self.material_assignments or explicit_hypothesis
+                or self.body_forces or thermal):
             data["version"] = MATERIAL_FORMAT_VERSION
             data["material_assignments"] = [
                 {"group": a.group, "E_Pa": a.material.E_Pa, "nu": a.material.nu}
                 for a in self.material_assignments]
-        if strain or self.body_forces or thermal:
+        if explicit_hypothesis or self.body_forces or thermal:
             data["version"] = HYPOTHESIS_FORMAT_VERSION
             data["hypothesis"] = self.hypothesis
         if self.body_forces or thermal:
@@ -2177,12 +2269,14 @@ class EditorModel:
 
     def to_plane_text(self):
         forces = self.resolved_forces()
-        lines = [
-            f"thickness {self.thickness_m!r}",
-            f"material {self.material.E_Pa!r} {self.material.nu!r}",
-        ]
+        lines = []
+        if self.hypothesis != "axisymmetric":
+            lines.append(f"thickness {self.thickness_m!r}")
+        lines.append(f"material {self.material.E_Pa!r} {self.material.nu!r}")
         if self.hypothesis == "plane_strain":
             lines.append("plane_strain")
+        elif self.hypothesis == "axisymmetric":
+            lines.append("axisymmetric")
         if self.thermal_load is not None:
             load = self.thermal_load
             lines.append(
@@ -2515,6 +2609,35 @@ def _atomic_write_many(items, output_error):
                 note = _recovery_note(recovery)
                 if note not in str(active):
                     _add_note(active, note)
+
+
+def _check_axisymmetric_component_supports(nodes, triangles, constraints):
+    """En axisymétrique, seul le mode rigide de translation axiale z subsiste."""
+    parent = {node.id: node.id for node in nodes}
+
+    def find(node_id):
+        while parent[node_id] != node_id:
+            parent[node_id] = parent[parent[node_id]]
+            node_id = parent[node_id]
+        return node_id
+
+    for cell in triangles:
+        root = find(cell.n1)
+        for other in (cell.n2, cell.n3):
+            parent[find(other)] = root
+
+    components = {}
+    for node in nodes:
+        components.setdefault(find(node.id), []).append(node.id)
+    grounded = set()
+    for item in constraints:
+        if item.axis == "y":
+            grounded.add(find(item.node))
+    for root, members in components.items():
+        if root not in grounded:
+            raise ModelError(
+                f"modèle non prêt pour le calcul : composante du nœud "
+                f"{members[0]} : mode rigide libre (translation axiale z)")
 
 
 def _check_component_supports(nodes, triangles, constraints):

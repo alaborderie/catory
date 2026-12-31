@@ -13,7 +13,8 @@ modifié. L'import, l'édition et l'export ne lancent aucun calcul.
     `"mm"`; les coordonnées sont converties en mètres SI.
   - `import_gmsh(path, *, unit, E_Pa, nu, thickness_m, hypothesis="plane_stress")`
     renvoie un `EditorModel` SI avec maillage, groupes physiques, matériau,
-    épaisseur et hypothèse 2D.
+    épaisseur et hypothèse 2D (`plane_stress`, `plane_strain` ou
+    `axisymmetric`).
   - `EditorModel` : modèle éditable. Nœuds, triangles T3, matériau élastique
     (`E_Pa`, `nu`), épaisseur (`thickness_m`), contraintes nodales
     (`fix`), charges nodales (`force`), groupes physiques.
@@ -113,8 +114,12 @@ modifié. L'import, l'édition et l'export ne lancent aucun calcul.
     écriture atomique, relecture stricte.
   - `model.to_plane_text()` / `model.write_plane(path)` : entrée texte
     complète pour `plane`, sans commentaire, lignes LF, ordre canonique
-    `thickness`, `material`, (`plane_strain`), (`expansion alpha T_ref`),
-    `node`, `element`, `material_element`, (`temperature id T`), `fix`, `force`.
+    `thickness`, `material`, (`plane_strain` ou `axisymmetric`),
+    (`expansion alpha T_ref`), `node`, `element`, `material_element`,
+    (`temperature id T`), `fix`, `force`. En `axisymmetric`, la ligne
+    `thickness` est omise (exigence de `plane`) et le champ JSON
+    `thickness_m` reste présent pour la compatibilité du schéma mais n'a
+    aucun rôle physique.
 - Ligne de commande (mêmes conventions que `ui/bridge` : code 0 et stdout vide
   en succès, erreur française sur stderr et code non nul, écriture atomique) :
 
@@ -309,10 +314,13 @@ Le maillage T3 exporte les points 3D `(x, y, 0)` et des cellules
 `cell_id`, `young_Pa`, `poisson` et `thickness_m` par élément (matériaux par
 groupe résolus), ainsi que `material_group_id` (identifiant 1..n des groupes de
 cellules triés, 0 hors groupe) si le modèle contient des groupes de cellules.
-Avec un résultat `CATORY-EDITOR-RESULT 1` (`plane_stress`) ou `2`
-(`plane_strain`, champ `szz_Pa` en plus), l'export ajoute le vecteur
+Avec un résultat `CATORY-EDITOR-RESULT 1` (`plane_stress`), `2`
+(`plane_strain`, champ `szz_Pa` en plus) ou `3` (`axisymmetric`, champs
+`srr_Pa`, `szz_Pa`, `stt_Pa` circonférentiel et `srz_Pa` à la place de
+`sxx_Pa`/`syy_Pa`/`sxy_Pa`), l'export ajoute le vecteur
 `displacement_m`, le vecteur `reaction_N` (composante z nulle) et les scalaires
-`sxx_Pa`, `syy_Pa`, `sxy_Pa`, `von_mises_Pa`. Avec un chargement thermique,
+de contraintes et `von_mises_Pa`. En `axisymmetric`, le champ `thickness_m`
+n'est pas exporté car l'épaisseur n'existe pas dans cette hypothèse. Avec un chargement thermique,
 `PointData` contient en plus les scalaires `temperature_K` (température nodale)
 et `delta_temperature_K` (`T - T_ref`, calculé exactement en rationnel puis
 arrondi une fois en f64, refusant tout débordement). Les longueurs,
@@ -329,6 +337,55 @@ symbolique (même pendant), le verrou partagé `/tmp/catory-heavy.lock`, ainsi
 que tout chemin protégé ou alias vers celui-ci. En cas d'échec, aucune sortie
 partielle n'est laissée.
 
+### Analyse modale 2D et flambement linéaire 2D facultatifs
+
+Deux analyses linéaires opt-in sont exposées sans modifier le modèle JSON ni
+lancer Blood `plane` :
+
+```sh
+python3 ui/editor/run.py modal MODEL.json --density RHO [--modes N] \
+  [--mass consistent|lumped] [--json] [--vtu OUT.vtu]
+python3 ui/editor/run.py buckling MODEL.json [--modes N] [--json] \
+  [--vtu OUT.vtu]
+```
+
+En Python :
+
+```python
+from ui.editor import run_buckling_analysis, run_modal_analysis
+
+modal = run_modal_analysis(model, density_kg_m3=7850.0, n_modes=4,
+                           mass_formulation="consistent")
+buckling = run_buckling_analysis(model, n_modes=4)
+```
+
+`run_modal_analysis` renvoie un `catory.ModalResult` (fréquences, pulsations,
+modes mass-normalisés) et `run_buckling_analysis` un
+`catory.BucklingResult2D` (facteurs de charge critiques positifs, déplacement
+de pré-flambement), en déléguant aux solveurs `catory.solve_modal_2d` et
+`catory.solve_buckling_2d`. Les nœuds sont convertis par une table
+`node.id -> index 0-based`, les triangles sont réorientés positivement et les
+charges du flambement utilisent les charges nodales exactes combinées de
+`EditorModel.resolved_forces()` (forces fixes, pressions et forces volumiques
+si présents). Le modèle n'est jamais modifié.
+
+Les deux analyses refusent explicitement avec `ModelError` : un modèle invalide
+(`model.validate()` est appelé d'abord), l'hypothèse `axisymmetric`, les
+matériaux hétérogènes (`material_assignments` ou `material_groups` non vides),
+les déplacements prescrits non nuls (seuls les appuis homogènes `u=0` sont
+supportés), les entrées booléennes, non finies, non numériques ou hors plage
+(par exemple `10**5000`), ainsi que les maillages dépassant 240 DDL libres. Le
+flambement refuse en plus un chargement thermique, l'absence de chargement non
+nul sur un DDL libre et les cas sans mode critique positif (traction pure).
+
+Par défaut, la CLI affiche un compte rendu français lisible ; `--json` produit
+un JSON strict (`allow_nan=False`) issu de `result.to_dict()`. Avec
+`--vtu OUT.vtu`, le premier mode est exporté via `result.write_vtu(mesh,
+OUT.vtu)`. Avant toute écriture, la CLI refuse les liens symboliques sur la
+cible ou ses parents, les collisions avec `MODEL.json` (même chemin, chemin
+résolu ou même inode) et le verrou partagé `/tmp/catory-heavy.lock` ; toute
+erreur donne un code de retour 1 et un diagnostic français sur stderr.
+
 ## Choisir l'hypothèse 2D
 
 Par défaut, `plane_stress` impose une contrainte hors plan nulle (contraintes
@@ -336,16 +393,48 @@ planes). Pour imposer une déformation hors plan nulle (déformations planes),
 choisir `plane_strain` à l'import Gmsh T3. La contrainte `szz` peut alors être
 non nulle. L'épaisseur reste obligatoire dans les deux cas.
 
+Le choix opt-in `axisymmetric` sélectionne l'élasticité linéaire axisymétrique
+T3 de `plane` en coordonnées `(r, z) = (x_m, y_m)`. Le modèle JSON reste en
+version 4 (ou 5/6 le cas échéant) avec `hypothesis: "axisymmetric"`, sans
+changer les numéros de version ; `thickness_m` reste requis par le schéma mais
+est ignoré et n'est jamais écrit dans l'entrée `plane` ni dans le VTU. En mode
+axisymétrique, `validate()` impose :
+
+- `r = x_m >= 0` pour tous les nœuds et un rayon centroïde d'élément
+  strictement positif et non négligeable, ainsi que `nu` loin des limites
+  singulières `-1` et `0.5` (mêmes tolérances que `plane`) ;
+- aucun déplacement radial `fix x` non nul sur un nœud d'axe `r = 0`
+  (`fix` et `fix_group` refusent atomiquement, la contrainte inchangée) ;
+- le refus explicite des chargements dont l'intégrale plane serait fausse :
+  pressions persistantes et `pressure_group`, forces volumiques et gravité,
+  chargement thermique (`expansion`), et mode `edge_traction` de `force_group`.
+  Les charges nodales `force`, `force_group` (`per_node`, `total_uniform`) et
+  les appuis restent disponibles. Aucune intégrale `2*pi*r` n'est calculée
+  implicitement.
+
+`validate_ready_for_solve()` n'exige en axisymétrique qu'un blocage axial `y`
+par composante connexe (seul mode rigide restant), comme `plane`. La sortie
+texte omet `thickness` et place `axisymmetric` juste après `material`, comme
+`catory.PlaneModel.to_text()`. Le calcul produit un résultat
+`CATORY-EDITOR-RESULT 3` avec `HYPOTHESIS axisymmetric` et des lignes de
+contraintes `srr szz stt srz von_mises` ; le paquet de provenance passe en
+version 3 (`result_v3`). Le contrôle mécanique `--check-mechanics` reste
+indisponible en axisymétrique et le refuse explicitement plutôt que d'appliquer
+le bilan plan.
+
 ```sh
 python3 ui/editor/run.py import piece.msh --unit mm --E 70e9 --nu 0.33 \
   --thickness 0.002 --hypothesis plane_strain --model piece.json --plane piece.txt
 ```
 
-En Python, passer `hypothesis="plane_strain"` à `import_gmsh` ou appeler
-`model.set_hypothesis("plane_strain")`. Dans la liste des opérations de
-`edit`, utiliser `{"op":"set_hypothesis","hypothesis":"plane_strain"}`.
-Seules ces deux clés sont admises. Pour revenir aux contraintes planes,
-remplacer la valeur par `"plane_stress"`. Une valeur invalide laisse le
+En Python, passer `hypothesis="plane_strain"` ou `"axisymmetric"` à
+`import_gmsh` ou appeler `model.set_hypothesis(...)`. Dans la liste des
+opérations de `edit`, utiliser
+`{"op":"set_hypothesis","hypothesis":"plane_strain"}` (ou
+`"axisymmetric"`). Les trois valeurs `plane_stress`, `plane_strain` et
+`axisymmetric` sont admises. Le passage à `axisymmetric` est atomique : si le
+maillage ou les chargements existants ne satisfont pas ses invariantes, le
+modèle reste dans son hypothèse précédente. Une valeur invalide laisse le
 modèle intact.
 
 ## Du maillage au calcul
@@ -396,9 +485,11 @@ Le JSON UTF-8 impose les clés exactes de chaque version.
   Les doublons de groupe sont refusés. Les v1 et v2 interdisent cette clé.
 
 - La v4 exige exactement les clés de la v3 et `hypothesis`, avec la valeur
-  `"plane_strain"` ou `"plane_stress"`. Les listes `pressures` et
-  `material_assignments` restent obligatoires même vides. Les versions
-  précédentes interdisent `hypothesis` et impliquent `plane_stress`.
+  `"plane_strain"`, `"plane_stress"` ou `"axisymmetric"`. Les listes
+  `pressures` et `material_assignments` restent obligatoires même vides. Les
+  versions précédentes interdisent `hypothesis` et impliquent `plane_stress`.
+  Un modèle `axisymmetric` est écrit en v4 (avec listes vides) et ne peut
+  contenir ni pression, ni force volumique, ni chargement thermique.
 - La v5 exige les clés de la v4 et `body_forces`, liste d'objets ayant
   exactement les clés `{"name": "gravite", "group": "beam", "fx_N_m3": 0.0,
   "fy_N_m3": -9810.0}` (`group` vaut `null` pour tout le maillage). Chaque
@@ -507,7 +598,9 @@ Le texte produit est directement celui lu par `plane/src/input.blood` :
 dans l'ordre du modèle, puis une ligne `material_element ID E_Pa nu` par
 cellule explicitement affectée, par ID croissant, avant `fix`/`force`.
 En déformations planes uniquement, une ligne `plane_strain` suit immédiatement
-`material E_Pa nu`, avant le premier nœud.
+`material E_Pa nu`, avant le premier nœud. En axisymétrique, la ligne
+`thickness` est omise, une ligne `axisymmetric` suit immédiatement `material`,
+et aucune ligne `expansion`/`temperature` n'est émise.
 Un recouvrement compatible produit une seule ligne. Les groupes physiques restent dans
 le modèle JSON pour l'édition et ne sont pas écrits dans l'entrée `plane`.
 `to_plane_text()` refuse tout modèle invalide. Les nombres sont écrits avec
@@ -624,10 +717,13 @@ puis écrit les variantes A (acier `E = 210 GPa`) et B (aluminium
 ## Refus et limites
 
 - Seule la commande `solve` lance le solveur Blood.
-- Matériau élastique isotrope en contraintes ou déformations planes (`E > 0`,
-  `-1 < nu < 0.5`), épaisseur unique `> 0`. Dilatation thermique isotrope
-  globale (`alpha` unique, températures nodales) persistée en v6, éditée et
-  exportée vers `plane` et VTU. Pas de plasticité, d'`expansion_element`
+- Matériau élastique isotrope en contraintes planes, déformations planes ou
+  axisymétrique (`E > 0`, `-1 < nu < 0.5`), épaisseur unique `> 0` (inutilisée
+  en axisymétrique). Dilatation thermique isotrope globale (`alpha` unique,
+  températures nodales) persistée en v6, éditée et exportée vers `plane` et
+  VTU, hors axisymétrique où `plane` la refuse. En axisymétrique, pressions,
+  forces volumiques, gravité et mode `edge_traction` sont explicitement
+  refusés faute d'intégration `2*pi*r`. Pas de plasticité, d'`expansion_element`
   par cellule, d'AT2, d'endommagement, de contact, d'anisotropie, d'éléments
   quadratiques ni de 3D.
 - Les fichiers Gmsh version 4.1, binaires, non planaires ou avec sections

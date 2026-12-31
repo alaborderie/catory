@@ -7,9 +7,11 @@ and steady or Backward Euler transient conduction models (with optional Robin co
 point, bar chain, unilateral contact, plane and 3D nodal Coulomb friction,
 finite strain, cohesive fracture and elastic dynamics,
 runs the Catory Blood binaries on them and exports finite element results for
-ParaView. No dependency beyond Python 3.9+. The package does no finite element
-or constitutive computation itself: it writes the binaries' text model files
-and reads their text output.
+ParaView. No dependency beyond Python 3.9+. The Blood wrappers write the
+binaries' text model files and read their text output; the package also ships
+pure-Python dense modules for modal and buckling analysis, T6/T10/H8 elasticity,
+transient 2D/3D dynamics, mesh quality diagnostics and PVD export, with explicit
+small-model DOF limits documented below.
 
 ## Install
 
@@ -1164,6 +1166,30 @@ thread.
 See the [dynamic bar guide](DYNAMICS.md) for nodal fields, force histories
 and restarts. The [example](examples/dynamic_bar.py) reuses section geometry
 and elastic moduli from a `PlasticChain` and supplies densities in kg/m³.
+
+## Dense Python analyses and element guides
+
+Three guides cover the additional Python modules:
+
+- [Modal analysis](MODAL.md): free-vibration analysis of linear T3 2D and T4 3D
+  meshes (`solve_modal_2d`, `modal_2d_from_model`, `solve_modal_3d`,
+  `modal_3d_from_model`), consistent or lumped mass, mass-normalised modes,
+  VTU export and the 240 free-DOF dense limit.
+- [Linear buckling](BUCKLING.md): 2D T3 and 3D T4 linear prebuckling response,
+  geometric stiffness `K_g`, positive critical load factors, VTU export and
+  the 240 free-DOF dense limit (`solve_buckling_2d`, `solve_buckling_3d`).
+- [Higher-order elements, axisymmetry, quality and transient dynamics](ELEMENTS.md):
+  quadratic T6/T10 and hexahedral H8 solvers (`t3_to_t6`, `solve_t6`,
+  `t4_to_t10`, `solve_t10`, `box_h8`, `solve_h8`), `PlaneModel(...,
+  axisymmetric=True)`, `mesh_quality` for T3/T4 meshes, and transient 2D/3D
+  Newmark dynamics with atomic ParaView `.pvd` export (`solve_transient_2d`,
+  `solve_transient_3d`, `write_pvd`).
+
+The modal, buckling, T6/T10/H8, quality, transient and PVD modules use only the
+Python standard library and call no Blood binary; axisymmetric elasticity uses
+the compiled `plane` binary. Dense limits are 240 free DOFs (modal, transient),
+300 (T6) and 360 (T10/H8). They target validation, prototyping and small or
+moderate meshes, not large-scale production replacing the compiled solvers.
 
 ## Tests
 

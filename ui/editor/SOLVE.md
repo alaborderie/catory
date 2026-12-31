@@ -22,6 +22,15 @@ le même choix après import. L'export ajoute `plane_strain` immédiatement
 après `material E_Pa nu`. En contraintes planes (`plane_stress`, défaut),
 l'export ne contient aucune ligne d'hypothèse.
 
+`--hypothesis axisymmetric` (ou l'opération `set_hypothesis` correspondante)
+sélectionne l'élasticité axisymétrique `(r, z) = (x, y)` de `plane`. Le texte
+omet `thickness` et ajoute `axisymmetric` après `material`; les chargements
+non intégrés en `2*pi*r` (pressions, forces volumiques, gravité, thermique)
+sont refusés avant le calcul. Le résultat est au format
+`CATORY-EDITOR-RESULT 3` avec `HYPOTHESIS axisymmetric` et des contraintes
+`srr szz stt srz von_mises` ; la provenance associée est en version 3
+(`result_v3`). `--check-mechanics` est refusé explicitement en axisymétrique.
+
 ## Provenance et comparaison A/B
 
 Depuis la racine, avec les modèles attendus conservés séparément, produire
@@ -112,8 +121,10 @@ Les écritures équivalentes du facteur comme `1` et `1.0` sont admises.
 En déformations planes, la provenance passe en version 2. Le champ
 `result_format` vaut `CATORY-EDITOR-RESULT 2` et `result_v2` remplace
 `result_v1`. La liaison utilise la version 2 et l'en-tête V2 aux mêmes
-positions. Toute discordance entre hypothèse, version, clé et en-tête
-est refusée. La relecture exige une resérialisation identique octet par octet.
+positions. En axisymétrique, la provenance passe en version 3 avec
+`CATORY-EDITOR-RESULT 3` et `result_v3`. Toute discordance entre hypothèse,
+version, clé et en-tête est refusée. La relecture exige une resérialisation
+identique octet par octet.
 
 **SHA-256 non authentifié.** Une réécriture volontaire peut recalculer les
 empreintes. Ce contrôle détecte des erreurs de manipulation et ne prouve
@@ -180,8 +191,8 @@ Le résultat V1 et le paquet de provenance v1 conservent leurs formats.
   triangles T3, matériau `E_Pa`/`nu`, épaisseur `thickness_m`, contraintes,
   charges et groupes. La v2 ajoute `pressures`. La v3 exige les deux listes
   `pressures` et `material_assignments`. La v4 ajoute obligatoirement `hypothesis`
-  (`plane_stress` ou `plane_strain`). Les v1 à v3 imposent implicitement
-  `plane_stress`. Les clés supplémentaires sont refusées. Unités
+  (`plane_stress`, `plane_strain` ou `axisymmetric`). Les v1 à v3 imposent
+  implicitement `plane_stress`. Les clés supplémentaires sont refusées. Unités
   SI strictes (`m`, `N`, `Pa`). Les identifiants du modèle
   `1..n` sont convertis en indices Python `0..n-1` dans l'ordre du modèle ;
   l'orientation des triangles est conservée.
