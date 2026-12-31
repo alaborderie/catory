@@ -60,7 +60,7 @@ def _integers(values):
     return isinstance(values, list) and all(type(value) is int for value in values)
 
 
-def _fields(entry, required, optional=()):
+def _fields(entry, required, optional=(), nullable=()):
     keys = set(entry) - {"op"}
     if not keys.issuperset(required) or keys.difference(required, optional):
         expected = ", ".join(("op", *required))
@@ -71,8 +71,12 @@ def _fields(entry, required, optional=()):
         value = entry[key]
         if key in ("node", "index"):
             valid = type(value) is int
-        elif key in ("E_Pa", "nu", "thickness_m", "value_m", "value_N", "pressure_Pa"):
+        elif key in ("E_Pa", "nu", "thickness_m", "value_m", "value_N",
+                     "pressure_Pa", "fx_N_m3", "fy_N_m3", "density_kg_m3",
+                     "gx_m_s2", "gy_m_s2"):
             valid = type(value) in (int, float)
+        elif key in nullable and value is None:
+            valid = True
         elif key in ("nodes", "cells"):
             valid = _integers(value)
         elif key == "edges":
@@ -136,6 +140,25 @@ def _apply_one(target, op, entry):
     elif op == "remove_pressure":
         _fields(entry, ("name",))
         target.remove_pressure(entry["name"])
+    elif op == "add_body_force":
+        _fields(entry, ("name", "fx_N_m3", "fy_N_m3"), ("group",), ("group",))
+        target.add_body_force(entry["name"], entry["fx_N_m3"], entry["fy_N_m3"],
+                              group=entry.get("group"))
+    elif op == "set_body_force":
+        _fields(entry, ("name", "fx_N_m3", "fy_N_m3"), ("group",), ("group",))
+        target.set_body_force(entry["name"], entry["fx_N_m3"], entry["fy_N_m3"],
+                              group=entry.get("group"))
+    elif op == "remove_body_force":
+        _fields(entry, ("name",))
+        target.remove_body_force(entry["name"])
+    elif op == "add_gravity":
+        _fields(entry, ("name", "density_kg_m3"),
+                ("gx_m_s2", "gy_m_s2", "group"), ("group",))
+        target.add_gravity(
+            entry["name"], entry["density_kg_m3"],
+            gx_m_s2=entry.get("gx_m_s2", 0.0),
+            gy_m_s2=entry.get("gy_m_s2", -9.81),
+            group=entry.get("group"))
     elif op == "assign_material":
         _fields(entry, ("group", "E_Pa", "nu"))
         target.assign_material(entry["group"], entry["E_Pa"], entry["nu"])

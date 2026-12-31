@@ -37,6 +37,7 @@ Statements may come in any order. SI units: m, N, Pa.
 | Statement | Meaning |
 | --- | --- |
 | `material E nu` | once, `E > 0`, `-1 < nu < 0.5` |
+| `material_element id E nu` | optional, once per element; overrides `E` and `nu` for T4 element `id`; linear elasticity only (with optional `expansion`), incompatible with `plastic`, `hyperelastic` and `friction` |
 | `expansion alpha T_ref` | optional, once; enables unidirectional linear thermoelasticity with isotropic thermal strain `alpha * (T - T_ref)` averaged over the four corners of each T4; `alpha` in `1/K`, `T_ref` in the same unit as `temperature`; incompatible with `hyperelastic`, `plastic` and `friction` |
 | `expansion_element id alpha` | optional, once per element; overrides `alpha` (in `1/K`) for T4 element `id`; requires an `expansion` line |
 | `hyperelastic` | optional, once, no arguments; enables the finite-strain 3D compressible neo-Hookean path; cannot be combined with `plastic`, `expansion` or `friction` |
@@ -51,10 +52,16 @@ Statements may come in any order. SI units: m, N, Pa.
 | `temperature node T` | nodal temperature in the unit of `T_ref`, required once for every node when `expansion` is present; refused without `expansion` |
 
 Element override ids are 1-based and follow the `element` lines; the
-`plastic_element` statements may appear in any order, including before the mesh.
-A duplicate override or an unknown element id is refused. `plastic_element`
-requires a `plastic` line. Without `hyperelastic` and `plastic` the model stays
-linear elastic and `fractions` still drives the linear solver at each fraction.
+`material_element`, `plastic_element` and `expansion_element` statements may
+appear in any order, including before the mesh. A duplicate override or an
+unknown element id is refused. `plastic_element` requires a `plastic` line.
+`material_element` keeps the global `material` for every unassigned element; the
+stiffness is factored by the largest element `E`, and a material contrast below
+`MIN_SIZE_RATIO` is refused as unrepresentable. `material_element` is accepted
+for linear elasticity (with or without `expansion`) and refused with `plastic`,
+`hyperelastic` and `friction`. Without `hyperelastic` and `plastic` the model
+stays linear elastic and `fractions` still drives the linear solver at each
+fraction.
 With `plastic`, each element has one accepted history (six plastic-strain Voigt
 components and the accumulated plastic strain `p`), kept across fractions. With
 `hyperelastic`, each T4 element uses the finite-strain total-Lagrangian
@@ -62,9 +69,10 @@ compressible neo-Hookean law below with the global `E` and `nu`; it is refused
 together with `plastic` and has no plastic history. At fraction `v` every nodal
 force and prescribed displacement is multiplied by `v`; when `expansion` is
 active, thermal eigenstrains keep their full value at every fraction. Without
-`fractions` there is one solve at fraction 1. Elastic properties are global;
-`plastic_element` overrides only the yield stress and hardening modulus, and
-`expansion_element` overrides only the thermal expansion coefficient `alpha`.
+`fractions` there is one solve at fraction 1. Without `material_element`, elastic properties are global; `material_element`
+overrides `E` and `nu` per element, `plastic_element` overrides only the yield
+stress and hardening modulus, and `expansion_element` overrides only the thermal
+expansion coefficient `alpha`.
 
 With `friction`, the model is small-strain isotropic 3D elasticity on T4 with
 one or more nodal candidate contacts. Each `friction NODE GAP_M MU` names a

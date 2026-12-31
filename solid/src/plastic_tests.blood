@@ -910,12 +910,19 @@ fn noise_single_tet_model(size: f64, young: f64, poisson: f64) -> Model {
     let element_hardening: Vec<f64> = Vec.new()
     element_sy.push(sy)
     element_hardening.push(0.0)
+    let element_young: Vec<f64> = Vec.new()
+    let element_poisson: Vec<f64> = Vec.new()
+    element_young.push(young)
+    element_poisson.push(poisson)
     Model {
         young: young,
         poisson: poisson,
         has_expansion: false,
         alpha: 0.0,
         reference: 0.0,
+        reference_young: young,
+        element_young: element_young,
+        element_poisson: element_poisson,
         element_alpha: Vec.new(),
         has_hyperelastic: false,
         has_plastic: true,
@@ -974,12 +981,21 @@ fn noise_mixed_tet_model(first: f64, second: f64, young: f64, poisson: f64) -> M
         element_sy.push(sy)
         element_hardening.push(0.0)
     }
+    let element_young: Vec<f64> = Vec.new()
+    let element_poisson: Vec<f64> = Vec.new()
+    for _ in 0..2u64 {
+        element_young.push(young)
+        element_poisson.push(poisson)
+    }
     Model {
         young: young,
         poisson: poisson,
         has_expansion: false,
         alpha: 0.0,
         reference: 0.0,
+        reference_young: young,
+        element_young: element_young,
+        element_poisson: element_poisson,
         element_alpha: Vec.new(),
         has_hyperelastic: false,
         has_plastic: true,

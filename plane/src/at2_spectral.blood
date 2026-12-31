@@ -1686,6 +1686,66 @@ fn at2_spectral_mechanics(
             }
             if advanced { continue }
         }
+        // A full coupled correction can cancel a free coordinate to a tiny
+        // fraction of both the iterate and its correction: pure rounding noise
+        // around an exact zero equilibrium (for example a transverse dof with
+        // zero stress in a uniaxial tension band). The rounded sum may leave a
+        // vanishing or subnormal strain whose spectral density underflows and
+        // refuses evaluation. Try the exact zero on those cancelling
+        // coordinates as a candidate, guarded by a strict decrease of both the
+        // physical free force peak and the normalized score, and never accept
+        // an unresolved applied load.
+        let snap_trial = fem.zeros(dofs)
+        let snap_changed = false
+        for i in 0..dofs {
+            if fixed[i] {
+                snap_trial[i] = prescribed[i]
+                continue
+            }
+            let next = u[i] + solution.u[i]
+            let scale = std.num.max(std.f64.abs(u[i]), std.f64.abs(solution.u[i]))
+            // Only a strict cancellation (rounded sum at most 1e-8 of
+            // either operand) is treated as rounding noise around zero.
+            let cancels = u[i] != 0.0 && solution.u[i] != 0.0
+                && std.f64.abs(next) <= 1e-8 * scale
+            if cancels {
+                snap_trial[i] = 0.0
+                snap_changed = true
+            } else {
+                snap_trial[i] = next
+            }
+        }
+        if snap_changed {
+            let attempted: Option<At2SpectralEvaluation> = try {
+                .Some(at2_spectral_evaluate(
+                    model, triangles, mean_g, snap_trial.view_of(), external, fixed,
+                )?)
+            } catch {
+                At2SpectralError.Range { .. } => .None,
+                err => fail err,
+            }
+            match attempted {
+                .Some(snap_eval) => {
+                    let snap_peak = 0.0
+                    for i in 0..dofs {
+                        if !fixed[i] {
+                            snap_peak = std.num.max(
+                                snap_peak, std.f64.abs(snap_eval.residual[i]),
+                            )
+                        }
+                    }
+                    let snap_score = std.num.max(snap_eval.worst, snap_eval.force_residual)
+                    let current_score = std.num.max(eval.worst, eval.force_residual)
+                    if !snap_eval.unresolved_load && snap_peak < peak_force
+                        && snap_score < current_score {
+                        for i in 0..dofs { u[i] = snap_trial[i] }
+                        eval = snap_eval
+                        continue
+                    }
+                },
+                .None => {},
+            }
+        }
         let current_worst = eval.worst
         let alpha = 1.0
         let tries = 0u64

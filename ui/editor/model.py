@@ -22,6 +22,7 @@ FORMAT_VERSION = 1
 PRESSURE_FORMAT_VERSION = 2
 MATERIAL_FORMAT_VERSION = 3
 HYPOTHESIS_FORMAT_VERSION = 4
+BODY_FORCE_FORMAT_VERSION = 5
 HYPOTHESES = ("plane_stress", "plane_strain")
 DEFAULT_HYPOTHESIS = "plane_stress"
 UNITS = {"system": "SI", "length": "m", "force": "N", "stress": "Pa"}
@@ -215,6 +216,14 @@ class EdgePressure:
 
 
 @dataclass(frozen=True)
+class BodyForce:
+    name: str
+    group: str | None
+    fx_N_m3: float
+    fy_N_m3: float
+
+
+@dataclass(frozen=True)
 class Groups:
     nodes: dict = field(default_factory=dict)
     edges: dict = field(default_factory=dict)
@@ -305,6 +314,42 @@ def _coerce_pressure(value):
     return EdgePressure(
         _pressure_name(value.name), _group_name(value.group),
         _number(value.pressure_Pa, "pression pressure_Pa"))
+
+
+def _body_force_name(name):
+    if not isinstance(name, str) or not name or any(
+            ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in name):
+        raise ModelError(
+            f"nom de force volumique invalide ({type(name).__name__})")
+    return name
+
+
+def _scaled_gravity_component(density, accel, label):
+    if accel == 0.0:
+        return 0.0
+    raw = Fraction(density) * Fraction(accel)
+    try:
+        value = float(raw)
+    except OverflowError:
+        raise ModelError(f"{label} : débordement f64") from None
+    if not math.isfinite(value):
+        raise ModelError(f"{label} : débordement f64")
+    if value == 0.0 or abs(value) < MIN_NORMAL:
+        raise ModelError(f"{label} : sous-flux f64")
+    return value
+
+
+def _coerce_body_force(value):
+    if not isinstance(value, BodyForce):
+        raise ModelError("chaque force volumique doit être une BodyForce")
+    group = value.group
+    if group is not None:
+        group = _group_name(group)
+    return BodyForce(
+        _body_force_name(value.name), group,
+        _number(value.fx_N_m3, "force volumique fx_N_m3"),
+        _number(value.fy_N_m3, "force volumique fy_N_m3"),
+    )
 
 
 def _pressure_unit(unit):
@@ -416,7 +461,8 @@ class EditorModel:
 
     def __init__(self, nodes, triangles, material, thickness_m,
                  constraints=(), forces=(), groups=None, pressures=(),
-                 material_assignments=(), hypothesis=DEFAULT_HYPOTHESIS):
+                 material_assignments=(), hypothesis=DEFAULT_HYPOTHESIS,
+                 body_forces=()):
         self.set_hypothesis(hypothesis)
         if not isinstance(nodes, (list, tuple)):
             raise ModelError("nodes doit être une liste de Node")
@@ -450,6 +496,11 @@ class EditorModel:
         self.material_assignments = sorted(
             (_coerce_material_assignment(item) for item in material_assignments),
             key=lambda item: item.group)
+        if not isinstance(body_forces, (list, tuple)):
+            raise ModelError("body_forces doit être une liste ou un tuple")
+        self.body_forces = sorted(
+            (_coerce_body_force(item) for item in body_forces),
+            key=lambda item: item.name)
         self.validate()
 
     def validate(self):
@@ -707,8 +758,37 @@ class EditorModel:
             if previous is not None and previous > item.name:
                 raise ModelError("pressions non triées")
             previous = item.name
-        if self.pressures:
-            self._check_force_candidate(self._pressure_forces(node_map))
+        if not isinstance(self.body_forces, list):
+            raise ModelError("body_forces doit être une liste")
+        previous = None
+        for item in self.body_forces:
+            if _coerce_body_force(item) != item:
+                raise ModelError("force volumique non canonique")
+            if previous == item.name:
+                raise ModelError(
+                    f"nom de force volumique en double : {item.name!r}")
+            if previous is not None and previous > item.name:
+                raise ModelError("forces volumiques non triées")
+            previous = item.name
+            if item.group is not None and item.group not in self.groups.cells:
+                if (item.group in self.groups.nodes
+                        or item.group in self.groups.edges):
+                    raise ModelError(
+                        f"force volumique {item.name!r} : groupe de cellules "
+                        f"attendu pour {item.group!r}")
+                known = ", ".join(sorted(self.groups.cells)) or "aucun"
+                raise ModelError(
+                    f"force volumique {item.name!r} : groupe inconnu "
+                    f"{item.group!r} (groupes de cellules : {known})")
+        if self.pressures or self.body_forces:
+            additions = []
+            if self.pressures:
+                additions.extend(self._pressure_forces(node_map))
+            exact_body = (
+                self._body_force_contributions(node_map)
+                if self.body_forces else None
+            )
+            self._check_force_candidate(additions, exact_body=exact_body)
         return self
 
     def add_node(self, x_m, y_m):
@@ -793,7 +873,7 @@ class EditorModel:
         thickness = _number(thickness_m, "thickness_m")
         if not thickness > 0.0:
             raise ModelError("thickness_m doit être strictement positif")
-        if self.pressures:
+        if self.pressures or self.body_forces:
             candidate = copy(self)
             candidate.thickness_m = thickness
             candidate.validate()
@@ -821,7 +901,9 @@ class EditorModel:
             raise ModelError(f"charge : nœud {node_id} inexistant")
         axis = _axis(axis, "axe de charge")
         value = _number(value_N, "value_N de charge")
-        self.forces.append(NodalForce(node_id, axis, value))
+        candidate = NodalForce(node_id, axis, value)
+        self._check_fixed_additions([candidate])
+        self.forces.append(candidate)
 
     def nodes_in_group(self, name):
         """Identifiants triés des nœuds d'un groupe (nœuds, arêtes ou cellules)."""
@@ -1010,17 +1092,31 @@ class EditorModel:
                 if item.group == old_name else item for item in self.pressures]
             candidate.validate()
             self.pressures = candidate.pressures
-        if dimension == "cells" and any(
-                item.group == old_name for item in self.material_assignments):
+        material_changed = dimension == "cells" and any(
+            item.group == old_name for item in self.material_assignments)
+        body_changed = dimension == "cells" and any(
+            item.group == old_name for item in self.body_forces)
+        if material_changed or body_changed:
             candidate = copy(self)
             candidate.groups = groups
-            candidate.material_assignments = sorted(
-                (MaterialAssignment(new_name, item.material)
-                 if item.group == old_name else item
-                 for item in self.material_assignments),
-                key=lambda item: item.group)
+            if material_changed:
+                candidate.material_assignments = sorted(
+                    (MaterialAssignment(new_name, item.material)
+                     if item.group == old_name else item
+                     for item in self.material_assignments),
+                    key=lambda item: item.group)
+            if body_changed:
+                candidate.body_forces = sorted(
+                    (BodyForce(item.name,
+                               new_name if item.group == old_name else item.group,
+                               item.fx_N_m3, item.fy_N_m3)
+                     for item in self.body_forces),
+                    key=lambda item: item.name)
             candidate.validate()
-            self.material_assignments = candidate.material_assignments
+            if material_changed:
+                self.material_assignments = candidate.material_assignments
+            if body_changed:
+                self.body_forces = candidate.body_forces
         self.groups = groups
 
     def remove_group(self, name):
@@ -1033,6 +1129,11 @@ class EditorModel:
             if item.group == name:
                 raise ModelError(
                     f"groupe {name!r} utilisé par la pression {item.name!r}")
+        for item in self.body_forces:
+            if item.group == name:
+                raise ModelError(
+                    f"groupe {name!r} utilisé par la force volumique "
+                    f"{item.name!r}")
         mapping = dict(getattr(self.groups, dimension))
         del mapping[name]
         self.groups = self._new_groups(**{dimension: mapping})
@@ -1077,6 +1178,58 @@ class EditorModel:
         self._replace_pressures(pressures)
         return item
 
+    def _replace_body_forces(self, body_forces):
+        candidate = copy(self)
+        candidate.body_forces = sorted(body_forces, key=lambda item: item.name)
+        candidate.validate()
+        self.body_forces = candidate.body_forces
+
+    def add_body_force(self, name, fx_N_m3, fy_N_m3, *, group=None):
+        """Ajoute une densité de force volumique persistante (N/m³)."""
+        item = _coerce_body_force(BodyForce(name, group, fx_N_m3, fy_N_m3))
+        self._replace_body_forces([*self.body_forces, item])
+        return item
+
+    def _body_force_index(self, name):
+        _body_force_name(name)
+        for index, item in enumerate(self.body_forces):
+            if item.name == name:
+                return index
+        raise ModelError(f"force volumique {name!r} absente")
+
+    def set_body_force(self, name, fx_N_m3, fy_N_m3, *, group=None):
+        """Modifie une force volumique ; group=None conserve le groupe courant."""
+        index = self._body_force_index(name)
+        if group is None:
+            group = self.body_forces[index].group
+        item = _coerce_body_force(BodyForce(name, group, fx_N_m3, fy_N_m3))
+        body_forces = self.body_forces.copy()
+        body_forces[index] = item
+        self._replace_body_forces(body_forces)
+        return item
+
+    def remove_body_force(self, name):
+        """Retire une force volumique persistante par son nom."""
+        index = self._body_force_index(name)
+        body_forces = self.body_forces.copy()
+        item = body_forces.pop(index)
+        self._replace_body_forces(body_forces)
+        return item
+
+    def add_gravity(self, name, density_kg_m3, *, gx_m_s2=0.0,
+                    gy_m_s2=-9.81, group=None):
+        """Ajoute une gravité comme force volumique (fx = rho*gx, fy = rho*gy)."""
+        density = _number(density_kg_m3, "density_kg_m3")
+        if not density > 0.0:
+            raise ModelError("density_kg_m3 doit être strictement positive")
+        gx = _number(gx_m_s2, "gx_m_s2")
+        gy = _number(gy_m_s2, "gy_m_s2")
+        fx = _scaled_gravity_component(
+            density, gx, "fx = density_kg_m3 * gx_m_s2")
+        fy = _scaled_gravity_component(
+            density, gy, "fy = density_kg_m3 * gy_m_s2")
+        return self.add_body_force(name, fx, fy, group=group)
+
     def _pressure_owners(self):
         owners = {}
         for triangle in self.triangles:
@@ -1094,13 +1247,70 @@ class EditorModel:
                 item.group, item.pressure_Pa, self.thickness_m, node_map, owners))
         return forces
 
+    def _body_force_contributions(self, node_map):
+        contributions = {}
+        for item in self.body_forces:
+            if item.group is None:
+                cell_ids = range(1, len(self.triangles) + 1)
+            else:
+                cell_ids = self.groups.cells[item.group]
+            fx = Fraction(item.fx_N_m3)
+            fy = Fraction(item.fy_N_m3)
+            thickness = Fraction(self.thickness_m)
+            for cell_id in cell_ids:
+                triangle = self.triangles[cell_id - 1]
+                a, b, c = triangle.nodes
+                ax, ay = map(Fraction, node_map[a])
+                bx, by = map(Fraction, node_map[b])
+                cx, cy = map(Fraction, node_map[c])
+                cross = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay)
+                area = abs(cross) / 2
+                volume = area * thickness
+                share_x = volume * fx / 3
+                share_y = volume * fy / 3
+                for node_id in (a, b, c):
+                    for axis, share in (("x", share_x), ("y", share_y)):
+                        key = (node_id, axis)
+                        contributions[key] = (
+                            contributions.get(key, Fraction(0)) + share
+                        )
+        return contributions
+
+    def _combine_exact_forces(self, base_forces, exact_body):
+        totals = {}
+        for item in base_forces:
+            key = (item.node, item.axis)
+            totals[key] = totals.get(key, Fraction(0)) + Fraction(item.value_N)
+        for key, share in exact_body.items():
+            totals[key] = totals.get(key, Fraction(0)) + share
+        combined = []
+        for (node_id, axis), raw in sorted(totals.items()):
+            if raw == 0:
+                continue
+            label = f"somme des charges au DDL ({node_id}, {axis})"
+            try:
+                number = float(raw)
+            except OverflowError:
+                raise ModelError(f"{label} : débordement f64") from None
+            if not math.isfinite(number):
+                raise ModelError(f"{label} : débordement f64")
+            if number == 0.0 or abs(number) < MIN_NORMAL:
+                raise ModelError(f"{label} : sous-flux f64")
+            combined.append(NodalForce(node_id, axis, number))
+        return combined
+
     def resolved_forces(self) -> list[NodalForce]:
-        """Renvoie les forces fixes puis celles dues aux pressions courantes."""
+        """Renvoie les forces fixes, des pressions puis volumiques courantes."""
         self.validate()
         forces = list(self.forces)
+        if not (self.pressures or self.body_forces):
+            return forces
+        positions = {n.id: (n.x_m, n.y_m) for n in self.nodes}
         if self.pressures:
-            positions = {n.id: (n.x_m, n.y_m) for n in self.nodes}
             forces.extend(self._pressure_forces(positions))
+        if self.body_forces:
+            exact_body = self._body_force_contributions(positions)
+            return self._combine_exact_forces(forces, exact_body)
         return forces
 
     def pressure_group(self, name, pressure_Pa, *, unit="Pa"):
@@ -1188,11 +1398,19 @@ class EditorModel:
 
     def _check_fixed_additions(self, additions):
         self._check_force_candidate(additions)
-        if self.pressures:
+        if self.pressures or self.body_forces:
             positions = {n.id: (n.x_m, n.y_m) for n in self.nodes}
-            self._check_force_candidate(additions + self._pressure_forces(positions))
+            persistent = []
+            if self.pressures:
+                persistent.extend(self._pressure_forces(positions))
+            exact_body = (
+                self._body_force_contributions(positions)
+                if self.body_forces else None
+            )
+            self._check_force_candidate(
+                additions + persistent, exact_body=exact_body)
 
-    def _check_force_candidate(self, additions):
+    def _check_force_candidate(self, additions, *, exact_body=None):
         combined = list(self.forces) + list(additions)
         sums = {}
         for item in combined:
@@ -1207,6 +1425,29 @@ class EditorModel:
             if value != item.value_N:
                 raise ModelError("valeur de charge non canonique")
             sums.setdefault((item.node, item.axis), []).append(value)
+        if exact_body is not None:
+            all_keys = set(sums) | set(exact_body)
+            for key in sorted(all_keys):
+                raw = sum(
+                    (Fraction(v) for v in sums.get(key, ())),
+                    exact_body.get(key, Fraction(0)),
+                )
+                if raw == 0:
+                    continue
+                node, axis = key
+                try:
+                    total = float(raw)
+                except OverflowError:
+                    raise ModelError(
+                        f"somme des charges en ({node}, {axis}) : débordement"
+                    ) from None
+                if not math.isfinite(total):
+                    raise ModelError(
+                        f"somme des charges en ({node}, {axis}) non finie")
+                if total == 0.0 or abs(total) < MIN_NORMAL:
+                    raise ModelError(
+                        f"somme des charges en ({node}, {axis}) : sous-flux f64")
+            return
         for (node, axis), values in sums.items():
             try:
                 try:
@@ -1490,19 +1731,25 @@ class EditorModel:
             },
         }
         strain = self.hypothesis == "plane_strain"
-        if self.pressures or self.material_assignments or strain:
+        if self.pressures or self.material_assignments or strain or self.body_forces:
             data["version"] = PRESSURE_FORMAT_VERSION
             data["pressures"] = [
                 {"name": p.name, "group": p.group, "pressure_Pa": p.pressure_Pa}
                 for p in self.pressures]
-        if self.material_assignments or strain:
+        if self.material_assignments or strain or self.body_forces:
             data["version"] = MATERIAL_FORMAT_VERSION
             data["material_assignments"] = [
                 {"group": a.group, "E_Pa": a.material.E_Pa, "nu": a.material.nu}
                 for a in self.material_assignments]
-        if strain:
+        if strain or self.body_forces:
             data["version"] = HYPOTHESIS_FORMAT_VERSION
             data["hypothesis"] = self.hypothesis
+        if self.body_forces:
+            data["version"] = BODY_FORCE_FORMAT_VERSION
+            data["body_forces"] = [
+                {"name": b.name, "group": b.group,
+                 "fx_N_m3": b.fx_N_m3, "fy_N_m3": b.fy_N_m3}
+                for b in self.body_forces]
         return data
 
     def to_json(self):
@@ -1517,18 +1764,21 @@ class EditorModel:
         version = data.get("version")
         if (isinstance(version, bool) or not isinstance(version, int)
                 or version not in (FORMAT_VERSION, PRESSURE_FORMAT_VERSION,
-                                   MATERIAL_FORMAT_VERSION, HYPOTHESIS_FORMAT_VERSION)):
+                                   MATERIAL_FORMAT_VERSION, HYPOTHESIS_FORMAT_VERSION,
+                                   BODY_FORCE_FORMAT_VERSION)):
             raise ModelError(
                 f"version de modèle non prise en charge : {version!r} "
-                "(attendu 1, 2, 3 ou 4)")
+                "(attendu 1, 2, 3, 4 ou 5)")
         keys = set(data)
         expected = _TOP_KEYS
         if version >= PRESSURE_FORMAT_VERSION:
             expected = expected | {"pressures"}
         if version >= MATERIAL_FORMAT_VERSION:
             expected = expected | {"material_assignments"}
-        if version == HYPOTHESIS_FORMAT_VERSION:
+        if version >= HYPOTHESIS_FORMAT_VERSION:
             expected = expected | {"hypothesis"}
+        if version >= BODY_FORCE_FORMAT_VERSION:
+            expected = expected | {"body_forces"}
         if keys != expected:
             missing = sorted(expected - keys)
             extra = sorted(map(str, keys - expected))
@@ -1637,6 +1887,19 @@ class EditorModel:
                         f"affectation {index} : clés attendues group, E_Pa, nu")
                 assignments.append(MaterialAssignment(
                     entry["group"], ElasticMaterial(entry["E_Pa"], entry["nu"])))
+        body_forces = []
+        if version >= BODY_FORCE_FORMAT_VERSION:
+            if not isinstance(data["body_forces"], list):
+                raise ModelError("body_forces doit être une liste")
+            for index, entry in enumerate(data["body_forces"]):
+                if not isinstance(entry, dict) or set(entry) != {
+                        "name", "group", "fx_N_m3", "fy_N_m3"}:
+                    raise ModelError(
+                        f"force volumique {index} : clés attendues name, group, "
+                        "fx_N_m3, fy_N_m3")
+                body_forces.append(BodyForce(
+                    entry["name"], entry["group"],
+                    entry["fx_N_m3"], entry["fy_N_m3"]))
         groups_entry = data["groups"]
         if not isinstance(groups_entry, dict) or set(groups_entry) != {
                 "nodes", "edges", "cells"}:
@@ -1652,7 +1915,8 @@ class EditorModel:
         )
         return cls(nodes, triangles, material, thickness,
                    constraints, forces, groups, pressures, assignments,
-                   hypothesis=data.get("hypothesis", DEFAULT_HYPOTHESIS))
+                   hypothesis=data.get("hypothesis", DEFAULT_HYPOTHESIS),
+                   body_forces=body_forces)
 
     @classmethod
     def loads(cls, text):

@@ -145,7 +145,7 @@ class SpectralIterate(unittest.TestCase):
                 self.assertLessEqual(abs(float(nodes[2][7])), 1e-20)
                 self.assertAlmostEqual(float(nodes[1][7]), -1e-11, delta=1e-20)
 
-    def test_synthetic_band_f025_pcg_accepts_homogeneous_branch(self):
+    def test_synthetic_band_f025_pcg_and_direct_accept_homogeneous_branch(self):
         from fractions import Fraction
 
         # Exact rational branch and local-minimum certificate at f = 1/4.
@@ -179,30 +179,32 @@ class SpectralIterate(unittest.TestCase):
             "fix 6 x 0.002\n"
             "fractions 0.25\n"
         )
-        code, out, err = solve(text)
-        self.assertEqual(code, 0, err)
-        steps = records(out, "at2_step ")
-        self.assertEqual(len(steps), 1)
-        self.assertLessEqual(float(steps[0][6]), 1e-10)
-        self.assertLessEqual(float(steps[0][7]), 1e-9)
-        elements = records(out, "at2_element ")
-        nodes = {int(row[2]): row for row in records(out, "at2_node ")}
-        sigma = float(g) * float(young) * float(eps)
-        for row in elements:
-            self.assertAlmostEqual(float(row[3]), float(g), delta=1e-9)
-        for row in records(out, "element "):
-            self.assertAlmostEqual(float(row[2]) / sigma, 1.0, delta=1e-9)
-            self.assertLessEqual(abs(float(row[3])), 1e-4 * sigma)
-            self.assertLessEqual(abs(float(row[4])), 1e-4 * sigma)
-        for node in range(1, 7):
-            row = nodes[node]
-            self.assertAlmostEqual(float(row[3]), float(damage), delta=1e-9)
-        self.assertAlmostEqual(float(nodes[2][4]), 0.00025, delta=1e-11)
-        self.assertAlmostEqual(float(nodes[3][4]), 0.0005, delta=1e-15)
-        self.assertAlmostEqual(float(nodes[5][4]), 0.00025, delta=1e-11)
-        self.assertAlmostEqual(float(nodes[6][4]), 0.0005, delta=1e-15)
-        for node in range(1, 7):
-            self.assertLessEqual(abs(float(nodes[node][5])), 1e-14)
+        for flags in ((), ("--direct",)):
+            with self.subTest(flags=flags):
+                code, out, err = solve(text, *flags)
+                self.assertEqual(code, 0, err)
+                steps = records(out, "at2_step ")
+                self.assertEqual(len(steps), 1)
+                self.assertLessEqual(float(steps[0][6]), 1e-10)
+                self.assertLessEqual(float(steps[0][7]), 1e-9)
+                elements = records(out, "at2_element ")
+                nodes = {int(row[2]): row for row in records(out, "at2_node ")}
+                sigma = float(g) * float(young) * float(eps)
+                for row in elements:
+                    self.assertAlmostEqual(float(row[3]), float(g), delta=1e-9)
+                for row in records(out, "element "):
+                    self.assertAlmostEqual(float(row[2]) / sigma, 1.0, delta=1e-9)
+                    self.assertLessEqual(abs(float(row[3])), 1e-4 * sigma)
+                    self.assertLessEqual(abs(float(row[4])), 1e-4 * sigma)
+                for node in range(1, 7):
+                    row = nodes[node]
+                    self.assertAlmostEqual(float(row[3]), float(damage), delta=1e-9)
+                self.assertAlmostEqual(float(nodes[2][4]), 0.00025, delta=1e-11)
+                self.assertAlmostEqual(float(nodes[3][4]), 0.0005, delta=1e-15)
+                self.assertAlmostEqual(float(nodes[5][4]), 0.00025, delta=1e-11)
+                self.assertAlmostEqual(float(nodes[6][4]), 0.0005, delta=1e-15)
+                for node in range(1, 7):
+                    self.assertLessEqual(abs(float(nodes[node][5])), 1e-14)
 
     def test_cyclic_connectivities_preserve_small_strain_under_rotation(self):
         expected = 8.131516293641283e-10

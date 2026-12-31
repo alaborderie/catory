@@ -1363,14 +1363,16 @@ class SolidModel(_Mechanical):
     unidirectional thermal expansion), small-strain von Mises plasticity with
     linear isotropic hardening, finite-strain compressible neo-Hookean
     hyperelasticity, or nodal unilateral Coulomb friction.
-    SI units: m, N, Pa. Elastic properties are global; thermal expansion
-    coefficients and plastic laws may be overridden per T4 cell or CellGroup;
-    loads and supports compose through mesh boundary groups. Thermal expansion
-    is restricted to linear elasticity and cannot be combined with plasticity,
-    hyperelasticity or friction. Final accepted `plastic_strain` uses tensor
-    shears (XX YY ZZ XY YZ XZ). `equivalent_plastic_strain` and its alias
-    `accumulated_plastic_strain` hold the solver's cumulative p. Older solid
-    binaries without --plastic-state leave these fields empty.
+    SI units: m, N, Pa. Elastic properties are global by default and may be
+    assigned per T4 cell or CellGroup with `assign_material`; thermal expansion
+    coefficients and plastic laws may also be overridden per cell or CellGroup;
+    loads and supports compose through mesh boundary groups. Per-element
+    materials cannot be combined with plasticity, hyperelasticity or friction.
+    Thermal expansion is restricted to linear elasticity and cannot be combined
+    with plasticity, hyperelasticity or friction. Final accepted `plastic_strain`
+    uses tensor shears (XX YY ZZ XY YZ XZ). `equivalent_plastic_strain` and its
+    alias `accumulated_plastic_strain` hold the solver's cumulative p. Older
+    solid binaries without --plastic-state leave these fields empty.
     """
 
     _solver = "solid"
@@ -1382,6 +1384,7 @@ class SolidModel(_Mechanical):
             raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
         super().__init__(mesh, young, poisson, 3)
         self._fractions = None
+        self._materials = {}
         self._hyperelastic = flag
         self._thermal = None
         self._frictions = {}
@@ -1413,6 +1416,8 @@ class SolidModel(_Mechanical):
                 raise ModelError("'hyperelastic' cannot be combined with 'expansion'")
             if self._frictions:
                 raise ModelError("'friction' cannot be combined with 'hyperelastic'")
+            if self._materials:
+                raise ModelError("'material_element' cannot be combined with 'hyperelastic'")
         self._hyperelastic = flag
 
     @property
@@ -1435,6 +1440,8 @@ class SolidModel(_Mechanical):
                 raise ModelError("'plastic' cannot be combined with 'expansion'")
             if self._frictions:
                 raise ModelError("'friction' cannot be combined with 'plastic'")
+            if self._materials:
+                raise ModelError("'material_element' cannot be combined with 'plastic'")
             self._plastic = _plastic_law(value, "plastic")
 
     @property
@@ -1483,6 +1490,8 @@ class SolidModel(_Mechanical):
             raise ModelError("'plastic' cannot be combined with 'expansion'")
         if self._frictions:
             raise ModelError("'friction' cannot be combined with 'plastic'")
+        if self._materials:
+            raise ModelError("'material_element' cannot be combined with 'plastic'")
         if self._plastic is None:
             raise ModelError("plastic_element requires a global plastic law")
         self._require_geometry()
@@ -1503,6 +1512,8 @@ class SolidModel(_Mechanical):
             raise ModelError("'plastic' cannot be combined with 'expansion'")
         if self._frictions:
             raise ModelError("'friction' cannot be combined with 'plastic'")
+        if self._materials:
+            raise ModelError("'material_element' cannot be combined with 'plastic'")
         if self._plastic is None:
             raise ModelError("plastic_element requires a global plastic law")
         if not isinstance(group, CellGroup):
@@ -1520,6 +1531,27 @@ class SolidModel(_Mechanical):
                     f"{old!r} and {law!r}")
         for cell in indices:
             self._plastic_elements[cell] = law
+
+    def assign_material(self, group, material):
+        """Assigns isotropic `material` to every cell of `group`.
+
+        `group` is a `CellGroup` on this exact mesh. `material` must provide
+        `young` and `poisson`. The global material stays as the fallback for
+        cells without an assignment. Repeating the same material on a cell is
+        allowed; a different material on an already assigned cell raises
+        ModelError and leaves the model unchanged. Per-element materials are
+        restricted to linear elasticity (with optional thermal expansion) and
+        cannot be combined with plasticity, hyperelasticity or friction.
+        """
+        if self._hyperelastic:
+            raise ModelError("'material_element' cannot be combined with 'hyperelastic'")
+        if self._plastic is not None or self._plastic_elements:
+            raise ModelError("'material_element' cannot be combined with 'plastic'")
+        if self._frictions:
+            raise ModelError("'material_element' cannot be combined with 'friction'")
+        _assign_material(
+            self, self._materials, group, material,
+            ("young", "poisson"), "solid")
 
     @property
     def fractions(self):
@@ -1591,6 +1623,8 @@ class SolidModel(_Mechanical):
             raise ModelError("'friction' cannot be combined with 'plastic'")
         if self._thermal is not None:
             raise ModelError("'friction' cannot be combined with 'expansion'")
+        if self._materials:
+            raise ModelError("'material_element' cannot be combined with 'friction'")
         for node, pair in additions.items():
             if any(key[0] == node for key in self._fixed):
                 raise ModelError(
@@ -1638,12 +1672,22 @@ class SolidModel(_Mechanical):
 
     add_friction = friction
 
+    def _effective_expansion(self):
+        """Cell -> alpha overrides: assigned material alpha, explicit wins."""
+        overrides = {}
+        for cell in range(len(self.mesh.cells)):
+            material = self._materials.get(cell)
+            if material is not None and material.alpha is not None:
+                overrides[cell] = material.alpha
+        overrides.update(self._thermal[3])
+        return overrides
+
     @property
     def expansion_elements(self):
-        """Mapping of 0-based T4 cell index to its `alpha` override (1/K)."""
+        """Mapping of 0-based T4 cell index to its effective `alpha` (1/K)."""
         if self._thermal is None:
             return {}
-        return dict(self._thermal[3])
+        return self._effective_expansion()
 
     def _parse_expansion_elements(self, values):
         if isinstance(values, Mapping):
@@ -1722,11 +1766,17 @@ class SolidModel(_Mechanical):
             default_alpha = _check.number(alpha, "alpha")
         else:
             for cell in range(len(self.mesh.cells)):
-                if cell not in overrides:
+                material = self._materials.get(cell)
+                has_material_alpha = material is not None and material.alpha is not None
+                if cell not in overrides and not has_material_alpha:
                     raise ModelError(
                         "alpha is omitted: every cell needs an element_alpha override "
+                        "or an assigned material with alpha "
                         f"(cell {cell} has none)")
-            default_alpha = overrides[0]
+            if 0 in overrides:
+                default_alpha = overrides[0]
+            else:
+                default_alpha = self._materials[0].alpha
         reference = _check.number(reference, "reference")
         field = []
         for value in values:
@@ -1792,8 +1842,11 @@ class SolidModel(_Mechanical):
             yield f"plastic {sy!r} {hardening!r}"
         if self._fractions is not None:
             yield "fractions " + " ".join(repr(v) for v in self._fractions)
+        for cell in sorted(self._materials):
+            material = self._materials[cell]
+            yield f"material_element {cell + 1} {material.young!r} {material.poisson!r}"
         if self._thermal is not None:
-            overrides = self._thermal[3]
+            overrides = self._effective_expansion()
             for cell in sorted(overrides):
                 yield f"expansion_element {cell + 1} {overrides[cell]!r}"
         for cell in sorted(self._plastic_elements):

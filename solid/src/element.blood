@@ -15,6 +15,8 @@ pub struct Tetrahedron { g: [[f64; 3]; 4], volume: f64, size: f64 }
 pub enum ElementError {
     Degenerate { element: u64 },
     TooSmall { element: u64 },
+    MaterialRange { element: u64 },
+    CombinedScale { element: u64 },
 }
 
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -104,10 +106,31 @@ pub fn assemble(model: Model) -> Assembly fails { ElementError } {
     }
     let length = f64.from_bits(largest.to_bits() & 0x7ff0_0000_0000_0000)
     let k = fem.pattern(model.nodes(), model.conn.view_of(), CORNERS, DIM)
-    let d = elasticity(model.poisson)
+    let global_elasticity = elasticity(model.poisson)
     for e in 0..model.elements() {
-        let ratio = tetrahedra[e].size / length
-        if !(ratio > MIN_SIZE_RATIO) { fail ElementError.TooSmall { element: e } }
+        let size_ratio = tetrahedra[e].size / length
+        if !(size_ratio > MIN_SIZE_RATIO) { fail ElementError.TooSmall { element: e } }
+        let d = if model.element_poisson[e] == model.poisson {
+            global_elasticity
+        } else {
+            elasticity(model.element_poisson[e])
+        }
+        // Each element keeps its own Young modulus and Poisson ratio; the
+        // stiffness is factored once by reference_young * length.
+        let ratio = if model.element_young[e] == model.reference_young {
+            size_ratio
+        } else {
+            let contrast = model.element_young[e] / model.reference_young
+            let combined = contrast * size_ratio
+            if !std.f64.is_finite(contrast) || !std.f64.is_finite(combined)
+                || !(contrast > 0.0) {
+                fail ElementError.MaterialRange { element: e }
+            }
+            if !(combined > MIN_SIZE_RATIO) {
+                fail ElementError.CombinedScale { element: e }
+            }
+            combined
+        }
         for p in 0..CORNERS * DIM {
             let row = DIM * model.conn[CORNERS * e + p / DIM] + p % DIM
             for q in 0..CORNERS * DIM {
@@ -160,8 +183,8 @@ pub fn stress(model: Model, t: Tetrahedron, element: u64, v: [f64], unit: fem.Wi
             }
         }
     }
-    let d = elasticity(model.poisson)
-    let factor = fem.wide(model.young).times(unit).over(fem.wide(t.size))
+    let d = elasticity(model.element_poisson[element])
+    let factor = fem.wide(model.element_young[element]).times(unit).over(fem.wide(t.size))
     let cut = NOISE * terms * std.num.max(1.0, std.f64.abs(d.lambda))
     let volumetric = d.lambda * (gradient[0][0] + gradient[1][1] + gradient[2][2])
     let xx = component(volumetric + 2.0 * d.mu * gradient[0][0], factor, cut)?
@@ -195,8 +218,9 @@ pub fn stress_expanded(
             }
         }
     }
-    let d = elasticity(model.poisson)
-    let factor = fem.wide(model.young).times(unit).over(fem.wide(t.size))
+    let poisson = model.element_poisson[element]
+    let d = elasticity(poisson)
+    let factor = fem.wide(model.element_young[element]).times(unit).over(fem.wide(t.size))
     let volumetric = d.lambda * (gradient[0][0] + gradient[1][1] + gradient[2][2])
     let mxx = factor.times(fem.wide(volumetric + 2.0 * d.mu * gradient[0][0]))
     let myy = factor.times(fem.wide(volumetric + 2.0 * d.mu * gradient[1][1]))
@@ -204,7 +228,7 @@ pub fn stress_expanded(
     let mxy = factor.times(fem.wide(d.mu * (gradient[0][1] + gradient[1][0])))
     let myz = factor.times(fem.wide(d.mu * (gradient[1][2] + gradient[2][1])))
     let mzx = factor.times(fem.wide(d.mu * (gradient[2][0] + gradient[0][2])))
-    let thermal = fem.wide(model.young).times(eps).over(fem.wide(1.0 - 2.0 * model.poisson))
+    let thermal = fem.wide(model.element_young[element]).times(eps).over(fem.wide(1.0 - 2.0 * poisson))
     let net_xx = wide_add(mxx, wide_neg(thermal))
     let net_yy = wide_add(myy, wide_neg(thermal))
     let net_zz = wide_add(mzz, wide_neg(thermal))

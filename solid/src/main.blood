@@ -1,6 +1,7 @@
 namespace solid;
 
 const USAGE: str = "usage: solid [--direct[=MiB]] [--plastic-state] MODEL_FILE"
+const MAX_LINEAR_RESIDUAL: f64 = 1e-8
 
 fn describe_element(error: ElementError) -> str {
     match error {
@@ -11,6 +12,14 @@ fn describe_element(error: ElementError) -> str {
         .TooSmall { element } => {
             let shown = element + 1
             "element $shown is too small compared with the largest element"
+        },
+        .MaterialRange { element } => {
+            let shown = element + 1
+            "the material contrast of element $shown is outside the f64 range"
+        },
+        .CombinedScale { element } => {
+            let shown = element + 1
+            "the combined size and material scale of element $shown is below the precision threshold"
         },
     }
 }
@@ -197,7 +206,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         e => { std.sys.Stdio.eprintln("solid: ${describe_support(e)}"); return 2 },
     }
     let checked = std.perf.now_ns()
-    let factor = fem.wide(model.young).times(fem.wide(assembly.length))
+    let factor = fem.wide(model.reference_young).times(fem.wide(assembly.length))
     let solved = checked
 
     if !model.friction_nodes.is_empty() {
@@ -283,6 +292,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             e => { std.sys.Stdio.eprintln("solid: ${fem.describe_solve(e)}"); return 1 },
         }
         solved = std.perf.now_ns()
+        if !std.f64.is_finite(solution.residual) || solution.residual > MAX_LINEAR_RESIDUAL {
+            let res = solution.residual
+            std.sys.Stdio.eprintln("solid: linear solver did not converge (relative residual $res)")
+            return 1
+        }
         let stresses: Vec<Stress> = Vec.new()
         for e in 0..model.elements() {
             let found = if model.has_expansion {
@@ -354,6 +368,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 },
             }
             solved = std.perf.now_ns()
+            if !std.f64.is_finite(solution.residual) || solution.residual > MAX_LINEAR_RESIDUAL {
+                let res = solution.residual
+                std.sys.Stdio.eprintln("solid: fraction $fraction: linear solver did not converge (relative residual $res)")
+                return 1
+            }
             let residual = solution.residual
             std.sys.Stdio.eprintln(
                 "# fraction $fraction: newton iterations 0 accepted_residual_norm $residual",

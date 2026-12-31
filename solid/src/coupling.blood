@@ -67,7 +67,6 @@ fn thermal_load_scaled(
 ) -> (Vec<f64>, fem.Wide) fails { fem.SolveError } {
     let dofs = model.nodes() * DIM
     let elements = model.elements()
-    let young = fem.wide(model.young)
     let strains: Vec<fem.Wide> = Vec.new()
     for e in 0..elements { strains.push(thermal_strain(model, e)) }
 
@@ -86,10 +85,12 @@ fn thermal_load_scaled(
         let eps = strains[e]
         if eps.mantissa == 0.0 { continue }
         let t = tetrahedra[e]
+        let young = fem.wide(model.element_young[e])
+        let poisson = model.element_poisson[e]
         for p in 0..CORNERS * DIM {
             let corner = p / DIM
             let axis = p % DIM
-            let term = element_force(t, young, eps, model.poisson, corner, axis)
+            let term = element_force(t, young, eps, poisson, corner, axis)
             if term.mantissa != 0.0 {
                 let row = DIM * model.conn[CORNERS * e + corner] + axis
                 top = .Some(std.num.max(top ?? term.exponent, term.exponent))
@@ -124,10 +125,12 @@ fn thermal_load_scaled(
         let eps = strains[e]
         if eps.mantissa == 0.0 { continue }
         let t = tetrahedra[e]
+        let young = fem.wide(model.element_young[e])
+        let poisson = model.element_poisson[e]
         for p in 0..CORNERS * DIM {
             let corner = p / DIM
             let axis = p % DIM
-            let term = element_force(t, young, eps, model.poisson, corner, axis)
+            let term = element_force(t, young, eps, poisson, corner, axis)
             if term.mantissa != 0.0 {
                 let row = DIM * model.conn[CORNERS * e + corner] + axis
                 let pos = cursor[row]

@@ -54,11 +54,23 @@ modifié. L'import, l'édition et l'export ne lancent aucun calcul.
       Ces opérations atomiques renvoient la pression créée, modifiée ou retirée.
       Renommer un groupe met à jour ses références. Sa suppression reste
       interdite tant qu'une pression le référence.
+    - `add_body_force(name, fx_N_m3, fy_N_m3, *, group=None)` crée une
+      `BodyForce(name, group, fx_N_m3, fy_N_m3)` persistante de densité
+      volumique en N/m³, appliquée soit à un groupe de cellules
+      (`model.groups.cells`), soit à tout le maillage (`group=None`).
+      `set_body_force(name, fx_N_m3, fy_N_m3, *, group=None)` modifie ses
+      valeurs et, si précisé, son groupe (`group=None` conserve le groupe
+      courant). `remove_body_force(name)` la retire. `add_gravity(name,
+      density_kg_m3, *, gx_m_s2=0.0, gy_m_s2=-9.81, group=None)` crée la
+      force volumique correspondante (`fx = density * gx`, `fy = density * gy`)
+      avec une masse volumique strictement positive finie. Chaque triangle T3
+      ciblé reçoit une distribution nodale consistante exacte
+      `aire * thickness_m * (fx, fy) / 3` sur ses trois sommets.
     - `resolved_forces()` renvoie une nouvelle liste des forces figées suivies
-      des forces des pressions par ordre de nom, calculées à l'épaisseur
-      courante. L'export et le calcul utilisent cette liste sans modifier
-      `forces`. Si une charge devient non représentable, `set_thickness`
-      conserve l'épaisseur précédente.
+      des forces des pressions puis volumiques par ordre de nom, calculées à
+      l'épaisseur courante. L'export et le calcul utilisent cette liste sans
+      modifier `forces`. Si une charge devient non représentable,
+      `set_thickness` conserve l'épaisseur précédente.
     - `remove_fix(node, axis)`, `clear_group_fixes(name, axis=None)`,
       `remove_force(index)`, `clear_node_forces(node, axis=None)`,
       `clear_group_forces(name, axis=None)` ; les `clear_*` renvoient le nombre
@@ -87,7 +99,7 @@ modifié. L'import, l'édition et l'export ne lancent aucun calcul.
       conformes, les sommets communs, les contours de trous et les contacts
       non conformes avec des nœuds pendants.
   - `model.save(path)` / `EditorModel.load(path)` : JSON versionné
-    (`format: "catory-editor-model"`, version 1, 2, 3 ou 4), unités SI explicites,
+    (`format: "catory-editor-model"`, version 1, 2, 3, 4 ou 5), unités SI explicites,
     écriture atomique, relecture stricte.
   - `model.to_plane_text()` / `model.write_plane(path)` : entrée texte
     complète pour `plane`, sans commentaire, lignes LF, ordre canonique
@@ -369,10 +381,16 @@ Le JSON UTF-8 impose les clés exactes de chaque version.
   `"plane_strain"` ou `"plane_stress"`. Les listes `pressures` et
   `material_assignments` restent obligatoires même vides. Les versions
   précédentes interdisent `hypothesis` et impliquent `plane_stress`.
+- La v5 exige les clés de la v4 et `body_forces`, liste d'objets ayant
+  exactement les clés `{"name": "gravite", "group": "beam", "fx_N_m3": 0.0,
+  "fy_N_m3": -9810.0}` (`group` vaut `null` pour tout le maillage). Chaque
+  nom est unique ; un groupe fourni doit être un groupe de cellules existant.
 
-Toute autre version est refusée. L'écriture trie les affectations par groupe.
-Elle produit la v4 en déformations planes. En contraintes planes, elle produit
-la v3 avec affectations, sinon la v2 avec pressions et la v1 sans pressions.
+Toute autre version est refusée. L'écriture trie les affectations par groupe et
+les forces volumiques par nom. Elle produit la v5 dès qu'une force volumique
+est présente, sinon conserve exactement les versions précédentes : v4 en
+déformations planes. En contraintes planes, elle produit la v3 avec
+affectations, sinon la v2 avec pressions et la v1 sans pressions.
 
 ```json
 {

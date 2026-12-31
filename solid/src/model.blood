@@ -12,7 +12,10 @@ pub const MAX_FRICTION_NODES: u64 = 128
 /// Nodes and elements are indexed from 0 here; files and messages count from 1.
 /// `coords` and `force` hold `DIM` values per node; `fixed` marks prescribed dofs,
 /// whose value is in `prescribed`. `conn` holds `CORNERS` node indices per
-/// element. `has_plastic` selects the small-strain von Mises path; `element_sy`
+/// element. `element_young` and `element_poisson` hold each element's elastic
+/// properties, the global values by default; `reference_young` is the largest
+/// element Young modulus, the factor of the assembled stiffness. `has_plastic`
+/// selects the small-strain von Mises path; `element_sy`
 /// and `element_hardening` then hold each element's yield stress and hardening
 /// modulus. `has_hyperelastic` selects the finite-strain compressible
 /// neo-Hookean path, incompatible with `plastic`. `friction_nodes`,
@@ -31,6 +34,9 @@ pub struct Model {
     has_expansion: bool,
     alpha: f64,
     reference: f64,
+    reference_young: f64,
+    element_young: Vec<f64>,
+    element_poisson: Vec<f64>,
     element_alpha: Vec<f64>,
     has_hyperelastic: bool,
     has_plastic: bool,

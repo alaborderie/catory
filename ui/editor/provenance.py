@@ -291,6 +291,7 @@ def _differences(expected, actual):
         "appuis": expected.constraints != actual.constraints,
         "charges": expected.forces != actual.forces,
         "pressions": expected.pressures != actual.pressures,
+        "forces volumiques": expected.body_forces != actual.body_forces,
         "groupes": expected.groups != actual.groups,
     }
     changes = [label for label, changed in fields.items() if changed]

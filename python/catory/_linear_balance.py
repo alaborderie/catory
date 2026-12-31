@@ -158,8 +158,9 @@ def _thermal(model, index, cell, material, young, nu):
     if model._thermal is None:
         return _ZERO, _ZERO
     alpha, reference, field = model._thermal[:3]
-    if model.mesh.dim == 3:
-        alpha = model._thermal[3].get(index, alpha)
+    explicit = model._thermal[3] if len(model._thermal) > 3 else {}
+    if index in explicit:
+        alpha = explicit[index]
     elif material is not None and material.alpha is not None:
         alpha = material.alpha
     # Thermal eigenstrain is independent of the mechanical load fraction.
@@ -182,7 +183,7 @@ def _stress(model, result, index, cell, size, gradients):
     """
     d = model.mesh.dim
     plane_strain = getattr(model, "plane_strain", False)
-    material = model._materials.get(index) if d == 2 else None
+    material = model._materials.get(index)
     properties = material or model
     young, nu = properties.young, properties.poisson
     if not young > 0 or not -1.0 < nu < 0.5:
@@ -354,7 +355,7 @@ def _coupled_components(model):
     pairs = {}
     for index, cell in enumerate(model.mesh.cells):
         size, gradients, volume = _geometry(model.mesh, cell, index)
-        material = model._materials.get(index) if d == 2 else None
+        material = model._materials.get(index)
         properties = material or model
         nu = properties.poisson
         mu = 0.5 / (1 + nu)
