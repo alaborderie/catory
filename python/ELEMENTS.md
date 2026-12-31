@@ -1,37 +1,41 @@
-# Éléments, conduction thermique, axisymétrie, qualité et dynamique transitoire
+# Éléments, conduction thermique, axisymétrie, qualité, dynamique transitoire et réponse harmonique
 
 Ce guide couvre la matrice complète des **7 éléments continus** livrés avec le
-paquet Python — T3, T6, Q4, Q8, T4, T10 et H8 — pour l'élasticité statique,
-l'analyse modale, le flambement linéaire et la conduction thermique
-stationnaire et transitoire. Il documente aussi l'élasticité axisymétrique 2D
-de `PlaneModel`, le diagnostic `mesh_quality` et la dynamique transitoire
-2D/3D avec export ParaView PVD.
+paquet Python — T3, T6, Q4, Q8, T4, T10 et H8 — pour les six analyses du paquet :
+l'élasticité statique, l'analyse modale, le flambement linéaire, la conduction
+thermique stationnaire et transitoire, la dynamique transitoire 2D/3D avec
+export ParaView PVD/VTU et la réponse harmonique en régime permanent (FRF). Il
+documente aussi l'élasticité axisymétrique 2D de `PlaneModel` et le diagnostic
+`mesh_quality`.
 
 Tous les modules d'analyse denses de ce guide (`t6`, `t10`, `h8`, `q4`, `q8`,
 `thermal_q4`, `thermal_h8`, `thermal_t6`, `thermal_q8`, `thermal_t10`,
-`quality`, `dynamics2d`, `dynamics3d`) sont écrits en Python standard, sans
-dépendance externe et sans appel aux binaires Blood. Seules l'élasticité
-statique T3/T4 de `PlaneModel`/`SolidModel`, la conduction T3/T4 de
-`ThermalModel` et l'élasticité axisymétrique passent par les binaires compilés
-`plane`, `solid` et `thermal`. Indices Python à 0, unités SI.
+`harmonic`, `harmonic_q4_h8`, `harmonic_quadratic`, `dynamics2d`, `dynamics3d`,
+`dynamics_q4_h8`, `dynamics_quadratic`, `quality`) sont écrits en Python
+standard, sans dépendance externe et sans appel aux binaires Blood. Seules
+l'élasticité statique T3/T4 de `PlaneModel`/`SolidModel`, la conduction T3/T4
+de `ThermalModel` et l'élasticité axisymétrique passent par les binaires
+compilés `plane`, `solid` et `thermal`. Indices Python à 0, unités SI.
 
 ## Matrice des 7 éléments continus
 
-| Élément | VTK | Élasticité statique | Analyse modale | Flambement linéaire | Conduction thermique |
-| --- | ---: | --- | --- | --- | --- |
-| **T3** triangle linéaire 2D | 5 | `PlaneModel` (binaire `plane`) | `solve_modal_2d`, `modal_2d_from_model` (voir [MODAL.md](MODAL.md)) | `solve_buckling_2d` (voir [BUCKLING.md](BUCKLING.md)) | `ThermalModel` (binaire `thermal`), stationnaire et transitoire |
-| **T6** triangle quadratique 2D | 22 | `solve_t6` | `solve_modal_t6` | `solve_buckling_t6` | `solve_thermal_t6`, `solve_thermal_transient_t6` |
-| **Q4** quadrilatère bilinéaire 2D | 9 | `solve_q4` | `solve_modal_q4` | `solve_buckling_q4` | `solve_thermal_q4`, `solve_thermal_transient_q4` |
-| **Q8** quadrilatère quadratique 2D | 23 | `solve_q8` | `solve_modal_q8` | `solve_buckling_q8` | `solve_thermal_q8`, `solve_thermal_transient_q8` |
-| **T4** tétraèdre linéaire 3D | 10 | `SolidModel` (binaire `solid`) | `solve_modal_3d`, `modal_3d_from_model` (voir [MODAL.md](MODAL.md)) | `solve_buckling_3d` (voir [BUCKLING.md](BUCKLING.md)) | `ThermalModel` (binaire `thermal`), stationnaire et transitoire |
-| **T10** tétraèdre quadratique 3D | 24 | `solve_t10` | `solve_modal_t10` | `solve_buckling_t10` | `solve_thermal_t10`, `solve_thermal_transient_t10` |
-| **H8** hexaèdre trilinéaire 3D | 12 | `solve_h8` | `solve_modal_h8` | `solve_buckling_h8` | `solve_thermal_h8`, `solve_thermal_transient_h8` |
+| Élément | VTK | Élasticité statique | Analyse modale | Flambement linéaire | Conduction thermique | Dynamique transitoire | Réponse harmonique |
+| --- | ---: | --- | --- | --- | --- | --- | --- |
+| **T3** triangle linéaire 2D | 5 | `PlaneModel` (binaire `plane`) | `solve_modal_2d`, `modal_2d_from_model` (voir [MODAL.md](MODAL.md)) | `solve_buckling_2d` (voir [BUCKLING.md](BUCKLING.md)) | `ThermalModel` (binaire `thermal`), stationnaire et transitoire | `solve_transient_2d` (section ci-dessous) | `solve_harmonic_2d` (voir [HARMONIC.md](HARMONIC.md)) |
+| **T6** triangle quadratique 2D | 22 | `solve_t6` | `solve_modal_t6` | `solve_buckling_t6` | `solve_thermal_t6`, `solve_thermal_transient_t6` | `solve_transient_t6` | `solve_harmonic_t6` |
+| **Q4** quadrilatère bilinéaire 2D | 9 | `solve_q4` | `solve_modal_q4` | `solve_buckling_q4` | `solve_thermal_q4`, `solve_thermal_transient_q4` | `solve_transient_q4` | `solve_harmonic_q4` |
+| **Q8** quadrilatère quadratique 2D | 23 | `solve_q8` | `solve_modal_q8` | `solve_buckling_q8` | `solve_thermal_q8`, `solve_thermal_transient_q8` | `solve_transient_q8` | `solve_harmonic_q8` |
+| **T4** tétraèdre linéaire 3D | 10 | `SolidModel` (binaire `solid`) | `solve_modal_3d`, `modal_3d_from_model` (voir [MODAL.md](MODAL.md)) | `solve_buckling_3d` (voir [BUCKLING.md](BUCKLING.md)) | `ThermalModel` (binaire `thermal`), stationnaire et transitoire | `solve_transient_3d` (section ci-dessous) | `solve_harmonic_3d` (voir [HARMONIC.md](HARMONIC.md)) |
+| **T10** tétraèdre quadratique 3D | 24 | `solve_t10` | `solve_modal_t10` | `solve_buckling_t10` | `solve_thermal_t10`, `solve_thermal_transient_t10` | `solve_transient_t10` | `solve_harmonic_t10` |
+| **H8** hexaèdre trilinéaire 3D | 12 | `solve_h8` | `solve_modal_h8` | `solve_buckling_h8` | `solve_thermal_h8`, `solve_thermal_transient_h8` | `solve_transient_h8` | `solve_harmonic_h8` |
 
 Les solveurs T3/T4 statiques et thermiques sont les chemins compilés
 `PlaneModel`, `SolidModel` et `ThermalModel` (solveur creux Blood) ; tous les
-autres chemins du tableau sont des solveurs denses Python standard. Les
-portiques et treillis (éléments de barre/poutre, sans maillage continu) sont
-documentés séparément dans [STRUCTURES.md](STRUCTURES.md).
+autres chemins du tableau — notamment l'analyse modale, le flambement, la
+réponse harmonique et la dynamique transitoire pour les sept éléments — sont
+des solveurs denses Python standard. Les portiques et treillis (éléments de
+barre/poutre, sans maillage continu) sont documentés séparément dans
+[STRUCTURES.md](STRUCTURES.md).
 
 ## Certification de positivité du jacobien
 
@@ -41,40 +45,47 @@ inversé par `ModelError`. Deux niveaux de contrôle sont distingués :
 - **Certification globale exacte** (le déterminant du jacobien est un
   polynôme sur l'élément de référence ; le minimum est borné sur tout le
   domaine fermé, pas seulement en quelques points) :
-  - **T6** : `solve_thermal_t6`, `solve_thermal_transient_t6` et
-    `solve_buckling_t6` reconstruisent les coefficients exacts du polynôme
-    quadratique `det J(xi, eta)` à partir des sommets et des milieux d'arêtes,
-    puis vérifient le minimum global sur le triangle fermé : sommets, points
+  - **T6** : `solve_thermal_t6`, `solve_thermal_transient_t6`,
+    `solve_buckling_t6`, `solve_harmonic_t6` et `solve_transient_t6`
+    reconstruisent les coefficients exacts du polynôme quadratique
+    `det J(xi, eta)` à partir des sommets et des milieux d'arêtes, puis
+    vérifient le minimum global sur le triangle fermé : sommets, points
     stationnaires des trois arêtes et point stationnaire intérieur. Le seuil
     est `1e-12 * max_det`.
-  - **Q8** : `solve_q8`, `solve_modal_q8`, `solve_buckling_q8` (via le module
-    `q8`), `solve_thermal_q8` et `solve_thermal_transient_q8` convertissent
-    `det J` en base de Bernstein-Bézier bicubique 4x4 sur `[0, 1]^2` et
-    appliquent une subdivision adaptative de de Casteljau jusqu'à certifier
-    `det J > 1e-12 * max_det` partout sur le carré fermé. Le maillage est
-    refusé si la profondeur ou le nombre de patchs ne permet pas de certifier.
-  - **T10** : `solve_buckling_t10`, `solve_thermal_t10` et
-    `solve_thermal_transient_t10` calculent les 20 coefficients de
-    Bernstein-Bézier cubiques (lattice tétraédrique 20x20) de `det J` sur le
-    tétraèdre de référence et subdivisent chaque tétraèdre en 8 jusqu'à
-    certifier `det J > 1e-12 * max_det` partout. Le tétraèdre est refusé si la
+  - **Q8** : `solve_q8`, `solve_modal_q8`, `solve_buckling_q8`,
+    `solve_thermal_q8`, `solve_thermal_transient_q8`, `solve_harmonic_q8` et
+    `solve_transient_q8` convertissent `det J` en base de Bernstein-Bézier
+    bicubique 4x4 sur `[0, 1]^2` et appliquent une subdivision adaptative de
+    de Casteljau jusqu'à certifier `det J > 1e-12 * max_det` partout sur le
+    carré fermé. Le maillage est refusé si la profondeur ou le nombre de patchs
+    ne permet pas de certifier.
+  - **T10** : `solve_buckling_t10`, `solve_thermal_t10`,
+    `solve_thermal_transient_t10`, `solve_harmonic_t10` et
+    `solve_transient_t10` calculent les 20 coefficients de Bernstein-Bézier
+    cubiques (lattice tétraédrique 20x20) de `det J` sur le tétraèdre de
+    référence et subdivisent chaque tétraèdre en 8 jusqu'à certifier
+    `det J > 1e-12 * max_det` partout. Le tétraèdre est refusé si la
     certification n'aboutit pas.
 - **Contrôles en points finis** (strictement positifs aux points testés, sans
   preuve polynomiale globale) :
   - **T3/T4** : aire T3 strictement positive / volume T4 non nul selon le
     solveur.
   - **Q4** : 4 coins, centroïde et 4 points de Gauss 2x2 (tous les solveurs
-    Q4 statiques, modaux, flambement et thermiques).
+    Q4 statiques, modaux, flambement, thermiques, harmoniques et de dynamique
+    transitoire).
   - **H8** : 8 coins, centroïde et 8 points de Gauss 2x2x2, soit 17 points
-    (tous les solveurs H8 statiques, modaux, flambement et thermiques).
+    (tous les solveurs H8 statiques, modaux, flambement, thermiques,
+    harmoniques et de dynamique transitoire).
   - **T6 statique et modal** : 3 sommets, 3 milieux d'arêtes et centroïde,
     plus les 3 points de Hammer (et les 6 points de Dunavant pour la masse
-    modale). La certification globale des T6 s'applique aux solveurs thermiques
-    et au flambement listés ci-dessus.
+    modale). La certification globale des T6 s'applique aux solveurs thermiques,
+    au flambement, à la réponse harmonique et à la dynamique transitoire
+    listés ci-dessus.
   - **T10 statique et modal** : 4 sommets, 6 milieux d'arêtes et centroïde,
     plus les 4 points de Hammer-Stroud (et les 14 points de Keast pour la
-    masse modale). La certification globale des T10 s'applique au flambement et
-    aux solveurs thermiques listés ci-dessus.
+    masse modale). La certification globale des T10 s'applique au flambement,
+    aux solveurs thermiques, à la réponse harmonique et à la dynamique
+    transitoire listés ci-dessus.
 
 ## Quadrature et portée exacte
 
@@ -94,6 +105,14 @@ certification du jacobien reste un contrôle de positivité géométrique.
 | Q8 | Gauss 3x3 (9 points, exact jusqu'au degré 5) | Gauss 3x3 | exact pour un Q8 affine (parallélogramme) ; pas exact sur Q8 courbe |
 | T10 | Hammer-Stroud 4 points (degré 2) | Keast 14 points (degré 5) | exact pour un T10 droit : rigidité de degré 2, produits `N_i N_j` de degré 4 ; pas exact sur T10 courbe |
 
+Les solveurs harmoniques (`solve_harmonic_q4`, `solve_harmonic_h8`,
+`solve_harmonic_t6`, `solve_harmonic_q8`, `solve_harmonic_t10`) et de
+dynamique transitoire (`solve_transient_q4`, `solve_transient_h8`,
+`solve_transient_t6`, `solve_transient_q8`, `solve_transient_t10`) réutilisent
+les mêmes règles de quadrature et la même portée que les solveurs statiques et
+modaux correspondants ; aucune exactitude polynomiale n'est revendiquée sur un
+élément courbe.
+
 Les contraintes d'élasticité et les flux thermiques sont évalués au centroïde
 de chaque élément (dérivées des fonctions de forme au point de référence
 centroïdal) ; ils ne sont pas extrapolés aux nœuds.
@@ -107,7 +126,10 @@ centroïdal) ; ils ne sont pas extrapolés aux nœuds.
 | Analyse modale continue T3, T4, Q4, H8, T6, Q8, T10 | 240 DDL libres (`DENSE_DOF_LIMIT = 240`) |
 | Flambement linéaire continu T3, T4, Q4, H8, T6, Q8, T10 | 240 DDL libres (`DENSE_DOF_LIMIT = 240`) |
 | Conduction thermique Q4, H8, T6, Q8, T10 | 300 nœuds/DDL thermiques libres (`DENSE_NODE_LIMIT` ou `DENSE_DOF_LIMIT = 300`) ; transitoire : `1 <= n_steps <= 2000` |
+| Réponse harmonique continue T3, T4, Q4, H8, T6, Q8, T10 | 120 DDL libres (`MAX_FREE_DOFS`/`DENSE_DOF_LIMIT = 120`) ; `1 <= n_frequencies <= 500` |
 | Dynamique transitoire T3/T4 (`dynamics2d`, `dynamics3d`) | 240 DDL libres ; `1 <= n_steps <= 100000` |
+| Dynamique transitoire Q4/H8 (`dynamics_q4_h8`) | 240 DDL libres (`DENSE_DOF_LIMIT = 240`) ; `1 <= n_steps <= 2000` |
+| Dynamique transitoire T6/Q8/T10 (`dynamics_quadratic`) | 120 DDL libres (`MAX_FREE_DOFS = 120`) ; `1 <= n_steps <= 2000` |
 
 Les chemins compilés `PlaneModel`, `SolidModel` et `ThermalModel` ne sont pas
 soumis à ces limites denses Python. Au-delà d'une limite dense, `ModelError`
@@ -798,19 +820,59 @@ champs malformés ou non finis) lève `OutputError`. `write_pvd` retourne le
 `Path` cible du PVD. `cell_groups` est un mapping `{nom: CellGroup}` comme pour
 `write_vtu`.
 
+### Dynamique transitoire Q4, H8, T6, Q8 et T10
+
+Les deux modules `dynamics_q4_h8` (Q4/H8, types VTK 9/12) et
+`dynamics_quadratic` (T6/Q8/T10, types VTK 22/23/24) couvrent ces cinq solveurs
+et sont documentés en détail dans [DYNAMICS.md](DYNAMICS.md). Ils résolvent
+`M_ff a + C_ff v + K_ff u = f(t)` avec `C_ff = rayleigh_alpha M_ff +
+rayleigh_beta K_ff` par Newmark à accélération moyenne incrémental
+(`beta = 1/4`, `gamma = 1/2`, pas constant), masse cohérente ou concentrée
+(row-sum pour Q4/H8, HRZ pour T6/Q8/T10), appuis homogènes nuls, champs
+initiaux et chargements constants, `nodal_forces` ou `force_history`. Le
+résultat contient le pas 0 à `t = 0` et `n_steps` pas suivants ; chaque pas est
+contrôlé par un résidu dynamique relatif `<= 1e-8`. Les objets résultats
+(`Q4H8TransientResult`, `T6DynamicsResult`, `Q8DynamicsResult`,
+`T10DynamicsResult`) et leurs pas (`Q4H8DynamicStep`, `T6DynamicsStep`,
+`Q8DynamicsStep`, `T10DynamicsStep`) exposent un `to_dict()` JSON strict ; les
+objets résultats exposent en outre les méthodes atomiques
+`write_vtu(mesh, path, step_index=-1)` et `write_pvd(mesh, path)` (un VTU par pas, y compris le pas 0, types de cellule
+9/12/22/23/24, champs nodaux `displacement_m`, `velocity_m_s`,
+`acceleration_m_s2` et `FieldData` des énergies et du temps). Contrairement à
+`TransientResult2D`/`TransientResult3D` (T3/T4), `write_pvd` de ces cinq
+solveurs n'accepte pas `cell_groups`. Limites : `240` DDL libres pour Q4/H8,
+`120` DDL libres pour T6/Q8/T10 et `1 <= n_steps <= 2000`.
+
+### Réponse harmonique des sept éléments continus
+
+La FRF en régime permanent `Z(omega) U = F` avec
+`Z(omega) = K_ff - omega² M_ff + i (omega (alpha M_ff + beta K_ff) + eta K_ff)`
+pour `omega > 0` (et la limite statique exacte `Z(0) = K_ff` à fréquence nulle,
+même lorsque `structural_damping > 0`)
+est résolue par `solve_harmonic_2d`/`solve_harmonic_3d` (T3/T4),
+`solve_harmonic_q4`/`solve_harmonic_h8` (Q4/H8, masse cohérente ou row-sum,
+types VTK 9/12) et
+`solve_harmonic_t6`/`solve_harmonic_q8`/`solve_harmonic_t10` (T6/Q8/T10,
+masse cohérente ou HRZ, types VTK 22/23/24). Les sept solveurs sont documentés
+dans [HARMONIC.md](HARMONIC.md), partagent la limite de `120` DDL libres et
+`500` fréquences, et n'exportent pas de VTU/PVD.
+
 ## Limites communes
 
 Ces modules sont conçus pour la validation, le prototypage et les petits ou
 moyens maillages (facteurs denses en `O(n^2)` mémoire, factorisation en
 `O(n^3)`) sans dépendance externe. Les limites de DDL/nœuds libres sont
-explicites : `240` pour tous les solveurs modaux et de flambement continus et
-pour la dynamique transitoire T3/T4, `300` pour l'élasticité statique T6, Q4
-et Q8 et pour les cinq solveurs thermiques denses, `360` pour l'élasticité
-statique T10 et H8. Aucun de ces solveurs Python denses ne remplace les
-solveurs Blood compilés pour les grands maillages ; il n'y a ni estimation
-d'erreur, ni maillage adaptatif, ni parallélisation. La qualité de maillage
-n'est calculée que pour T3/T4 et n'influence pas automatiquement les solveurs.
-Les exemples et tests correspondants sont dans `python/tests/test_modal_2d.py`,
+explicites : `120` DDL libres et `500` fréquences pour tous les solveurs
+harmoniques continus, `120` DDL libres et `2000` pas pour la dynamique
+transitoire T6/Q8/T10, `240` pour tous les solveurs modaux et de flambement
+continus, la dynamique transitoire T3/T4 (jusqu'à `100000` pas) et la dynamique
+transitoire Q4/H8 (`2000` pas), `300` pour l'élasticité statique T6, Q4 et Q8
+et pour les cinq solveurs thermiques denses, `360` pour l'élasticité statique
+T10 et H8. Aucun de ces solveurs Python denses ne remplace les solveurs Blood
+compilés pour les grands maillages ; il n'y a ni estimation d'erreur, ni
+maillage adaptatif, ni parallélisation. La qualité de maillage n'est calculée
+que pour T3/T4 et n'influence pas automatiquement les solveurs. Les exemples et
+tests correspondants sont dans `python/tests/test_modal_2d.py`,
 `test_modal_3d.py`, `test_modal_q4.py`, `test_modal_h8.py`,
 `test_modal_t6.py`, `test_modal_q8.py`, `test_modal_t10.py`,
 `test_buckling_2d.py`, `test_buckling_3d.py`, `test_buckling_q4.py`,
@@ -818,5 +880,7 @@ Les exemples et tests correspondants sont dans `python/tests/test_modal_2d.py`,
 `test_buckling_h8.py`, `test_t6.py`, `test_t10.py`, `test_h8.py`,
 `test_q4.py`, `test_q8.py`, `test_thermal_q4.py`, `test_thermal_h8.py`,
 `test_thermal_t6.py`, `test_thermal_q8.py`, `test_thermal_t10.py`,
+`test_harmonic.py`, `test_harmonic_q4_h8.py`, `test_harmonic_quadratic.py`,
 `test_axisymmetric.py`, `test_mesh_quality.py`, `test_dynamics_2d.py`,
-`test_dynamics_3d.py` et `test_dynamics_pvd.py`.
+`test_dynamics_3d.py`, `test_dynamics_pvd.py`, `test_dynamics_q4_h8.py` et
+`test_dynamics_quadratic.py`.

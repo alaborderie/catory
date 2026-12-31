@@ -159,5 +159,12 @@ if len(sys.argv) > 1:
     ET.SubElement(pdata, "DataArray", type="Float64", Name="displacement_m",
                   NumberOfComponents="3", format="ascii").text = " ".join(
         f"{u[0]!r} {u[1]!r} {u[2]!r}" for u in result3.displacements)
+    cdata = ET.SubElement(piece, "CellData")
+    ET.SubElement(cdata, "DataArray", type="Float64", Name="axial_force_N",
+                  format="ascii").text = " ".join(
+        f"{ef.axial_force_N!r}" for ef in result3.element_forces)
+    ET.SubElement(cdata, "DataArray", type="Float64", Name="stress_Pa",
+                  format="ascii").text = " ".join(
+        f"{ef.axial_stress_Pa!r}" for ef in result3.element_forces)
     ET.ElementTree(vtk).write(
         Path(sys.argv[1]), encoding="utf-8", xml_declaration=True)

@@ -416,18 +416,21 @@ Installation and API: [python/README.md](python/README.md).
 The package ships standard-library dense Python solvers that need no Blood
 binary alongside the Blood-backed T3/T4 static and thermal wrappers (`plane`,
 `solid`, `thermal`). Together they cover all seven continuum elements (T3, T6,
-Q4, Q8, T4, T10, H8) across static elasticity, modal analysis, linear buckling
-and steady/transient heat conduction (pure Python for T6/Q4/Q8/T10/H8 static
-and thermal, and for all seven elements in modal and linear buckling), plus
-complete pure-Python 2D/3D frame and truss suites:
+Q4, Q8, T4, T10, H8) across all six analyses — static elasticity, modal
+analysis, linear buckling, steady/transient heat conduction, transient dynamics
++ PVD and steady-state harmonic FRF (pure Python for T6/Q4/Q8/T10/H8 static and
+thermal, and for all seven elements in modal analysis, linear buckling,
+harmonic FRF and transient dynamics), plus complete pure-Python 2D/3D frame and
+truss suites:
 
 | Guide | Solver families | Dense limits |
 | --- | --- | --- |
-| [Elements and heat conduction](python/ELEMENTS.md) | Static T6/Q4/Q8/T10/H8; continuum T3/T4 static through `PlaneModel`/`SolidModel`; thermal Q4/H8/T6/Q8/T10 steady and transient; 7-element Jacobian certification and quadrature scope; axisymmetry, mesh quality, T3/T4 transient dynamics and PVD export | 300 free DOFs for static T6/Q4/Q8 and all five thermal solvers (free temperatures/nodes, up to 2000 transient steps); 360 for static T10/H8; 240 for T3/T4 transient dynamics |
+| [Elements and heat conduction](python/ELEMENTS.md) | Static T6/Q4/Q8/T10/H8; continuum T3/T4 static through `PlaneModel`/`SolidModel`; thermal Q4/H8/T6/Q8/T10 steady and transient; 7-element Jacobian certification and quadrature scope; axisymmetry, mesh quality, T3/T4 transient dynamics and PVD/VTU export; harmonic and transient summaries for all seven continuum elements | 120 free DOFs and 500 frequencies for harmonic (all seven continuum elements); 300 free DOFs for static T6/Q4/Q8 and all five thermal solvers (free temperatures/nodes, up to 2000 transient steps); 360 for static T10/H8; 240 for T3/T4 transient dynamics (up to 100000 steps) and Q4/H8 (up to 2000 steps); 120 free DOFs for T6/Q8/T10 transient dynamics (up to 2000 steps) |
+| [Dynamics](python/DYNAMICS.md) | 1D Blood dynamic bar plus continuum Q4/H8/T6/Q8/T10 transient Newmark dynamics (`solve_transient_q4`, `solve_transient_h8`, `solve_transient_t6`, `solve_transient_q8`, `solve_transient_t10`) with atomic `.pvd`/`.vtu` export | Q4/H8 240 free DOFs; T6/Q8/T10 120 free DOFs; 1..2000 time steps |
 | [Modal analysis](python/MODAL.md) | `solve_modal_2d`, `solve_modal_q4`, `solve_modal_t6`, `solve_modal_q8`, `solve_modal_3d`, `solve_modal_h8`, `solve_modal_t10`; cross-reference to frame/truss modal | 240 free DOFs |
 | [Linear buckling](python/BUCKLING.md) | `solve_buckling_2d`, `solve_buckling_q4`, `solve_buckling_t6`, `solve_buckling_q8`, `solve_buckling_3d`, `solve_buckling_h8`, `solve_buckling_t10`; cross-reference to frame/truss buckling | 240 free DOFs |
 | [Structures](python/STRUCTURES.md) | 2D/3D Euler-Bernoulli frames and pin-jointed trusses: static, modal, buckling, transient Newmark dynamics and harmonic FRF | 300 free DOFs static; 240 modal, buckling and transient dynamics (up to 2000 steps); 120 harmonic (up to 500 frequencies) |
-| [Harmonic response](python/HARMONIC.md) | Continuum T3/T4 FRF (`solve_harmonic_2d`, `solve_harmonic_3d`), cross-reference to frame/truss harmonic, and `ui/editor` `harmonic`/`stress` CLI subcommands | 120 free DOFs, 500 frequencies |
+| [Harmonic response](python/HARMONIC.md) | Continuum FRF for all seven elements (`solve_harmonic_2d`, `solve_harmonic_3d`, `solve_harmonic_q4`, `solve_harmonic_h8`, `solve_harmonic_t6`, `solve_harmonic_q8`, `solve_harmonic_t10`), cross-reference to frame/truss harmonic, and `ui/editor` `harmonic`/`stress` CLI subcommands | 120 free DOFs, 500 frequencies |
 | [Stress post-processing](python/STRESS.md) | Principal stresses, invariants, element stresses and area/volume-weighted nodal averaging | — |
 
 ## Solvers

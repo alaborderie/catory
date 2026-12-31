@@ -1132,28 +1132,8 @@ class Q4H8TransientResult:
             _check_output_target(target, "PVD")
             _check_output_target(
                 frame_dir, "PVD", allow_directory=True)
-            old_dirs = []
-            seen = set()
-            if target.exists() and not target.is_symlink() and target.is_file():
-                try:
-                    old_tree = ET.parse(target)
-                    for ds in old_tree.findall(".//DataSet"):
-                        rel_file = ds.get("file", "")
-                        if not rel_file or "/" not in rel_file:
-                            continue
-                        first_part = rel_file.split("/", 1)[0]
-                        if (not first_part or first_part in (".", "..")
-                                or first_part == gen_dir_name):
-                            continue
-                        candidate = parent / first_part
-                        if candidate in seen:
-                            continue
-                        if candidate.is_symlink() or not candidate.is_dir():
-                            continue
-                        seen.add(candidate)
-                        old_dirs.append(candidate)
-                except (ET.ParseError, OSError):
-                    pass
+            old_dirs = _collect_owned_old_pvd_dirs(
+                target, parent, gen_dir_name)
             os.replace(pvd_temp, target)
             pvd_temp = None
             for old_dir in old_dirs:
@@ -1304,6 +1284,73 @@ def _check_output_target(target, label, *, allow_directory=False):
         pass
 
 
+def _collect_owned_old_pvd_dirs(target, parent, gen_dir_name):
+    """Return old frame dirs safely owned by the existing PVD file."""
+    try:
+        existing_stat = os.lstat(target)
+    except OSError:
+        return []
+    if (not stat.S_ISREG(existing_stat.st_mode)
+            or existing_stat.st_nlink != 1):
+        return []
+    try:
+        old_tree = ET.parse(target)
+    except (ET.ParseError, OSError):
+        return []
+    datasets = old_tree.findall(".//DataSet")
+    if not datasets:
+        return []
+    referenced = None
+    basenames = set()
+    prefix = f"{target.stem}_vtu_"
+    for ds in datasets:
+        rel_file = ds.get("file")
+        if not isinstance(rel_file, str) or "/" not in rel_file:
+            return []
+        parts = rel_file.split("/")
+        if len(parts) != 2:
+            return []
+        dir_name, base_name = parts
+        if (not dir_name or dir_name in (".", "..")
+                or dir_name == gen_dir_name
+                or not dir_name.startswith(prefix)):
+            return []
+        if (not base_name or base_name in (".", "..")
+                or not base_name.endswith(".vtu")):
+            return []
+        if referenced is None:
+            referenced = dir_name
+        elif referenced != dir_name:
+            return []
+        basenames.add(base_name)
+    if referenced is None:
+        return []
+    candidate = parent / referenced
+    if candidate.parent != parent:
+        return []
+    try:
+        candidate_stat = os.lstat(candidate)
+    except OSError:
+        return []
+    if (stat.S_ISLNK(candidate_stat.st_mode)
+            or not stat.S_ISDIR(candidate_stat.st_mode)):
+        return []
+    try:
+        entries = list(os.scandir(candidate))
+    except OSError:
+        return []
+    names = set()
+    for entry in entries:
+        if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+            return []
+        if not entry.name.endswith(".vtu"):
+            return []
+        names.add(entry.name)
+    if names != basenames:
+        return []
+    return [candidate]
+
+
 def _prepare_output_path(path, label, *, pvd=False):
     try:
         raw_path = os.fspath(path)
@@ -1311,6 +1358,8 @@ def _prepare_output_path(path, label, *, pvd=False):
         raise ModelError("path must be a filesystem path") from None
     if not isinstance(raw_path, str):
         raise ModelError("path must be a text filesystem path")
+    if raw_path.startswith("//"):
+        raise ModelError("output path must not start with '//'")
     if not _valid_xml_text(raw_path):
         raise ModelError(
             f"{label} path must not be empty or contain control characters")

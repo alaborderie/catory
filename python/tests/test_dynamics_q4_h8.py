@@ -1041,12 +1041,15 @@ class ExportHardening(unittest.TestCase):
                 for lock_target in (
                         Path("/tmp/catory-heavy.lock"),
                         Path("/tmp/./catory-heavy.lock"),
-                        Path("//tmp/catory-heavy.lock"),
                         Path("/tmp/catory-heavy.lock/sub/out.vtu")):
                     with self.subTest(lock=lock_target):
                         with self.assertRaisesRegex(
                                 ModelError, "heavy lock"):
                             result.write_vtu(mesh, lock_target)
+                with self.assertRaisesRegex(
+                        ModelError, "must not start with '//'"):
+                    result.write_vtu(
+                        mesh, "/" + str(root / "double.vtu"))
 
                 target = root / "target.vtu"
                 alias = root / "alias.vtu"
@@ -1171,11 +1174,13 @@ class ExportHardening(unittest.TestCase):
             for lock_target in (
                     Path("/tmp/catory-heavy.lock"),
                     Path("/tmp/./catory-heavy.lock"),
-                    Path("//tmp/catory-heavy.lock"),
                     Path("/tmp/catory-heavy.lock/series.pvd")):
                 with self.subTest(lock=lock_target):
                     with self.assertRaisesRegex(ModelError, "heavy lock"):
                         result.write_pvd(mesh, lock_target)
+            with self.assertRaisesRegex(
+                    ModelError, "must not start with '//'"):
+                result.write_pvd(mesh, "/" + str(root / "double.pvd"))
             wrong_type = catory.rectangle(1.0, 1.0, 1, 1)
             wrong_size = rectangle_q4(1.0, 1.0, 2, 1)
             for bad_mesh in (wrong_type, wrong_size, "mesh", None):
