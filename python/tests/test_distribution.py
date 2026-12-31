@@ -45,7 +45,9 @@ MODULES = {
     "catory/frame2d.py",
     "catory/frame3d.py",
     "catory/frame_buckling.py",
+    "catory/frame_buckling3d.py",
     "catory/frame_modal.py",
+    "catory/frame_modal3d.py",
     "catory/gmsh.py",
     "catory/h8.py",
     "catory/harmonic.py",
@@ -54,6 +56,7 @@ MODULES = {
     "catory/modal.py",
     "catory/modal3d.py",
     "catory/modal_h8.py",
+    "catory/modal_q4.py",
     "catory/models.py",
     "catory/plastic.py",
     "catory/polygon.py",
@@ -68,6 +71,7 @@ MODULES = {
     "catory/thermal_h8.py",
     "catory/thermal_q4.py",
     "catory/truss.py",
+    "catory/truss_modal.py",
 }
 
 

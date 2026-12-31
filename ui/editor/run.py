@@ -18,6 +18,11 @@ Usage depuis la racine du dépôt :
     python3 ui/editor/run.py transient MODEL.json --density RHO --dt DT \
         --steps N [--mass consistent|lumped] [--alpha A] [--beta B] \
         [--json] [--pvd OUT.pvd]
+    python3 ui/editor/run.py harmonic MODEL.json --density RHO \
+        --freq F1,F2,... | --fmin FMIN --fmax FMAX --nfreq N \
+        [--rayleigh-alpha A] [--rayleigh-beta B] \
+        [--structural-damping ETA] [--mass consistent|lumped] [--json]
+    python3 ui/editor/run.py stress MODEL.json --result RESULT.txt|json [--json]
     python3 ui/editor/run.py edit MODEL.json --ops OPS.json --out OUT.json [--plane OUT.txt]
     python3 ui/editor/run.py solve MODEL.json FACTOR RESULT.txt \
         [--bundle BUNDLE.json --role A|B|single]
@@ -35,6 +40,7 @@ sans fichier partiel ni modification de la cible existante en cas d'échec.
 """
 
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -47,12 +53,13 @@ from ui.editor import (  # noqa: E402
     DEFAULT_HYPOTHESIS,
     EditorError, EditorModel, OutputError, check_mesh_quality, edit_command,
     import_gmsh, length_scale, require_interface_conformity,
-    run_buckling_analysis, run_modal_analysis, run_transient_analysis,
+    run_buckling_analysis, run_harmonic_analysis, run_modal_analysis,
+    run_stress_analysis, run_transient_analysis,
     write_conformity_svg, write_vtu,
 )
 from ui.editor.analysis import build_analysis_mesh  # noqa: E402
 from ui.editor.model import (  # noqa: E402
-    _atomic_write_many, _number_text,
+    _atomic_write_many, _loads_strict_json, _number_text,
 )
 
 
@@ -500,11 +507,204 @@ def _buckling_command(args):
         print(_buckling_text(result))
 
 
+def _frequency_values(opts):
+    has_freq = "--freq" in opts
+    range_keys = [
+        key for key in ("--fmin", "--fmax", "--nfreq") if key in opts]
+    if has_freq and range_keys:
+        raise UsageError(
+            "--freq est incompatible avec --fmin/--fmax/--nfreq")
+    if has_freq:
+        text = opts["--freq"]
+        if not isinstance(text, str) or not text:
+            raise UsageError("--freq : liste de fréquences attendue")
+        tokens = text.split(",")
+        if any(not token.strip() for token in tokens):
+            raise UsageError("--freq : liste de fréquences invalide")
+        values = [_parse_number(token.strip(), "--freq")
+                  for token in tokens]
+        if len(values) > 500:
+            raise UsageError("--freq : au plus 500 fréquences attendues")
+        return values
+    if not range_keys:
+        raise UsageError(
+            "--freq ou --fmin/--fmax/--nfreq sont obligatoires")
+    if len(range_keys) != 3:
+        missing = next(
+            key for key in ("--fmin", "--fmax", "--nfreq")
+            if key not in opts)
+        raise UsageError(f"option obligatoire manquante : {missing}")
+    minimum = _parse_number(opts["--fmin"], "--fmin")
+    maximum = _parse_number(opts["--fmax"], "--fmax")
+    count = _parse_modes(opts["--nfreq"], "--nfreq")
+    if count > 500:
+        raise UsageError("--nfreq doit être inférieur ou égal à 500")
+    if maximum < minimum:
+        raise UsageError("--fmax doit être supérieur ou égal à --fmin")
+    if count == 1:
+        return [minimum]
+    step = (maximum - minimum) / (count - 1)
+    values = [minimum + step * index for index in range(count)]
+    values[-1] = maximum
+    if not all(math.isfinite(value) for value in values):
+        raise UsageError("plage fréquentielle hors plage f64")
+    return values
+
+
+def _harmonic_text(result):
+    # L'hypothèse n'est pas stockée dans HarmonicResult : message neutre.
+    lines = [
+        "Analyse harmonique 2D :",
+        f"nœuds : {result.n_nodes}, éléments : {result.n_elements}, "
+        f"DDL libres : {result.n_free_dofs}",
+        f"masse : {result.mass_formulation}, "
+        f"masse totale : {result.total_mass_kg:.12g} kg",
+        f"amortissement : Rayleigh alpha {result.rayleigh_alpha:.12g}, "
+        f"bêta {result.rayleigh_beta:.12g}, structurel "
+        f"{result.structural_damping:.12g}",
+        f"fréquences : {len(result.steps)}",
+    ]
+    for step in result.steps:
+        lines.append(
+            f"  fréquence {step.frequency_Hz:.12g} Hz : amplitude max "
+            f"{step.max_amplitude_m:.12g} m, résidu relatif "
+            f"{step.relative_residual:.3g}")
+    peak = max(result.steps, key=lambda step: step.max_amplitude_m)
+    max_residual = max(step.relative_residual for step in result.steps)
+    lines.append(
+        f"pic d'amplitude : {peak.max_amplitude_m:.12g} m à "
+        f"{peak.frequency_Hz:.12g} Hz")
+    lines.append(f"résidu max (relatif) : {max_residual:.3g}")
+    return "\n".join(lines)
+
+
+def _stress_hypothesis_label(hypothesis):
+    if hypothesis == "plane_strain":
+        return "déformations planes"
+    if hypothesis == "axisymmetric":
+        return "axisymétrique"
+    return "contraintes planes"
+
+
+def _stress_text(report):
+    lines = [
+        "Post-traitement des contraintes :",
+        f"hypothèse : {_stress_hypothesis_label(report.hypothesis)}",
+        f"nœuds : {report.n_nodes}, éléments : {report.n_elements}",
+        f"von Mises max : {report.max_von_mises_Pa:.12g} Pa",
+        f"Tresca max : {report.max_tresca_Pa:.12g} Pa",
+        f"σ1 max : {report.max_principal_Pa:.12g} Pa",
+        f"σ3 min : {report.min_principal_Pa:.12g} Pa",
+        f"élément critique : {report.critical_element_id} "
+        f"(indice {report.critical_element_index}, von Mises "
+        f"{report.elements[report.critical_element_index].von_mises_Pa:.12g} "
+        "Pa)",
+    ]
+    return "\n".join(lines)
+
+
+def _harmonic_command(args):
+    if not args or not args[0] or args[0].startswith("--"):
+        raise UsageError(
+            "usage attendu : harmonic MODEL.json --density RHO "
+            "--freq F1,F2,... | --fmin FMIN --fmax FMAX --nfreq N "
+            "[--rayleigh-alpha A] [--rayleigh-beta B] "
+            "[--structural-damping ETA] [--mass consistent|lumped] [--json]")
+    model_path = args[0]
+    opts = _options(
+        args[1:], ("--density",),
+        ("--freq", "--fmin", "--fmax", "--nfreq", "--rayleigh-alpha",
+         "--rayleigh-beta", "--structural-damping", "--mass"),
+        flags=("--json",))
+    density = _parse_number(opts["--density"], "--density")
+    frequencies = _frequency_values(opts)
+    mass = opts.get("--mass", "consistent")
+    if mass not in ("consistent", "lumped"):
+        raise UsageError("--mass attendu : consistent ou lumped")
+    alpha = (_parse_number(opts["--rayleigh-alpha"], "--rayleigh-alpha")
+             if "--rayleigh-alpha" in opts else 0.0)
+    beta = (_parse_number(opts["--rayleigh-beta"], "--rayleigh-beta")
+            if "--rayleigh-beta" in opts else 0.0)
+    eta = (_parse_number(
+        opts["--structural-damping"], "--structural-damping")
+        if "--structural-damping" in opts else 0.0)
+    model = EditorModel.load(model_path)
+    result = run_harmonic_analysis(
+        model, frequencies_Hz=frequencies, density_kg_m3=density,
+        rayleigh_alpha=alpha, rayleigh_beta=beta,
+        structural_damping=eta, mass_formulation=mass)
+    if opts.get("--json"):
+        print(json.dumps(
+            result.to_dict(), ensure_ascii=False, allow_nan=False, indent=2,
+            sort_keys=True))
+    else:
+        print(_harmonic_text(result))
+
+
+def _stress_result(model, result_path):
+    import stat
+
+    target = Path(result_path)
+    if target.is_symlink() or any(
+            parent.is_symlink() for parent in target.parents):
+        raise EditorError(
+            f"refus de lire un résultat via un lien symbolique : "
+            f"{result_path}")
+    try:
+        info = os.lstat(target)
+    except OSError as error:
+        raise EditorError(
+            f"impossible de lire le résultat {result_path} : {error}"
+        ) from None
+    if not stat.S_ISREG(info.st_mode):
+        raise EditorError(
+            f"refus de lire un fichier résultat non régulier : {result_path}")
+    try:
+        raw = target.read_bytes()
+    except OSError as error:
+        raise EditorError(
+            f"impossible de lire le résultat {result_path} : {error}"
+        ) from None
+    try:
+        text = raw.decode("ascii")
+    except UnicodeDecodeError:
+        text = None
+    if text is not None and text.startswith("CATORY-EDITOR-RESULT"):
+        from ui.editor.provenance import parse_result
+        return parse_result(text, model)
+    try:
+        json_text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise EditorError(
+            f"résultat non lisible (ni texte ASCII ni JSON UTF-8) : "
+            f"{result_path}") from None
+    return _loads_strict_json(json_text)
+
+
+def _stress_command(args):
+    if not args or not args[0] or args[0].startswith("--"):
+        raise UsageError(
+            "usage attendu : stress MODEL.json --result RESULT.txt|json "
+            "[--json]")
+    model_path = args[0]
+    opts = _options(
+        args[1:], ("--result",), (), flags=("--json",))
+    model = EditorModel.load(model_path)
+    result = _stress_result(model, opts["--result"])
+    report = run_stress_analysis(model, result)
+    if opts.get("--json"):
+        print(json.dumps(
+            report.to_dict(), ensure_ascii=False, allow_nan=False, indent=2,
+            sort_keys=True))
+    else:
+        print(_stress_text(report))
+
+
 def run(argv):
     if not argv:
         raise UsageError("commande manquante (import, export, validate, quality, "
-                         "edit, vtu, modal, buckling, transient, solve, "
-                         "verify-bundle ou verify-ab)")
+                         "edit, vtu, modal, buckling, transient, harmonic, "
+                         "stress, solve, verify-bundle ou verify-ab)")
     command = argv[0]
     if command == "import":
         parsed = _parse_import(argv[1:])
@@ -567,6 +767,12 @@ def run(argv):
         return
     if command == "transient":
         _transient_command(argv[1:])
+        return
+    if command == "harmonic":
+        _harmonic_command(argv[1:])
+        return
+    if command == "stress":
+        _stress_command(argv[1:])
         return
     if command == "edit":
         if len(argv) < 2 or not argv[1] or argv[1].startswith("--"):
@@ -654,7 +860,8 @@ def run(argv):
     raise UsageError(
         f"commande inconnue : {command!r} "
         "(attendu : import, export, validate, quality, edit, vtu, modal, "
-        "buckling, transient, solve, verify-bundle ou verify-ab)")
+        "buckling, transient, harmonic, stress, solve, verify-bundle ou "
+        "verify-ab)")
 
 
 def _report(error):

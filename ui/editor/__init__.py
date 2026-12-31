@@ -28,7 +28,9 @@ from .quality import (
 )
 from .vtu import VTK_TRIANGLE, VtuError, render_vtu, write_vtu
 from .analysis import (
-    run_buckling_analysis, run_modal_analysis, run_transient_analysis,
+    EditorStressReport, ElementStress, NodalStress,
+    run_buckling_analysis, run_harmonic_analysis, run_modal_analysis,
+    run_stress_analysis, run_transient_analysis,
 )
 
 __all__ = [
@@ -38,6 +40,8 @@ __all__ = [
     "MAX_SVG_BYTES", "render_conformity_svg", "write_conformity_svg",
     "VTK_TRIANGLE", "VtuError", "render_vtu", "write_vtu",
     "run_modal_analysis", "run_buckling_analysis", "run_transient_analysis",
+    "run_harmonic_analysis", "run_stress_analysis",
+    "EditorStressReport", "ElementStress", "NodalStress",
     "DEFAULT_HYPOTHESIS", "HYPOTHESES", "HYPOTHESIS_FORMAT_VERSION",
     "EDITS_FORMAT_NAME", "EDITS_FORMAT_VERSION", "EditError",
     "apply_operations", "edit_command", "load_operations",

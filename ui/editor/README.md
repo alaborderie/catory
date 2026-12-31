@@ -437,6 +437,71 @@ physique), le verrou partagé `/tmp/catory-heavy.lock`, une cible qui est un
 répertoire existant ou un répertoire parent absent ; toute erreur donne un
 code de retour 1 et un diagnostic français sur stderr.
 
+### Analyse harmonique FRF 2D et post-traitement des contraintes facultatifs
+
+Deux commandes opt-in supplémentaires ne modifient jamais le modèle JSON ni
+ne lancent Blood `plane` :
+
+```sh
+python3 ui/editor/run.py harmonic MODEL.json --density RHO \
+  --freq F1,F2,... | --fmin FMIN --fmax FMAX --nfreq N \
+  [--rayleigh-alpha A] [--rayleigh-beta B] \
+  [--structural-damping ETA] [--mass consistent|lumped] [--json]
+python3 ui/editor/run.py stress MODEL.json --result RESULT.txt|json [--json]
+```
+
+En Python :
+
+```python
+from ui.editor import run_harmonic_analysis, run_stress_analysis
+
+harmonic = run_harmonic_analysis(
+    model, frequencies_Hz=[0.0, 100.0, 200.0], density_kg_m3=7850.0,
+    rayleigh_alpha=0.0, rayleigh_beta=0.0, structural_damping=0.02,
+    mass_formulation="consistent")
+report = run_stress_analysis(model, result)
+```
+
+`run_harmonic_analysis` renvoie un `catory.HarmonicResult` (pas de réponse
+complexe par fréquence, amplitudes, résidu relatif, masse totale) en déléguant
+à `catory.solve_harmonic_2d`. La conversion `EditorModel -> catory.Mesh`, la
+table `node.id -> index`, la réorientation positive des triangles, les appuis
+homogènes et les charges nodales exactes de `EditorModel.resolved_forces()`
+(forces fixes, pressions et forces volumiques) sont réutilisées. L'analyse
+refuse explicitement avec `ModelError` : un modèle invalide, l'hypothèse
+`axisymmetric`, les matériaux hétérogènes, un chargement thermique, les
+déplacements prescrits non nuls, une liste `frequencies_Hz` vide, non finie,
+négative ou de plus de 500 valeurs, une masse volumique non strictement
+positive, des amortissements négatifs ou non finis, les entrées booléennes ou
+hors plage f64 (par exemple `10**5000`), les maillages sans DDL libre ou
+dépassant **120 DDL libres** (limite dense du solveur harmonique), ainsi
+qu'une résonance exacte non amortie (matrice dynamique singulière). La CLI
+accepte soit une liste `--freq` séparée par des virgules, soit une plage
+linéaire `--fmin/--fmax/--nfreq` ; le compte rendu texte français donne les
+fréquences, le pic d'amplitude et le résidu maximal, et `--json` produit le
+JSON strict de `result.to_dict()`.
+
+`run_stress_analysis` post-traite un résultat statique `ui/editor` (objet
+`CATORY-EDITOR-RESULT` relu par `ui.editor.provenance.parse_result`, objet
+validé ou dictionnaire JSON contenant `elements` avec `sxx_Pa`/`syy_Pa`/
+`sxy_Pa` et éventuellement `szz_Pa`, ou en axisymétrique `srr_Pa`/`szz_Pa`/
+`stt_Pa`/`srz_Pa`, ou encore `stresses` avec `stress_zz`/`stress_tt`). Pour
+chaque triangle, il calcule via `catory.principal_stresses_2d` (contraintes
+planes et déformations planes) ou `catory.principal_stresses_3d` (axisymétrique
+avec `(srr, szz, stt, srz, 0, 0)`) les contraintes principales `sigma1_Pa`,
+`sigma2_Pa`, `sigma3_Pa`, von Mises, Tresca, pression hydrostatique,
+cisaillement maximal dans le plan, angle principal en degrés, ainsi que la
+moyenne nodale pondérée par aire avec les `node.id` préservés et les extrema
+globaux (`max_von_mises_Pa`, `max_tresca_Pa`, `max_principal_Pa`,
+`min_principal_Pa`, identifiant et indice de l'élément critique). Le rapport
+`EditorStressReport.to_dict()` est strictement JSON (`allow_nan=False`). Les
+données manquantes, non finies, booléennes, hors plage f64 (par exemple
+`±10**5000`), d'une longueur incompatible ou d'une hypothèse différente du
+modèle sont refusées avec `ModelError`. La CLI `stress` charge le résultat
+texte `CATORY-EDITOR-RESULT` avec la même convention que `vtu`, accepte aussi
+un résultat JSON, et affiche en texte français les extrema von Mises, Tresca,
+`σ1` max, `σ3` min et l'élément critique, ou le JSON strict avec `--json`.
+
 ## Choisir l'hypothèse 2D
 
 Par défaut, `plane_stress` impose une contrainte hors plan nulle (contraintes
