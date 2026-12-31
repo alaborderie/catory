@@ -80,8 +80,12 @@ MODULES = {
     "catory/t6.py",
     "catory/thermal_h8.py",
     "catory/thermal_q4.py",
+    "catory/thermal_q8.py",
+    "catory/thermal_t10.py",
+    "catory/thermal_t6.py",
     "catory/truss.py",
     "catory/truss_buckling.py",
+    "catory/truss_dynamics.py",
     "catory/truss_modal.py",
 }
 
