@@ -380,11 +380,26 @@ def _solve(L, b):
 
 
 def _matvec(matrix, vector):
-    return [math.fsum(a * b for a, b in zip(row, vector)) for row in matrix]
+    out = []
+    for row in matrix:
+        try:
+            value = math.fsum(a * b for a, b in zip(row, vector))
+        except (ValueError, OverflowError):
+            raise SolveFailed("matrix-vector product overflowed f64") from None
+        if not math.isfinite(value):
+            raise SolveFailed("matrix-vector product is not finite")
+        out.append(value)
+    return out
 
 
 def _dot(a, b):
-    return math.fsum(x * y for x, y in zip(a, b))
+    try:
+        value = math.fsum(x * y for x, y in zip(a, b))
+    except (ValueError, OverflowError):
+        raise SolveFailed("dot product overflowed f64") from None
+    if not math.isfinite(value):
+        raise SolveFailed("dot product is not finite")
+    return value
 
 
 def _norm(vector):

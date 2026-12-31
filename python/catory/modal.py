@@ -434,15 +434,30 @@ def _jacobi_eigen(A, tol):
 
 
 def _matvec(matrix, vector):
-    return [math.fsum(a * b for a, b in zip(row, vector)) for row in matrix]
+    out = []
+    for row in matrix:
+        try:
+            value = math.fsum(a * b for a, b in zip(row, vector))
+        except (ValueError, OverflowError):
+            raise SolveFailed("matrix-vector product overflowed f64") from None
+        if not math.isfinite(value):
+            raise SolveFailed("matrix-vector product is not finite")
+        out.append(value)
+    return out
 
 
 def _norm(vector):
-    return math.sqrt(math.fsum(v * v for v in vector))
+    return math.hypot(*vector)
 
 
 def _dot(a, b):
-    return math.fsum(x * y for x, y in zip(a, b))
+    try:
+        value = math.fsum(x * y for x, y in zip(a, b))
+    except (ValueError, OverflowError):
+        raise SolveFailed("dot product overflowed f64") from None
+    if not math.isfinite(value):
+        raise SolveFailed("dot product is not finite")
+    return value
 
 
 def solve_modal_2d(
@@ -532,6 +547,18 @@ def solve_modal_2d(
     K, M, total_mass = _assemble(
         points, cells, young, nu, density, thickness, plane_strain,
         mass_formulation, free_map, n_free)
+
+    k_scale = max(abs(K[i][i]) for i in range(n_free))
+    if not math.isfinite(k_scale) or not k_scale > 0.0:
+        raise ModelError(
+            "stiffness matrix K_ff is degenerate; a mechanism or unconstrained "
+            "rigid-body mode is present, check fixed_dofs")
+    K_scaled = [[value / k_scale for value in row] for row in K]
+    L_stiff = _cholesky(K_scaled, "stiffness matrix K_ff")
+    if min(L_stiff[i][i] * L_stiff[i][i] for i in range(n_free)) <= 1e-12:
+        raise ModelError(
+            "stiffness matrix K_ff is numerically semi-definite; a mechanism "
+            "or unconstrained rigid-body mode is present, check fixed_dofs")
 
     L_mass = _cholesky(M, "mass matrix M_ff")
     # A = L^-1 K L^-T, computed as Y = L^-1 (L^-1 K)^T.
