@@ -939,9 +939,23 @@ def _resolve_required_alias(primary, alias, primary_name, alias_name):
     return _number(alias, alias_name)
 
 
+def _resolve_exclusive_alias(default, label, **values):
+    """Resolve keyword aliases, rejecting more than one specified alias."""
+    chosen = [
+        (name, value) for name, value in values.items()
+        if value is not _UNSET]
+    if len(chosen) > 1:
+        names = ", ".join(values)
+        raise ModelError(f"{label}: specify only one of {names}")
+    if not chosen:
+        return default
+    return chosen[0][1]
+
+
 def _configured_steady_inputs(
         k_primary, k_alias, thickness_m, fixed_temperatures,
-        dirichlet_alias, heat_source_W_m3, nodal_fluxes_W):
+        fixed_temperatures_K, dirichlet_alias, heat_source_W_m3,
+        nodal_fluxes_W, nodal_heat_loads_W):
     conductivity = _resolve_required_alias(
         k_primary, k_alias, "conductivity_W_mK", "k_W_mK")
     if not conductivity > 0.0:
@@ -949,12 +963,15 @@ def _configured_steady_inputs(
     thickness = _number(thickness_m, "thickness_m")
     if not thickness > 0.0:
         raise ModelError("thickness_m must be greater than zero")
-    if dirichlet_alias is not _UNSET:
-        if fixed_temperatures not in ((), None):
-            raise ModelError(
-                "specify fixed_temperatures or dirichlet_temperatures, "
-                "not both")
-        fixed_temperatures = dirichlet_alias
+    fixed_temperatures = _resolve_exclusive_alias(
+        (), "fixed_temperatures",
+        fixed_temperatures=fixed_temperatures,
+        fixed_temperatures_K=fixed_temperatures_K,
+        dirichlet_temperatures=dirichlet_alias)
+    nodal_fluxes_W = _resolve_exclusive_alias(
+        None, "nodal heat loads",
+        nodal_fluxes_W=nodal_fluxes_W,
+        nodal_heat_loads_W=nodal_heat_loads_W)
     return (
         conductivity, thickness, fixed_temperatures,
         heat_source_W_m3, nodal_fluxes_W)
@@ -965,11 +982,13 @@ def solve_thermal_q4(
         *,
         conductivity_W_mK=_UNSET,
         thickness_m: float = 1.0,
-        fixed_temperatures=(),
+        fixed_temperatures=_UNSET,
         heat_source_W_m3=0.0,
-        nodal_fluxes_W=None,
+        nodal_fluxes_W=_UNSET,
         k_W_mK=_UNSET,
         dirichlet_temperatures=_UNSET,
+        fixed_temperatures_K=_UNSET,
+        nodal_heat_loads_W=_UNSET,
 ) -> ThermalQ4Result:
     """Solve 2D steady heat conduction on a Q4 mesh.
 
@@ -981,11 +1000,15 @@ def solve_thermal_q4(
     nodal heat inflows in W (mapping ``{node: Q}`` or a sequence in node order).
     Every connected component needs at least one Dirichlet node.  The dense
     solver accepts at most :data:`DENSE_DOF_LIMIT` free temperatures.
+    ``fixed_temperatures_K`` and ``nodal_heat_loads_W`` are accepted as
+    unified aliases for ``fixed_temperatures`` and ``nodal_fluxes_W``;
+    specifying both a legacy name and its alias raises :class:`ModelError`.
     """
     (conductivity, thickness, fixed_temperatures,
      heat_source_W_m3, nodal_fluxes_W) = _configured_steady_inputs(
         conductivity_W_mK, k_W_mK, thickness_m, fixed_temperatures,
-        dirichlet_temperatures, heat_source_W_m3, nodal_fluxes_W)
+        fixed_temperatures_K, dirichlet_temperatures, heat_source_W_m3,
+        nodal_fluxes_W, nodal_heat_loads_W)
     # Validate the mesh first so malformed storage reports a mesh error.
     points, cells = _validate_mesh_q4(mesh)
     n_nodes = len(points)
@@ -1263,10 +1286,10 @@ def solve_thermal_transient_q4(
         density_kg_m3=_UNSET,
         specific_heat_J_kgK=_UNSET,
         thickness_m: float = 1.0,
-        fixed_temperatures=(),
-        initial_temperatures=None,
+        fixed_temperatures=_UNSET,
+        initial_temperatures=_UNSET,
         heat_source_W_m3=0.0,
-        nodal_fluxes_W=None,
+        nodal_fluxes_W=_UNSET,
         dt_s=_UNSET,
         n_steps=_UNSET,
         scheme: str = "backward_euler",
@@ -1274,8 +1297,11 @@ def solve_thermal_transient_q4(
         k_W_mK=_UNSET,
         rho_kg_m3=_UNSET,
         cp_J_kgK=_UNSET,
-        initial_temperature_K=None,
+        initial_temperature_K=_UNSET,
         dirichlet_temperatures=_UNSET,
+        fixed_temperatures_K=_UNSET,
+        initial_temperatures_K=_UNSET,
+        nodal_heat_loads_W=_UNSET,
 ) -> ThermalQ4TransientResult:
     """Solve transient 2D heat conduction on a Q4 mesh.
 
@@ -1283,7 +1309,10 @@ def solve_thermal_transient_q4(
     row-sum lumped capacity.  ``dt_s > 0`` and ``1 <= n_steps <= 2000``;
     ``scheme`` is ``"backward_euler"`` or ``"crank_nicolson"``.  Step 0 at
     ``t = 0`` is included.  The effective matrix ``C / dt + theta K`` is
-    factorised once and reused for every step.
+    factorised once and reused for every step.  Unified aliases
+    ``fixed_temperatures_K``, ``initial_temperatures_K`` and
+    ``nodal_heat_loads_W`` are accepted; specifying both a legacy name and
+    its alias raises :class:`ModelError`.
     """
     conductivity = _resolve_required_alias(
         conductivity_W_mK, k_W_mK, "conductivity_W_mK", "k_W_mK")
@@ -1311,18 +1340,20 @@ def solve_thermal_transient_q4(
     capacity_formulation = _string_option(
         capacity_formulation, "capacity_formulation",
         ("consistent", "lumped"))
-    if dirichlet_temperatures is not _UNSET:
-        if fixed_temperatures not in ((), None):
-            raise ModelError(
-                "specify fixed_temperatures or dirichlet_temperatures, "
-                "not both")
-        fixed_temperatures = dirichlet_temperatures
-    if initial_temperature_K is not None:
-        if initial_temperatures is not None:
-            raise ModelError(
-                "specify initial_temperatures or initial_temperature_K, "
-                "not both")
-        initial_temperatures = initial_temperature_K
+    fixed_temperatures = _resolve_exclusive_alias(
+        (), "fixed_temperatures",
+        fixed_temperatures=fixed_temperatures,
+        fixed_temperatures_K=fixed_temperatures_K,
+        dirichlet_temperatures=dirichlet_temperatures)
+    initial_temperatures = _resolve_exclusive_alias(
+        None, "initial_temperatures",
+        initial_temperatures=initial_temperatures,
+        initial_temperatures_K=initial_temperatures_K,
+        initial_temperature_K=initial_temperature_K)
+    nodal_fluxes_W = _resolve_exclusive_alias(
+        None, "nodal heat loads",
+        nodal_fluxes_W=nodal_fluxes_W,
+        nodal_heat_loads_W=nodal_heat_loads_W)
 
     points, cells = _validate_mesh_q4(mesh)
     n_nodes = len(points)

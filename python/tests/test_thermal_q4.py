@@ -795,5 +795,131 @@ class RefusalsThermalQ4(unittest.TestCase):
                 unit_square, k_W_mK=math.ulp(0.0), fixed_temperatures={})
 
 
+class UniformThermalAliasTests(unittest.TestCase):
+    """Unified *_K/*_W aliases match legacy Q4 names bit for bit."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mesh = rectangle_q4(1.0, 1.0, 3, 2)
+        cls.fixed = {0: 10.0, 2: 20.0, 6: 10.0, 8: 20.0}
+        cls.sources = {0: 3.0, 1: -1.5, 2: 4.0}
+        cls.loads = {4: 0.75, 7: -0.25}
+        cls.initial = {
+            node: 300.0 + x
+            for node, (x, _y) in enumerate(cls.mesh.points)
+        }
+        cls.steady_base = {
+            "conductivity_W_mK": 2.5,
+            "thickness_m": 0.4,
+            "heat_source_W_m3": cls.sources,
+        }
+        cls.transient_base = {
+            "conductivity_W_mK": 2.5,
+            "density_kg_m3": 3.0,
+            "specific_heat_J_kgK": 4.0,
+            "thickness_m": 0.4,
+            "heat_source_W_m3": cls.sources,
+            "dt_s": 0.05,
+            "n_steps": 3,
+            "scheme": "crank_nicolson",
+            "capacity_formulation": "consistent",
+        }
+
+    def test_steady_uniform_aliases_equal_legacy_bit_for_bit(self):
+        legacy = solve_thermal_q4(
+            self.mesh, **self.steady_base,
+            fixed_temperatures=self.fixed, nodal_fluxes_W=self.loads)
+        unified = solve_thermal_q4(
+            self.mesh, **self.steady_base,
+            fixed_temperatures_K=self.fixed,
+            nodal_heat_loads_W=self.loads)
+        self.assertEqual(unified, legacy)
+        self.assertEqual(unified.to_dict(), legacy.to_dict())
+
+    def test_transient_uniform_aliases_equal_legacy_bit_for_bit(self):
+        legacy = solve_thermal_transient_q4(
+            self.mesh, **self.transient_base,
+            fixed_temperatures=self.fixed,
+            initial_temperatures=self.initial,
+            nodal_fluxes_W=self.loads)
+        for alias_kwargs in (
+                {"initial_temperatures_K": self.initial},
+                {"initial_temperature_K": self.initial}):
+            with self.subTest(alias=sorted(alias_kwargs)):
+                unified = solve_thermal_transient_q4(
+                    self.mesh, **self.transient_base,
+                    fixed_temperatures_K=self.fixed,
+                    nodal_heat_loads_W=self.loads,
+                    **alias_kwargs)
+                self.assertEqual(unified, legacy)
+                self.assertEqual(unified.to_dict(), legacy.to_dict())
+
+    def test_steady_conflicting_aliases_raise_model_error(self):
+        with self.assertRaises(ModelError):
+            solve_thermal_q4(
+                self.mesh, **self.steady_base,
+                fixed_temperatures=self.fixed,
+                fixed_temperatures_K=self.fixed)
+        with self.assertRaises(ModelError):
+            solve_thermal_q4(
+                self.mesh, **self.steady_base,
+                fixed_temperatures={0: 0.0},
+                fixed_temperatures_K=self.fixed)
+        with self.assertRaises(ModelError):
+            solve_thermal_q4(
+                self.mesh, **self.steady_base,
+                fixed_temperatures_K=self.fixed,
+                dirichlet_temperatures=self.fixed)
+        with self.assertRaises(ModelError):
+            solve_thermal_q4(
+                self.mesh, **self.steady_base,
+                fixed_temperatures=self.fixed,
+                nodal_fluxes_W=self.loads,
+                nodal_heat_loads_W=self.loads)
+        with self.assertRaises(ModelError):
+            solve_thermal_q4(
+                self.mesh, **self.steady_base,
+                fixed_temperatures=self.fixed,
+                nodal_fluxes_W={4: 1.0},
+                nodal_heat_loads_W=self.loads)
+
+    def test_transient_conflicting_aliases_raise_model_error(self):
+        with self.assertRaises(ModelError):
+            solve_thermal_transient_q4(
+                self.mesh, **self.transient_base,
+                fixed_temperatures=self.fixed,
+                fixed_temperatures_K=self.fixed)
+        with self.assertRaises(ModelError):
+            solve_thermal_transient_q4(
+                self.mesh, **self.transient_base,
+                fixed_temperatures=self.fixed,
+                initial_temperatures=self.initial,
+                initial_temperatures_K=self.initial)
+        with self.assertRaises(ModelError):
+            solve_thermal_transient_q4(
+                self.mesh, **self.transient_base,
+                fixed_temperatures=self.fixed,
+                initial_temperatures=self.initial,
+                initial_temperature_K=self.initial)
+        with self.assertRaises(ModelError):
+            solve_thermal_transient_q4(
+                self.mesh, **self.transient_base,
+                fixed_temperatures=self.fixed,
+                initial_temperatures_K=self.initial,
+                initial_temperature_K=self.initial)
+        with self.assertRaises(ModelError):
+            solve_thermal_transient_q4(
+                self.mesh, **self.transient_base,
+                fixed_temperatures=self.fixed,
+                initial_temperatures_K=self.initial,
+                nodal_fluxes_W=self.loads,
+                nodal_heat_loads_W=self.loads)
+        with self.assertRaises(ModelError):
+            solve_thermal_transient_q4(
+                self.mesh, **self.transient_base,
+                fixed_temperatures_K=self.fixed,
+                dirichlet_temperatures=self.fixed)
+
+
 if __name__ == "__main__":
     unittest.main()

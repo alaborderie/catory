@@ -434,9 +434,9 @@ solve_thermal_q4(
     mesh: MeshQ4, *,
     conductivity_W_mK,          # alias k_W_mK
     thickness_m=1.0,
-    fixed_temperatures=(),      # alias dirichlet_temperatures
+    fixed_temperatures=(),      # alias fixed_temperatures_K, dirichlet_temperatures
     heat_source_W_m3=0.0,
-    nodal_fluxes_W=None,
+    nodal_fluxes_W=None,        # alias nodal_heat_loads_W
 ) -> ThermalQ4Result
 ```
 
@@ -456,8 +456,9 @@ cohérente ou concentrée par somme des lignes (row-sum, strictement positive)
 de la matrice cohérente. Arguments clés : `conductivity_W_mK` (alias
 `k_W_mK`), `density_kg_m3` (alias `rho_kg_m3`), `specific_heat_J_kgK` (alias
 `cp_J_kgK`), `thickness_m=1.0`, `fixed_temperatures=()` (alias
-`dirichlet_temperatures`), `initial_temperatures=None` (alias
-`initial_temperature_K`), `heat_source_W_m3=0.0`, `nodal_fluxes_W=None`,
+`fixed_temperatures_K`, `dirichlet_temperatures`), `initial_temperatures=None`
+(alias `initial_temperatures_K`, `initial_temperature_K`),
+`heat_source_W_m3=0.0`, `nodal_fluxes_W=None` (alias `nodal_heat_loads_W`),
 `dt_s`, `n_steps` (`1..2000`), `scheme="backward_euler"`,
 `capacity_formulation="consistent"`. Le pas 0 à `t = 0` est inclus, soit
 `n_steps + 1` pas. `ThermalQ4TransientResult` expose `steps`, `dt_s`,

@@ -82,6 +82,7 @@ MODULES = {
     "catory/quality_elements.py",
     "catory/reinforced.py",
     "catory/results.py",
+    "catory/sections.py",
     "catory/stress.py",
     "catory/t10.py",
     "catory/t6.py",
