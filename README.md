@@ -406,7 +406,10 @@ PYTHONPATH=python python3 python/examples/gmsh_plate.py "$out/imported.vtu"
 ```
 
 Meshes can also come from ASCII Gmsh `.msh` files, versions 2.2 and 4.1,
-with physical groups mapped to boundary groups and cell groups; see
+with physical groups mapped to boundary groups and cell groups; linear T3/T4
+meshes use `read_gmsh` and higher-order Q4/H8/T6/Q8/T10 meshes use
+`read_gmsh_q4`, `read_gmsh_h8`, `read_gmsh_t6`, `read_gmsh_q8` and
+`read_gmsh_t10` (Gmsh types 3/5/9/16/11, with T10 nodes 8/9 swapped); see
 [python/README.md](python/README.md).
 
 Installation and API: [python/README.md](python/README.md).
@@ -425,7 +428,7 @@ truss suites:
 
 | Guide | Solver families | Dense limits |
 | --- | --- | --- |
-| [Elements and heat conduction](python/ELEMENTS.md) | Static T6/Q4/Q8/T10/H8; continuum T3/T4 static through `PlaneModel`/`SolidModel`; thermal Q4/H8/T6/Q8/T10 steady and transient; 7-element Jacobian certification and quadrature scope; axisymmetry, mesh quality, T3/T4 transient dynamics and PVD/VTU export; harmonic and transient summaries for all seven continuum elements | 120 free DOFs and 500 frequencies for harmonic (all seven continuum elements); 300 free DOFs for static T6/Q4/Q8 and all five thermal solvers (free temperatures/nodes, up to 2000 transient steps); 360 for static T10/H8; 240 for T3/T4 transient dynamics (up to 100000 steps) and Q4/H8 (up to 2000 steps); 120 free DOFs for T6/Q8/T10 transient dynamics (up to 2000 steps) |
+| [Elements and heat conduction](python/ELEMENTS.md) | Static T6/Q4/Q8/T10/H8; continuum T3/T4 static through `PlaneModel`/`SolidModel`; thermal Q4/H8/T6/Q8/T10 steady and transient; 7-element Jacobian certification and quadrature scope; axisymmetry, mesh quality (`mesh_quality` T3/T4 and `quality_elements` Q4/H8/T6/Q8/T10), Gmsh v2.2/v4.1 linear and higher-order readers (`read_gmsh`, `read_gmsh_*`), T3/T4 transient dynamics and PVD/VTU export; harmonic and transient summaries for all seven continuum elements | 120 free DOFs and 500 frequencies for harmonic (all seven continuum elements); 300 free DOFs for static T6/Q4/Q8 and all five thermal solvers (free temperatures/nodes, up to 2000 transient steps); 360 for static T10/H8; 240 for T3/T4 transient dynamics (up to 100000 steps) and Q4/H8 (up to 2000 steps); 120 free DOFs for T6/Q8/T10 transient dynamics (up to 2000 steps) |
 | [Dynamics](python/DYNAMICS.md) | 1D Blood dynamic bar plus continuum Q4/H8/T6/Q8/T10 transient Newmark dynamics (`solve_transient_q4`, `solve_transient_h8`, `solve_transient_t6`, `solve_transient_q8`, `solve_transient_t10`) with atomic `.pvd`/`.vtu` export | Q4/H8 240 free DOFs; T6/Q8/T10 120 free DOFs; 1..2000 time steps |
 | [Modal analysis](python/MODAL.md) | `solve_modal_2d`, `solve_modal_q4`, `solve_modal_t6`, `solve_modal_q8`, `solve_modal_3d`, `solve_modal_h8`, `solve_modal_t10`; cross-reference to frame/truss modal | 240 free DOFs |
 | [Linear buckling](python/BUCKLING.md) | `solve_buckling_2d`, `solve_buckling_q4`, `solve_buckling_t6`, `solve_buckling_q8`, `solve_buckling_3d`, `solve_buckling_h8`, `solve_buckling_t10`; cross-reference to frame/truss buckling | 240 free DOFs |

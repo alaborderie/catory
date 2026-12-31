@@ -15,7 +15,8 @@ steady/transient heat conduction, all seven continuum elements (T3, T6, Q4, Q8,
 T4, T10, H8) for modal analysis, linear buckling, steady-state harmonic FRF and
 transient dynamics with atomic PVD/VTU export, plus 2D/3D frame and truss
 statics, modal, buckling, transient dynamics and harmonic FRF, mesh quality
-diagnostics and PVD export, with explicit small-model DOF/node limits
+diagnostics for T3/T4 and Q4/H8/T6/Q8/T10, higher-order Gmsh v2.2/v4.1
+readers and PVD export, with explicit small-model DOF/node limits
 documented below.
 
 ## Install
@@ -160,6 +161,21 @@ carry exactly the tags they declare. A 2D mesh must be planar (constant z);
 files whose z varies are rejected instead of being flattened. A physical name,
 quoted or from the numeric tag fallback, that matches distinct physical tags at
 one dimension is refused instead of silently merging the groups.
+
+For higher-order meshes, `catory.gmsh_elements` provides
+`read_gmsh_q4`, `read_gmsh_h8`, `read_gmsh_t6`, `read_gmsh_q8` and
+`read_gmsh_t10`, returning a `GmshHigherOrderMesh` (`mesh`, `element_type`,
+`cell_groups`, `boundary_node_groups`, `to_dict()`) from ASCII v2.2/v4.1 files.
+They map Gmsh element types 3/5/9/16/11 respectively, swap T10 Gmsh nodes 8
+and 9 (`m23`/`m13`) into Catory order, compact to nodes used by target cells in
+ascending Gmsh id order, and map lower-dimensional physical groups to boundary
+node groups. Reads are secure and non-blocking (regular files only, no
+final-component symlinks or FIFOs, 64 MiB cap, 18-digit integer tokens, group membership cap
+`MAX_GROUP_MEMBERSHIPS = 2_000_000`). Complementary quality diagnostics
+`mesh_quality_q4/h8/t6/q8/t10` and `mesh_quality_element` live in
+`catory.quality_elements` and report read-only measures, aspect ratios, corner
+angles, midnode offsets and certified Jacobian ratios for those five elements
+(see [ELEMENTS.md](ELEMENTS.md)).
 
 ### Models
 
@@ -1209,7 +1225,9 @@ Six guides cover the additional Python modules:
   `solve_transient_h8`/`solve_transient_t6`/`solve_transient_q8`/
   `solve_transient_t10`, exact Jacobian positivity certification and quadrature
   scope by element, dense node/DOF limits, `PlaneModel(..., axisymmetric=True)`,
-  `mesh_quality` for T3/T4 meshes, and 2D/3D Newmark dynamics with atomic
+  `mesh_quality` for T3/T4 meshes, `mesh_quality_q4/h8/t6/q8/t10` and
+  `mesh_quality_element` for higher-order meshes, higher-order Gmsh readers
+  `read_gmsh_q4/h8/t6/q8/t10`, and 2D/3D Newmark dynamics with atomic
   ParaView `.pvd`/`.vtu` export (`solve_transient_2d`, `solve_transient_3d`,
   `write_pvd`, `write_vtu`). T3/T4 static elasticity and thermal conduction
   remain the Blood-backed `PlaneModel`/`SolidModel`/`ThermalModel` paths.
@@ -1235,7 +1253,8 @@ Six guides cover the additional Python modules:
   `element_principal_stresses`, `nodal_stress_average`).
 
 The modal, buckling, frame, truss, harmonic, stress, T6/T10/H8, Q4/Q8, thermal
-Q4/H8/T6/Q8/T10, quality, transient and PVD modules use only the Python
+Q4/H8/T6/Q8/T10, quality (`quality_elements.py`), higher-order Gmsh import
+(`gmsh_elements.py`), transient and PVD modules use only the Python
 standard library and call no Blood binary; axisymmetric elasticity uses the
 compiled `plane` binary. Dense limits are 120 free DOFs and 500 frequencies for
 harmonic (all seven continuum elements, frames and trusses), 240 for modal and

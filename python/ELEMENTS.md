@@ -11,8 +11,9 @@ documente aussi l'élasticité axisymétrique 2D de `PlaneModel` et le diagnosti
 Tous les modules d'analyse denses de ce guide (`t6`, `t10`, `h8`, `q4`, `q8`,
 `thermal_q4`, `thermal_h8`, `thermal_t6`, `thermal_q8`, `thermal_t10`,
 `harmonic`, `harmonic_q4_h8`, `harmonic_quadratic`, `dynamics2d`, `dynamics3d`,
-`dynamics_q4_h8`, `dynamics_quadratic`, `quality`) sont écrits en Python
-standard, sans dépendance externe et sans appel aux binaires Blood. Seules
+`dynamics_q4_h8`, `dynamics_quadratic`, `quality`, `quality_elements`,
+`gmsh_elements`) sont écrits en Python standard, sans dépendance externe et
+sans appel aux binaires Blood. Seules
 l'élasticité statique T3/T4 de `PlaneModel`/`SolidModel`, la conduction T3/T4
 de `ThermalModel` et l'élasticité axisymétrique passent par les binaires
 compilés `plane`, `solid` et `thermal`. Indices Python à 0, unités SI.
@@ -702,6 +703,166 @@ cellules) et `to_dict()`. Un élément dégénéré, un angle indéterminé ou u
 débordement de mesure/aspect lève `ModelError`. Le maillage n'est jamais
 modifié.
 
+## Qualité géométrique Q4, H8, T6, Q8 et T10 (`quality_elements.py`)
+
+`catory.quality_elements` complète `mesh_quality` (T3/T4) pour couvrir les
+cinq éléments d'ordre supérieur restants, sans modifier le maillage et sans
+appeler de binaire Blood. Cinq diagnostics spécialisés et un dispatcheur sont
+exportés : `mesh_quality_q4(mesh)`, `mesh_quality_h8(mesh)`,
+`mesh_quality_t6(mesh)`, `mesh_quality_q8(mesh)`, `mesh_quality_t10(mesh)` et
+`mesh_quality_element(mesh)` (qui exige un `MeshQ4`, `MeshH8`, `MeshT6`,
+`MeshQ8` ou `MeshT10` et lève `ModelError` sinon). Un maillage vide, des
+coordonnées non finies, des nœuds répétés ou une géométrie non calculable en
+binary64 lèvent `ModelError` ; un élément localement inversé ou dégénéré n'est
+pas levé mais signalé `is_valid=False` avec `jacobian_ratio <= 0.0`.
+
+Chaque élément est recentré en arithmétique rationnelle exacte (`Fraction`),
+puis normalisé par une puissance de deux par axe issue de son étendue. Les
+métriques sont ainsi invariantes par translation (même à grande coordonnée) et
+sans débordement/sous-débordement intermédiaire sur les échelles extrêmes.
+
+- Longueurs : `min_edge_m` et `max_edge_m` portent sur les arêtes de coins
+  (4 pour Q4, 12 pour H8, 3 pour T6, 4 pour Q8, 6 pour T10) ;
+  `aspect_ratio = max_edge / min_edge` (0 si l'arête minimale est nulle, 1 à
+  `1e-12` près pour l'élément régulier).
+- Angles : `min_corner_angle_deg`/`max_corner_angle_deg` sont les angles
+  intérieurs aux coins en 2D et les angles aux coins des faces de référence en
+  3D (H8 : 6 faces, T10 : 4 faces). Pour T6/Q8/T10, la direction de tangente
+  aux coins est reconstruite depuis le milieu d'arête :
+  `4 * milieu - 3 * sommet - voisin`.
+- `max_midnode_offset_ratio` est l'écart maximal
+  `|milieu - (sommet_a + sommet_b)/2| / longueur_arete` sur les arêtes des
+  éléments quadratiques T6/Q8/T10 ; il vaut 0 pour Q4 et H8.
+- `measure` est l'aire ou le volume intégré par la règle de quadrature de
+  l'élément : Gauss 2x2 (Q4), Gauss 2x2x2 (H8), Hammer 3 points (T6), Gauss
+  3x3 (Q8), Keast 5 points de degré 3 (T10) ; ces règles intègrent exactement
+  le déterminant jacobien polynomial de chaque famille (y compris sur un
+  élément distordu ou courbé valide, aux arrondis flottants près). La
+  mesure doit être finie et, si elle est non nulle, au moins
+  `sys.float_info.min` en binary64 ; sinon `ModelError`. Une valeur proche
+  d'une fraction simple de dénominateur <= 24 à `1e-12` relatif est
+  arrondie à cette fraction. `total_measure` est la somme `fsum` des mesures
+  et son débordement lève `ModelError`.
+- Certification du jacobien : le rapport `jacobian_ratio` compare le minimum
+  et le maximum certifiés de `det J` sur la cellule de référence fermée, et un
+  élément est valide si `det J > 1e-12 * max(det J)` partout (avec en plus
+  `max(det J) > 0`). **Q4** : les déterminants aux 4 coins sont calculés
+  exactement en fractions, le déterminant bilinéaire atteignant ses bornes
+  aux coins. **H8** : `det J` quadratique tensoriel est converti en base de
+  Bernstein 3x3x3 puis borné par subdivision adaptative best-first. **T6** :
+  le polynôme quadratique `det J` est reconstruit puis borné globalement sur
+  le triangle fermé (sommets, extrema des arêtes et point stationnaire
+  intérieur). **Q8** : `det J` bicubique est converti en Bernstein-Bézier
+  4x4 et borné par subdivision de Casteljau adaptative (profondeur 20, 4096
+  patchs, tolérance `1e-11`). **T10** : `det J` cubique est converti en
+  Bernstein 20x20 et borné par subdivision 1-vers-8 (profondeur 18, 2048
+  patchs, tolérance `1e-10`).
+
+`HigherOrderElementQuality` (gelé) expose `element_index`, `element_type`,
+`measure`, `min_edge_m`, `max_edge_m`, `aspect_ratio`,
+`min_corner_angle_deg`, `max_corner_angle_deg`, `jacobian_ratio`,
+`max_midnode_offset_ratio`, `is_valid` et `to_dict()`.
+`HigherOrderMeshQuality` (gelé) expose `element_type`, `dimension`, `n_nodes`,
+`n_elements`, `n_invalid_elements`, `total_measure`, `min_aspect_ratio`,
+`max_aspect_ratio`, `median_aspect_ratio`, `min_jacobian_ratio`,
+`max_midnode_offset_ratio`, `worst_element_index` (rapport jacobien minimal,
+puis aspect maximal, puis indice), `elements` et `to_dict()`. Les `to_dict()`
+sont strictement sérialisables en JSON (compteurs entiers bornés, nombres
+finis, booléens stricts).
+
+```python
+import catory
+
+q4 = catory.rectangle_q4(1.0, 1.0, 1, 1)
+t6 = catory.t3_to_t6(catory.rectangle(1.0, 1.0, 1, 1))
+q8 = catory.q4_to_q8(q4)
+h8 = catory.box_h8(1.0, 1.0, 1.0, 1, 1, 1)
+t10 = catory.t4_to_t10(catory.box(1.0, 1.0, 1.0, 1, 1, 1))
+for mesh in (q4, t6, q8, h8, t10):
+    report = catory.mesh_quality_element(mesh)
+    print(report.element_type, report.n_invalid_elements,
+          report.min_jacobian_ratio, report.total_measure)
+```
+
+## Import Gmsh ASCII v2.2 et v4.1 pour Q4, H8, T6, Q8 et T10 (`gmsh_elements.py`)
+
+`catory.gmsh_elements` complète `gmsh.py` (T3/T4) pour les cinq éléments
+d'ordre supérieur. Les lecteurs exportés sont `read_gmsh_q4(path)`,
+`read_gmsh_h8(path)`, `read_gmsh_t6(path)`, `read_gmsh_q8(path)` et
+`read_gmsh_t10(path)` ; chacun retourne un `GmshHigherOrderMesh` gelé exposant
+`mesh` (instance `MeshQ4`, `MeshH8`, `MeshT6`, `MeshQ8` ou `MeshT10`),
+`element_type`, `cell_groups`, `boundary_node_groups` et `to_dict()` (résumé
+strictement JSON).
+
+| Élément Catory | Type Gmsh | Nœuds | Conversion / permutation |
+| --- | ---: | ---: | --- |
+| Q4 | 3 | 4 | identité |
+| H8 | 5 | 8 | identité (face basse puis face haute) |
+| T6 | 9 | 6 | identité (sommets puis `m01, m12, m20`) |
+| Q8 | 16 | 8 | identité (sommets puis `m01, m12, m23, m30`) |
+| T10 | 11 | 10 | Gmsh écrit le nœud 8 = `m23` et le nœud 9 = `m13` ; le lecteur échange les positions 8 et 9 pour obtenir l'ordre Catory `m01, m12, m20, m03, m13, m23` |
+
+Versions ASCII `2.2` et `4.1` uniquement (le drapeau binaire et les fichiers
+non UTF-8/NUL sont refusés), sections `$MeshFormat`, `$Nodes`, `$Elements`
+obligatoires et `$PhysicalNames`/`$Entities` optionnelles en 2.2, `$Entities`
+obligatoire en 4.1 ; les entités périodiques et les nœuds paramétriques sont
+refusés. Seuls les nœuds référencés par les éléments cibles sont conservés,
+compactés par identifiant Gmsh croissant, et la connectivité est remappée. Un
+maillage 2D doit être plan (`|z| <= 1e-12`). Les éléments de dimension
+inférieure deviennent des groupes nodaux de frontière ; les éléments cibles
+forment les cellules et des groupes de cellules par indice d'élément (ordre de
+rencontre du fichier, triés uniques). Les noms viennent de `$PhysicalNames`,
+sinon du tag numérique ; un tag physique 0 est ignoré, plusieurs tags
+physiques par entité sont admis, un nom de même dimension associé à des tags
+distincts ou un nom partagé entre groupe de cellules et groupe de frontière
+lève `ModelError`, de même qu'une cellule dupliquée (même ensemble de nœuds) ou
+une frontière référençant un nœud absent des cellules cibles.
+
+Lecture sécurisée non bloquante : ouverture par descripteur avec
+`O_NOFOLLOW` (liens symboliques en composante finale du chemin refusés),
+`O_NONBLOCK` (FIFO/périphériques refusés sans blocage), `O_CLOEXEC`, fichier
+régulier uniquement, chemins vides,
+préfixés `//` ou contenant un caractère de contrôle refusés. Limites explicites
+levées par `ModelError` : fichier `<= 64 Mio`, `<= 1_000_000` nœuds et
+`<= 1_000_000` éléments, `<= 1024` tags physiques par entité, jetons entiers
+d'au plus 18 chiffres (signe exclu), jetons réels d'au plus 64 caractères
+finis, `MAX_GROUP_MEMBERSHIPS = 2_000_000` appartenances développées dans les
+groupes physiques, et bornes de tags/sections 4.1 vérifiées.
+
+```python
+import tempfile
+from pathlib import Path
+import catory
+
+text = """$MeshFormat
+2.2 0 8
+$EndMeshFormat
+$PhysicalNames
+2
+1 1 "left"
+2 2 "plate"
+$EndPhysicalNames
+$Nodes
+4
+1 0 0 0
+2 1 0 0
+3 1 1 0
+4 0 1 0
+$EndNodes
+$Elements
+2
+1 1 1 1 1 4
+2 3 1 2 1 2 3 4
+$EndElements
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / "plate.msh"
+    path.write_text(text, encoding="utf-8")
+    result = catory.read_gmsh_q4(path)
+print(result.element_type, result.cell_groups,
+      result.boundary_node_groups)
+```
+
 ## Dynamique transitoire 2D T3 et 3D T4 (`dynamics2d`, `dynamics3d`)
 
 Solveurs denses implicites de Newmark-beta en Python standard pour maillages
@@ -870,9 +1031,10 @@ transitoire Q4/H8 (`2000` pas), `300` pour l'élasticité statique T6, Q4 et Q8
 et pour les cinq solveurs thermiques denses, `360` pour l'élasticité statique
 T10 et H8. Aucun de ces solveurs Python denses ne remplace les solveurs Blood
 compilés pour les grands maillages ; il n'y a ni estimation d'erreur, ni
-maillage adaptatif, ni parallélisation. La qualité de maillage n'est calculée
-que pour T3/T4 et n'influence pas automatiquement les solveurs. Les exemples et
-tests correspondants sont dans `python/tests/test_modal_2d.py`,
+maillage adaptatif, ni parallélisation. Les diagnostics de qualité couvrent
+T3/T4 (`mesh_quality`) et Q4/H8/T6/Q8/T10 (`quality_elements`) sans influencer
+automatiquement les solveurs. Les exemples et tests correspondants sont dans
+`python/tests/test_modal_2d.py`,
 `test_modal_3d.py`, `test_modal_q4.py`, `test_modal_h8.py`,
 `test_modal_t6.py`, `test_modal_q8.py`, `test_modal_t10.py`,
 `test_buckling_2d.py`, `test_buckling_3d.py`, `test_buckling_q4.py`,
@@ -881,6 +1043,7 @@ tests correspondants sont dans `python/tests/test_modal_2d.py`,
 `test_q4.py`, `test_q8.py`, `test_thermal_q4.py`, `test_thermal_h8.py`,
 `test_thermal_t6.py`, `test_thermal_q8.py`, `test_thermal_t10.py`,
 `test_harmonic.py`, `test_harmonic_q4_h8.py`, `test_harmonic_quadratic.py`,
-`test_axisymmetric.py`, `test_mesh_quality.py`, `test_dynamics_2d.py`,
+`test_axisymmetric.py`, `test_mesh_quality.py`, `test_quality_elements.py`,
+`test_gmsh_elements.py`, `test_dynamics_2d.py`,
 `test_dynamics_3d.py`, `test_dynamics_pvd.py`, `test_dynamics_q4_h8.py` et
 `test_dynamics_quadratic.py`.

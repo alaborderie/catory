@@ -84,6 +84,9 @@ from .harmonic_quadratic import (MAX_FREE_DOFS, MAX_FREQUENCIES,
                                  solve_harmonic_t6)
 from .material import Material
 from .mesh import CellGroup, Mesh, box, rectangle
+from .mesh_refine import (MAX_OUTPUT_CELLS, MAX_REFINEMENT_LEVELS,
+                          h8_to_t4, q4_to_t3, refine_h8, refine_q4,
+                          refine_t3, refine_t4)
 from .modal import (ModeShape, ModalResult, modal_2d_from_model,
                     solve_modal_2d)
 from .modal3d import (ModeShape3D, ModalResult3D, modal_3d_from_model,
@@ -224,16 +227,19 @@ __all__ = [
     "TrussElementResult", "TrussHarmonicResult", "TrussHarmonicStep",
     "TrussMember", "TrussModalMember",
     "TrussModalResult", "TrussMode", "TrussResult",
-    "MAX_FREE_DOFS", "MAX_FREQUENCIES",
+    "MAX_FREE_DOFS", "MAX_FREQUENCIES", "MAX_OUTPUT_CELLS",
+    "MAX_REFINEMENT_LEVELS",
     "box", "box_h8",
-    "element_principal_stresses", "mesh_quality", "mesh_quality_element",
+    "element_principal_stresses", "h8_to_t4", "mesh_quality",
+    "mesh_quality_element",
     "mesh_quality_h8", "mesh_quality_q4", "mesh_quality_q8",
     "mesh_quality_t6", "mesh_quality_t10",
     "modal_2d_from_model", "modal_3d_from_model", "nodal_stress_average",
     "principal_stresses_2d", "principal_stresses_3d", "read_gmsh",
     "read_gmsh_h8", "read_gmsh_q4", "read_gmsh_q8", "read_gmsh_t10",
     "read_gmsh_t6",
-    "q4_to_q8", "rectangle", "rectangle_q4", "solve_buckling_2d",
+    "q4_to_q8", "q4_to_t3", "rectangle", "rectangle_q4", "refine_h8",
+    "refine_q4", "refine_t3", "refine_t4", "solve_buckling_2d",
     "solve_buckling_3d", "solve_buckling_h8", "solve_buckling_q4",
     "solve_buckling_q8", "solve_buckling_t10", "solve_buckling_t6",
     "solve_frame_2d", "solve_frame_3d",

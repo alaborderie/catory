@@ -65,6 +65,7 @@ MODULES = {
     "catory/harmonic_quadratic.py",
     "catory/material.py",
     "catory/mesh.py",
+    "catory/mesh_refine.py",
     "catory/modal.py",
     "catory/modal3d.py",
     "catory/modal_h8.py",
