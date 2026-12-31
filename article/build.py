@@ -497,11 +497,9 @@ NNBSP = "\u202f"
 SOLVER_SOURCE_PATTERNS = ("workspace.blood", "fem/*.blood", "plane/src/*.blood")
 THERMAL_SOURCE_PATTERNS = ("workspace.blood", "fem/*.blood", "thermal/src/*.blood")
 ALL_SOURCE_PATTERNS = ("workspace.blood", "fem/*.blood", "plane/src/*.blood", "thermal/src/*.blood")
-# Empreintes des sources au moment des mesures linéaires historiques (flexion, LE1,
-# thermoélastique, bicouche). thermal/src a évolué en publications 44 et 45, puis
-# plane/src/at2_spectral.blood a évolué avec la correction d'itéré AT2 spectral, sans
-# rejeu de ces mesures : les résultats conservent donc ces empreintes historiques, et
-# chaque enregistrement est comparé exactement à l'empreinte épinglée correspondante.
+# Empreinte des sources de la seule mesure restée historique : l'essai intégré en
+# flexion à un million de DDL (campagne de temps sur quatre tâches, non rejouée).
+# Toutes les mesures rejouables sont comparées aux sources présentes.
 HISTORICAL_PLANE_SOURCES = (
     "workspace.blood",
     "fem/balance.blood", "fem/components.blood", "fem/direct.blood",
@@ -525,10 +523,6 @@ HISTORICAL_PLANE_SOURCES = (
 )
 HISTORICAL_PLANE_SOURCES_SHA256 = (
     "a5ae2b19745a2a3b8aac4e397843529c78ed90b020a8727875674de84dd61497")
-HISTORICAL_THERMAL_SOURCES_SHA256 = (
-    "3ef2df2527c95048fe2ed1574a7e7c52b7ed2a3f22a563d939c3ff433bb8680a")
-HISTORICAL_ALL_SOURCES_SHA256 = (
-    "fbec1a2e5bf3a2442271e220f66de4eb696e43b4da36a76ee2f4cf935c0f3260")
 
 
 def esc(text):
@@ -922,9 +916,8 @@ def convergence(d):
     levels = d.get("bend", "levels")
     claim(d.get("bend", "passed") is True and d.get("bend", "failures") == [] and len(levels) == 6,
           "la validation en flexion 2D réussit sur ses six maillages")
-    claim(d.get("bend", "environment/solver_sources_sha256")
-          == HISTORICAL_PLANE_SOURCES_SHA256,
-          "l'empreinte des sources de flexion correspond aux sources mesurées historiques plane et fem")
+    claim(d.get("bend", "environment/solver_sources_sha256") == solver_sources_sha256(d.root),
+          "l'empreinte des sources de flexion correspond aux fichiers plane et fem publiés")
     bend_binary = d.get("bend", "environment/solver_binary_sha256")
     claim(isinstance(bend_binary, str) and re.fullmatch("[0-9a-f]{64}", bend_binary)
           and bend_binary != "0" * 64, "empreinte binaire de flexion valide")
@@ -1022,13 +1015,10 @@ convergence : le solveur ne fournit aucun estimateur d'erreur.</p>
 def thermoelastic(d):
     claim(d.get("thermo", "passed") is True and d.get("thermo", "failures") == [],
           "la mesure thermoélastique couplée réussit tous ses contrôles")
-    claim(d.get("thermo", "environment/plane_sources_sha256")
-          == HISTORICAL_PLANE_SOURCES_SHA256
-          and d.get("thermo", "environment/thermal_sources_sha256")
-          == HISTORICAL_THERMAL_SOURCES_SHA256
-          and d.get("thermo", "environment/solver_sources_sha256")
-          == HISTORICAL_ALL_SOURCES_SHA256,
-          "les empreintes des sources thermoélastiques correspondent aux sources mesurées historiques plane, fem et thermiques")
+    claim(d.get("thermo", "environment/plane_sources_sha256") == solver_sources_sha256(d.root)
+          and d.get("thermo", "environment/thermal_sources_sha256") == thermal_sources_sha256(d.root)
+          and d.get("thermo", "environment/solver_sources_sha256") == all_sources_sha256(d.root),
+          "les empreintes des sources thermoélastiques correspondent aux fichiers plane, fem et thermiques publiés")
     claim(d.get("thermo", "case/level_count") == 4,
           "la mesure thermoélastique couvre quatre niveaux")
     limits = d.get("thermo", "thresholds/uniform")
@@ -1202,10 +1192,8 @@ imposé à T = T_ref + gx x + gy y avec gx = {d.n("thermo", "case/gx_K_m", "f1")
 gy = {d.n("thermo", "case/gy_K_m", "f1")}&nbsp;K/m.</p>
 <p>Chaque niveau appelle réellement le solveur thermique stationnaire puis transmet son résultat à
 <code>PlaneModel.thermal_expansion(result, alpha=, reference=, unit=)</code> sur le même maillage,
-en PCG et en LDLᵀ. Les deux binaires Blood sont reconstruits depuis les sources mesurées dont les empreintes
-sont enregistrées (sources plan et fem historiques antérieures à la correction d'itéré <code>AT2</code>
-spectral, sources thermiques de la publication quarante, avant les évolutions de performance des
-publications quarante-quatre et quarante-cinq) ; ces mesures n'ont pas été rejouées depuis. Les
+en PCG et en LDLᵀ. Les deux binaires Blood sont reconstruits depuis les sources publiées, dont les
+empreintes sont enregistrées et vérifiées à chaque construction de l'article. Les
 appuis sont explicites : trois composantes seulement en dilatation libre,
 <code>ux = 0</code> sur xmin et xmax plus <code>uy = 0</code> à l'origine en dilatation empêchée
 uniaxiale, tout le bord bloqué en biaxial, et deux nœuds pour le gradient. Le mutateur n'ajoute ni
@@ -1337,13 +1325,10 @@ def bilayer(d):
           "le fichier décrit le bicouche thermoélastique T3")
     claim(d.get(key, "passed") is True and d.get(key, "failures") == [],
           "la validation bicouche thermoélastique réussit tous ses contrôles")
-    claim(d.get(key, "environment/plane_sources_sha256")
-          == HISTORICAL_PLANE_SOURCES_SHA256
-          and d.get(key, "environment/thermal_sources_sha256")
-          == HISTORICAL_THERMAL_SOURCES_SHA256
-          and d.get(key, "environment/solver_sources_sha256")
-          == HISTORICAL_ALL_SOURCES_SHA256,
-          "les empreintes des sources bicouche correspondent aux sources mesurées historiques plane, fem et thermiques")
+    claim(d.get(key, "environment/plane_sources_sha256") == solver_sources_sha256(d.root)
+          and d.get(key, "environment/thermal_sources_sha256") == thermal_sources_sha256(d.root)
+          and d.get(key, "environment/solver_sources_sha256") == all_sources_sha256(d.root),
+          "les empreintes des sources bicouche correspondent aux fichiers plane, fem et thermiques publiés")
     levels = d.get(key, "levels")
     claim(len(levels) == 4 and [l["ny"] for l in levels] == [4, 8, 16, 32]
           and d.get(key, "parameters/levels_ny") == [4, 8, 16, 32],
@@ -3969,8 +3954,8 @@ def public_cases(d):
         claim(levels, f"{case['title']} : au moins un niveau calculé")
         if result["file"].startswith("plane/validation/le1/"):
             claim(d.get(key, "environment/solver_sources_sha256")
-                  == HISTORICAL_PLANE_SOURCES_SHA256,
-                  "l'empreinte des sources LE1 correspond aux sources mesurées historiques plane et fem")
+                  == solver_sources_sha256(d.root),
+                  "l'empreinte des sources LE1 correspond aux fichiers plane et fem publiés")
             le1_binary = d.get(key, "environment/solver_binary_sha256")
             claim(isinstance(le1_binary, str) and re.fullmatch("[0-9a-f]{64}", le1_binary)
                   and le1_binary != "0" * 64, "empreinte binaire LE1 valide")
@@ -4542,14 +4527,9 @@ répétabilité, et le pic plus bas ne démontre ni convergence spatiale ni vali
 binaire direct historique sous le commit <code>ba421d3</code>, conservé sans reconstruction ni
 nouveau calcul après le correctif de plasticité J2. Le cinquième niveau à huit millimètres est
 un essai direct séparé, avec un autre binaire. Les deux études sont distinctes des mesures
-linéaires de flexion, LE1, bicouche et thermoélastique, rejouées après ce correctif ;
-leurs empreintes figurent dans la section des constructions. Ces quatre mesures conservent
-l'empreinte historique des sources <code>plane/src/</code> et <code>fem/</code> antérieure
-à la correction d'itéré <code>AT2</code> spectral, sans rejeu depuis ; les mesures bicouche et
-thermoélastique conservent aussi l'empreinte des sources thermiques de la publication
-quarante, <code>thermal/src/</code> ayant ensuite évolué pour la performance en publications
-quarante-quatre et quarante-cinq (stages un à trois et PCG multithread), sans rejeu de ces
-deux mesures. Aucune de ces reprises ne réactualise les historiques <code>Ep121</code>.
+linéaires de flexion, LE1, bicouche et thermoélastique, rejouées sur les sources publiées ;
+leurs empreintes figurent dans la section des constructions. Aucune de ces reprises ne réactualise
+les historiques <code>Ep121</code>.
 La commande <code>summarize</code> requiert les quatre historiques bruts <code>WORK/*.json</code>
 de la synthèse historique ; le cinquième niveau est publié séparément dans
 <code>python/studies/notched_beam/mesh_refinement/h8_direct.json</code>. Ces fichiers bruts ne sont
@@ -7209,15 +7189,13 @@ les chiffres ; il faut alors revoir le texte et le générateur.</p>
 <pre>python3 -I article/build.py
 python3 -m unittest discover -s article -v</pre>"""
     head = ('<section id="reproduction"><h2>Constructions et environnement</h2>'
-            '<p>Après le correctif de plasticité J2, les mesures linéaires de flexion, LE1,'
-            ' bicouche et thermoélastique ont été rejouées ; leurs rapports antérieurs sont'
-            ' archivés et conservés comme documents historiques.'
-            ' Ces quatre mesures portent l’empreinte historique des sources <code>plane/src/</code> et'
-            ' <code>fem/</code> antérieure à la correction d’itéré <code>AT2</code> spectral, sans rejeu depuis ;'
-            ' les mesures bicouche et thermoélastique portent aussi l’empreinte des sources thermiques'
-            ' de la publication quarante : <code>thermal/src/</code> a ensuite évolué en publications'
-            ' quarante-quatre et quarante-cinq (stages un à trois, PCG multithread), sans rejeu de ces'
-            ' deux mesures.'
+            '<p>Les mesures linéaires de flexion, LE1, bicouche et thermoélastique ont été'
+            ' rejouées sur les sources publiées actuelles ; la construction de l’article s’arrête'
+            ' si ces sources changent sans nouveau rejeu. Leurs rapports antérieurs sont archivés'
+            ' et conservés comme documents historiques. La flexion intégrée à un million de degrés'
+            ' de liberté garde l’empreinte historique des sources <code>plane/src/</code> et'
+            ' <code>fem/</code> antérieure à la correction d’itéré <code>AT2</code> spectral,'
+            ' sans rejeu depuis.'
             ' L’étude spatiale <code>Ep121</code> à quatre niveaux reste, elle, une mesure historique pré-J2,'
             ' rattachée au binaire historique indiqué ci-dessous ; son cinquième niveau à huit millimètres'
             ' provient d’un essai direct séparé avec un autre binaire, également indiqué ci-dessous.</p>'

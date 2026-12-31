@@ -92,6 +92,11 @@ Résultat du 27 décembre 2026 sous Linux : `measure.py` termine avec
 Blood, des binaires `plane` et `thermal`, l'environnement, les seuils et
 `passed = true`.
 
+Le rapport a été rejoué le 31 décembre 2026 sur les sources présentes : toutes
+les valeurs physiques sont identiques au bit près, seules les empreintes des
+sources et des binaires changent. Le rapport précédent est archivé sous
+[`history/bilayer-fbec1a2e.json`](../history/bilayer-fbec1a2e.json).
+
 ## Mesures thermiques
 
 Les deux bords horizontaux sont à température imposée. Il reste

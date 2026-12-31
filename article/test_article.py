@@ -660,52 +660,37 @@ class Update(unittest.TestCase):
         build.render(self.root)
         self.refused("public0", lambda d: d["environment"].update(
             solver_binary_sha256="0" * 64))
-        # Les empreintes courantes de plane/src et thermal/src ne doivent pas faire
-        # passer les mesures historiques pour des mesures sur les sources actuelles.
-        current_plane = build.solver_sources_sha256(self.root)
-        current_thermal = build.thermal_sources_sha256(self.root)
-        current_all = build.all_sources_sha256(self.root)
-        self.assertNotEqual(current_plane, build.HISTORICAL_PLANE_SOURCES_SHA256)
-        self.assertNotEqual(current_thermal, build.HISTORICAL_THERMAL_SOURCES_SHA256)
-        self.assertNotEqual(current_all, build.HISTORICAL_ALL_SOURCES_SHA256)
-        for key in ("public0", "bend", "m2di"):
+        # Les mesures rejouées suivent les sources présentes : l'empreinte d'une
+        # génération antérieure est refusée.
+        stale = build.HISTORICAL_PLANE_SOURCES_SHA256
+        self.assertNotEqual(build.solver_sources_sha256(self.root), stale)
+        for key in ("public0", "bend"):
             with self.subTest(key=key, field="solver_sources_sha256"):
-                self.refused(key, lambda d: d["environment"].update(
-                    solver_sources_sha256=current_plane))
+                self.refused(key, lambda d: d["environment"].update(solver_sources_sha256=stale))
         for key in ("thermo", "bilayer"):
             with self.subTest(key=key, field="plane_sources_sha256"):
-                self.refused(key, lambda d: d["environment"].update(
-                    plane_sources_sha256=current_plane))
-            with self.subTest(key=key, field="thermal_sources_sha256"):
-                self.refused(key, lambda d: d["environment"].update(
-                    thermal_sources_sha256=current_thermal))
-            with self.subTest(key=key, field="solver_sources_sha256"):
-                self.refused(key, lambda d: d["environment"].update(
-                    solver_sources_sha256=current_all))
+                self.refused(key, lambda d: d["environment"].update(plane_sources_sha256=stale))
+        # La mesure intégrée, non rejouée, ne peut pas passer pour une mesure
+        # sur les sources actuelles.
+        self.refused("m2di", lambda d: d["environment"].update(
+            solver_sources_sha256=build.solver_sources_sha256(self.root)))
 
-    def test_thermal_source_evolution_keeps_historical_records_checkable(self):
-        path = self.root / "thermal/src/package.blood"
+    def source_change_stops_the_build(self, name):
+        path = self.root / name
         original = path.read_bytes()
         try:
             path.write_bytes(original + b"\n")
-            self.assertNotEqual(build.thermal_sources_sha256(self.root),
-                                build.HISTORICAL_THERMAL_SOURCES_SHA256)
-            build.render(self.root)
+            with self.assertRaisesRegex(SystemExit, "ne soutiennent plus"):
+                build.render(self.root)
         finally:
             path.write_bytes(original)
+        build.render(self.root)
 
-    def test_plane_source_evolution_keeps_historical_records_checkable(self):
-        path = self.root / "plane/src/package.blood"
-        original = path.read_bytes()
-        try:
-            path.write_bytes(original + b"\n")
-            self.assertNotEqual(build.solver_sources_sha256(self.root),
-                                build.HISTORICAL_PLANE_SOURCES_SHA256)
-            self.assertNotEqual(build.all_sources_sha256(self.root),
-                                build.HISTORICAL_ALL_SOURCES_SHA256)
-            build.render(self.root)
-        finally:
-            path.write_bytes(original)
+    def test_thermal_source_change_stops_the_build(self):
+        self.source_change_stops_the_build("thermal/src/package.blood")
+
+    def test_plane_source_change_stops_the_build(self):
+        self.source_change_stops_the_build("plane/src/package.blood")
 
     def test_spatial_refinement_mutations_stop_the_build(self):
         changes = [

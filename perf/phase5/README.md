@@ -449,6 +449,13 @@ ci-dessus) est requise. Les tests ne prennent pas de `flock` externe : le harnai
 prend lui-même le verrou et refait le préflight sous ce verrou pour chaque
 résolution (évite un double verrou).
 
+Les sources courantes ne sont pas une campagne mesurée : `bench.py`,
+`bench_operator.py` et `bench_pcg.py` refusent donc d'y mesurer quoi que ce
+soit, et les commandes de mesure ci-dessous exigent l'arbre de leur campagne.
+Les tests exercent la mécanique des harnais en ajoutant une entrée jetable à la
+liste en mémoire (`campaign_fixture.py`, lu par les seuls tests) ; un test par
+harnais vérifie que le harnais non modifié refuse les sources courantes.
+
 ```sh
 flock /tmp/catory-heavy.lock bash -c 'set -e
 python3 -I -c "import sys; sys.path.insert(0, \"perf/phase5\"); import bench; bench.preflight_memory(128)"

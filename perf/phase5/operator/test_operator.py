@@ -25,6 +25,9 @@ REPOSITORY = HERE.parent.parent.parent
 sys.path.insert(0, str(HERE))
 import bench_operator  # noqa: E402
 
+sys.path.insert(0, str(REPOSITORY / "perf" / "phase5"))
+import campaign_fixture  # noqa: E402
+
 sys.path.insert(0, str(REPOSITORY / "plane" / "validation"))
 import bending  # noqa: E402
 
@@ -405,19 +408,19 @@ def copy_operator_snapshot(destination, *, use_real_binary=False):
 
 
 def current_solver_campaign():
-    bench = bench_operator.bench
-    digest = bench.bending.sources_sha256()
-    for name, entry in bench.SOLVER_VERSIONS.items():
-        if entry["sources_sha256"] == digest:
-            return name, entry
-    raise AssertionError(f"current solver sources match no campaign: {digest}")
+    """Listed campaign of the current sources, else the test-only fixture."""
+    return campaign_fixture.current_campaign(
+        REPOSITORY / "plane" / "build" / "plane"
+    )
 
 
-def snapshot_provenance(snapshot, binary):
+def snapshot_provenance(snapshot, binary, campaign):
     code = (
         "import json, sys\n"
         f"sys.path.insert(0, {str(snapshot / 'perf' / 'phase5' / 'operator')!r})\n"
         "import bench_operator\n"
+        "bench = bench_operator.bench\n"
+        + campaign_fixture.patch_line(campaign) +
         f"env, prov = bench_operator.build_provenance("
         f"bench_operator.Path({str(binary)!r}))\n"
         "print(json.dumps(prov, sort_keys=True))\n"
@@ -449,7 +452,7 @@ class OperatorProvenanceWithoutPrivateHistory(unittest.TestCase):
         campaign, entry = current_solver_campaign()
         with tempfile.TemporaryDirectory() as folder:
             snapshot, binary = copy_operator_snapshot(folder)
-            prov = snapshot_provenance(snapshot, binary)
+            prov = snapshot_provenance(snapshot, binary, (campaign, entry))
             self.assertFalse(prov["git_available"])
             self.assertFalse(prov["pinned_base_commit_available"])
             self.assertEqual(prov["campaign"], campaign)
@@ -482,7 +485,7 @@ class OperatorProvenanceWithoutPrivateHistory(unittest.TestCase):
                 f"{entry['commit']}^{{commit}}",
             ], capture_output=True)
             self.assertNotEqual(missing.returncode, 0)
-            prov = snapshot_provenance(snapshot, binary)
+            prov = snapshot_provenance(snapshot, binary, (campaign, entry))
             self.assertTrue(prov["git_available"])
             self.assertFalse(prov["pinned_base_commit_available"])
             self.assertEqual(prov["campaign"], campaign)
@@ -493,14 +496,33 @@ class OperatorProvenanceWithoutPrivateHistory(unittest.TestCase):
             self.assertIsNotNone(prov["measured_head_commit"])
             bench_operator.bench.validate_solver_provenance(prov)
 
+    def test_unpatched_harness_refuses_unlisted_current_sources(self):
+        with tempfile.TemporaryDirectory() as folder:
+            snapshot, binary = copy_operator_snapshot(folder)
+            campaign_fixture.make_unlisted(snapshot)
+            out = Path(folder) / "report.json"
+            done = subprocess.run(
+                [sys.executable, "-I",
+                 str(snapshot / "perf" / "phase5" / "operator" /
+                     "bench_operator.py"),
+                 "--ny", "2", "--apps", "1", "--repeat", "1",
+                 "--binary", str(binary), "--out", str(out)],
+                cwd=snapshot, capture_output=True, text=True,
+                env=clean_operator_env(snapshot), timeout=120,
+            )
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertIn("diverge", done.stderr)
+            self.assertFalse(out.exists())
+
     def test_mutated_sources_are_refused_before_launch(self):
+        campaign, entry = current_solver_campaign()
         with tempfile.TemporaryDirectory() as folder:
             snapshot, binary = copy_operator_snapshot(
                 folder, use_real_binary=True
             )
             source = snapshot / "workspace.blood"
             source.write_text(source.read_text() + "# mutation\n")
-            prov = snapshot_provenance(snapshot, binary)
+            prov = snapshot_provenance(snapshot, binary, (campaign, entry))
             self.assertFalse(prov["solver_sources_hash_matches_pinned"])
             self.assertFalse(prov["solver_sources_verified"])
             self.assertEqual(prov["solver_sources_verification"],
@@ -510,11 +532,13 @@ class OperatorProvenanceWithoutPrivateHistory(unittest.TestCase):
                 bench_operator.bench.validate_solver_provenance(prov)
             out = Path(folder) / "report.json"
             done = subprocess.run(
-                [sys.executable, "-I",
-                 str(snapshot / "perf" / "phase5" / "operator" /
-                     "bench_operator.py"),
-                 "--ny", "2", "--apps", "1", "--repeat", "1",
-                 "--binary", str(binary), "--out", str(out)],
+                campaign_fixture.wrapped_command(
+                    snapshot / "perf" / "phase5" / "operator" /
+                    "bench_operator.py",
+                    (campaign, entry),
+                    ["--ny", "2", "--apps", "1", "--repeat", "1",
+                     "--binary", str(binary), "--out", str(out)],
+                ),
                 cwd=snapshot, capture_output=True, text=True,
                 env=clean_operator_env(snapshot), timeout=120,
             )
@@ -615,19 +639,21 @@ class RealOperatorIntegration(OperatorBase):
             snapshot, binary = copy_operator_snapshot(
                 folder, use_real_binary=True
             )
+            campaign, entry = current_solver_campaign()
             out = Path(folder) / "report.json"
             done = subprocess.run(
-                [sys.executable, "-I",
-                 str(snapshot / "perf" / "phase5" / "operator" /
-                     "bench_operator.py"),
-                 "--ny", "2", "--apps", "1", "--repeat", "1",
-                 "--binary", str(binary), "--out", str(out)],
+                campaign_fixture.wrapped_command(
+                    snapshot / "perf" / "phase5" / "operator" /
+                    "bench_operator.py",
+                    (campaign, entry),
+                    ["--ny", "2", "--apps", "1", "--repeat", "1",
+                     "--binary", str(binary), "--out", str(out)],
+                ),
                 cwd=snapshot, capture_output=True, text=True,
                 env=clean_operator_env(snapshot), timeout=180,
             )
             self.assertEqual(done.returncode, 0, done.stderr)
             report = json.loads(out.read_text())
-            campaign, entry = current_solver_campaign()
             self.assertTrue(report["passed"], report["failures"])
             provenance = report["provenance"]
             self.assertFalse(provenance["git_available"])

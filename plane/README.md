@@ -1040,10 +1040,16 @@ convergence order.
 
 ### Results
 
-Measured with `blood build` of the sources listed in `results.json`: `workspace.blood`,
-`fem/` and `plane/src/`, with the direct solver and the parallel PCG merged (SHA-256 of
-paths, lengths and contents `a5ae2b19745a2a3b...`; executable `b9d3893672450242...`).
-A test fails when the sources no longer match the recorded hash. Both reports record
+The six-level study was replayed with `blood build` of the sources listed in
+`results.json`: `workspace.blood`, `fem/` and `plane/src/`, with the direct solver and
+the parallel PCG merged (SHA-256 of paths, lengths and contents `c1ad589c14485d5a...`;
+executable `5167b37eee98b530...`). A test fails when the sources no longer match the
+recorded hash. Every physical value is bit-identical to the previous record on sources
+`a5ae2b19...`, archived as the
+[earlier six-level study](validation/history/results-a5ae2b19.json). The replay ran on a
+shared machine, so the tables below keep the timings and memory of the archived record.
+The combined 256 and 512 run was not replayed: it stays on sources `a5ae2b19...`
+(executable `b9d3893672450242...`). Both reports record
 `requested_thread_environment`; this field records the requested settings, not the
 active thread count. Earlier records on sources `c4380be4a5dc42bb...` are archived
 privately; their physical indicators are unchanged. The older records on sources `ab2ec602...` are archived as the
@@ -1111,7 +1117,7 @@ not zero.
 
 AMD Ryzen 7 3700X 8-Core Processor, 8 cores and 16 logical CPUs, 30 GiB RAM,
 Linux 7.0.0-48-generic x86_64, blood 0.0.22 (#22a8a91f, store vintage #97d9c993), Homebrew clang version 23.1.7,
-`--opt 2`, Python 3.15.3. The six-level run requested `CATORY_THREADS=1` and
+`--opt 2`, Python 3.15.3. The archived six-level run requested `CATORY_THREADS=1` and
 `BLOOD_THREADS=1`, 3 runs per mesh, byte-identical output. Wall time and peak memory
 cover the solver process only: reading the model, solving and writing results.
 
@@ -1121,7 +1127,7 @@ cover the solver process only: reading the model, solving and writing results.
   diagonal mesh family. It says nothing about distorted meshes, singularities, `nu`
   near 0.5, slender parts or mixed-material costs.
 - The machine was shared. Load averages over 1, 5 and 15 minutes were
-  1.0, 0.6, 0.4 before and 1.1, 0.9, 0.5 after the six-level run,
+  1.0, 0.6, 0.4 before and 1.1, 0.9, 0.5 after the archived six-level run,
   and 1.1, 0.9, 0.5 before and 3.5, 2.6, 1.3 after the combined run.
   These timings do not establish a speedup.
 - The combined [256 and 512 run](../perf/pcg/results/bending-integrated-ny512-t4.json) requested
@@ -1129,8 +1135,8 @@ cover the solver process only: reading the model, solving and writing results.
   physical indicators agree with the six-level run. At 1,051,650 dofs (1,051,647
   free) it reached a recomputed relative residual of 4.63e-10 in 12,508 iterations,
   with wall time 175.25 s, CPU time 677.74 s and peak RSS 599.8 MiB. Other Python
-  checks ran on the same host during this measurement. Both studies
-  used the same executable and sources. The requested settings alone do not
+  checks ran on the same host during this measurement. It used the same executable
+  and sources as the archived six-level run. The requested settings alone do not
   establish the active thread count.
 - The earlier [four-thread regression](validation/bending-ny512-t4.json)
   reached 1,051,647 free dofs with a recomputed relative residual of 4.63e-10.
