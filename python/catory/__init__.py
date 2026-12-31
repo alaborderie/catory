@@ -83,6 +83,10 @@ from .harmonic_quadratic import (MAX_FREE_DOFS, MAX_FREQUENCIES,
                                  solve_harmonic_q8, solve_harmonic_t10,
                                  solve_harmonic_t6)
 from .material import Material
+from .materials import (ALUMINUM_6061_T6, CONCRETE_C30_37, COPPER_C11000,
+                        EngineeringMaterial, GLASS_SODA_LIME, STEEL_S355,
+                        TITANIUM_TI6AL4V, material_from_bulk_shear,
+                        material_from_lame, material_from_young_poisson)
 from .mesh import CellGroup, Mesh, box, rectangle
 from .mesh_refine import (MAX_OUTPUT_CELLS, MAX_REFINEMENT_LEVELS,
                           h8_to_t4, q4_to_t3, refine_h8, refine_q4,
@@ -269,4 +273,9 @@ __all__ = [
     "solve_truss_harmonic_2d", "solve_truss_harmonic_3d",
     "solve_truss_modal_2d", "solve_truss_modal_3d",
     "t3_to_t6", "t4_to_t10", "t_section", "tube_section",
+    "ALUMINUM_6061_T6", "CONCRETE_C30_37", "COPPER_C11000",
+    "EngineeringMaterial", "GLASS_SODA_LIME", "STEEL_S355",
+    "TITANIUM_TI6AL4V",
+    "material_from_bulk_shear", "material_from_lame",
+    "material_from_young_poisson",
 ]
