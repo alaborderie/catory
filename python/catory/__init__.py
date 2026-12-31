@@ -32,6 +32,10 @@ from .frame2d import (FrameElementResult2D, FrameMember2D, FrameResult2D,
                       solve_frame_2d)
 from .frame3d import (FrameElementResult3D, FrameMember3D, FrameResult3D,
                       solve_frame_3d)
+from .frame_buckling import (FrameBucklingMode2D, FrameBucklingResult2D,
+                             solve_frame_buckling_2d)
+from .frame_modal import (FrameModalMember2D, FrameModalResult2D, FrameMode2D,
+                          solve_frame_modal_2d)
 from .gmsh import read_gmsh
 from .h8 import H8Result, MeshH8, box_h8, solve_h8
 from .harmonic import (HarmonicResult, HarmonicStep, solve_harmonic_2d,
@@ -42,9 +46,11 @@ from .modal import (ModeShape, ModalResult, modal_2d_from_model,
                     solve_modal_2d)
 from .modal3d import (ModeShape3D, ModalResult3D, modal_3d_from_model,
                       solve_modal_3d)
+from .modal_h8 import H8ModalResult, H8ModeShape, solve_modal_h8
 from .models import PlaneModel, SolidModel, ThermalModel
 from .plastic import PlasticHistory, PlasticMaterial, PlasticState, PlasticStep
 from .q4 import MeshQ4, Q4Result, rectangle_q4, solve_q4
+from .q8 import MeshQ8, Q8Result, q4_to_q8, solve_q8
 from .quality import ElementQuality, MeshQualityReport, mesh_quality
 from .results import (At2ElementRecord, At2FractionRecord, At2NodeRecord,
                       ConvectionResult, FractionRecord, FrictionFractionRecord,
@@ -59,6 +65,8 @@ from .stress import (PrincipalStress2D, PrincipalStress3D,
                      principal_stresses_2d, principal_stresses_3d)
 from .t6 import MeshT6, T6Result, solve_t6, t3_to_t6
 from .t10 import MeshT10, T10Result, solve_t10, t4_to_t10
+from .truss import (TrussElementResult, TrussMember, TrussResult,
+                    solve_truss_2d, solve_truss_3d)
 
 __all__ = [
     "At2ElementRecord", "At2FractionRecord", "At2NodeRecord",
@@ -78,29 +86,37 @@ __all__ = [
     "FiniteStrainBar",
     "FiniteStrainElement", "FiniteStrainElementState", "FiniteStrainHistory",
     "FiniteStrainNodeState", "FiniteStrainStep", "FractionRecord",
-    "FrameElementResult2D", "FrameElementResult3D", "FrameMember2D",
-    "FrameMember3D", "FrameResult2D", "FrameResult3D",
+    "FrameBucklingMode2D", "FrameBucklingResult2D", "FrameElementResult2D",
+    "FrameElementResult3D", "FrameMember2D", "FrameMember3D",
+    "FrameModalMember2D", "FrameModalResult2D", "FrameMode2D",
+    "FrameResult2D", "FrameResult3D",
     "FrictionFractionRecord",
-    "FrictionNodeRecord", "H8Result", "HarmonicResult", "HarmonicStep",
+    "FrictionNodeRecord", "H8ModalResult", "H8ModeShape", "H8Result",
+    "HarmonicResult", "HarmonicStep",
     "HyperelasticFractionRecord", "InputRejected",
     "Material", "MazarsElementRecord", "MazarsFractionRecord",
-    "MechanicalResult", "Mesh", "MeshH8", "MeshQ4", "MeshQualityReport",
+    "MechanicalResult", "Mesh", "MeshH8", "MeshQ4", "MeshQ8",
+    "MeshQualityReport",
     "MeshT10", "MeshT6", "ModalResult", "ModalResult3D", "ModeShape",
     "ModeShape3D", "ModelError",
     "OutputError", "PlaneModel",
     "PlasticChain", "PlasticHistory", "PlasticMaterial", "PlasticState", "PlasticStep",
-    "PrincipalStress2D", "PrincipalStress3D", "Q4Result",
+    "PrincipalStress2D", "PrincipalStress3D", "Q4Result", "Q8Result",
     "SolidFractionRecord", "SolidFrictionFractionRecord",
     "SolidFrictionNodeRecord", "SolidHyperelasticFractionRecord", "SolidModel",
     "SolveFailed", "SolverError", "T10Result", "T6Result", "ThermalModel",
     "ThermalResult", "ThermalStepResult", "ThermalTransientResult",
-    "TransientResult2D", "TransientResult3D", "box", "box_h8",
+    "TransientResult2D", "TransientResult3D",
+    "TrussElementResult", "TrussMember", "TrussResult",
+    "box", "box_h8",
     "element_principal_stresses", "mesh_quality",
     "modal_2d_from_model", "modal_3d_from_model", "nodal_stress_average",
     "principal_stresses_2d", "principal_stresses_3d", "read_gmsh",
-    "rectangle", "rectangle_q4", "solve_buckling_2d", "solve_buckling_3d",
-    "solve_frame_2d", "solve_frame_3d", "solve_h8", "solve_harmonic_2d",
-    "solve_harmonic_3d", "solve_modal_2d", "solve_modal_3d", "solve_q4",
-    "solve_t10", "solve_t6", "solve_transient_2d",
-    "solve_transient_3d", "t3_to_t6", "t4_to_t10",
+    "q4_to_q8", "rectangle", "rectangle_q4", "solve_buckling_2d",
+    "solve_buckling_3d", "solve_frame_2d", "solve_frame_3d",
+    "solve_frame_buckling_2d", "solve_frame_modal_2d", "solve_h8",
+    "solve_harmonic_2d", "solve_harmonic_3d", "solve_modal_2d",
+    "solve_modal_3d", "solve_modal_h8", "solve_q4", "solve_q8", "solve_t10",
+    "solve_t6", "solve_transient_2d", "solve_transient_3d", "solve_truss_2d",
+    "solve_truss_3d", "t3_to_t6", "t4_to_t10",
 ]

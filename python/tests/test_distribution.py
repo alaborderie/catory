@@ -43,6 +43,8 @@ MODULES = {
     "catory/finite_strain.py",
     "catory/frame2d.py",
     "catory/frame3d.py",
+    "catory/frame_buckling.py",
+    "catory/frame_modal.py",
     "catory/gmsh.py",
     "catory/h8.py",
     "catory/harmonic.py",
@@ -50,16 +52,19 @@ MODULES = {
     "catory/mesh.py",
     "catory/modal.py",
     "catory/modal3d.py",
+    "catory/modal_h8.py",
     "catory/models.py",
     "catory/plastic.py",
     "catory/polygon.py",
     "catory/q4.py",
+    "catory/q8.py",
     "catory/quality.py",
     "catory/reinforced.py",
     "catory/results.py",
     "catory/stress.py",
     "catory/t10.py",
     "catory/t6.py",
+    "catory/truss.py",
 }
 
 
