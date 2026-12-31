@@ -5041,6 +5041,186 @@ class FrictionContact(Base):
             self.close(value, 0.0, 20.0, 1e-8)
 
 
+def holed_panel(n, radius=0.07, side=0.45, length=0.8):
+    """Quarter of a `2 side` by `2 length` plate with a central hole: `n` cells
+    around the arc and from the hole to the square of side `side`, finer at the
+    hole, then a structured strip up to `length`."""
+    nodes, elements = [], []
+    for i in range(n + 1):
+        angle = i * math.pi / (2 * n)
+        inner = (0.0 if i == n else radius * math.cos(angle),
+                 0.0 if i == 0 else radius * math.sin(angle))
+        outer = ((side, 2 * side * i / n) if 2 * i <= n
+                 else (0.0 if i == n else 2 * side * (1 - i / n), side))
+        for j in range(n + 1):
+            s = math.expm1(2 * j / n) / math.expm1(2)
+            nodes.append(outer if j == n else
+                         tuple(p + s * (q - p) for p, q in zip(inner, outer)))
+    for i in range(n):
+        for j in range(n):
+            a = i * (n + 1) + j
+            b, c, d = a + 1, a + n + 2, a + n + 1
+            elements += ([(a, b, c), (a, c, d)] if (i + j) % 2 == 0
+                         else [(a, b, d), (b, c, d)])
+    columns, rows = n // 2, round(n / 2 * (length - side) / side)
+    below = [(n - c) * (n + 1) + n for c in range(columns + 1)]
+    for j in range(1, rows + 1):
+        y = length if j == rows else side + (length - side) * j / rows
+        above = list(range(len(nodes), len(nodes) + columns + 1))
+        nodes += [(nodes[k][0], y) for k in below]
+        for i in range(columns):
+            a, b, c, d = below[i], below[i + 1], above[i + 1], above[i]
+            elements += ([(a, b, c), (a, c, d)] if (i + j) % 2
+                         else [(a, b, d), (b, c, d)])
+        below = above
+    return nodes, elements
+
+
+class FineMeshResolution(Base):
+    """Equilibria finer than binary64 displacements can resolve to the primary
+    Newton floor: the residual left is the storage rounding of `u`."""
+
+    def pulled(self, nodes, elements, sigma, t):
+        """Symmetry on x = 0 and y = 0, uniform traction `sigma` on the top."""
+        height = max(y for _, y in nodes)
+        fixes = {(n, 0): 0.0 for n, (x, _) in enumerate(nodes) if x == 0.0}
+        fixes.update({(n, 1): 0.0 for n, (_, y) in enumerate(nodes) if y == 0.0})
+        top = sorted((x, n) for n, (x, y) in enumerate(nodes) if y == height)
+        forces = {(n, 1): 0.0 for _, n in top}
+        for (x0, a), (x1, b) in zip(top, top[1:]):
+            forces[(a, 1)] += 0.5 * sigma * t * (x1 - x0)
+            forces[(b, 1)] += 0.5 * sigma * t * (x1 - x0)
+        return fixes, forces
+
+    def test_elastic_fine_hole_through_newton_matches_the_linear_solve(self):
+        nodes, elements = holed_panel(64)
+        sigma, t = 60e6, 0.004
+        fixes, forces = self.pulled(nodes, elements, sigma, t)
+        linear, linear_elements, _ = self.solve(nodes, elements, fixes, forces,
+                                                205e9, 0.29, t)
+        size = max(abs(row[3]) for row in linear)
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options):
+                result = run(model_text(nodes, elements, fixes, forces, 205e9, 0.29, t,
+                                        plastic=(1e12, 1e9)), options)
+                self.assertEqual(result.returncode, 0, result.stderr[-400:])
+                out, out_elements, _ = parse(result.stdout)
+                for got, want in zip(out, linear):
+                    self.close(got[2], want[2], size, 1e-9)
+                    self.close(got[3], want[3], size, 1e-9)
+                # Finite-width stress concentration, Heywood: net section
+                # 2 + (1 - d/W)^3; here within 2 percent of the peak element.
+                ratio = 0.07 / 0.45
+                gross = (2 + (1 - ratio) ** 3) / (1 - ratio)
+                peak = max(row[1] for row in out_elements)
+                self.close(peak / sigma, gross, gross, 0.02)
+
+    def test_strip_unloads_in_fine_steps_to_the_closed_form_plastic_strain(self):
+        # The unloaded strip is stress free but stretched by the plastic strain,
+        # so every free equation, loaded ones included, sits at the resolution
+        # of a displacement far larger than the remaining strain increments.
+        nodes, elements = grid(8, 24, 0.3, 0.9)
+        sigma, t, sy, h = 300e6, 0.002, 250e6, 1.5e9
+        fixes, forces = self.pulled(nodes, elements, sigma, t)
+        fractions = [0.5, 1.0] + [1 - k / 40 for k in range(1, 41)]
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options):
+                result = run(model_text(nodes, elements, fixes, forces, 200e9, 0.3, t,
+                                        plastic=(sy, h), fractions=fractions), options)
+                self.assertEqual(result.returncode, 0, result.stderr[-400:])
+                out, out_elements, _ = parse(result.stdout)
+                plastic = (sigma - sy) / h
+                for (x, y), row in zip(nodes, out):
+                    self.close(row[2], -0.5 * plastic * x, plastic * 0.9, 1e-9)
+                    self.close(row[3], plastic * y, plastic * 0.9, 1e-9)
+                for row in out_elements:
+                    for value in row[:3]:
+                        self.close(value, 0.0, sigma, 1e-9)
+
+    def test_a_load_below_the_resolution_of_the_displacements_is_refused(self):
+        # Storage rounding explains these residuals, but they are 82 and 73
+        # percent of the nodal loads: a tiny load on a body shifted by one, and
+        # the end of an unloading after yielding.
+        nodes = [(0, 0), (1, 0), (0, 1), (-1, 0)]
+        elements = [(0, 1, 2), (0, 2, 3)]
+        for young, nu, sy, h, shift, load, last in (
+                (2.0, 0.0, 100.0, 0.0, 1.0625, 1.2212453270876723e-16, 1 - 2 ** -50),
+                (200e9, 0.3, 250e6, 100e6, 0.0, 150e6, 4.7e-14)):
+            fixes = {(0, 0): shift, (2, 0): shift, (0, 1): 0.0, (1, 1): 0.0, (3, 1): 0.0}
+            if shift:
+                fixes[(2, 1)] = 0.0
+            text = model_text(nodes, elements, fixes, {(1, 0): load, (3, 0): -load},
+                              young, nu, 1.0, plastic=(sy, h), fractions=[1.0, last])
+            for options in ((), ("--direct",)):
+                with self.subTest(young=young, options=options):
+                    result = run(text, options)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("line search", result.stderr)
+
+    def test_a_free_node_cannot_keep_a_residual_comparable_to_the_loads(self):
+        # The loaded nodes balance exactly, but the shift by 1.0625 hides the
+        # answer of the unloaded nodes: they would keep half of the load.
+        nodes = [(i, j) for j in range(2) for i in range(6)]
+        elements = [t for i in range(5) for t in ((i, i + 1, i + 7), (i, i + 7, i + 6))]
+        load = 2 ** -51
+        forces = {(n, 0): load if n % 6 == 1 else -load for n in (1, 4, 7, 10)}
+        for shift in (1.0625, 0.0):
+            fixes = {(n, 1): 0.0 for n in range(12)}
+            fixes.update({(n, 0): shift for n in (0, 5, 6, 11)})
+            text = model_text(nodes, elements, fixes, forces, 2.0, 0.0, 1.0,
+                              plastic=(100.0, 0.0))
+            for options in ((), ("--direct",)):
+                with self.subTest(shift=shift, options=options):
+                    result = run(text, options)
+                    if shift:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("line search", result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr[-400:])
+
+    def test_a_large_load_elsewhere_does_not_excuse_a_weak_response(self):
+        # The same strip with a triangle attached to one node and pulled along
+        # y: it adds no axial force. Five equal bars between fixed ends give a
+        # central stress of -4/5 of the nodal load.
+        nodes = [(i, j) for j in range(2) for i in range(6)] + [(2, 2), (3, 2)]
+        elements = [t for i in range(5) for t in ((i, i + 1, i + 7), (i, i + 7, i + 6))]
+        elements.append((8, 13, 12))
+        load = 2 ** -51
+        forces = {(n, 0): load if n % 6 == 1 else -load for n in (1, 4, 7, 10)}
+        forces[(12, 1)] = 2 ** -20
+        for shift in (1.0625, 0.0):
+            fixes = {(n, 1): 0.0 for n in (*range(12), 13)}
+            fixes.update({(n, 0): shift for n in (0, 5, 6, 11)})
+            text = model_text(nodes, elements, fixes, forces, 2.0, 0.0, 1.0,
+                              plastic=(100.0, 0.0))
+            for options in ((), ("--direct",)):
+                with self.subTest(shift=shift, options=options):
+                    result = run(text, options)
+                    if shift:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("line search", result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr[-400:])
+                        for row in parse(result.stdout)[1][4:6]:
+                            self.close(row[0], -0.8 * load, load, 1e-9)
+
+    def test_an_earlier_fraction_does_not_excuse_a_small_nonzero_target(self):
+        # At 1e-10 the stored displacements leave stresses wrong by up to 37
+        # percent; the large forces of the first fraction must not hide it.
+        nodes = [(i, j) for j in range(2) for i in range(6)]
+        elements = [t for i in range(5) for t in ((i, i + 1, i + 7), (i, i + 7, i + 6))]
+        fixes = {(n, 1): 0.0 for n in range(12)}
+        fixes.update({(n, 0): 1.0625 + (n % 6) * 2 ** -52 for n in (0, 5, 6, 11)})
+        for fractions in ([1e-10], [1.0, 1e-10]):
+            text = model_text(nodes, elements, fixes, {}, 2.0, 0.0, 1.0,
+                              plastic=(100.0, 0.0), fractions=fractions)
+            for options in ((), ("--direct",)):
+                with self.subTest(fractions=fractions, options=options):
+                    result = run(text, options)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("fraction 1e-10", result.stderr)
+
+
 class ByteIdentity(unittest.TestCase):
     """Linear models must keep the exact stdout bytes recorded from the
     21916da solver, the last purely linear public engine. The golden files

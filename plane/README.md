@@ -513,9 +513,26 @@ contact `(T, N)` values live in the diagnostics above.
   runs. When the chase demonstrably stalls — the line search cannot reduce
   the component norm, or the 50-iteration cap is reached — a noise relief
   accepts the state only if every dof still failing the primary rule is
-  force-free and at or below the rounding scale of its own strain and
-  stress evaluation; a dof with external action, or any dof above its own
-  noise, keeps the primary requirement and the run fails honestly. The
+  at the resolution of binary64 by one of two bounds. The first covers
+  the evaluation: the dof is force-free and at or below the rounding
+  scale of its own strain and stress evaluation. The second covers the
+  storage of `u`: the dof is at or below `eps/2 * sum_j |K_ij| |u_j|`,
+  with `K` the consistent tangent, `j` over the free dofs and
+  `eps = 2^-52`. A displacement is stored to within `eps/2 * |u_j|`, so
+  even the correctly rounded solution can carry that residual, and a
+  Newton correction below it is rounded away. On fine meshes it exceeds
+  the `1.5e-13` force-term floor, and it can exceed the evaluation scale,
+  which depends on displacement differences and not on `u` itself. The second
+  bound applies only if the residual is also at most `1e-8` of the force
+  through the node: the larger, over its two axes, of the summed absolute
+  element forces, and never more than the dof's own load when it has one.
+  The scale is local, so a large load elsewhere in the body does not excuse
+  a weak response that the displacements cannot resolve. It does not
+  certify a response `1e-8` times smaller than another force through the
+  same node. When every load and prescribed displacement is back to zero,
+  the largest force the node held at an accepted fraction counts too,
+  because a full unloading leaves nothing else to compare with. A dof above both bounds
+  keeps the primary requirement and the run fails. The
   stress noise is `16 eps E/(1-nu) * (sum_i (|gx_i| + |gy_i|))
   * (max_i |u_i - u_0| / size)` with the dimensionless size-scaled T3
   gradients and corner-0 displacement differences, and the nodal force
@@ -527,10 +544,9 @@ contact `(T, N)` values live in the diagnostics above.
   stays per dof against its target and force terms. During the line
   search, `step_improves` uses component noise norms as a floor for any
   unconverged component, including components containing loaded dofs,
-  but noise alone cannot justify an unchanged iterate. After a stall,
-  `stalled_at_noise` uses per-dof noise for final relief only: a dof
-  failing the primary rule must be force-free and at or below its own
-  noise, while a loaded or above-noise dof is refused. The reported
+  but noise alone cannot justify an unchanged iterate. The storage bound
+  is used only by `stalled_at_noise`, after a stall, so it does not change
+  which steps the line search takes. The reported
   residual norm stays per connected
   component, `||r||_c / ||r_initial||_c`, robust against one slowly
   converging dof. The line search tries at most 40 step lengths per
@@ -1089,9 +1105,10 @@ convergence order.
 
 The six-level study was replayed with `blood build` of the sources listed in
 `results.json`: `workspace.blood`, `fem/` and `plane/src/`, with the direct solver and
-the parallel PCG merged (SHA-256 of paths, lengths and contents `ceb88fa8b4366b47...`;
-executable `21af33f8fd17add5...`). A test fails when the sources no longer match the
+the parallel PCG merged (SHA-256 of paths, lengths and contents `b0370dd3a4e03866...`;
+executable `bd6818b24f72681f...`). A test fails when the sources no longer match the
 recorded hash. Every physical value is bit-identical to the records on sources
+`ceb88fa8...` ([archived replay](validation/history/results-ceb88fa8.json)),
 `bb320ad9...` ([archived replay](validation/history/results-bb320ad9.json)),
 `c1ad589c...` ([archived replay](validation/history/results-c1ad589c.json)) and
 `a5ae2b19...`, archived as the

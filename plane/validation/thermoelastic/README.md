@@ -25,8 +25,9 @@ Sur la base courante :
   hypothèses, seuils et empreintes des sources et des binaires.
 - `results.json` a été rejoué le 31 décembre 2026 sur les sources présentes :
   toutes les valeurs physiques sont identiques au bit près, seules les
-  empreintes des sources et des binaires changent. Les trois rapports
+  empreintes des sources et des binaires changent. Les quatre rapports
   précédents sont archivés sous
+  [`history/thermoelastic-a8926302.json`](../history/thermoelastic-a8926302.json),
   [`history/thermoelastic-8a8b5edb.json`](../history/thermoelastic-8a8b5edb.json),
   [`history/thermoelastic-1c3de4b5.json`](../history/thermoelastic-1c3de4b5.json) et
   [`history/thermoelastic-fbec1a2e.json`](../history/thermoelastic-fbec1a2e.json).

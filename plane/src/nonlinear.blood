@@ -14,6 +14,9 @@ const NEWTON_MAX: u64 = 50
 /// stress level vanishes (elastic unloading to zero load); the rounding floor
 /// 1.5e-14 of the force terms still bounds the last iteration.
 const NEWTON_TARGET: f64 = 1e-14
+/// Largest residual that an equation may keep at the storage rounding of `u`,
+/// relative to the force `relief_scale` gives it (fem ACCEPT = 1e-8).
+const NEWTON_STORAGE_RELIEF: f64 = 1e-8
 
 /// Rounding floor on the free residual, relative to the sum of absolute
 /// element force contributions and applied forces (fem ROUNDING = 1.5e-14).
@@ -225,6 +228,8 @@ fn evaluate(
         // floor: judge_free is unchanged and does not use it; step_improves
         // uses component noise norms for loaded and unloaded dofs, while
         // stalled_at_noise admits only force-free dofs below it after a stall.
+        // It does not cover how precisely u itself is stored; that bound is
+        // representation_floor.
         // It never depends on another dof's load.
         let first = model.conn[3 * e]
         let travel = 0.0
@@ -369,29 +374,94 @@ fn step_improves(
     progress
 }
 
-/// Noise relief after a stalled chase: true when every dof that fails the
-/// primary acceptance is force-free and sits at or below the rounding scale
-/// of its own strain and stress evaluation. A dof with external action, or
-/// any dof above its own noise, keeps the primary requirement and the run
-/// fails honestly.
+/// Free residual that the binary64 storage of `u` can leave on each equation,
+/// in newtons: `eps / 2 * sum_j |K_ij| |u_j|` over the free `j`, with `K` the
+/// consistent tangent (`stiffness` times the CSR `k`). A free displacement is
+/// stored to within half a unit in its last place, at most `eps / 2 * |u_j|`,
+/// so even the correctly rounded solution can carry that residual, and a
+/// Newton correction below it is rounded away. Prescribed values are data of
+/// the problem and contribute nothing.
+fn representation_floor(
+    k: fem.Csr, fixed: [bool], u: [f64], stiffness: fem.Wide,
+) -> Vec<f64> fails { NonlinearError } {
+    let moved = fem.zeros(u.len())
+    for i in 0..u.len() {
+        if !fixed[i] { moved[i] = u[i] }
+    }
+    let floor = fem.zeros(u.len())
+    for i in 0..u.len() {
+        if fixed[i] { continue }
+        let sum = fem.magnitude(k, moved.view_of(), i)
+        let value = fem.wide(0.5 * NEWTON_MACHINE_EPS * sum).times(stiffness).value()
+        // An infinite bound would admit anything.
+        if !std.f64.is_finite(value) {
+            fail NonlinearError { fraction: 0.0, iteration: 0, reason: "non-finite displacement rounding scale" }
+        }
+        floor[i] = value
+    }
+    floor
+}
+
+/// Force passing through the node of each dof: the larger of the absolute
+/// element force sums (`terms` of the evaluation, without the applied loads) on
+/// its axes. A node keeps one scale for its axes because a uniaxial field
+/// leaves nothing but rounding on the transverse one.
+fn node_forces(terms: [f64]) -> Vec<f64> {
+    let forces = fem.zeros(terms.len())
+    for i in 0..terms.len() {
+        let first = i - i % DIM
+        for axis in 0..DIM { forces[i] = std.num.max(forces[i], terms[first + axis]) }
+    }
+    forces
+}
+
+/// Force that each equation answers for in the storage relief: what passes
+/// through its node, and no more than its own load when it has one. The scale
+/// stays local, because a force found elsewhere in the body would hide a weak
+/// response here. `held` is a floor on the node force: the driver gives the
+/// forces of the accepted fractions when every load and prescribed displacement
+/// is back to zero, where nothing else is left to compare with, and zero
+/// otherwise. The initial residual is no scale: a prescribed rigid shift makes
+/// it large while the body carries nothing.
+fn relief_scale(external: [f64], terms: [f64], held: [f64]) -> Vec<f64> {
+    let scale = node_forces(terms)
+    for i in 0..scale.len() {
+        scale[i] = std.num.max(scale[i], held[i])
+        if external[i] != 0.0 { scale[i] = std.num.min(scale[i], std.f64.abs(external[i])) }
+    }
+    scale
+}
+
+/// Relief after a stalled chase: true when every dof that fails the primary
+/// acceptance is at the resolution of binary64 by one of two bounds. A
+/// force-free dof may sit at or below the rounding scale of its own strain and
+/// stress evaluation (`noise`). Any dof may sit at or below what the storage of
+/// the displacements leaves (`representation`), provided that it is also at most
+/// 1e-8 of the force it answers for (`scale`, from `relief_scale`): storage
+/// rounding explains a residual, it does not balance a load `u` cannot resolve.
+/// Anything else keeps the primary requirement and the run fails honestly.
 fn stalled_at_noise(
     residual: [f64], reference: [f64], terms: [f64], noise: [f64],
-    external: [f64], fixed: [bool],
+    representation: [f64], scale: [f64], external: [f64], fixed: [bool],
 ) -> bool fails { NonlinearError } {
     let count = residual.len()
     for i in 0..count {
         if fixed[i] { continue }
         if !std.f64.is_finite(residual[i]) || !std.f64.is_finite(terms[i])
-            || !std.f64.is_finite(reference[i]) || !std.f64.is_finite(noise[i]) {
+            || !std.f64.is_finite(reference[i]) || !std.f64.is_finite(noise[i])
+            || !std.f64.is_finite(representation[i]) || !std.f64.is_finite(scale[i]) {
             fail NonlinearError { fraction: 0.0, iteration: 0, reason: "non-finite residual" }
         }
         let allowed = std.num.max(
             NEWTON_TARGET * std.f64.abs(reference[i]),
             NEWTON_ROUNDING * terms[i],
         )
-        if !(std.f64.abs(residual[i]) <= allowed) {
-            if external[i] != 0.0 { return false }
-            if !(std.f64.abs(residual[i]) <= noise[i]) { return false }
+        let magnitude = std.f64.abs(residual[i])
+        if !(magnitude <= allowed) {
+            let at_evaluation = external[i] == 0.0 && magnitude <= noise[i]
+            let at_storage = magnitude <= representation[i]
+                && magnitude <= NEWTON_STORAGE_RELIEF * scale[i]
+            if !(at_evaluation || at_storage) { return false }
         }
     }
     true
@@ -416,6 +486,10 @@ pub fn solve_plastic(
     let parts = fem.components(graph, model.fixed.view_of())
     let stiffness = fem.wide(model.reference_young).times(fem.wide(model.thickness))
     let prescribed_zero = fem.zeros(dofs)
+    // Largest node forces over the accepted fractions, and the null floor
+    // that replaces them while the target is not zero.
+    let peak = fem.zeros(dofs)
+    let no_peak = fem.zeros(dofs)
     let fraction_count = if model.fractions.is_empty() { 1u64 } else { model.fractions.len() }
     let final_fraction = if model.fractions.is_empty() { 1.0 } else { model.fractions[fraction_count - 1] }
 
@@ -501,8 +575,13 @@ pub fn solve_plastic(
                 break
             } else {
                 if iteration >= NEWTON_MAX {
+                    let tangent = try { assemble_tangent(model, triangles, evaluation_now.tangents.view_of())? } catch {
+                        err => fail fail_eval(err, fraction, iteration)
+                    }
                     let relaxed = try {
-                        stalled_at_noise(evaluation_now.residual.view_of(), reference.view_of(), terms.view_of(), evaluation_now.noise.view_of(), external.view_of(), model.fixed.view_of())?
+                        let representation = representation_floor(tangent, model.fixed.view_of(), u.view_of(), stiffness)?
+                        let scale = relief_scale(external.view_of(), evaluation_now.terms.view_of(), if zero_target { peak.view_of() } else { no_peak.view_of() })
+                        stalled_at_noise(evaluation_now.residual.view_of(), reference.view_of(), terms.view_of(), evaluation_now.noise.view_of(), representation.view_of(), scale.view_of(), external.view_of(), model.fixed.view_of())?
                     } catch {
                         err => fail NonlinearError { fraction, iteration, reason: err.reason }
                     }
@@ -608,7 +687,9 @@ pub fn solve_plastic(
                 }
                 if !accepted_step {
                     let relaxed = try {
-                        stalled_at_noise(evaluation_now.residual.view_of(), reference.view_of(), terms.view_of(), evaluation_now.noise.view_of(), external.view_of(), model.fixed.view_of())?
+                        let representation = representation_floor(tangent, model.fixed.view_of(), u.view_of(), stiffness)?
+                        let scale = relief_scale(external.view_of(), evaluation_now.terms.view_of(), if zero_target { peak.view_of() } else { no_peak.view_of() })
+                        stalled_at_noise(evaluation_now.residual.view_of(), reference.view_of(), terms.view_of(), evaluation_now.noise.view_of(), representation.view_of(), scale.view_of(), external.view_of(), model.fixed.view_of())?
                     } catch {
                         err => fail NonlinearError { fraction, iteration: next_iteration, reason: err.reason }
                     }
@@ -668,6 +749,8 @@ pub fn solve_plastic(
             err => fail NonlinearError { fraction, iteration, reason: err.reason }
         }
         let accepted = final_outcome.1
+        let held = node_forces(converged_evaluation.terms.view_of())
+        for i in 0..dofs { peak[i] = std.num.max(peak[i], held[i]) }
         iterations_out = iteration
         residual_out = accepted
         let tangent = try { assemble_tangent(model, triangles, converged_evaluation.tangents.view_of())? } catch {

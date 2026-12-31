@@ -94,6 +94,8 @@ LATER_REPLACED_SOURCES = (
     "plane/src/main.blood",
     "plane/src/mechanism.blood",
     "plane/src/model.blood",
+    "plane/src/nonlinear.blood",
+    "plane/src/plastic_tests.blood",
 )
 LATER_ADDED_SOURCES = (
     "plane/src/at2_stability.blood",
@@ -185,6 +187,8 @@ PINNED_SHA256 = {
         "2e0a2cfd72941a01615628a87e1ae86c8fc86d999edac820de5f7ba624ab2ae9"
     ),
     "plane/src/model.blood": PLANE_STRAIN_REPLACED_SHA256["plane/src/model.blood"],
+    "plane/src/nonlinear.blood": J2_REPLACED_SHA256["plane/src/nonlinear.blood"],
+    "plane/src/plastic_tests.blood": J2_REPLACED_SHA256["plane/src/plastic_tests.blood"],
 }
 HISTORY_ROOT = Path(__file__).resolve().parent / "history" / HISTORY_TAG
 PINNED_ROOT = Path(__file__).resolve().parent / "history" / PINNED_TAG

@@ -280,6 +280,8 @@ actuel. Une évolution ultérieure de ces fichiers ne demande donc rien.
 | `plane/src/main.blood` | `5c7c1ea8a49b8584381c17c6b53798f4614057f3c1e4ea87c209ce2410ad591c` |
 | `plane/src/mechanism.blood` | `2e0a2cfd72941a01615628a87e1ae86c8fc86d999edac820de5f7ba624ab2ae9` |
 | `plane/src/model.blood` | `aa462cebb6b9f557fc76c58eb4a8f4da1da5a2a63d7384d9cc30e1cf47ec965f` |
+| `plane/src/nonlinear.blood` | `5b9c4e4fcb81d5ee9fbe144570878ef16c922a1d98c5a5f67a38529bf5c5c55b` |
+| `plane/src/plastic_tests.blood` | `75bdb3276eb209161ead076975de38723b7d24f05f44fa06ece6fd1b495294ac` |
 
 Trois sources ajoutées depuis sont retirées de la vue :
 `plane/src/at2_stability.blood`, `plane/src/axisymmetric.blood` et
@@ -373,7 +375,7 @@ interdits dans les sources et les fixtures, y compris sur les répertoires
 et le parent `history/`.
 
 Une archive distincte passée à `--source` doit fournir ses propres fixtures,
-sept sous `history/c4380be4/` et neuf sous `history/a5ae2b19/`, dans
+sept sous `history/c4380be4/` et onze sous `history/a5ae2b19/`, dans
 `plane/tests/first2/`. Leur contrôle précède toute
 écriture et s'applique aussi à `--self-check`. Aucun fichier ou répertoire
 supplémentaire n'est admis dans cet inventaire. Seule l'API interne appelée

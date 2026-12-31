@@ -727,17 +727,17 @@ test "nonlinear noise branches of step_improves and stalled_at_noise reject load
         }
         let within = stalled_at_noise(
             half.view_of(), reference.view_of(), terms.view_of(),
-            evaluation.noise.view_of(), unloaded.view_of(), fixed.view_of(),
+            evaluation.noise.view_of(), zero.view_of(), zero.view_of(), unloaded.view_of(), fixed.view_of(),
         )?
         assert within
         let above = stalled_at_noise(
             twice.view_of(), reference.view_of(), terms.view_of(),
-            evaluation.noise.view_of(), unloaded.view_of(), fixed.view_of(),
+            evaluation.noise.view_of(), zero.view_of(), zero.view_of(), unloaded.view_of(), fixed.view_of(),
         )?
         assert !above
         let loaded_half = stalled_at_noise(
             half.view_of(), reference.view_of(), terms.view_of(),
-            evaluation.noise.view_of(), loaded.view_of(), fixed.view_of(),
+            evaluation.noise.view_of(), zero.view_of(), zero.view_of(), loaded.view_of(), fixed.view_of(),
         )?
         assert !loaded_half
 
@@ -780,4 +780,149 @@ test "nonlinear noise branches of step_improves and stalled_at_noise reject load
         )?
         assert converged_skip
     }
+}
+
+/// Two by two cells of side 1, boundary nodes prescribed by the uniform
+/// uniaxial strain field, centre node 5 free and force-free.
+fn nl_patch_model() -> Model fails { fem.InputError } {
+    let text = "thickness 0.1\nmaterial 1000 0.3\nplastic 100 100\n"
+    for j in 0..3u64 {
+        for i in 0..3u64 {
+            let n = 3 * j + i + 1
+            text.push("node $n $i $j\n")
+        }
+    }
+    let corner = [1u64, 2, 4, 5]
+    for k in 0..4u64 {
+        let a = corner[k]
+        let b = a + 1
+        let c = a + 4
+        let d = a + 3
+        let first = 2 * k + 1
+        let second = 2 * k + 2
+        text.push("element $first $a $b $c\nelement $second $a $c $d\n")
+    }
+    for j in 0..3u64 {
+        for i in 0..3u64 {
+            if i == 1 && j == 1 { continue }
+            let n = 3 * j + i + 1
+            text.push("fix $n x 0\nfix $n y 0\n")
+        }
+    }
+    parse(text)?
+}
+
+/// Whether the stall relief admits the uniform field with the centre node
+/// moved to `scale_x`, `scale_y` times its exact displacement.
+fn nl_patch_relieved(scale_x: f64, scale_y: f64) -> bool fails { fem.InputError, Degenerate, EvalError, NonlinearError } {
+    let model = nl_patch_model()?
+    let triangles: Vec<Triangle> = Vec.new()
+    let states: Vec<PlasticState> = Vec.new()
+    for e in 0..model.elements() {
+        triangles.push(triangle(model, e)?)
+        states.push(initial_plastic_state())
+    }
+    let u = fem.zeros(18)
+    for node in 0..9u64 {
+        u[2 * node] = 0.01 * model.coords[2 * node]
+        u[2 * node + 1] = -0.003 * model.coords[2 * node + 1]
+    }
+    u[8] = scale_x * u[8]
+    u[9] = scale_y * u[9]
+    let external = fem.zeros(18)
+    let now = evaluate(model, triangles.view_of(), states.view_of(), u.view_of(), external.view_of())?
+    let tangent = assemble_tangent(model, triangles.view_of(), now.tangents.view_of())?
+    let stiffness = fem.wide(model.reference_young).times(fem.wide(model.thickness))
+    let representation = representation_floor(tangent, model.fixed.view_of(), u.view_of(), stiffness)?
+    let scale = relief_scale(external.view_of(), now.terms.view_of(), external.view_of())
+    stalled_at_noise(
+        now.residual.view_of(), external.view_of(), now.terms.view_of(), now.noise.view_of(),
+        representation.view_of(), scale.view_of(), external.view_of(), model.fixed.view_of(),
+    )?
+}
+
+test "stall relief refuses a free node moved by 1e-9 relative and keeps a one-ulp move" {
+    assert nl_patch_relieved(1.0, 1.0)?
+    assert nl_patch_relieved(1.0000000000000002, 1.0)?
+    assert !nl_patch_relieved(1.000000001, 1.0)?
+    assert !nl_patch_relieved(0.999999999, 1.0)?
+    assert !nl_patch_relieved(1.0, 1.000000001)?
+}
+
+test "displacement storage bound is eps/2 times |K| |u| over the free dofs" {
+    // Single right triangle: K(u2x, u2x) = t/2 * D11 and K(u2x, u3y) = t/2 * nu * D11
+    // for any size. Node 2 x and node 3 y are free, the rest prescribed.
+    let model = parse(
+        "thickness 0.1\nmaterial 1000 0.3\nplastic 100 100\nnode 1 0 0\nnode 2 4 0\nnode 3 0 4\nelement 1 1 2 3\nfix 1 x 0\nfix 1 y 0\nfix 2 y 0\nfix 3 x 0\n",
+    )?
+    let triangles: Vec<Triangle> = Vec.new()
+    triangles.push(triangle(model, 0)?)
+    let states: Vec<PlasticState> = Vec.new()
+    states.push(initial_plastic_state())
+    let u = fem.zeros(6)
+    u[0] = 7.0
+    u[2] = 0.02
+    u[5] = -0.01
+    let external = fem.zeros(6)
+    let small = fem.zeros(6)
+    small[2] = 0.02
+    small[5] = -0.01
+    let now = evaluate(model, triangles.view_of(), states.view_of(), small.view_of(), external.view_of())?
+    let tangent = assemble_tangent(model, triangles.view_of(), now.tangents.view_of())?
+    let stiffness = fem.wide(model.reference_young).times(fem.wide(model.thickness))
+    let floor = representation_floor(tangent, model.fixed.view_of(), u.view_of(), stiffness)?
+    let half_eps = 0.5 * 2.220446049250313e-16
+    let k = 0.1 * 0.5 * 1000.0 / (1.0 - 0.3 * 0.3)
+    assert nl_relative(floor[2], half_eps * k * (0.02 + 0.3 * 0.01), 1e-12)
+    assert nl_relative(floor[5], half_eps * k * (0.3 * 0.02 + 0.01), 1e-12)
+    // Prescribed rows have no equation, and the prescribed 7 adds nothing.
+    assert floor[0] == 0.0
+    assert floor[3] == 0.0
+}
+
+test "displacement storage relief needs a residual below 1e-8 of the force scale" {
+    let fixed: Vec<bool> = Vec.new()
+    fixed.push(false)
+    let zero = fem.zeros(1)
+    let bound = fem.zeros(1)
+    bound[0] = 4.0
+    let below = fem.zeros(1)
+    below[0] = -3.0
+    let above = fem.zeros(1)
+    above[0] = 5.0
+    let large = fem.zeros(1)
+    large[0] = 3.1e8
+    let small = fem.zeros(1)
+    small[0] = 2.9e8
+    // The same rule holds without and with a load on the dof.
+    for external in [zero.view_of(), large.view_of()] {
+        assert stalled_at_noise(below.view_of(), zero.view_of(), zero.view_of(), zero.view_of(), bound.view_of(), large.view_of(), external, fixed.view_of())?
+        assert !stalled_at_noise(above.view_of(), zero.view_of(), zero.view_of(), zero.view_of(), bound.view_of(), large.view_of(), external, fixed.view_of())?
+        assert !stalled_at_noise(below.view_of(), zero.view_of(), zero.view_of(), zero.view_of(), bound.view_of(), small.view_of(), external, fixed.view_of())?
+    }
+}
+
+test "relief scale is the force through the node, capped by the own load" {
+    let external = fem.zeros(6)
+    external[0] = -2.0
+    external[2] = 500.0
+    let terms = fem.zeros(6)
+    terms[0] = 1.0
+    terms[1] = 70.0
+    terms[2] = 9.0
+    terms[4] = 0.5
+    let none = fem.zeros(6)
+    let now = relief_scale(external.view_of(), terms.view_of(), none.view_of())
+    assert now[0] == 2.0
+    assert now[1] == 70.0
+    assert now[2] == 9.0
+    assert now[3] == 9.0
+    // Nothing is borrowed from the other nodes.
+    assert now[4] == 0.5
+    assert now[5] == 0.5
+    let held = fem.zeros(6)
+    held[5] = 11.0
+    let after = relief_scale(external.view_of(), terms.view_of(), held.view_of())
+    assert after[4] == 0.5
+    assert after[5] == 11.0
 }
