@@ -65,6 +65,12 @@ from .stress import (PrincipalStress2D, PrincipalStress3D,
                      principal_stresses_2d, principal_stresses_3d)
 from .t6 import MeshT6, T6Result, solve_t6, t3_to_t6
 from .t10 import MeshT10, T10Result, solve_t10, t4_to_t10
+from .thermal_h8 import (ThermalH8Result, ThermalH8TransientResult,
+                         ThermalH8TransientStep, solve_thermal_h8,
+                         solve_thermal_transient_h8)
+from .thermal_q4 import (ThermalQ4Result, ThermalQ4TransientResult,
+                         ThermalQ4TransientStep, solve_thermal_q4,
+                         solve_thermal_transient_q4)
 from .truss import (TrussElementResult, TrussMember, TrussResult,
                     solve_truss_2d, solve_truss_3d)
 
@@ -104,7 +110,9 @@ __all__ = [
     "PrincipalStress2D", "PrincipalStress3D", "Q4Result", "Q8Result",
     "SolidFractionRecord", "SolidFrictionFractionRecord",
     "SolidFrictionNodeRecord", "SolidHyperelasticFractionRecord", "SolidModel",
-    "SolveFailed", "SolverError", "T10Result", "T6Result", "ThermalModel",
+    "SolveFailed", "SolverError", "T10Result", "T6Result",
+    "ThermalH8Result", "ThermalH8TransientResult", "ThermalH8TransientStep",
+    "ThermalModel", "ThermalQ4Result", "ThermalQ4TransientResult", "ThermalQ4TransientStep",
     "ThermalResult", "ThermalStepResult", "ThermalTransientResult",
     "TransientResult2D", "TransientResult3D",
     "TrussElementResult", "TrussMember", "TrussResult",
@@ -117,6 +125,8 @@ __all__ = [
     "solve_frame_buckling_2d", "solve_frame_modal_2d", "solve_h8",
     "solve_harmonic_2d", "solve_harmonic_3d", "solve_modal_2d",
     "solve_modal_3d", "solve_modal_h8", "solve_q4", "solve_q8", "solve_t10",
-    "solve_t6", "solve_transient_2d", "solve_transient_3d", "solve_truss_2d",
+    "solve_t6", "solve_thermal_h8", "solve_thermal_q4",
+    "solve_thermal_transient_h8", "solve_thermal_transient_q4",
+    "solve_transient_2d", "solve_transient_3d", "solve_truss_2d",
     "solve_truss_3d", "t3_to_t6", "t4_to_t10",
 ]

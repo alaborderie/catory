@@ -15,9 +15,10 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 GUIDES = {
     "AT2.md", "BAR.md", "BUCKLING.md", "CONTACT.md", "DAMAGE.md",
-    "DYNAMICS.md", "ELEMENTS.md", "FINITE_STRAIN.md", "MAZARS.md",
-    "MODAL.md", "POLYGON.md", "README.md", "REINFORCED.md", "ROBIN.md",
-    "SCENARIOS.md", "THERMOELASTIC_SOLID.md", "TRANSIENT.md",
+    "DYNAMICS.md", "ELEMENTS.md", "FINITE_STRAIN.md", "HARMONIC.md",
+    "MAZARS.md", "MODAL.md", "POLYGON.md", "README.md", "REINFORCED.md",
+    "ROBIN.md", "SCENARIOS.md", "STRESS.md", "STRUCTURES.md",
+    "THERMOELASTIC_SOLID.md", "TRANSIENT.md",
 }
 MODULES = {
     "catory/__init__.py",
@@ -64,6 +65,8 @@ MODULES = {
     "catory/stress.py",
     "catory/t10.py",
     "catory/t6.py",
+    "catory/thermal_h8.py",
+    "catory/thermal_q4.py",
     "catory/truss.py",
 }
 

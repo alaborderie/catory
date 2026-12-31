@@ -6,12 +6,15 @@ include DAMAGE.md
 include DYNAMICS.md
 include ELEMENTS.md
 include FINITE_STRAIN.md
+include HARMONIC.md
 include MAZARS.md
 include MODAL.md
 include POLYGON.md
 include REINFORCED.md
 include ROBIN.md
 include SCENARIOS.md
+include STRESS.md
+include STRUCTURES.md
 include THERMOELASTIC_SOLID.md
 include TRANSIENT.md
 include examples/at2_strip.py

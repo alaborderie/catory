@@ -152,6 +152,105 @@ résultantes, `to_dict()`). `write_vtu(mesh, path)` exige le `MeshH8`
 correspondant et écrit `displacement_m`, `reaction_N`, `stress_Pa`,
 `von_mises_Pa` avec le type de cellule 12 (sans `FieldData`).
 
+## Q4 : quadrilatère bilinéaire 2D (`catory.q4`)
+
+`rectangle_q4(lx, ly, nx, ny) -> MeshQ4` construit un maillage structuré sur
+`[0, lx] x [0, ly]` ; `lx, ly > 0`, `nx, ny` entiers entre `1` et `1_000_000`.
+Les points sont ordonnés avec `x` le plus rapide, puis `y` ; chaque cellule
+suit l'ordre `VTK_QUAD = 9` contre les aiguilles d'une montre
+`(n(i,j), n(i+1,j), n(i+1,j+1), n(i,j+1))`. `MeshQ4(points, cells)` accepte
+aussi un maillage personnalisé de quadrilatères à 4 nœuds.
+
+```python
+import catory
+
+mesh = catory.rectangle_q4(1.0, 0.1, 4, 1)
+left = sorted((node for node, (x, _) in enumerate(mesh.points)
+               if abs(x) <= 1e-12), key=lambda n: mesh.points[n][1])
+right = sorted((node for node, (x, _) in enumerate(mesh.points)
+                if abs(x - 1.0) <= 1e-12), key=lambda n: mesh.points[n][1])
+fixed = {(node, "x"): 0.0 for node in left}
+fixed[(left[0], "y")] = 0.0
+result = catory.solve_q4(
+    mesh, young_Pa=210e9, poisson=0.3, thickness_m=0.01,
+    fixed_dofs=fixed,
+    nodal_forces={(node, "y"): -1.0 / len(right) for node in right},
+)
+print(result.displacements[right[0]], result.element_stresses_Pa[0])
+result.write_vtu(mesh, "q4.vtu")
+```
+
+`solve_q4(mesh, *, young_Pa, poisson, thickness_m=1.0, plane_strain=False,
+fixed_dofs=(), nodal_forces=None) -> Q4Result` : formulation isoparamétrique
+bilinéaire sur `[-1, 1]^2` avec quadrature de Gauss 2x2 (4 points, poids 1 ;
+exacte sur les parallélogrammes). `fixed_dofs` accepte un mapping `{(node, axis): valeur}` avec déplacements
+imposés non nuls ou un itérable homogène nul ; axes `"x"`, `"y"` ou `0`, `1`.
+`nodal_forces` est un mapping `{(node, axis): force}` en N (ou `None`).
+Contrainte plane par défaut, déformation plane si `plane_strain=True`.
+Contrôles : `young_Pa > 0`, `thickness_m > 0`,
+`1 + poisson >= 1e-6` et `1 - 2 poisson >= 1e-6`, jacobien strictement positif
+aux 4 coins, au centroïde et aux 4 points de Gauss (éléments dégénérés,
+inversés, concaves ou dupliqués refusés), et modes de corps rigide bloqués par
+composante connexe via `fixed_dofs` (`ModelError` sinon). **Limite dense :
+300 DDL libres**. `Q4Result` contient `displacements` et `reactions`
+`(ux, uy)` / `(rx, ry)` par nœud, `element_stresses_Pa` par élément
+`(sxx, syy, sxy, von_mises)` évaluées au centroïde en Pa, `relative_residual`,
+`equilibrium_N`, `moment_equilibrium_N_m`, `plane_strain`, `thickness_m`,
+`n_nodes`, `n_elements`, `n_free_dofs` et `to_dict()`. En déformation plane,
+`szz = nu (sxx + syy)` sert au calcul de von Mises mais n'est pas stockée dans
+`element_stresses_Pa`. Les surcharges ou déplacements prescrits sous-normaux,
+les débordements, un résidu relatif `> 1e-10` ou un déséquilibre global
+au-delà de `1e-8` relatif lèvent `SolveFailed`. `write_vtu(mesh, path)` exige
+le `MeshQ4` correspondant et écrit `displacement_m`, `reaction_N` (X, Y, Z avec
+Z nul), `stress_Pa` (XX, YY, XY) et `von_mises_Pa`, avec le type de cellule 9 ;
+les liens symboliques et la cible partagée `/tmp/catory-heavy.lock` sont
+refusés.
+
+## Q8 : quadrilatère quadratique 2D (`catory.q8`)
+
+`q4_to_q8(mesh) -> MeshQ8` promeut un `MeshQ4` conforme en maillage Q8
+conforme. Les sommets d'origine conservent leurs indices `0..n_q4-1` ; chaque
+arête distincte reçoit un nœud milieu créé dans l'ordre de première rencontre
+en parcourant les cellules et les arêtes `(n0,n1)`, `(n1,n2)`, `(n2,n3)`,
+`(n3,n0)`. Les arêtes partagées réutilisent le même milieu. Une cellule Q8 est
+`(n0, n1, n2, n3, m01, m12, m23, m30)` (VTK
+`VTK_QUADRATIC_QUAD = 23`). La promotion vérifie le jacobien Q4 (éléments
+dégénérés, concaves, inversés ou dupliqués refusés par `ModelError`) et ne
+modifie jamais le maillage d'entrée.
+
+```python
+import catory
+
+mesh = catory.q4_to_q8(catory.rectangle_q4(1.0, 0.1, 4, 1))
+left = sorted((node for node, (x, _) in enumerate(mesh.points)
+               if abs(x) <= 1e-12), key=lambda n: mesh.points[n][1])
+right = sorted((node for node, (x, _) in enumerate(mesh.points)
+                if abs(x - 1.0) <= 1e-12), key=lambda n: mesh.points[n][1])
+fixed = {(node, "x"): 0.0 for node in left}
+fixed[(left[0], "y")] = 0.0
+weights = (1.0 / 6.0, 2.0 / 3.0, 1.0 / 6.0)
+forces = {(node, "y"): -weight
+          for node, weight in zip(right, weights)}
+result = catory.solve_q8(
+    mesh, young_Pa=210e9, poisson=0.3, thickness_m=0.01,
+    fixed_dofs=fixed, nodal_forces=forces,
+)
+print(result.displacements[right[-1]], result.element_stresses_Pa[0])
+result.write_vtu(mesh, "q8.vtu")
+```
+
+`solve_q8(mesh, *, young_Pa, poisson, thickness_m=1.0, plane_strain=False,
+fixed_dofs=(), nodal_forces=None) -> Q8Result` : mêmes arguments, conventions
+et gardes que `solve_q4` ; formulation isoparamétrique sérendipité quadratique
+sur `[-1, 1]^2` avec quadrature de Gauss 3x3 (9 points, exacte jusqu'au degré
+5), jacobien strictement positif aux 4 coins, aux 4 milieux d'arêtes, au
+centroïde et aux 9 points de Gauss. **Limite dense : 300 DDL libres**.
+`Q8Result` a la même structure que `Q4Result` : déplacements, réactions,
+`element_stresses_Pa` `(sxx, syy, sxy, von_mises)` au centroïde, compteurs,
+`relative_residual`, `equilibrium_N`, `moment_equilibrium_N_m`,
+`plane_strain`, `thickness_m` et `to_dict()`. `write_vtu(mesh, path)` exige le
+`MeshQ8` correspondant et écrit les mêmes champs avec le type de cellule 23.
+
 ## Élasticité axisymétrique 2D (`PlaneModel(..., axisymmetric=True)`)
 
 `PlaneModel(mesh, young, poisson, thickness=None, ..., axisymmetric=True)`
@@ -342,13 +441,13 @@ champs malformés ou non finis) lève `OutputError`. `write_pvd` retourne le
 Ces modules sont conçus pour la validation, le prototypage et les petits ou
 moyens maillages (facteurs denses en `O(n^2)` mémoire, factorisation en
 `O(n^3)`) sans dépendance externe. Les limites de DDL libres sont explicites :
-`240` pour modal et dynamique transitoire, `300` pour T6, `360` pour T10 et H8.
-Aucun de ces solveurs Python denses ne remplace les solveurs Blood compilés
-pour les grands maillages ; il n'y a ni estimation d'erreur, ni maillage
-adaptatif, ni parallélisation. La qualité de maillage n'est calculée que pour
-T3/T4 et n'influence pas automatiquement les solveurs. Les exemples et tests
-correspondants sont dans `python/tests/test_modal_2d.py`,
-`test_modal_3d.py`, `test_buckling_2d.py`, `test_buckling_3d.py`,
-`test_t6.py`, `test_t10.py`, `test_h8.py`, `test_axisymmetric.py`,
-`test_mesh_quality.py`, `test_dynamics_2d.py`, `test_dynamics_3d.py` et
-`test_dynamics_pvd.py`.
+`240` pour modal (T3/T4/H8) et dynamique transitoire, `300` pour T6, Q4 et Q8,
+`360` pour T10 et H8 statique. Aucun de ces solveurs Python denses ne remplace
+les solveurs Blood compilés pour les grands maillages ; il n'y a ni estimation
+d'erreur, ni maillage adaptatif, ni parallélisation. La qualité de maillage
+n'est calculée que pour T3/T4 et n'influence pas automatiquement les solveurs.
+Les exemples et tests correspondants sont dans `python/tests/test_modal_2d.py`,
+`test_modal_3d.py`, `test_modal_h8.py`, `test_buckling_2d.py`,
+`test_buckling_3d.py`, `test_t6.py`, `test_t10.py`, `test_h8.py`,
+`test_q4.py`, `test_q8.py`, `test_axisymmetric.py`, `test_mesh_quality.py`,
+`test_dynamics_2d.py`, `test_dynamics_3d.py` et `test_dynamics_pvd.py`.
