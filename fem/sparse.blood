@@ -52,12 +52,14 @@ pub fn Csr.add(mut k: Csr, row: u64, col: u64, value: f64) {
 /// Writes rows `first .. first + out.len()` of K x. Rows are independent, so
 /// disjoint chunks of `out` can later be filled by different threads.
 pub fn multiply_rows(k: Csr, x: [f64], first: u64, mut out: [f64]) {
-    for i in 0..out.len() {
-        let row = first + i
-        let sum = 0.0
-        for at in k.start[row]..k.start[row + 1] { sum = sum + k.val[at] * x[k.col[at]] }
-        out[i] = sum
-    }
+    for i in 0..out.len() { out[i] = row_product(k, x, first + i) }
+}
+
+/// (K x)[row].
+fn row_product(k: Csr, x: [f64], row: u64) -> f64 {
+    let sum = 0.0
+    for at in k.start[row]..k.start[row + 1] { sum = sum + k.val[at] * x[k.col[at]] }
+    sum
 }
 
 pub fn multiply(k: Csr, x: [f64], mut out: Vec<f64>) {

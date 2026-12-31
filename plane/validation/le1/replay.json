@@ -77,8 +77,8 @@
       "plane/src/plastic_tests.blood",
       "plane/src/plasticity.blood"
     ],
-    "solver_sources_sha256": "bb320ad9fa3416e92917f26c6ee9bb73cd5bfea5e61ba3082450d107005bf3de",
-    "solver_binary_sha256": "174130efe281c6a9b72d93285aeeef204dc2b9827f858bc1a1a707fc9b46dec9",
+    "solver_sources_sha256": "ceb88fa8b4366b472fb5bf4a6ab2b08659912c81287db53c49cbb84c0a4e1a40",
+    "solver_binary_sha256": "21af33f8fd17add55989605a2910c493038d1b2b6dc16cb35a590d439147ead5",
     "requested_thread_environment": {
       "CATORY_THREADS": 1,
       "BLOOD_THREADS": 1
@@ -87,14 +87,14 @@
   "repeat": 1,
   "load_average_before_after": [
     [
-      1.7,
-      2.5,
-      3.0
+      1.9,
+      0.9,
+      0.4
     ],
     [
-      1.3,
-      2.4,
-      2.9
+      2.9,
+      2.5,
+      1.3
     ]
   ],
   "levels": [
@@ -135,9 +135,9 @@
         "max": 0.0
       },
       "peak_rss_MiB": {
-        "median": 3.0,
-        "min": 3.0,
-        "max": 3.0
+        "median": 3.1,
+        "min": 3.1,
+        "max": 3.1
       },
       "model_bytes": 3702
     },
@@ -178,9 +178,9 @@
         "max": 0.0
       },
       "peak_rss_MiB": {
-        "median": 3.2,
-        "min": 3.2,
-        "max": 3.2
+        "median": 3.4,
+        "min": 3.4,
+        "max": 3.4
       },
       "model_bytes": 13327
     },
@@ -221,9 +221,9 @@
         "max": 0.0
       },
       "peak_rss_MiB": {
-        "median": 3.7,
-        "min": 3.7,
-        "max": 3.7
+        "median": 3.9,
+        "min": 3.9,
+        "max": 3.9
       },
       "model_bytes": 51625,
       "estimate_order": 0.9607249115685637,
@@ -262,14 +262,14 @@
         "max": 0.05
       },
       "cpu_s": {
-        "median": 0.04,
-        "min": 0.04,
-        "max": 0.04
+        "median": 0.05,
+        "min": 0.05,
+        "max": 0.05
       },
       "peak_rss_MiB": {
-        "median": 5.8,
-        "min": 5.8,
-        "max": 5.8
+        "median": 6.1,
+        "min": 6.1,
+        "max": 6.1
       },
       "model_bytes": 211833,
       "estimate_order": 1.3977949986304943,
@@ -303,19 +303,19 @@
       "solver_reported_residual": 5.000409948965918e-11,
       "identical_output_across_runs": true,
       "wall_s": {
+        "median": 0.37,
+        "min": 0.37,
+        "max": 0.37
+      },
+      "cpu_s": {
         "median": 0.36,
         "min": 0.36,
         "max": 0.36
       },
-      "cpu_s": {
-        "median": 0.35,
-        "min": 0.35,
-        "max": 0.35
-      },
       "peak_rss_MiB": {
-        "median": 14.3,
-        "min": 14.3,
-        "max": 14.3
+        "median": 14.5,
+        "min": 14.5,
+        "max": 14.5
       },
       "model_bytes": 863478,
       "estimate_order": 1.8939329942440388,
@@ -349,19 +349,19 @@
       "solver_reported_residual": 6.100163921467383e-11,
       "identical_output_across_runs": true,
       "wall_s": {
-        "median": 4.04,
-        "min": 4.04,
-        "max": 4.04
+        "median": 3.47,
+        "min": 3.47,
+        "max": 3.47
       },
       "cpu_s": {
-        "median": 4.03,
-        "min": 4.03,
-        "max": 4.03
+        "median": 3.46,
+        "min": 3.46,
+        "max": 3.46
       },
       "peak_rss_MiB": {
-        "median": 43.9,
-        "min": 43.9,
-        "max": 43.9
+        "median": 44.3,
+        "min": 44.3,
+        "max": 44.3
       },
       "model_bytes": 3638489,
       "estimate_order": 3.1647020797514553,
@@ -395,14 +395,14 @@
       "solver_reported_residual": 1.4988295113286424e-10,
       "identical_output_across_runs": true,
       "wall_s": {
-        "median": 36.07,
-        "min": 36.07,
-        "max": 36.07
+        "median": 36.09,
+        "min": 36.09,
+        "max": 36.09
       },
       "cpu_s": {
-        "median": 36.06,
-        "min": 36.06,
-        "max": 36.06
+        "median": 36.09,
+        "min": 36.09,
+        "max": 36.09
       },
       "peak_rss_MiB": {
         "median": 162.4,
@@ -441,19 +441,19 @@
       "solver_reported_residual": 5.696493395565713e-10,
       "identical_output_across_runs": true,
       "wall_s": {
-        "median": 278.53,
-        "min": 278.53,
-        "max": 278.53
+        "median": 248.38,
+        "min": 248.38,
+        "max": 248.38
       },
       "cpu_s": {
-        "median": 278.45,
-        "min": 278.45,
-        "max": 278.45
+        "median": 248.33,
+        "min": 248.33,
+        "max": 248.33
       },
       "peak_rss_MiB": {
-        "median": 605.7,
-        "min": 605.7,
-        "max": 605.7
+        "median": 605.6,
+        "min": 605.6,
+        "max": 605.6
       },
       "model_bytes": 63107160,
       "estimate_order": -0.04495291047054602,

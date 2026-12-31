@@ -85,6 +85,9 @@ REPLACED_SOURCES = J2_REPLACED_SOURCES + PLANE_STRAIN_REPLACED_SOURCES
 PINNED_TAG = "a5ae2b19"
 PINNED_ARCHIVE_PREFIX = f"{HISTORY_ARCHIVE_ROOT}/{PINNED_TAG}"
 LATER_REPLACED_SOURCES = (
+    "fem/parallel.blood",
+    "fem/solve.blood",
+    "fem/sparse.blood",
     "plane/src/at2_spectral.blood",
     "plane/src/at2_spectral_tests.blood",
     "plane/src/input.blood",
@@ -161,6 +164,15 @@ PLANE_STRAIN_ADDED_SHA256 = {
 }
 CURRENT_REPLACED_SHA256 = {**J2_REPLACED_SHA256, **PLANE_STRAIN_REPLACED_SHA256}
 PINNED_SHA256 = {
+    "fem/parallel.blood": (
+        "00750f919b75f577d3099e09c227f681ff35c3711b1e52afaf8c6398e473d26a"
+    ),
+    "fem/solve.blood": (
+        "13bba37d333b04cd705df34ff1d83df98a01d3418bae9a88b404aebf81690eb7"
+    ),
+    "fem/sparse.blood": (
+        "409f31cf83c8f778152cc9ba1adde5e8cbb8e36b655dd947b010c12a0583fbb5"
+    ),
     "plane/src/at2_spectral.blood": (
         "095d1a8ec8178b04d07d63f255f16a85372fabf080d06bccd52f06da2b9bdf1a"
     ),
@@ -176,7 +188,14 @@ PINNED_SHA256 = {
 }
 HISTORY_ROOT = Path(__file__).resolve().parent / "history" / HISTORY_TAG
 PINNED_ROOT = Path(__file__).resolve().parent / "history" / PINNED_TAG
-EXPECTED_FIXTURE_DIRS = frozenset({"plane", "plane/src"})
+
+
+def _parent_dirs(names) -> frozenset[str]:
+    return frozenset(
+        parent.as_posix() for name in names
+        for parent in PurePosixPath(name).parents if parent.parts
+    )
+
 
 WITNESS_COMMIT = "c2242838f0b03f11943cd336cff30a5c55bf067d"
 WITNESS_TEST_NAME = "at2 spectral polish first2 mechanical witness 60 extras"
@@ -474,7 +493,7 @@ def archive_has_history_fixtures(files: dict[str, bytes]) -> bool:
     )
 
 
-def _read_fixture_tree(root: Path, walk, is_symlink, read_bytes) -> dict[str, bytes]:
+def _read_fixture_tree(root: Path, names, walk, is_symlink, read_bytes) -> dict[str, bytes]:
     walk = os.walk if walk is None else walk
     is_symlink = (
         (lambda path: path.is_symlink()) if is_symlink is None else is_symlink
@@ -498,7 +517,7 @@ def _read_fixture_tree(root: Path, walk, is_symlink, read_bytes) -> dict[str, by
                 )
             rel_dir = path.relative_to(root).as_posix()
             check_relative_path(rel_dir)
-            if rel_dir not in EXPECTED_FIXTURE_DIRS:
+            if rel_dir not in _parent_dirs(names):
                 raise ValueError(f"surplus de fixtures historiques: {rel_dir}")
         for filename in sorted(filenames):
             path = Path(directory) / filename
@@ -522,7 +541,7 @@ def read_history_fixtures(
     """Lit exclusivement les sept fixtures historiques, sans lien symbolique."""
     root = HISTORY_ROOT if history_dir is None else Path(history_dir)
     return validate_history_fixtures(
-        _read_fixture_tree(root, walk, is_symlink, read_bytes)
+        _read_fixture_tree(root, REPLACED_SOURCES, walk, is_symlink, read_bytes)
     )
 
 
@@ -536,7 +555,7 @@ def read_pinned_fixtures(
     """Lit exclusivement les fixtures de la génération épinglée."""
     root = PINNED_ROOT if history_dir is None else Path(history_dir)
     return validate_pinned_fixtures(
-        _read_fixture_tree(root, walk, is_symlink, read_bytes)
+        _read_fixture_tree(root, LATER_REPLACED_SOURCES, walk, is_symlink, read_bytes)
     )
 
 
@@ -963,9 +982,9 @@ def read_source_files(
                     raise ValueError(f"lien symbolique refusé dans les fixtures: {name}")
             for name in dirnames:
                 rel_dir = (parent / name).relative_to(history).as_posix()
-                if rel_dir not in tuple(
-                    f"{tag}{sub}" for tag in (HISTORY_TAG, PINNED_TAG)
-                    for sub in ("", "/plane", "/plane/src")
+                if rel_dir not in _parent_dirs(
+                    [f"{HISTORY_TAG}/{fixture}" for fixture in REPLACED_SOURCES]
+                    + [f"{PINNED_TAG}/{fixture}" for fixture in LATER_REPLACED_SOURCES]
                 ):
                     raise ValueError(f"surplus de fixtures historiques dans l'archive: {rel_dir}")
             for name in filenames:

@@ -106,7 +106,9 @@ measurement. The replay on sources `a5ae2b19...`, left both variables
 unset and is archived as
 [`history/le1-replay-a5ae2b19.json`](../history/le1-replay-a5ae2b19.json).
 The replay on sources `c1ad589c...`, before the AT2 stability control, is archived as
-[`history/le1-replay-c1ad589c.json`](../history/le1-replay-c1ad589c.json).
+[`history/le1-replay-c1ad589c.json`](../history/le1-replay-c1ad589c.json). The replay
+on sources `bb320ad9...`, before the fused PCG reductions, is archived as
+[`history/le1-replay-bb320ad9.json`](../history/le1-replay-bb320ad9.json).
 The earlier replay on sources `c4380be4...`
 is kept privately and is not linked here. The older replay on sources `ab2ec602...` is archived as
 [`history/le1-replay-ab2ec602.json`](../history/le1-replay-ab2ec602.json).

@@ -266,11 +266,14 @@ sources actuelles de l'archive.
 ### Sources modifiées depuis la publication 40
 
 En mémoire, chaque source ci-dessous est remplacée par sa fixture sous
-`plane/tests/first2/history/a5ae2b19/plane/src/`, quel que soit son contenu
+`plane/tests/first2/history/a5ae2b19/`, quel que soit son contenu
 actuel. Une évolution ultérieure de ces fichiers ne demande donc rien.
 
 | Source | Fixture épinglée `a5ae2b19` |
 |---|---|
+| `fem/parallel.blood` | `00750f919b75f577d3099e09c227f681ff35c3711b1e52afaf8c6398e473d26a` |
+| `fem/solve.blood` | `13bba37d333b04cd705df34ff1d83df98a01d3418bae9a88b404aebf81690eb7` |
+| `fem/sparse.blood` | `409f31cf83c8f778152cc9ba1adde5e8cbb8e36b655dd947b010c12a0583fbb5` |
 | `plane/src/at2_spectral.blood` | `095d1a8ec8178b04d07d63f255f16a85372fabf080d06bccd52f06da2b9bdf1a` |
 | `plane/src/at2_spectral_tests.blood` | `7074eac6ee5d7b0d3f049ed3c8ef4b1730ed14f2cf2ec24ee5cc2f35c748aa12` |
 | `plane/src/input.blood` | `3c90bb07401be0c0f829e6ec8e02e1b71861e76dce6ce3aee9c74f3a0ce8ff3b` |
@@ -370,7 +373,7 @@ interdits dans les sources et les fixtures, y compris sur les répertoires
 et le parent `history/`.
 
 Une archive distincte passée à `--source` doit fournir ses propres fixtures,
-sept sous `history/c4380be4/` et six sous `history/a5ae2b19/`, dans
+sept sous `history/c4380be4/` et neuf sous `history/a5ae2b19/`, dans
 `plane/tests/first2/`. Leur contrôle précède toute
 écriture et s'applique aussi à `--self-check`. Aucun fichier ou répertoire
 supplémentaire n'est admis dans cet inventaire. Seule l'API interne appelée

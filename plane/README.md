@@ -1089,9 +1089,10 @@ convergence order.
 
 The six-level study was replayed with `blood build` of the sources listed in
 `results.json`: `workspace.blood`, `fem/` and `plane/src/`, with the direct solver and
-the parallel PCG merged (SHA-256 of paths, lengths and contents `bb320ad9fa3416e9...`;
-executable `174130efe281c6a9...`). A test fails when the sources no longer match the
+the parallel PCG merged (SHA-256 of paths, lengths and contents `ceb88fa8b4366b47...`;
+executable `21af33f8fd17add5...`). A test fails when the sources no longer match the
 recorded hash. Every physical value is bit-identical to the records on sources
+`bb320ad9...` ([archived replay](validation/history/results-bb320ad9.json)),
 `c1ad589c...` ([archived replay](validation/history/results-c1ad589c.json)) and
 `a5ae2b19...`, archived as the
 [earlier six-level study](validation/history/results-a5ae2b19.json). The replay ran on a
