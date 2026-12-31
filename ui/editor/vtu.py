@@ -1,8 +1,9 @@
-"""Export ParaView `.vtu` (VTK XML ASCII) en lecture seule des modèles T3.
+"""Export ParaView `.vtu` (VTK XML ASCII) en lecture seule des modèles T3/Q4.
 
 Le module n'utilise que la bibliothèque standard. Il valide strictement le
 modèle et, lorsqu'il est fourni, le résultat `CATORY-EDITOR-RESULT 1` ou `2`
-avant de produire un maillage non structuré de triangles (`VTK_TRIANGLE = 5`).
+avant de produire un maillage non structuré de triangles (`VTK_TRIANGLE = 5`)
+ou de quadrangles (`VTK_QUAD = 9`, résultat `CATORY-EDITOR-RESULT 4`).
 Aucun fichier source n'est modifié et l'écriture reste atomique.
 """
 
@@ -16,6 +17,7 @@ from xml.etree import ElementTree as ET
 from .model import EditorError, OutputError, _atomic_write, _temperature_delta
 
 VTK_TRIANGLE = 5
+VTK_QUAD = 9
 VTK_VERSION = "0.1"
 VON_MISES_REL_TOL = 1e-10
 
@@ -130,7 +132,7 @@ def _check_identifiers(model, result):
     """
     expected = {
         "node_ids": [node.id for node in model.nodes],
-        "cell_ids": [triangle.id for triangle in model.triangles],
+        "cell_ids": [cell.id for cell in model.cells],
     }
     aliases = {"node_ids": ("node_ids", "nodes"),
                "cell_ids": ("cell_ids", "triangles")}
@@ -202,10 +204,10 @@ def _validated_result(model, result):
     reactions = _vectors(
         _lookup(result, "reaction"), len(model.nodes), "réactions", 2)
     stresses = _vectors(
-        _lookup(result, "stress"), len(model.triangles),
+        _lookup(result, "stress"), len(model.cells),
         "contraintes", 3)
     von_mises_rows = _sequence(
-        _lookup(result, "von_mises"), len(model.triangles), "von Mises")
+        _lookup(result, "von_mises"), len(model.cells), "von Mises")
     von_mises = [
         _finite(value, f"von Mises[{index}]")
         for index, value in enumerate(von_mises_rows)
@@ -218,7 +220,7 @@ def _validated_result(model, result):
         if raw is _MISSING or raw is None:
             raise VtuError(
                 "résultat en déformations planes : contrainte szz absente")
-        stress_zz = _scalars(raw, len(model.triangles), "stress_zz")
+        stress_zz = _scalars(raw, len(model.cells), "stress_zz")
     elif axisymmetric:
         raw = _lookup(result, "stress_tt")
         if raw is _MISSING or raw is None:
@@ -276,12 +278,12 @@ def _validated_result(model, result):
 def _cell_group_ids(model):
     """Identifiants 1..k des groupes de cellules triés, 0 hors groupe."""
     names = sorted(model.groups.cells)
-    identifiers = {triangle.id: 0 for triangle in model.triangles}
+    identifiers = {cell.id: 0 for cell in model.cells}
     for identifier, name in enumerate(names, 1):
         for cell in model.groups.cells[name]:
             if cell in identifiers and identifiers[cell] == 0:
                 identifiers[cell] = identifier
-    return [identifiers[triangle.id] for triangle in model.triangles]
+    return [identifiers[cell.id] for cell in model.cells]
 
 
 def _number(value):
@@ -327,7 +329,7 @@ def _build_vtu(model, result):
     grid = ET.SubElement(root, "UnstructuredGrid")
     piece = ET.SubElement(grid, "Piece", {
         "NumberOfPoints": str(len(model.nodes)),
-        "NumberOfCells": str(len(model.triangles)),
+        "NumberOfCells": str(len(model.cells)),
     })
 
     point_data = ET.SubElement(piece, "PointData")
@@ -392,19 +394,19 @@ def _build_vtu(model, result):
 
     _data_array(
         cell_data, "Int64", "cell_id",
-        [[triangle.id] for triangle in model.triangles])
+        [[cell.id] for cell in model.cells])
     _data_array(
         cell_data, "Float64", "young_Pa",
-        [[resolved.get(triangle.id, model.material).E_Pa]
-         for triangle in model.triangles])
+        [[resolved.get(cell.id, model.material).E_Pa]
+         for cell in model.cells])
     _data_array(
         cell_data, "Float64", "poisson",
-        [[resolved.get(triangle.id, model.material).nu]
-         for triangle in model.triangles])
+        [[resolved.get(cell.id, model.material).nu]
+         for cell in model.cells])
     if model.hypothesis != "axisymmetric":
         _data_array(
             cell_data, "Float64", "thickness_m",
-            [[model.thickness_m] for _ in model.triangles])
+            [[model.thickness_m] for _ in model.cells])
     if model.groups.cells:
         _data_array(
             cell_data, "Int64", "material_group_id",
@@ -420,14 +422,15 @@ def _build_vtu(model, result):
     cells = ET.SubElement(piece, "Cells")
     _data_array(
         cells, "Int64", "connectivity",
-        [[node_index[triangle.n1], node_index[triangle.n2],
-          node_index[triangle.n3]] for triangle in model.triangles])
+        [[node_index[node] for node in cell.nodes] for cell in model.cells])
+    width = 4 if model.quads else 3
     _data_array(
         cells, "Int64", "offsets",
-        [[3 * index] for index in range(1, len(model.triangles) + 1)])
+        [[width * index] for index in range(1, len(model.cells) + 1)])
+    vtk_type = VTK_QUAD if model.quads else VTK_TRIANGLE
     _data_array(
         cells, "UInt8", "types",
-        [[VTK_TRIANGLE] for _ in model.triangles])
+        [[vtk_type] for _ in model.cells])
 
     ET.indent(root, space="  ")
     body = ET.tostring(root, encoding="unicode")

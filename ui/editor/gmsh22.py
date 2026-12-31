@@ -1,8 +1,9 @@
 """Import strict Gmsh MSH 2.2 ASCII 2D vers le modèle ingénieur Catory.
 
-Seuls les éléments linéaires compatibles `plane` sont acceptés : points (15),
-segments (1) comme arêtes de bord et triangles T3 (2). Les coordonnées sont
-converties en mètres SI depuis une unité explicite m ou mm.
+Seuls les éléments linéaires sont acceptés : points (15), segments (1) comme
+arêtes de bord, puis soit des triangles T3 (2), soit des quadrangles Q4 (3),
+jamais les deux. Les coordonnées sont converties en mètres SI depuis une unité
+explicite m ou mm.
 """
 
 from dataclasses import dataclass
@@ -11,7 +12,7 @@ import re
 
 from .model import (
     DEFAULT_HYPOTHESIS, EditorError, EditorModel, ElasticMaterial, Groups,
-    ModelError, Node, Triangle, length_scale, _number as check_number,
+    ModelError, Node, Quad, Triangle, length_scale, _number as check_number,
     _number_text,
 )
 
@@ -19,7 +20,7 @@ _ALLOWED_SECTIONS = {"MeshFormat", "PhysicalNames", "Nodes", "Elements"}
 _SECTION_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9]*$")
 _PHYSICAL_NAME = re.compile(
     r'^([0-9]+)\s+([0-9]+)\s+"(.*)"$')
-_NODE_COUNT = {1: 2, 2: 3, 15: 1}
+_NODE_COUNT = {1: 2, 2: 3, 3: 4, 15: 1}
 
 
 class GmshError(EditorError):
@@ -34,12 +35,13 @@ class GmshMesh:
     triangles: tuple
     groups: Groups
     source_unit: str
+    quads: tuple = ()
 
     def to_model(self, E_Pa, nu, thickness_m):
         return EditorModel(
             list(self.nodes), list(self.triangles),
             ElasticMaterial(E_Pa, nu), thickness_m,
-            groups=self.groups)
+            groups=self.groups, quads=list(self.quads))
 
 
 def _fail(message):
@@ -260,6 +262,7 @@ def _parse_elements(body, node_index):
               f"{len(body) - 1} lignes trouvées")
     element_ids = set()
     triangles = []
+    quads = []
     cell_physical = {}
     boundary_specs = []
     point_specs = []
@@ -279,7 +282,7 @@ def _parse_elements(body, node_index):
         if element_type not in _NODE_COUNT:
             _fail(f"ligne {line_number} : type d'élément Gmsh {element_type} "
                   "non pris en charge (types linéaires acceptés : "
-                  "1 segment, 2 triangle T3, 15 point)")
+                  "1 segment, 2 triangle T3, 3 quadrangle Q4, 15 point)")
         node_count = _NODE_COUNT[element_type]
         expected = 3 + tag_count + node_count
         if len(fields) != expected:
@@ -301,13 +304,21 @@ def _parse_elements(body, node_index):
             _fail(f"ligne {line_number} : l'élément {element_id} répète un "
                   "nœud")
         physical_tag = tags[0] if tags and tags[0] != 0 else None
-        if element_type == 2:
-            triangle_id = len(triangles) + 1
-            triangles.append(Triangle(triangle_id, *node_ids))
+        if element_type in (2, 3):
+            if (triangles if element_type == 3 else quads):
+                _fail(f"ligne {line_number} : maillage mixte T3/Q4 refusé "
+                      "(le solveur Q4 n'accepte que des quadrangles et plane "
+                      "que des triangles)")
+            if element_type == 2:
+                cell_id = len(triangles) + 1
+                triangles.append(Triangle(cell_id, *node_ids))
+            else:
+                cell_id = len(quads) + 1
+                quads.append(Quad(cell_id, *node_ids))
             if physical_tag is not None:
                 cell_physical.setdefault((2, physical_tag), (line_number,
                                                               []))[1].append(
-                    triangle_id)
+                    cell_id)
         elif element_type == 1:
             a, b = node_ids
             boundary_specs.append((line_number, element_id,
@@ -315,9 +326,11 @@ def _parse_elements(body, node_index):
         else:
             point_specs.append((line_number, element_id, node_ids[0],
                                 physical_tag))
-    if not triangles:
-        _fail("le maillage Gmsh ne contient aucun triangle T3 (type 2)")
-    return tuple(triangles), cell_physical, boundary_specs, point_specs
+    if not triangles and not quads:
+        _fail("le maillage Gmsh ne contient aucun triangle T3 (type 2) "
+              "ni quadrangle Q4 (type 3)")
+    return (tuple(triangles), tuple(quads), cell_physical, boundary_specs,
+            point_specs)
 
 
 def parse_gmsh_text(text, *, unit):
@@ -333,7 +346,7 @@ def parse_gmsh_text(text, *, unit):
     if "PhysicalNames" in sections:
         physical_names = _parse_physical_names(sections["PhysicalNames"])
     node_index, nodes = _parse_nodes(sections["Nodes"], scale)
-    triangles, cell_physical, boundary_specs, point_specs = \
+    triangles, quads, cell_physical, boundary_specs, point_specs = \
         _parse_elements(sections["Elements"], node_index)
 
     group_dimensions = {}
@@ -365,15 +378,16 @@ def parse_gmsh_text(text, *, unit):
         cell_groups.setdefault(name, set()).update(members)
 
     edge_keys = set()
-    for triangle in triangles:
-        a, b, c = triangle.nodes
-        for first, second in ((a, b), (b, c), (c, a)):
+    for cell in triangles + quads:
+        corners = cell.nodes
+        for first, second in zip(corners, corners[1:] + corners[:1]):
             edge_keys.add((min(first, second), max(first, second)))
 
     for line_number, element_id, edge, tag in boundary_specs:
         if edge not in edge_keys:
             _fail(f"ligne {line_number} : le segment {element_id} ({edge}) "
-                  "n'est l'arête d'aucun triangle T3")
+                  "n'est l'arête d'aucun "
+                  f"{'quadrangle Q4' if quads else 'triangle T3'}")
         if tag is not None:
             name = record_group(1, tag, line_number)
             edge_groups.setdefault(name, set()).add(edge)
@@ -400,11 +414,13 @@ def parse_gmsh_text(text, *, unit):
     try:
         EditorModel(
             list(nodes), list(triangles),
-            ElasticMaterial(1.0, 0.0), 1.0, groups=groups)
+            ElasticMaterial(1.0, 0.0), 1.0, groups=groups,
+            quads=list(quads))
     except ModelError as error:
         _fail(f"maillage Gmsh invalide : {error}")
     return GmshMesh(
-        nodes=nodes, triangles=triangles, groups=groups, source_unit=unit)
+        nodes=nodes, triangles=triangles, groups=groups, source_unit=unit,
+        quads=quads)
 
 
 def read_gmsh(path, *, unit):

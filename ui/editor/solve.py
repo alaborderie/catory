@@ -1,7 +1,9 @@
 """Calcul Blood `plane` pour l'éditeur CLI et contrat CATORY-EDITOR-RESULT 1.
 
-Le module ne réimplémente aucune mécanique : il valide le modèle JSON de
-l'éditeur, adapte les unités SI et l'indexation 0-based à l'API Python
+Un maillage Q4 passe par `ui/editor/q4_solve.py` (solveur Python `catory.q4`,
+résultat `CATORY-EDITOR-RESULT 4`), sous le même verrou et le même préflight.
+Pour les T3, le module ne réimplémente aucune mécanique : il valide le modèle
+JSON de l'éditeur, adapte les unités SI et l'indexation 0-based à l'API Python
 `catory.PlaneModel`, prend le verrou partagé `/tmp/catory-heavy.lock`, exécute
 le préflight mémoire hôte + ancêtres cgroup v2 sous ce verrou, lance le vrai
 solveur Blood `plane`, valide strictement le résultat et l'écrit atomiquement.
@@ -38,6 +40,9 @@ RESULT_FORMAT_VERSION = 1
 RESULT_HEADER = f"CATORY-EDITOR-RESULT {RESULT_FORMAT_VERSION}"
 RESULT_HEADER_V2 = "CATORY-EDITOR-RESULT 2"
 RESULT_HEADER_V3 = "CATORY-EDITOR-RESULT 3"
+# Maillages Q4 : le résultat nomme le moteur qui a calculé.
+RESULT_HEADER_V4 = "CATORY-EDITOR-RESULT 4"
+Q4_ENGINE = "catory.q4"
 
 DEFAULT_HEAVY_LOCK = "/tmp/catory-heavy.lock"
 LOCK_PATH = Path(DEFAULT_HEAVY_LOCK)
@@ -174,10 +179,10 @@ def check_interactive_size(model):
         raise InputError(
             f"modèle trop grand pour l'éditeur interactif : "
             f"{len(model.nodes)} nœuds (maximum {MAX_INTERACTIVE_NODES})")
-    if len(model.triangles) > MAX_INTERACTIVE_TRIANGLES:
+    if len(model.cells) > MAX_INTERACTIVE_TRIANGLES:
         raise InputError(
             f"modèle trop grand pour l'éditeur interactif : "
-            f"{len(model.triangles)} triangles "
+            f"{len(model.cells)} {model.cell_noun}s "
             f"(maximum {MAX_INTERACTIVE_TRIANGLES})")
 
 
@@ -504,6 +509,8 @@ def preflight_memory(required_bytes, *, meminfo_text=None,
 
 def build_plane_model(model, constraints, forces):
     """Construit le même modèle pour le calcul et le contrôle mécanique."""
+    if model.quads:
+        raise SolveError("Q4 : le solveur Blood plane ne lit que des T3")
     points = [(node.x_m, node.y_m) for node in model.nodes]
     cells = [
         (triangle.n1 - 1, triangle.n2 - 1, triangle.n3 - 1)
@@ -616,18 +623,25 @@ def validate_result(model, result):
         raise ResultError("aucun résultat reçu du solveur")
     strain = model.hypothesis == "plane_strain"
     axisymmetric = model.hypothesis == "axisymmetric"
+    quad = bool(model.quads)
+    engine = getattr(result, "engine", None)
+    if engine != (Q4_ENGINE if quad else None):
+        raise ResultError("moteur du résultat incompatible avec le maillage")
     if getattr(result, "hypothesis", "plane_stress") != model.hypothesis:
         raise ResultError("hypothèse du résultat incompatible avec le modèle")
     extra = {}
     stress_tt = None
     if strain:
-        energy = _finite_number(getattr(result, "elastic_energy", None), "elastic_energy")
-        if energy < 0.0:
-            raise ResultError("énergie élastique négative")
-        zz = _sequence(getattr(result, "stress_zz", None), len(model.triangles), "stress_zz")
+        # `catory.q4` ne fournit pas d'énergie élastique.
+        if not quad:
+            energy = _finite_number(getattr(result, "elastic_energy", None), "elastic_energy")
+            if energy < 0.0:
+                raise ResultError("énergie élastique négative")
+        zz = _sequence(getattr(result, "stress_zz", None), len(model.cells), "stress_zz")
         stress_zz = [_finite_number(value, f"stress_zz[{i}]") for i, value in enumerate(zz)]
-        extra = {"hypothesis": model.hypothesis, "elastic_energy": energy,
-                 "stress_zz": stress_zz}
+        extra = {"hypothesis": model.hypothesis, "stress_zz": stress_zz}
+        if not quad:
+            extra["elastic_energy"] = energy
     elif axisymmetric:
         raw_zz = getattr(result, "stress_zz", None)
         if raw_zz is not None and (
@@ -669,9 +683,9 @@ def validate_result(model, result):
     displacements = _pairs(
         displacement, len(model.nodes), "DISPLACEMENTS")
     reactions = _pairs(reaction, len(model.nodes), "REACTIONS")
-    stresses = _triples(stress, len(model.triangles), "STRESSES")
+    stresses = _triples(stress, len(model.cells), "STRESSES")
     vm_rows = _sequence(
-        von_mises, len(model.triangles), "von Mises")
+        von_mises, len(model.cells), "von Mises")
     vm_values = [
         _finite_number(value, f"von Mises[{index}]")
         for index, value in enumerate(vm_rows)
@@ -705,7 +719,8 @@ def validate_result(model, result):
             if not math.isfinite(squared) or (
                     not (strain or axisymmetric) and squared <= 0.0):
                 raise ResultError(
-                    f"contraintes du triangle {index} invalides pour von Mises")
+                    f"contraintes du {model.cell_noun} {index} invalides "
+                    "pour von Mises")
             expected = scale * math.sqrt(squared)
             if not math.isfinite(expected):
                 raise ResultError(
@@ -737,11 +752,15 @@ def _number_text(value):
 
 
 def format_result(model, result):
-    """Sérialise le résultat ASCII V1 (contraintes) ou V2 (déformations)."""
+    """Sérialise le résultat ASCII V1/V2/V3 (T3, `plane`) ou V4 (Q4)."""
     data = validate_result(model, result)
     strain = model.hypothesis == "plane_strain"
     axisymmetric = model.hypothesis == "axisymmetric"
-    if axisymmetric:
+    quad = bool(model.quads)
+    if quad:
+        lines = [RESULT_HEADER_V4, f"ENGINE {Q4_ENGINE}",
+                 f"HYPOTHESIS {model.hypothesis}"]
+    elif axisymmetric:
         lines = [RESULT_HEADER_V3, "HYPOTHESIS axisymmetric"]
     elif strain:
         lines = [RESULT_HEADER_V2, "HYPOTHESIS plane_strain"]
@@ -751,13 +770,12 @@ def format_result(model, result):
     for node in model.nodes:
         lines.append(
             f"{_number_text(node.x_m)} {_number_text(node.y_m)}")
-    lines.append(f"CELLS {len(model.triangles)}")
-    for triangle in model.triangles:
-        lines.append(
-            f"{triangle.n1 - 1} {triangle.n2 - 1} {triangle.n3 - 1}")
+    lines.append(f"CELLS {len(model.cells)}")
+    for cell in model.cells:
+        lines.append(" ".join(str(node - 1) for node in cell.nodes))
     lines.append(
         f"SOLVE {data['iterations']} {_number_text(data['residual'])}")
-    if strain:
+    if strain and not quad:
         lines.append(f"ENERGY {_number_text(data['elastic_energy'])}")
     lines.append(f"DISPLACEMENTS {len(model.nodes)}")
     for ux, uy in data["displacements"]:
@@ -765,7 +783,7 @@ def format_result(model, result):
     lines.append(f"REACTIONS {len(model.nodes)}")
     for rx, ry in data["reactions"]:
         lines.append(f"{_number_text(rx)} {_number_text(ry)}")
-    lines.append(f"STRESSES {len(model.triangles)}")
+    lines.append(f"STRESSES {len(model.cells)}")
     for index, (sxx, syy, sxy) in enumerate(data["stresses"]):
         if strain:
             third = data["stress_zz"][index]
@@ -824,13 +842,23 @@ def solve_command(model_path, factor_text, result_path, *, bundle_path=None, rol
     model = load_model(model_path)
     model.validate_ready_for_solve()
     constraints, forces = scaled_loads(model, factor)
+    if model.quads:
+        from . import q4_solve
+
+        q4_solve.check_q4_size(model)
     required = required_memory_bytes(model)
     # Verrou unique, sans double prise : préflight puis solveur sous ce verrou.
     # Le descripteur verrouillé est hérité par le solveur jusqu'à sa sortie.
     with heavy_lock() as locked_fd:
         preflight_memory(required)
-        result = run_plane_solver(
-            model, constraints, forces, pass_fds=(locked_fd,))
+        if model.quads:
+            result = q4_solve.run_q4_solver(model, constraints, forces)
+        else:
+            result = run_plane_solver(
+                model, constraints, forces, pass_fds=(locked_fd,))
+    if model.quads:
+        q4_solve.check_q4_balance(
+            model, constraints, forces, validate_result(model, result))
     text = format_result(model, result)
     if bundle_path is None:
         _write_result(result_path, text)

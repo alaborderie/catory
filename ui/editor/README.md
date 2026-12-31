@@ -3,7 +3,10 @@
 Adaptateur Python standard (bibliothèque standard seule, aucune dépendance) entre
 un maillage Gmsh MSH 2.2 ASCII 2D, un modèle ingénieur versionné en unités SI
 et l'entrée texte réelle du solveur Blood `plane`. Le cœur Blood n'est pas
-modifié. L'import, l'édition et l'export ne lancent aucun calcul.
+modifié. L'import, l'édition et l'export ne lancent aucun calcul. Les maillages
+de quadrangles Q4 sont acceptés et calculés par le solveur Python `catory.q4`,
+avec les limites listées dans [Maillages Q4](#maillages-q4). Sauf mention du Q4,
+ce document décrit le parcours T3.
 
 ## Contrat d'intégration
 
@@ -15,7 +18,8 @@ modifié. L'import, l'édition et l'export ne lancent aucun calcul.
     renvoie un `EditorModel` SI avec maillage, groupes physiques, matériau,
     épaisseur et hypothèse 2D (`plane_stress`, `plane_strain` ou
     `axisymmetric`).
-  - `EditorModel` : modèle éditable. Nœuds, triangles T3, matériau élastique
+  - `EditorModel` : modèle éditable. Nœuds, triangles T3 ou quadrangles Q4
+    (`quads`, jamais les deux), matériau élastique
     (`E_Pa`, `nu`), épaisseur (`thickness_m`), contraintes nodales
     (`fix`), charges nodales (`force`), groupes physiques.
     `fix(node, axis, value_m)`, `force(node, axis, value_N)`,
@@ -110,7 +114,7 @@ modifié. L'import, l'édition et l'export ne lancent aucun calcul.
       conformes, les sommets communs, les contours de trous et les contacts
       non conformes avec des nœuds pendants.
   - `model.save(path)` / `EditorModel.load(path)` : JSON versionné
-    (`format: "catory-editor-model"`, version 1, 2, 3, 4, 5 ou 6), unités SI explicites,
+    (`format: "catory-editor-model"`, version 1, 2, 3, 4, 5, 6 ou 7), unités SI explicites,
     écriture atomique, relecture stricte.
   - `model.to_plane_text()` / `model.write_plane(path)` : entrée texte
     complète pour `plane`, sans commentaire, lignes LF, ordre canonique
@@ -553,6 +557,85 @@ maillage ou les chargements existants ne satisfont pas ses invariantes, le
 modèle reste dans son hypothèse précédente. Une valeur invalide laisse le
 modèle intact.
 
+## Maillages Q4
+
+Un maillage de quadrangles linéaires à quatre nœuds (Gmsh type `3`) suit le
+même parcours que les T3, de l'import au résultat. L'import ne crée ni appui ni
+charge : la commande `edit` les ajoute, ici sur les groupes d'arêtes `left`,
+`bottom` et `right` du maillage. Un calcul sans déplacement imposé est refusé.
+
+```sh
+python3 ui/editor/run.py import plaque.msh --unit mm --E 210e9 --nu 0.3 \
+  --thickness 0.01 --model maillage.json
+cat > appuis.json <<'JSON'
+{"format": "catory-editor-edits", "version": 1, "operations": [
+  {"op": "fix_group", "group": "left", "axis": "x", "value_m": 0.0},
+  {"op": "fix_group", "group": "bottom", "axis": "y", "value_m": 0.0},
+  {"op": "add_pressure", "name": "traction", "group": "right",
+   "pressure_Pa": -21e6, "unit": "Pa"}
+]}
+JSON
+python3 ui/editor/run.py edit maillage.json --ops appuis.json --out plaque.json
+python3 ui/editor/run.py solve plaque.json 1 resultat.txt \
+  --bundle preuve.json --role single
+python3 ui/editor/run.py vtu plaque.json --result resultat.txt --out plaque.vtu
+```
+
+**Moteur.** Le solveur Blood `plane` ne lit que des triangles. `solve` confie
+donc un maillage Q4 à `catory.q4` (Python pur, factorisation de Cholesky dense,
+intégration 2 × 2), sous le même verrou et le même préflight. Aucun quadrangle
+n'est découpé en triangles. Le résultat porte `ENGINE catory.q4`, voir
+[son format](SOLVE.md#maillages-q4--catory-editor-result-4).
+
+**Forme des éléments.** Les quatre sommets sont donnés en sens trigonométrique.
+`validate()` refuse un quadrangle dégénéré (sommets confondus ou alignés, marge
+`1e-10 × plus_grande_arête²` à chaque sommet), un quadrangle horaire et un
+quadrangle non convexe ou croisé. Un T3 peut garder une orientation quelconque,
+pas un Q4 : `catory.q4` exige le sens trigonométrique et l'éditeur ne réordonne
+pas les sommets.
+
+**Ce qui marche** : hypothèses `plane_stress` et `plane_strain`, un matériau
+homogène, appuis et déplacements imposés, forces nodales, `force_group` (les
+trois modes), `pressure_group` et pressions persistantes, groupes de nœuds,
+d'arêtes et de cellules, commande `edit`, superpositions et mécanismes avant
+calcul, conformité et SVG, qualité, VTU, provenance, `verify-bundle`,
+`verify-ab` (avec `--comparison` et `--match-exact`) et `--check-mechanics`.
+
+**Refusé en Q4**, avec un message explicite et sans modifier le modèle :
+
+- maillage mixte T3/Q4 (à l'import, à la lecture JSON et par `add_triangle`) :
+  ni `plane` ni `catory.q4` ne résolvent les deux familles ensemble ;
+- hypothèse `axisymmetric` ;
+- chargement thermique ;
+- matériaux par groupe (`assign_material`) ;
+- forces volumiques et gravité ;
+- entrée texte `plane` : `export`, `--plane` de `import` et `edit`,
+  `to_plane_text()` et `write_plane()` ;
+- analyses `modal`, `buckling`, `transient`, `harmonic` et `stress` ;
+- le seuil de qualité `min_mean_ratio` (`--min-mean-ratio`), remplacé par
+  `min_jacobian_ratio` (`--min-jacobian`).
+
+L'AT2, l'endommagement et la plasticité ne sont proposés par l'éditeur ni en
+T3 ni en Q4.
+
+**Limites.**
+
+- Au plus 300 DDL libres (`catory.q4.DENSE_DOF_LIMIT`), refusé avant la prise
+  du verrou. La lecture et l'édition gardent les bornes générales du modèle.
+- Contraintes données au centre de chaque quadrangle, pas aux points de Gauss
+  ni aux nœuds.
+- Pas d'énergie élastique dans le résultat.
+- Pas d'opération `add_quad` : un maillage Q4 vient de l'import Gmsh ou du JSON.
+- Le Q4 bilinéaire complet est trop raide en flexion (verrouillage en
+  cisaillement). Sur la flexion pure d'une poutre 1000 × 200 mm testée par
+  `test_q4_editor.py`, la flèche est sous-estimée d'environ 11 % avec 10 × 2
+  éléments et 3 % avec 20 × 4. Raffiner le maillage et comparer deux finesses.
+
+**Qualité.** `quality` reprend `catory.mesh_quality_q4` : angles aux sommets,
+allongement et rapport des jacobiens (1 pour un rectangle). Un quadrangle est
+signalé si `min_angle < 15°`, `max_angle > 150°`, `aspect_ratio > 5` ou
+`jacobian_ratio < 0.3`.
+
 ## Du maillage au calcul
 
 Cet exemple suppose un maillage connecté avec un groupe de nœuds `appui`
@@ -620,12 +703,24 @@ Le JSON UTF-8 impose les clés exactes de chaque version.
   inchangées. Après `clear_thermal_load()`, la sérialisation redescend donc
   exactement vers la version précédente.
 
+- La v7 est réservée aux maillages Q4. Elle exige exactement `format`,
+  `version`, `units`, `nodes`, `quads`, `material`, `thickness_m`,
+  `constraints`, `forces`, `groups`, `pressures` et `hypothesis`
+  (`plane_stress` ou `plane_strain`). `quads` est une liste non vide d'objets
+  `{"id": 1, "nodes": [1, 2, 3, 4]}`. La clé `triangles` est refusée.
+
+Une nouvelle version, et non une clé facultative en plus : chaque version
+impose ses clés exactes, un lecteur antérieur refuse ainsi un modèle Q4 par son
+numéro, et un Q4 n'a pas la clé `triangles` que les v1 à v6 exigent. Un modèle
+T3 s'écrit comme avant, octet pour octet.
+
 Toute autre version est refusée. L'écriture trie les affectations par groupe et
 les forces volumiques par nom. Elle produit la v6 dès qu'un chargement
 thermique est présent, sinon la v5 dès qu'une force volumique est présente,
 sinon conserve exactement les versions précédentes : v4 en déformations
 planes. En contraintes planes, elle produit la v3 avec affectations, sinon la
-v2 avec pressions et la v1 sans pressions.
+v2 avec pressions et la v1 sans pressions. Un maillage Q4 s'écrit toujours en
+v7.
 
 ```json
 {
@@ -677,10 +772,10 @@ manquantes, lignes mal formées, en-têtes ou compteurs incohérents.
   tous les `z` égaux (maillage planaire, `z` ignoré). L'ordre du fichier est
   conservé et les nœuds sont renumérotés `1..n` dans le modèle.
 - Éléments linéaires acceptés : type `15` point (groupe de nœuds), type `1`
-  segment (arête de bord, doit être une arête d'un triangle), type `2`
-  triangle T3 (cellule `plane`). Les autres types (quadratiques, quads,
-  tétraèdres, etc.) sont refusés. Un même élément ne peut référencer deux fois
-  le même nœud.
+  segment (arête de bord, doit être une arête d'une cellule), type `2`
+  triangle T3 ou type `3` quadrangle Q4 (les cellules, d'une seule famille par
+  fichier). Les autres types (quadratiques, tétraèdres, etc.) sont refusés. Un
+  même élément ne peut référencer deux fois le même nœud.
 - Groupes physiques : premier tag = tag physique (`0` ou absent = aucun),
   les autres tags sont vérifiés entiers puis ignorés. Noms depuis
   `$PhysicalNames`, sinon le tag numérique en texte. Un nom ne peut désigner
@@ -691,7 +786,8 @@ manquantes, lignes mal formées, en-têtes ou compteurs incohérents.
   triées et dédupliquées. Un entier Gmsh (compteur, identifiant ou tag) est
   limité à 19 chiffres ; au-delà, le fichier est refusé par `GmshError` (les
   noms ou textes contenant un surrogate isolé sont aussi refusés).
-- Connectivité stricte : au moins un triangle ; nœuds tous utilisés par au
+- Connectivité stricte (en Q4, lire « quadrangle » et voir
+  [les formes refusées](#maillages-q4)) : au moins un triangle ; nœuds tous utilisés par au
   moins un triangle ; pas de triangle répété (même ensemble de sommets) ; pas
   de triangle dégénéré au sens `plane`
   (`|produit vectoriel| <= 1e-10 * plus_grande_arête²`) ; coordonnées et aires
@@ -841,7 +937,8 @@ puis écrit les variantes A (acier `E = 210 GPa`) et B (aluminium
   forces volumiques, gravité et mode `edge_traction` sont explicitement
   refusés faute d'intégration `2*pi*r`. Pas de plasticité, d'`expansion_element`
   par cellule, d'AT2, d'endommagement, de contact, d'anisotropie, d'éléments
-  quadratiques ni de 3D.
+  quadratiques ni de 3D. Les refus propres aux quadrangles sont listés dans
+  [Maillages Q4](#maillages-q4).
 - Les fichiers Gmsh version 4.1, binaires, non planaires ou avec sections
   supplémentaires sont refusés explicitement ; aucun champ n'est ignoré
   silencieusement hormis les tags Gmsh au-delà du tag physique et `z` constant.

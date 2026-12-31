@@ -1,4 +1,7 @@
-"""Diagnostic facultatif de qualité géométrique des triangles T3.
+"""Diagnostic facultatif de qualité géométrique des cellules T3 ou Q4.
+
+Les métriques Q4 viennent de `catory.mesh_quality_q4` ; celles des T3 sont
+calculées ici.
 
 Le contrôle est strictement en lecture seule : il ne modifie jamais le modèle
 et ne déclenche aucun remaillage. Les calculs géométriques sont menés en
@@ -7,7 +10,7 @@ par la plus grande arête avant conversion en flottant, ce qui évite
 débordements, sous-flux et dépendances à l'ordre cyclique des sommets.
 """
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from fractions import Fraction
 from math import atan2, degrees, isfinite, ldexp, sqrt
 from statistics import median
@@ -77,6 +80,46 @@ class QualityReport:
             ],
             "triangles": [triangle.to_dict() for triangle in self.triangles],
         }
+
+
+@dataclass(frozen=True)
+class QuadQuality:
+    """Métriques géométriques d'un quadrangle Q4, en unités SI."""
+
+    quad_id: int
+    area_m2: float
+    min_edge_m: float
+    max_edge_m: float
+    min_angle_deg: float
+    max_angle_deg: float
+    aspect_ratio: float
+    jacobian_ratio: float
+
+    def to_dict(self):
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class QuadQualityReport:
+    """Rapport déterministe de qualité géométrique d'un maillage Q4."""
+
+    quad_count: int
+    min_area_m2: float
+    max_area_m2: float
+    area_ratio: float
+    min_angle_deg: float
+    max_angle_deg: float
+    max_aspect_ratio: float
+    min_jacobian_ratio: float
+    median_jacobian_ratio: float
+    flagged_quads: tuple[QuadQuality, ...]
+    quads: tuple[QuadQuality, ...]
+
+    def to_dict(self):
+        data = asdict(self)
+        data["flagged_quads"] = [quad.to_dict() for quad in self.flagged_quads]
+        data["quads"] = [quad.to_dict() for quad in self.quads]
+        return data
 
 
 def _threshold(value, label):
@@ -253,12 +296,109 @@ def _triangle_quality(triangle, points):
     )
 
 
+def _check_quad_quality(model, min_angle_deg, max_angle_deg, max_aspect_ratio,
+                        min_jacobian_ratio):
+    min_angle = _threshold(min_angle_deg, "min_angle_deg")
+    max_angle = _threshold(max_angle_deg, "max_angle_deg")
+    aspect = _threshold(max_aspect_ratio, "max_aspect_ratio")
+    jacobian = _threshold(min_jacobian_ratio, "min_jacobian_ratio")
+    if not 0.0 < min_angle < 90.0:
+        raise QualityError(
+            f"seuil min_angle_deg invalide : {min_angle_deg!r} "
+            "(attendu strictement entre 0 et 90 degrés)")
+    if not 90.0 < max_angle < 180.0:
+        raise QualityError(
+            f"seuil max_angle_deg invalide : {max_angle_deg!r} "
+            "(attendu strictement entre 90 et 180 degrés)")
+    if not aspect >= 1.0:
+        raise QualityError(
+            f"seuil max_aspect_ratio invalide : {max_aspect_ratio!r} "
+            "(attendu supérieur ou égal à 1)")
+    if not 0.0 < jacobian <= 1.0:
+        raise QualityError(
+            f"seuil min_jacobian_ratio invalide : {min_jacobian_ratio!r} "
+            "(attendu strictement positif et inférieur ou égal à 1)")
+    model.validate()
+
+    from .solve import catory
+
+    index = {node.id: position for position, node in enumerate(model.nodes)}
+    mesh = catory.MeshQ4(
+        tuple((node.x_m, node.y_m) for node in model.nodes),
+        tuple(tuple(index[node] for node in quad.nodes)
+              for quad in model.quads))
+    try:
+        report = catory.mesh_quality_q4(mesh)
+    except catory.CatoryError as error:
+        raise QualityError(f"qualité Q4 impossible : {error}") from None
+
+    quads = []
+    for quad, element in zip(model.quads, report.elements):
+        if not element.is_valid:
+            raise QualityError(
+                f"quadrangle {quad.id} : jacobien non positif")
+        quads.append(QuadQuality(
+            quad_id=quad.id,
+            area_m2=element.measure,
+            min_edge_m=element.min_edge_m,
+            max_edge_m=element.max_edge_m,
+            min_angle_deg=element.min_corner_angle_deg,
+            max_angle_deg=element.max_corner_angle_deg,
+            aspect_ratio=element.aspect_ratio,
+            jacobian_ratio=element.jacobian_ratio,
+        ))
+    bad = [
+        quad for quad in quads
+        if quad.min_angle_deg < min_angle or quad.max_angle_deg > max_angle
+        or quad.aspect_ratio > aspect or quad.jacobian_ratio < jacobian
+    ]
+    bad.sort(key=lambda quad: (
+        quad.jacobian_ratio, -quad.aspect_ratio, quad.min_angle_deg,
+        quad.quad_id))
+    areas = [quad.area_m2 for quad in quads]
+    if not all(isfinite(area) and area > 0.0 for area in areas):
+        raise QualityError("aire de quadrangle nulle ou non finie")
+    area_ratio = max(areas) / min(areas)
+    if not isfinite(area_ratio):
+        raise QualityError("rapport d'aires non fini")
+    return QuadQualityReport(
+        quad_count=len(quads),
+        min_area_m2=min(areas),
+        max_area_m2=max(areas),
+        area_ratio=area_ratio,
+        min_angle_deg=min(quad.min_angle_deg for quad in quads),
+        max_angle_deg=max(quad.max_angle_deg for quad in quads),
+        max_aspect_ratio=max(quad.aspect_ratio for quad in quads),
+        min_jacobian_ratio=min(quad.jacobian_ratio for quad in quads),
+        median_jacobian_ratio=median(quad.jacobian_ratio for quad in quads),
+        flagged_quads=tuple(bad),
+        quads=tuple(quads),
+    )
+
+
 def check_mesh_quality(model, *, min_angle_deg=15.0, max_angle_deg=150.0,
-                       max_aspect_ratio=5.0, min_mean_ratio=0.3):
-    """Rapport de qualité géométrique T3, sans modification du modèle."""
+                       max_aspect_ratio=5.0, min_mean_ratio=None,
+                       min_jacobian_ratio=None):
+    """Rapport de qualité géométrique, sans modification du modèle.
+
+    Seuil propre à chaque famille : `min_mean_ratio` pour les T3 et
+    `min_jacobian_ratio` pour les Q4 (0,3 par défaut dans les deux cas).
+    """
+    if getattr(model, "quads", None):
+        if min_mean_ratio is not None:
+            raise QualityError(
+                "Q4 : min_mean_ratio n'est pas défini, utiliser "
+                "min_jacobian_ratio")
+        return _check_quad_quality(
+            model, min_angle_deg, max_angle_deg, max_aspect_ratio,
+            0.3 if min_jacobian_ratio is None else min_jacobian_ratio)
+    if min_jacobian_ratio is not None:
+        raise QualityError(
+            "T3 : min_jacobian_ratio n'est pas défini, utiliser min_mean_ratio")
     min_angle_limit, max_angle_limit, aspect_limit, mean_ratio_limit = (
         _validate_thresholds(
-            min_angle_deg, max_angle_deg, max_aspect_ratio, min_mean_ratio))
+            min_angle_deg, max_angle_deg, max_aspect_ratio,
+            0.3 if min_mean_ratio is None else min_mean_ratio))
     model.validate()
     points = {node.id: (node.x_m, node.y_m) for node in model.nodes}
     triangles = tuple(

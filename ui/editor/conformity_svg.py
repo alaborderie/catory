@@ -1,4 +1,4 @@
-"""Diagnostic SVG autonome des contacts entre triangles T3, en mètres."""
+"""Diagnostic SVG autonome des contacts entre cellules T3/Q4, en mètres."""
 
 from fractions import Fraction
 import math
@@ -199,7 +199,7 @@ def _badge_position(anchor, occupied, placed_badges):
     return min(722, max(98, round(anchor[0]))), min(598, max(82, round(anchor[1])))
 
 
-def _annotations(entries, all_anchors, count, digits):
+def _annotations(entries, all_anchors, count, digits, prefix):
     occupied = list(all_anchors)
     placed_badges = []
     digits_x, digits_y = digits
@@ -220,7 +220,7 @@ def _annotations(entries, all_anchors, count, digits):
         badges.append(f'<rect x="{x-16}" y="{y-10}" width="32" height="20" '
                       f'rx="9" fill="{_INK}"/>')
         badges.append(_text(x, y+4, f"#{number}", 12, "middle", color="white"))
-        ids = " ".join([f"N{n}" for n in issue.nodes] + [f"T{t}" for t in issue.cells])
+        ids = " ".join([f"N{n}" for n in issue.nodes] + [f"{prefix}{t}" for t in issue.cells])
         location = (f"({_fmt_coord(point[0], digits_x)}, "
                     f"{_fmt_coord(point[1], digits_y)}) m")
         detail = f"#{number} {_LABELS[issue.kind]} · {ids} · {location}"
@@ -235,13 +235,15 @@ def _annotations(entries, all_anchors, count, digits):
 
 
 def _render_svg(model, issues, *, title=None) -> str:
+    element = "Q4" if model.quads else "T3"
     if title is None:
-        title = "Diagnostic d'interfaces T3"
+        title = f"Diagnostic d'interfaces {element}"
     title = title.replace("\r\n", "\n").replace("\r", "\n")
     if any(c not in "\t\n" and (ord(c) < 32 or 0xd800 <= ord(c) <= 0xdfff
                                 or c in "\ufffe\uffff") for c in title):
         raise OutputError("titre SVG incompatible avec XML")
-    summary = (f"{len(model.nodes)} nœuds · {len(model.triangles)} triangles T3 · "
+    family = "quadrangles Q4" if model.quads else "triangles T3"
+    summary = (f"{len(model.nodes)} nœuds · {len(model.cells)} {family} · "
                f"{len(issues)} écart(s)" if issues else "0 écart d'interface détecté")
     project, axes, digits = _projection(model.nodes)
     parts = []
@@ -264,9 +266,9 @@ def _render_svg(model, issues, *, title=None) -> str:
          _text(80, 41, title, 23, width=560),
          _text(1100, 40, summary, 15, "end", 440), *axes, '<g id="mesh">')
     vertices = {n.id: project((n.x_m, n.y_m)) for n in model.nodes}
-    for triangle in model.triangles:
-        points = _points(vertices[n] for n in triangle.nodes)
-        emit(f'<polygon data-cell="{triangle.id}" points="{points}" '
+    for cell in model.cells:
+        points = _points(vertices[n] for n in cell.nodes)
+        emit(f'<polygon data-cell="{cell.id}" points="{points}" '
              'fill="#f4f6f8" stroke="#8a96a3" stroke-width="0.8"/>')
     emit("</g>", '<g id="issues">')
     entries = []
@@ -279,7 +281,8 @@ def _render_svg(model, issues, *, title=None) -> str:
         if len(entries) < MAX_CALLOUTS:
             entries.append((issue, point, anchor))
     emit("</g>")
-    emit(*_annotations(entries, all_anchors, len(issues), digits))
+    emit(*_annotations(entries, all_anchors, len(issues), digits,
+                       "Q" if model.quads else "T"))
     emit(_text(80, 700, "Diagnostic visuel seul — aucune soudure ni modification automatique."),
          "</svg>")
     return "\n".join(parts) + "\n"

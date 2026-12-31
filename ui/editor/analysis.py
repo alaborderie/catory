@@ -131,10 +131,17 @@ def _check_material(model, label):
             "(un matériau homogène unique est requis)")
 
 
+def _refuse_quads(model, label):
+    if getattr(model, "quads", None):
+        raise ModelError(
+            f"{label} : maillage Q4 non supporté (triangles T3 seuls)")
+
+
 def _validate_analysis_model(model, label):
     validate = getattr(model, "validate", None)
     if not callable(validate):
         raise ModelError(f"{label} : modèle EditorModel attendu")
+    _refuse_quads(model, label)
     try:
         validate()
     except ModelError:
@@ -687,6 +694,7 @@ def _validate_stress_model(model, label):
     validate = getattr(model, "validate", None)
     if not callable(validate):
         raise ModelError(f"{label} : modèle EditorModel attendu")
+    _refuse_quads(model, label)
     validate()
     hypothesis = getattr(model, "hypothesis", None)
     if hypothesis not in (

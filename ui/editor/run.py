@@ -10,7 +10,8 @@ Usage depuis la racine du dépôt :
     python3 ui/editor/run.py validate MODEL.json [--check-conformity] [--svg OUT.svg]
     python3 ui/editor/run.py vtu MODEL.json --out OUT.vtu [--result RESULT.txt]
     python3 ui/editor/run.py quality MODEL.json [--json] [--min-angle ...] \
-        [--max-angle ...] [--max-aspect ...] [--min-mean-ratio ...]
+        [--max-angle ...] [--max-aspect ...] [--min-mean-ratio ...] \
+        [--min-jacobian ...]
     python3 ui/editor/run.py modal MODEL.json --density RHO [--modes N] \
         [--mass consistent|lumped] [--json] [--vtu OUT.vtu]
     python3 ui/editor/run.py buckling MODEL.json [--modes N] [--json] \
@@ -167,6 +168,30 @@ def _options(args, required, optional=(), flags=()):
     return options
 
 
+def _quad_quality_text(report):
+    lines = [
+        f"Qualité géométrique Q4 : {report.quad_count} quadrangles",
+        f"aires : min {report.min_area_m2:.6g} m², "
+        f"max {report.max_area_m2:.6g} m², "
+        f"rapport {report.area_ratio:.6g}",
+        f"angles : min {report.min_angle_deg:.6g}°, "
+        f"max {report.max_angle_deg:.6g}°",
+        f"aspect ratio max : {report.max_aspect_ratio:.6g}",
+        f"jacobian ratio : min {report.min_jacobian_ratio:.6g}, "
+        f"médiane {report.median_jacobian_ratio:.6g}",
+        f"quadrangles signalés : {len(report.flagged_quads)}",
+    ]
+    for quad in report.flagged_quads:
+        lines.append(
+            f"  quadrangle {quad.quad_id} : "
+            f"aire {quad.area_m2:.6g} m², "
+            f"arêtes {quad.min_edge_m:.6g}..{quad.max_edge_m:.6g} m, "
+            f"angles {quad.min_angle_deg:.6g}..{quad.max_angle_deg:.6g}°, "
+            f"aspect {quad.aspect_ratio:.6g}, "
+            f"jacobian ratio {quad.jacobian_ratio:.6g}")
+    return "\n".join(lines)
+
+
 def _quality_text(report):
     lines = [
         f"Qualité géométrique T3 : {report.triangle_count} triangles",
@@ -196,11 +221,13 @@ def _quality_command(args):
     if not args or not args[0] or args[0].startswith("--"):
         raise UsageError(
             "usage attendu : quality MODEL.json [--json] [--min-angle ...] "
-            "[--max-angle ...] [--max-aspect ...] [--min-mean-ratio ...]")
+            "[--max-angle ...] [--max-aspect ...] [--min-mean-ratio ...] "
+            "[--min-jacobian ...]")
     model_path = args[0]
     opts = _options(
         args[1:], (),
-        ("--min-angle", "--max-angle", "--max-aspect", "--min-mean-ratio"),
+        ("--min-angle", "--max-angle", "--max-aspect", "--min-mean-ratio",
+         "--min-jacobian"),
         flags=("--json",))
     thresholds = {}
     if "--min-angle" in opts:
@@ -215,6 +242,9 @@ def _quality_command(args):
     if "--min-mean-ratio" in opts:
         thresholds["min_mean_ratio"] = _parse_number(
             opts["--min-mean-ratio"], "--min-mean-ratio")
+    if "--min-jacobian" in opts:
+        thresholds["min_jacobian_ratio"] = _parse_number(
+            opts["--min-jacobian"], "--min-jacobian")
     model = EditorModel.load(model_path)
     report = check_mesh_quality(model, **thresholds)
     if opts.get("--json"):
@@ -222,7 +252,8 @@ def _quality_command(args):
             report.to_dict(), ensure_ascii=False, allow_nan=False, indent=2,
             sort_keys=True))
     else:
-        print(_quality_text(report))
+        print(_quad_quality_text(report) if model.quads
+              else _quality_text(report))
 
 
 def _parse_modes(text, label="--modes"):
@@ -754,7 +785,7 @@ def run(argv):
         issues = write_conformity_svg(model, svg_path)
         if opts.get("--check-conformity"):
             from ui.editor.conformity import _raise_if_issues
-            _raise_if_issues(issues)
+            _raise_if_issues(issues, "Q4" if model.quads else "T3")
         return
     if command == "quality":
         _quality_command(argv[1:])

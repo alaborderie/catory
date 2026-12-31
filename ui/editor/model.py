@@ -25,6 +25,8 @@ MATERIAL_FORMAT_VERSION = 3
 HYPOTHESIS_FORMAT_VERSION = 4
 BODY_FORCE_FORMAT_VERSION = 5
 THERMAL_FORMAT_VERSION = 6
+# Maillage Q4 seul : `quads` remplace `triangles`.
+QUAD_FORMAT_VERSION = 7
 HYPOTHESES = ("plane_stress", "plane_strain", "axisymmetric")
 DEFAULT_HYPOTHESIS = "plane_stress"
 UNITS = {"system": "SI", "length": "m", "force": "N", "stress": "Pa"}
@@ -185,6 +187,25 @@ class Triangle:
 
 
 @dataclass(frozen=True)
+class Quad:
+    """Quadrangle linéaire Q4, sommets en sens trigonométrique."""
+
+    id: int
+    n1: int
+    n2: int
+    n3: int
+    n4: int
+
+    @property
+    def nodes(self):
+        return (self.n1, self.n2, self.n3, self.n4)
+
+    @property
+    def key(self):
+        return tuple(sorted(self.nodes))
+
+
+@dataclass(frozen=True)
 class ElasticMaterial:
     E_Pa: float
     nu: float
@@ -259,6 +280,51 @@ def _coerce_triangle(value):
                            minimum=1)
         nodes.append(node_id)
     return Triangle(ident, nodes[0], nodes[1], nodes[2])
+
+
+def _coerce_quad(value):
+    if not isinstance(value, Quad):
+        raise ModelError("chaque quadrangle doit être un Quad")
+    ident = _integer(value.id, "identifiant de quadrangle", minimum=1)
+    nodes = [
+        _integer(node, f"sommet {index} du quadrangle {ident}", minimum=1)
+        for index, node in enumerate(value.nodes, 1)
+    ]
+    return Quad(ident, *nodes)
+
+
+def _check_quad_shape(index, points):
+    """Refuse un Q4 dégénéré, horaire, non convexe ou croisé.
+
+    Chaque sommet doit tourner à gauche avec la même marge relative que le
+    seuil de dégénérescence T3 (`1e-10` fois le carré de la plus grande arête).
+    """
+    longest = 0.0
+    crosses = []
+    for k in range(4):
+        ax, ay = points[k - 1]
+        bx, by = points[k]
+        cx, cy = points[(k + 1) % 4]
+        dx, dy = bx - ax, by - ay
+        squared = dx * dx + dy * dy
+        if not math.isfinite(squared):
+            raise ModelError(f"quadrangle {index} : arête non finie")
+        longest = max(longest, squared)
+        cross = dx * (cy - by) - (cx - bx) * dy
+        if not math.isfinite(cross):
+            raise ModelError(f"quadrangle {index} : aire non finie")
+        crosses.append(cross)
+    limit = 1e-10 * longest
+    if any(abs(cross) <= limit for cross in crosses):
+        raise ModelError(
+            f"quadrangle {index} : quadrangle dégénéré (sommets confondus "
+            "ou alignés)")
+    if all(cross < 0.0 for cross in crosses):
+        raise ModelError(
+            f"quadrangle {index} : orientation horaire (sommets attendus en "
+            "sens trigonométrique)")
+    if any(cross < 0.0 for cross in crosses):
+        raise ModelError(f"quadrangle {index} : quadrangle non convexe ou croisé")
 
 
 def _coerce_material(value):
@@ -622,12 +688,12 @@ def import_gmsh(path, *, unit, E_Pa, nu, thickness_m, hypothesis=DEFAULT_HYPOTHE
 
 
 class EditorModel:
-    """Modèle plan T3 linéaire élastique en unités SI, éditable et validable."""
+    """Modèle plan T3 ou Q4 linéaire élastique en unités SI, validable."""
 
     def __init__(self, nodes, triangles, material, thickness_m,
                  constraints=(), forces=(), groups=None, pressures=(),
                  material_assignments=(), hypothesis=DEFAULT_HYPOTHESIS,
-                 body_forces=(), thermal_load=None):
+                 body_forces=(), thermal_load=None, quads=()):
         self.set_hypothesis(hypothesis)
         if not isinstance(nodes, (list, tuple)):
             raise ModelError("nodes doit être une liste de Node")
@@ -637,9 +703,12 @@ class EditorModel:
             raise ModelError("constraints doit être une liste de Constraint")
         if not isinstance(forces, (list, tuple)):
             raise ModelError("forces doit être une liste de NodalForce")
+        if not isinstance(quads, (list, tuple)):
+            raise ModelError("quads doit être une liste de Quad")
         self.nodes = [_coerce_node(node) for node in nodes]
         self.triangles = [_coerce_triangle(triangle)
                           for triangle in triangles]
+        self.quads = [_coerce_quad(quad) for quad in quads]
         self.material = _coerce_material(material)
         self.thickness_m = _number(thickness_m, "thickness_m")
         if not self.thickness_m > 0.0:
@@ -671,6 +740,36 @@ class EditorModel:
             else _coerce_thermal_load(thermal_load, len(self.nodes)))
         self.validate()
 
+    @property
+    def cells(self):
+        """Cellules du maillage : les Q4 s'il y en a, sinon les T3.
+
+        `validate()` refuse un modèle qui contient les deux familles.
+        """
+        return self.quads if self.quads else self.triangles
+
+    @property
+    def cell_noun(self):
+        return "quadrangle" if self.quads else "triangle"
+
+    def _refuse_q4_unsupported(self):
+        if self.triangles:
+            raise ModelError(
+                "maillage mixte T3/Q4 refusé : le solveur Q4 (catory.q4) "
+                "n'accepte que des quadrangles et plane que des triangles")
+        if self.hypothesis == "axisymmetric":
+            raise ModelError("Q4 : l'hypothèse axisymmetric n'est pas supportée")
+        if self.thermal_load is not None:
+            raise ModelError("Q4 : le chargement thermique n'est pas supporté")
+        if self.material_assignments:
+            raise ModelError(
+                "Q4 : les matériaux par groupe ne sont pas supportés "
+                "(un matériau homogène unique est requis)")
+        if self.body_forces:
+            raise ModelError(
+                "Q4 : les forces volumiques et la gravité ne sont pas "
+                "supportées")
+
     def validate(self):
         """Vérifie toutes les invariantes ; lève ModelError si invalide."""
         if not isinstance(self.nodes, list):
@@ -682,13 +781,22 @@ class EditorModel:
                 f"trop de nœuds : {len(self.nodes)} (maximum {MAX_NODES})")
         if not isinstance(self.triangles, list):
             raise ModelError("triangles doit être une liste")
-        if not self.triangles:
+        if not isinstance(self.quads, list):
+            raise ModelError("quads doit être une liste")
+        if not self.triangles and not self.quads:
             raise ModelError("le modèle ne contient aucun triangle")
+        if len(self.quads) > MAX_ELEMENTS:
+            raise ModelError(
+                f"trop de quadrangles : {len(self.quads)} "
+                f"(maximum {MAX_ELEMENTS})")
         if len(self.triangles) > MAX_ELEMENTS:
             raise ModelError(
                 f"trop de triangles : {len(self.triangles)} "
                 f"(maximum {MAX_ELEMENTS})")
         _check_hypothesis(self.hypothesis)
+        if self.quads:
+            self._refuse_q4_unsupported()
+        noun = self.cell_noun
         axisymmetric = self.hypothesis == "axisymmetric"
         material = _coerce_material(self.material)
         if material != self.material:
@@ -740,7 +848,52 @@ class EditorModel:
         edge_sides = {}
         folded = None
         used_nodes = set()
-        seen_triangles = {}
+        seen_cells = {}
+
+        def add_cell(corners, directed_edges, winding):
+            nonlocal folded
+            for a, b in directed_edges:
+                edge = (a, b) if a < b else (b, a)
+                side = winding if a < b else -winding
+                prior = edge_sides.get(edge)
+                if prior is None:
+                    edge_sides[edge] = side
+                elif prior == 0:
+                    raise ModelError(
+                        f"arête {edge} partagée par plus de deux {noun}s")
+                else:
+                    # Un troisième triangle doit primer sur le repli.
+                    if prior == side and folded is None:
+                        folded = edge
+                    edge_sides[edge] = 0
+            used_nodes.update(corners)
+
+        for index, quad in enumerate(self.quads, 1):
+            if not isinstance(quad, Quad):
+                raise ModelError("quadrangle invalide")
+            if type(quad.id) is not int or quad.id != index:
+                raise ModelError(
+                    f"les identifiants de quadrangles doivent être 1..n dans "
+                    f"l'ordre, attendu {index}, reçu {_safe_id(quad.id)}")
+            corners = quad.nodes
+            if len(set(corners)) != 4:
+                raise ModelError(
+                    f"quadrangle {index} : sommets répétés {corners}")
+            for corner in corners:
+                if type(corner) is not int or corner not in node_map:
+                    raise ModelError(
+                        f"quadrangle {index} : nœud {_safe_id(corner)} "
+                        "inexistant")
+            key = quad.key
+            if key in seen_cells:
+                raise ModelError(
+                    f"quadrangle {index} : même connectivité que le "
+                    f"quadrangle {seen_cells[key]}")
+            seen_cells[key] = index
+            _check_quad_shape(index, [node_map[corner] for corner in corners])
+            directed_edges = tuple(zip(corners, corners[1:] + corners[:1]))
+            add_cell(corners, directed_edges, 1)
+
         for index, triangle in enumerate(self.triangles, 1):
             if not isinstance(triangle, Triangle):
                 raise ModelError("triangle invalide")
@@ -757,11 +910,11 @@ class EditorModel:
                     raise ModelError(
                         f"triangle {index} : nœud {_safe_id(corner)} inexistant")
             key = triangle.key
-            if key in seen_triangles:
+            if key in seen_cells:
                 raise ModelError(
                     f"triangle {index} : même connectivité que le triangle "
-                    f"{seen_triangles[key]}")
-            seen_triangles[key] = index
+                    f"{seen_cells[key]}")
+            seen_cells[key] = index
             ax, ay = node_map[corners[0]]
             bx, by = node_map[corners[1]]
             cx, cy = node_map[corners[2]]
@@ -798,30 +951,17 @@ class EditorModel:
             # Le signe de l'aire situe le sommet opposé par rapport à
             # chaque arête orientée. Le sens canonique peut l'inverser.
             winding = 1 if cross > 0 else -1
-            for a, b in directed_edges:
-                edge = (a, b) if a < b else (b, a)
-                side = winding if a < b else -winding
-                prior = edge_sides.get(edge)
-                if prior is None:
-                    edge_sides[edge] = side
-                elif prior == 0:
-                    raise ModelError(
-                        f"arête {edge} partagée par plus de deux triangles")
-                else:
-                    # Un troisième triangle doit primer sur le repli.
-                    if prior == side and folded is None:
-                        folded = edge
-                    edge_sides[edge] = 0
-            used_nodes.update(corners)
+            add_cell(corners, directed_edges, winding)
+
         if folded is not None:
             raise ModelError(
-                f"deux triangles du même côté de l'arête {folded}")
+                f"deux {noun}s du même côté de l'arête {folded}")
         if len(used_nodes) != len(self.nodes):
             missing = next(
                 index for index in range(1, len(self.nodes) + 1)
                 if index not in used_nodes)
             raise ModelError(
-                f"nœud {missing} non utilisé par aucun triangle")
+                f"nœud {missing} non utilisé par aucun {noun}")
 
         if not isinstance(self.constraints, list):
             raise ModelError("constraints doit être une liste")
@@ -924,14 +1064,14 @@ class EditorModel:
                         if member not in edge_sides:
                             raise ModelError(
                                 f"groupe d'arêtes {name!r} : arête "
-                                f"{member} absente des triangles")
+                                f"{member} absente des {noun}s")
                 else:
                     if tuple(sorted(set(members))) != members:
                         raise ModelError(
                             f"groupe de cellules {name!r} non trié ou dupliqué")
                     for member in members:
                         if type(member) is not int or not (
-                                1 <= member <= len(self.triangles)):
+                                1 <= member <= len(self.cells)):
                             raise ModelError(
                                 f"groupe de cellules {name!r} : cellule "
                                 f"{member!r} inexistante")
@@ -1027,6 +1167,10 @@ class EditorModel:
 
     def add_triangle(self, n1, n2, n3):
         """Ajoute un triangle T3 à nœuds existants et renvoie son identifiant."""
+        if self.quads:
+            raise ModelError(
+                "Q4 : add_triangle refusé (maillage mixte T3/Q4 non pris en "
+                "charge)")
         element_id = len(self.triangles) + 1
         if element_id > MAX_ELEMENTS:
             raise ModelError(f"plus de {MAX_ELEMENTS} triangles")
@@ -1057,7 +1201,7 @@ class EditorModel:
         return members
 
     def resolved_cell_materials(self) -> dict[int, ElasticMaterial]:
-        """Matériaux explicitement affectés, par numéro de cellule T3."""
+        """Matériaux explicitement affectés, par numéro de cellule."""
         self.validate()
         materials = {cell_id: item.material
                      for item in self.material_assignments
@@ -1158,7 +1302,7 @@ class EditorModel:
             if name in self.groups.cells:
                 found = set()
                 for cell in self.groups.cells[name]:
-                    found.update(self.triangles[cell - 1].nodes)
+                    found.update(self.cells[cell - 1].nodes)
                 return sorted(found)
         known = ", ".join(sorted(
             set(self.groups.nodes) | set(self.groups.edges)
@@ -1226,9 +1370,9 @@ class EditorModel:
 
     def _real_edges(self):
         edges = set()
-        for triangle in self.triangles:
-            a, b, c = triangle.nodes
-            for first, second in ((a, b), (b, c), (c, a)):
+        for cell in self.cells:
+            nodes = cell.nodes
+            for first, second in zip(nodes, nodes[1:] + nodes[:1]):
                 edges.add((min(first, second), max(first, second)))
         return edges
 
@@ -1275,7 +1419,7 @@ class EditorModel:
             if edge not in real_edges:
                 raise ModelError(
                     f"groupe d'arêtes {name!r} : arête {edge} absente "
-                    "des triangles")
+                    f"des {self.cell_noun}s")
             cleaned.append(edge)
         if len(set(cleaned)) != len(cleaned):
             raise ModelError(f"groupe d'arêtes {name!r} : arête en double")
@@ -1290,7 +1434,7 @@ class EditorModel:
         for member in members:
             cell = _integer(
                 member, f"cellule du groupe {name!r}", minimum=1)
-            if cell > len(self.triangles):
+            if cell > len(self.cells):
                 raise ModelError(
                     f"groupe de cellules {name!r} : cellule {cell} inexistante")
             cleaned.append(cell)
@@ -1307,7 +1451,7 @@ class EditorModel:
         self.groups = self._new_groups(nodes=mapping)
 
     def add_edge_group(self, name, edges):
-        """Crée un groupe d'arêtes réelles de triangles, atomique."""
+        """Crée un groupe d'arêtes réelles des cellules, atomique."""
         self._require_new_group_name(name)
         members = self._clean_edge_members(name, edges)
         mapping = dict(self.groups.edges)
@@ -1315,7 +1459,7 @@ class EditorModel:
         self.groups = self._new_groups(edges=mapping)
 
     def add_cell_group(self, name, cells):
-        """Crée un groupe de cellules T3, atomique."""
+        """Crée un groupe de cellules, atomique."""
         self._require_new_group_name(name)
         members = self._clean_cell_members(name, cells)
         mapping = dict(self.groups.cells)
@@ -1503,11 +1647,15 @@ class EditorModel:
 
     def _pressure_owners(self):
         owners = {}
-        for triangle in self.triangles:
-            a, b, c = triangle.nodes
-            for u, v, opp in ((a, b, c), (b, c, a), (c, a, b)):
+        for cell in self.cells:
+            nodes = cell.nodes
+            count = len(nodes)
+            for k in range(count):
+                u, v = nodes[k], nodes[(k + 1) % count]
+                # Cellule convexe : tout autre sommet indique l'intérieur.
+                opp = nodes[(k + 2) % count]
                 key = (u, v) if u < v else (v, u)
-                owners.setdefault(key, []).append((triangle.id, opp))
+                owners.setdefault(key, []).append((cell.id, opp))
         return owners
 
     def _pressure_forces(self, node_map):
@@ -1585,7 +1733,7 @@ class EditorModel:
         return forces
 
     def pressure_group(self, name, pressure_Pa, *, unit="Pa"):
-        """Applique une pression uniforme positive vers l'intérieur du bord T3."""
+        """Applique une pression uniforme positive vers l'intérieur du bord."""
         _pressure_unit(unit)
         pressure = _number(pressure_Pa, "pression pressure_Pa")
         if self.hypothesis == "axisymmetric":
@@ -1630,14 +1778,15 @@ class EditorModel:
             adjacent = owners.get(key, ())
             if not adjacent:
                 raise ModelError(
-                    f"groupe d'arêtes {name!r} : arête {key} absente des triangles")
+                    f"groupe d'arêtes {name!r} : arête {key} absente des "
+                    f"{self.cell_noun}s")
             if len(adjacent) > 1:
                 raise ModelError(
                     f"groupe d'arêtes {name!r} : arête interne {key} partagée "
-                    f"par {len(adjacent)} triangles "
+                    f"par {len(adjacent)} {self.cell_noun}s "
                     "(pression réservée aux arêtes extérieures)")
 
-            triangle_id, opp_id = adjacent[0]
+            cell_id, opp_id = adjacent[0]
             x, y = map(Fraction, node_map[u])
             end_x, end_y = map(Fraction, node_map[v])
             opp_x, opp_y = map(Fraction, node_map[opp_id])
@@ -1645,7 +1794,8 @@ class EditorModel:
             vx, vy = opp_x - x, opp_y - y
             cross = dx * vy - dy * vx
             if cross == 0:
-                raise ModelError(f"triangle {triangle_id} dégénéré sur l'arête {key}")
+                raise ModelError(
+                    f"{self.cell_noun} {cell_id} dégénéré sur l'arête {key}")
             # La normale de longueur égale à l'arête pointe vers le sommet opposé.
             sign = 1 if cross > 0 else -1
             nx_len, ny_len = sign * (-dy), sign * dx
@@ -1924,7 +2074,7 @@ class EditorModel:
         return removed
 
     def check_interface_conformity(self):
-        """Signale les contacts T3 sans liaison, sans modifier le modèle."""
+        """Signale les contacts sans liaison, sans modifier le modèle."""
         from .conformity import check_interface_conformity
 
         return check_interface_conformity(self)
@@ -1936,7 +2086,7 @@ class EditorModel:
         return write_conformity_svg(self, path, title=title)
 
     def validate_ready_for_solve(self):
-        """Vérifie les appuis, les articulations et les superpositions de T3.
+        """Vérifie les appuis, les articulations et les superpositions.
 
         Vérifie les deux translations et la rotation de chaque composante.
         Détecte aussi par calcul rationnel exact les mécanismes certains des
@@ -1945,7 +2095,7 @@ class EditorModel:
         laisse à `plane` les mécanismes internes aux blocs cycliques (tel un
         quadrilatère articulé autour d'un trou) et le conditionnement numérique.
 
-        Enfin, refuse toute intersection d'aire positive entre triangles par
+        Enfin, refuse toute intersection d'aire positive entre cellules par
         calcul rationnel exact sur les coordonnées SI stockées. Les contacts
         d'aire nulle restent admis par ce contrôle.
         """
@@ -1953,7 +2103,7 @@ class EditorModel:
         if self.hypothesis == "axisymmetric":
             _check_axisymmetric_component_supports(
                 self.nodes, self.triangles, self.constraints)
-            _check_triangle_overlaps(self.nodes, self.triangles)
+            _check_cell_overlaps(self.nodes, self.triangles)
             return self
         blocked = {(item.node, item.axis) for item in self.constraints}
         count = len(blocked)
@@ -1971,9 +2121,9 @@ class EditorModel:
             raise ModelError(
                 f"modèle non prêt pour le calcul : aucun blocage sur "
                 f"{details} ; un mode rigide reste libre")
-        _check_component_supports(self.nodes, self.triangles, self.constraints)
-        _check_articulation_mechanisms(self.nodes, self.triangles, self.constraints)
-        _check_triangle_overlaps(self.nodes, self.triangles)
+        _check_component_supports(self.nodes, self.cells, self.constraints)
+        _check_articulation_mechanisms(self.nodes, self.cells, self.constraints)
+        _check_cell_overlaps(self.nodes, self.cells)
         return self
 
     def to_dict(self):
@@ -2014,6 +2164,8 @@ class EditorModel:
                           for name, members in self.groups.cells.items()},
             },
         }
+        if self.quads:
+            return self._quad_dict(data)
         explicit_hypothesis = self.hypothesis != DEFAULT_HYPOTHESIS
         thermal = self.thermal_load is not None
         if (self.pressures or self.material_assignments or explicit_hypothesis
@@ -2050,6 +2202,25 @@ class EditorModel:
             }
         return data
 
+    def _quad_dict(self, data):
+        """Version 7 : `quads` à la place de `triangles`, pressions et
+        hypothèse toujours écrites. Les autres extensions sont refusées en Q4.
+        """
+        result = {}
+        for key, value in data.items():
+            if key == "triangles":
+                result["quads"] = [
+                    {"id": quad.id, "nodes": list(quad.nodes)}
+                    for quad in self.quads]
+            else:
+                result[key] = value
+        result["version"] = QUAD_FORMAT_VERSION
+        result["pressures"] = [
+            {"name": p.name, "group": p.group, "pressure_Pa": p.pressure_Pa}
+            for p in self.pressures]
+        result["hypothesis"] = self.hypothesis
+        return result
+
     def to_json(self):
         return json.dumps(
             self.to_dict(), ensure_ascii=False, indent=2, allow_nan=False
@@ -2064,22 +2235,29 @@ class EditorModel:
                 or version not in (FORMAT_VERSION, PRESSURE_FORMAT_VERSION,
                                    MATERIAL_FORMAT_VERSION, HYPOTHESIS_FORMAT_VERSION,
                                    BODY_FORCE_FORMAT_VERSION,
-                                   THERMAL_FORMAT_VERSION)):
+                                   THERMAL_FORMAT_VERSION,
+                                   QUAD_FORMAT_VERSION)):
             raise ModelError(
                 "version de modèle non prise en charge : "
                 f"{_safe_identifier(version)} "
-                "(attendu 1, 2, 3, 4, 5 ou 6)")
+                "(attendu 1, 2, 3, 4, 5, 6 ou 7)")
         keys = set(data)
+        quad_mesh = version == QUAD_FORMAT_VERSION
+        # Niveau des extensions cumulatives 1 à 6 ; la v7 n'en a que deux.
+        level = FORMAT_VERSION if quad_mesh else version
         expected = _TOP_KEYS
-        if version >= PRESSURE_FORMAT_VERSION:
+        if quad_mesh:
+            expected = (expected - {"triangles"}) | {
+                "quads", "pressures", "hypothesis"}
+        if level >= PRESSURE_FORMAT_VERSION:
             expected = expected | {"pressures"}
-        if version >= MATERIAL_FORMAT_VERSION:
+        if level >= MATERIAL_FORMAT_VERSION:
             expected = expected | {"material_assignments"}
-        if version >= HYPOTHESIS_FORMAT_VERSION:
+        if level >= HYPOTHESIS_FORMAT_VERSION:
             expected = expected | {"hypothesis"}
-        if version >= BODY_FORCE_FORMAT_VERSION:
+        if level >= BODY_FORCE_FORMAT_VERSION:
             expected = expected | {"body_forces"}
-        if version >= THERMAL_FORMAT_VERSION:
+        if level >= THERMAL_FORMAT_VERSION:
             expected = expected | {"thermal_load"}
         if keys != expected:
             missing = sorted(expected - keys)
@@ -2112,10 +2290,28 @@ class EditorModel:
                 _number(entry["x_m"], f"x_m du nœud {index}"),
                 _number(entry["y_m"], f"y_m du nœud {index}"),
             ))
-        if not isinstance(data["triangles"], list):
+        raw_triangles = [] if quad_mesh else data["triangles"]
+        if not isinstance(raw_triangles, list):
             raise ModelError("triangles doit être une liste")
+        quads = []
+        if quad_mesh:
+            if not isinstance(data["quads"], list) or not data["quads"]:
+                raise ModelError("quads doit être une liste non vide")
+            for index, entry in enumerate(data["quads"]):
+                if not isinstance(entry, dict) or set(entry) != {"id", "nodes"}:
+                    raise ModelError(
+                        f"quadrangle {index} : clés attendues id, nodes")
+                id_value = _integer(
+                    entry["id"], f"id du quadrangle {index}", minimum=1)
+                corners = entry["nodes"]
+                if not isinstance(corners, list) or len(corners) != 4:
+                    raise ModelError(
+                        f"quadrangle {index} : quatre nœuds attendus")
+                quads.append(Quad(id_value, *[
+                    _integer(node, f"sommet du quadrangle {index}", minimum=1)
+                    for node in corners]))
         triangles = []
-        for index, entry in enumerate(data["triangles"]):
+        for index, entry in enumerate(raw_triangles):
             if not isinstance(entry, dict) or set(entry) != {"id", "nodes"}:
                 raise ModelError(
                     f"triangle {index} : clés attendues id, nodes")
@@ -2167,7 +2363,7 @@ class EditorModel:
                 _number(entry["value_N"], f"value_N de charge {index}"),
             ))
         pressures = ()
-        if version >= PRESSURE_FORMAT_VERSION:
+        if quad_mesh or level >= PRESSURE_FORMAT_VERSION:
             if not isinstance(data["pressures"], list):
                 raise ModelError("pressures doit être une liste")
             pressures = []
@@ -2179,7 +2375,7 @@ class EditorModel:
                 pressures.append(EdgePressure(
                     entry["name"], entry["group"], entry["pressure_Pa"]))
         assignments = []
-        if version >= MATERIAL_FORMAT_VERSION:
+        if level >= MATERIAL_FORMAT_VERSION:
             if not isinstance(data["material_assignments"], list):
                 raise ModelError("material_assignments doit être une liste")
             for index, entry in enumerate(data["material_assignments"]):
@@ -2190,7 +2386,7 @@ class EditorModel:
                 assignments.append(MaterialAssignment(
                     entry["group"], ElasticMaterial(entry["E_Pa"], entry["nu"])))
         body_forces = []
-        if version >= BODY_FORCE_FORMAT_VERSION:
+        if level >= BODY_FORCE_FORMAT_VERSION:
             if not isinstance(data["body_forces"], list):
                 raise ModelError("body_forces doit être une liste")
             for index, entry in enumerate(data["body_forces"]):
@@ -2203,7 +2399,7 @@ class EditorModel:
                     entry["name"], entry["group"],
                     entry["fx_N_m3"], entry["fy_N_m3"]))
         thermal_load = None
-        if version >= THERMAL_FORMAT_VERSION:
+        if level >= THERMAL_FORMAT_VERSION:
             entry = data["thermal_load"]
             if not isinstance(entry, dict) or set(entry) != {
                     "alpha_per_K", "reference_temperature_K",
@@ -2242,7 +2438,8 @@ class EditorModel:
         return cls(nodes, triangles, material, thickness,
                    constraints, forces, groups, pressures, assignments,
                    hypothesis=data.get("hypothesis", DEFAULT_HYPOTHESIS),
-                   body_forces=body_forces, thermal_load=thermal_load)
+                   body_forces=body_forces, thermal_load=thermal_load,
+                   quads=quads)
 
     @classmethod
     def loads(cls, text):
@@ -2268,6 +2465,10 @@ class EditorModel:
         _atomic_write(path, text.encode("utf-8"), OutputError)
 
     def to_plane_text(self):
+        if self.quads:
+            raise ModelError(
+                "Q4 : entrée plane indisponible, le solveur Blood plane ne lit "
+                "que des triangles T3 ; utiliser la commande solve (catory.q4)")
         forces = self.resolved_forces()
         lines = []
         if self.hypothesis != "axisymmetric":
@@ -2611,7 +2812,7 @@ def _atomic_write_many(items, output_error):
                     _add_note(active, note)
 
 
-def _check_axisymmetric_component_supports(nodes, triangles, constraints):
+def _check_axisymmetric_component_supports(nodes, cells, constraints):
     """En axisymétrique, seul le mode rigide de translation axiale z subsiste."""
     parent = {node.id: node.id for node in nodes}
 
@@ -2621,9 +2822,9 @@ def _check_axisymmetric_component_supports(nodes, triangles, constraints):
             node_id = parent[node_id]
         return node_id
 
-    for cell in triangles:
-        root = find(cell.n1)
-        for other in (cell.n2, cell.n3):
+    for cell in cells:
+        root = find(cell.nodes[0])
+        for other in cell.nodes[1:]:
             parent[find(other)] = root
 
     components = {}
@@ -2640,7 +2841,7 @@ def _check_axisymmetric_component_supports(nodes, triangles, constraints):
                 f"{members[0]} : mode rigide libre (translation axiale z)")
 
 
-def _check_component_supports(nodes, triangles, constraints):
+def _check_component_supports(nodes, cells, constraints):
     parent = {node.id: node.id for node in nodes}
 
     def find(node_id):
@@ -2649,9 +2850,9 @@ def _check_component_supports(nodes, triangles, constraints):
             node_id = parent[node_id]
         return node_id
 
-    for cell in triangles:
-        root = find(cell.n1)
-        for other in (cell.n2, cell.n3):
+    for cell in cells:
+        root = find(cell.nodes[0])
+        for other in cell.nodes[1:]:
             parent[find(other)] = root
 
     components = {}
@@ -2784,9 +2985,13 @@ def _orient2d_exact(p0, p1, p2):
     return (vx - ux) * (qy - uy) - (vy - uy) * (qx - ux)
 
 
-def _check_triangle_overlaps(nodes, triangles):
-    """Refuse les T3 exactement colinéaires puis les superpositions d'aire positive."""
-    if not triangles:
+def _check_cell_overlaps(nodes, cells):
+    """Refuse les cellules exactement dégénérées puis les superpositions.
+
+    Les cellules sont des triangles ou des quadrangles strictement convexes :
+    deux intérieurs sont disjoints si une arête de l'une des deux les sépare.
+    """
+    if not cells:
         return
 
     by_id = {node.id: node for node in nodes}
@@ -2803,27 +3008,35 @@ def _check_triangle_overlaps(nodes, triangles):
     def orient2d(u, v, q):
         return _orient2d_exact(point(u), point(v), point(q))
 
+    noun = "triangle" if len(cells[0].nodes) == 3 else "quadrangle"
     oriented = {}
-    for triangle in triangles:
-        a, b, c = triangle.nodes
-        det = orient2d(a, b, c)
-        if det == 0:
+    for cell in cells:
+        corners = cell.nodes
+        if len(corners) == 3:
+            a, b, c = corners
+            det = orient2d(a, b, c)
+            if det == 0:
+                raise ModelError(
+                    f"modèle non prêt pour le calcul : triangle {cell.id} "
+                    "exactement dégénéré (sommets colinéaires)")
+            if det < 0:
+                corners = (a, c, b)
+        elif any(orient2d(corners[k - 1], corners[k],
+                          corners[(k + 1) % 4]) <= 0 for k in range(4)):
             raise ModelError(
-                f"modèle non prêt pour le calcul : triangle {triangle.id} "
-                "exactement dégénéré (sommets colinéaires)")
-        if det < 0:
-            b, c = c, b
-        oriented[triangle.id] = (a, b, c)
+                f"modèle non prêt pour le calcul : quadrangle {cell.id} "
+                "exactement dégénéré ou non convexe")
+        oriented[cell.id] = corners
 
-    if len(triangles) < 2:
+    if len(cells) < 2:
         return
 
     boxes = []
-    for triangle in triangles:
-        points = [by_id[key] for key in triangle.nodes]
+    for cell in cells:
+        points = [by_id[key] for key in cell.nodes]
         xs = [point.x_m for point in points]
         ys = [point.y_m for point in points]
-        boxes.append((min(xs), max(xs), min(ys), max(ys), triangle.id))
+        boxes.append((min(xs), max(xs), min(ys), max(ys), cell.id))
 
     span_x = max(box[1] for box in boxes) - min(box[0] for box in boxes)
     span_y = max(box[3] for box in boxes) - min(box[2] for box in boxes)
@@ -2834,8 +3047,7 @@ def _check_triangle_overlaps(nodes, triangles):
     def has_separating_edge(corners, other):
         # En sens direct, l'intérieur est strictement à gauche de chaque
         # arête. Une séparation avec égalité autorise donc le contact.
-        a, b, c = corners
-        for u, v in ((a, b), (b, c), (c, a)):
+        for u, v in zip(corners, corners[1:] + corners[:1]):
             if all(q == u or q == v or orient2d(u, v, q) <= 0 for q in other):
                 return True
         return False
@@ -2853,7 +3065,7 @@ def _check_triangle_overlaps(nodes, triangles):
             first_id, second_id = sorted((left_id, right_id))
             raise ModelError(
                 f"modèle non prêt pour le calcul : superposition d'aire positive "
-                f"entre les triangles {first_id} et {second_id}")
+                f"entre les {noun}s {first_id} et {second_id}")
 
 
 def _articulation_error(pivot_id, member_id):
@@ -2862,14 +3074,13 @@ def _articulation_error(pivot_id, member_id):
         f"du nœud {pivot_id} (rotation libre du sous-assemblage du nœud {member_id})")
 
 
-def _check_articulation_mechanisms(nodes, triangles, constraints):
+def _check_articulation_mechanisms(nodes, cells, constraints):
     by_id = {node.id: node for node in nodes}
     neighbors = {node: set() for node in by_id}
-    for triangle in triangles:
-        a, b, c = triangle.nodes
-        neighbors[a].update((b, c))
-        neighbors[b].update((a, c))
-        neighbors[c].update((a, b))
+    for cell in cells:
+        for node_id in cell.nodes:
+            neighbors[node_id].update(
+                other for other in cell.nodes if other != node_id)
     adjacency = {node: sorted(group) for node, group in neighbors.items()}
     fixed = {}
     for item in constraints:
