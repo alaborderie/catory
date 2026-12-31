@@ -9,10 +9,14 @@ from .buckling2d import (BucklingMode2D, BucklingResult2D,
                          solve_buckling_2d)
 from .buckling_q4 import (Q4BucklingMode, Q4BucklingResult,
                           solve_buckling_q4)
+from .buckling_q8 import (Q8BucklingMode, Q8BucklingResult,
+                          solve_buckling_q8)
 from .buckling3d import (BucklingMode3D, BucklingResult3D,
                          solve_buckling_3d)
 from .buckling_h8 import (H8BucklingMode, H8BucklingResult,
                           solve_buckling_h8)
+from .buckling_t6 import (T6BucklingMode, T6BucklingResult,
+                          solve_buckling_t6)
 from .chain import (ChainElement, ChainElementState, ChainHistory, ChainNodeState,
                     ChainStep, PlasticChain)
 from .contact import (ContactBar, ContactElement, ContactElementState,
@@ -56,6 +60,8 @@ from .modal3d import (ModeShape3D, ModalResult3D, modal_3d_from_model,
                       solve_modal_3d)
 from .modal_h8 import H8ModalResult, H8ModeShape, solve_modal_h8
 from .modal_q4 import (Q4ModalResult, Q4ModeShape, solve_modal_q4)
+from .modal_q8 import (Q8ModalResult, Q8ModeShape, solve_modal_q8)
+from .modal_t10 import T10ModalResult, T10ModeShape, solve_modal_t10
 from .modal_t6 import (T6ModalResult, T6ModeShape, solve_modal_t6)
 from .models import PlaneModel, SolidModel, ThermalModel
 from .plastic import PlasticHistory, PlasticMaterial, PlasticState, PlasticStep
@@ -127,10 +133,13 @@ __all__ = [
     "PlasticChain", "PlasticHistory", "PlasticMaterial", "PlasticState", "PlasticStep",
     "PrincipalStress2D", "PrincipalStress3D", "Q4BucklingMode",
     "Q4BucklingResult", "Q4ModalResult", "Q4ModeShape",
-    "Q4Result", "Q8Result",
+    "Q4Result", "Q8BucklingMode", "Q8BucklingResult",
+    "Q8ModalResult", "Q8ModeShape", "Q8Result",
     "SolidFractionRecord", "SolidFrictionFractionRecord",
     "SolidFrictionNodeRecord", "SolidHyperelasticFractionRecord", "SolidModel",
-    "SolveFailed", "SolverError", "T10Result", "T6ModalResult", "T6ModeShape",
+    "SolveFailed", "SolverError", "T10ModalResult", "T10ModeShape",
+    "T10Result", "T6BucklingMode", "T6BucklingResult", "T6ModalResult",
+    "T6ModeShape",
     "T6Result",
     "ThermalH8Result", "ThermalH8TransientResult", "ThermalH8TransientStep",
     "ThermalModel", "ThermalQ4Result", "ThermalQ4TransientResult", "ThermalQ4TransientStep",
@@ -144,12 +153,15 @@ __all__ = [
     "modal_2d_from_model", "modal_3d_from_model", "nodal_stress_average",
     "principal_stresses_2d", "principal_stresses_3d", "read_gmsh",
     "q4_to_q8", "rectangle", "rectangle_q4", "solve_buckling_2d",
-    "solve_buckling_3d", "solve_buckling_h8", "solve_buckling_q4", "solve_frame_2d", "solve_frame_3d",
+    "solve_buckling_3d", "solve_buckling_h8", "solve_buckling_q4",
+    "solve_buckling_q8", "solve_buckling_t6", "solve_frame_2d",
+    "solve_frame_3d",
     "solve_frame_buckling_2d", "solve_frame_buckling_3d",
     "solve_frame_modal_2d",
     "solve_frame_modal_3d", "solve_h8",
     "solve_harmonic_2d", "solve_harmonic_3d", "solve_modal_2d",
-    "solve_modal_3d", "solve_modal_h8", "solve_modal_q4", "solve_modal_t6",
+    "solve_modal_3d", "solve_modal_h8", "solve_modal_q4", "solve_modal_q8",
+    "solve_modal_t10", "solve_modal_t6",
     "solve_q4", "solve_q8", "solve_t10",
     "solve_t6", "solve_thermal_h8", "solve_thermal_q4",
     "solve_thermal_transient_h8", "solve_thermal_transient_q4",

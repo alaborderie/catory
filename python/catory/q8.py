@@ -256,12 +256,11 @@ def _finite(value):
 def _validate_result_arrays(result):
     if result.plane_strain is not True and result.plane_strain is not False:
         raise ModelError("plane_strain must be True or False")
-    if type(result.n_nodes) is not int or result.n_nodes < 0:
-        raise ModelError("n_nodes must be a non-negative integer")
-    if type(result.n_elements) is not int or result.n_elements < 0:
-        raise ModelError("n_elements must be a non-negative integer")
-    if type(result.n_free_dofs) is not int or result.n_free_dofs < 0:
-        raise ModelError("n_free_dofs must be a non-negative integer")
+    for name in ("n_nodes", "n_elements", "n_free_dofs"):
+        value = getattr(result, name)
+        if type(value) is not int or not 0 <= value <= 10 ** 9:
+            raise ModelError(
+                f"{name} must be a non-negative integer no larger than 10**9")
     for name in ("relative_residual", "equilibrium_N",
                  "moment_equilibrium_N_m", "thickness_m"):
         if not _finite(getattr(result, name)):
@@ -513,13 +512,14 @@ def _reference_gradients(points, cell, xi, eta, element_index):
     return dndx, dndy, det
 
 
-def _elastic_matrix(young, poisson, plane_strain):
+def _elastic_matrix_unit(poisson, plane_strain):
+    """Dimensionless constitutive entries (E = 1) so small E never underflows."""
     if plane_strain:
         denominator = (1.0 + poisson) * (1.0 - 2.0 * poisson)
     else:
         denominator = 1.0 - poisson * poisson
     try:
-        factor = young / denominator
+        factor = 1.0 / denominator
         if plane_strain:
             c11 = factor * (1.0 - poisson)
             c12 = factor * poisson
@@ -537,7 +537,121 @@ def _elastic_matrix(young, poisson, plane_strain):
     return c11, c12, c33
 
 
-def _element_stiffness(points, cell, c11, c12, c33, thickness, element_index):
+def _elastic_matrix(young, poisson, plane_strain):
+    c11_u, c12_u, c33_u = _elastic_matrix_unit(poisson, plane_strain)
+    try:
+        c11 = young * c11_u
+        c12 = young * c12_u
+        c33 = young * c33_u
+    except OverflowError:
+        raise ModelError(
+            "elastic stiffness coefficients outside the finite range") from None
+    if not all(math.isfinite(value) for value in (c11, c12, c33)):
+        raise ModelError(
+            "elastic stiffness coefficients outside the finite range")
+    return c11, c12, c33
+
+
+_BERNSTEIN_SAMPLE_COORDS = (-1.0, -1.0 / 3.0, 1.0 / 3.0, 1.0)
+# Exact inverse of the 4x4 cubic Bernstein Vandermonde matrix at u = 0, 1/3, 2/3, 1.
+_BERNSTEIN_INV = (
+    (1.0, 0.0, 0.0, 0.0),
+    (-5.0 / 6.0, 3.0, -1.5, 1.0 / 3.0),
+    (1.0 / 3.0, -1.5, 3.0, -5.0 / 6.0),
+    (0.0, 0.0, 0.0, 1.0),
+)
+_BERNSTEIN_MAX_DEPTH = 16
+_BERNSTEIN_MAX_PATCHES = 4096
+
+
+def _de_casteljau_split_1d(c0, c1, c2, c3):
+    q0 = 0.5 * (c0 + c1)
+    q1 = 0.5 * (c1 + c2)
+    q2 = 0.5 * (c2 + c3)
+    r0 = 0.5 * (q0 + q1)
+    r1 = 0.5 * (q1 + q2)
+    s0 = 0.5 * (r0 + r1)
+    return (c0, q0, r0, s0), (s0, r1, q2, c3)
+
+
+def _de_casteljau_subdivide_2d(patch):
+    left_rows = []
+    right_rows = []
+    for row in patch:
+        left, right = _de_casteljau_split_1d(*row)
+        left_rows.append(left)
+        right_rows.append(right)
+    out = []
+    for half in (left_rows, right_rows):
+        bot_cols = []
+        top_cols = []
+        for j in range(4):
+            bot, top = _de_casteljau_split_1d(
+                half[0][j], half[1][j], half[2][j], half[3][j])
+            bot_cols.append(bot)
+            top_cols.append(top)
+        for cols in (bot_cols, top_cols):
+            out.append(tuple(
+                tuple(cols[j][i] for j in range(4)) for i in range(4)))
+    return out
+
+
+def _certify_q8_jacobian_positive(points, cell, element_index):
+    """Certify det J(xi, eta) > 0 everywhere on [-1, 1]^2 via bicubic Bernstein bounds.
+
+    For a Q8 serendipity quad, det J_hat(xi, eta) is a polynomial of degree at
+    most 3 in xi and at most 3 in eta.  Converting it to the 4x4 bicubic
+    Bernstein-Bezier basis on [0, 1]^2 and applying adaptive de Casteljau
+    subdivision certifies strict positivity over the entire closed square.
+    """
+    values = [[0.0] * 4 for _ in range(4)]
+    for r, xi in enumerate(_BERNSTEIN_SAMPLE_COORDS):
+        for s, eta in enumerate(_BERNSTEIN_SAMPLE_COORDS):
+            _dx, _dy, det_hat, _ = _reference_gradients_scaled(
+                points, cell, xi, eta, element_index)
+            values[r][s] = det_hat
+    # B = M^{-1} * V * (M^{-1})^T
+    temp = [[0.0] * 4 for _ in range(4)]
+    for i in range(4):
+        inv_i = _BERNSTEIN_INV[i]
+        for s in range(4):
+            temp[i][s] = math.fsum(inv_i[r] * values[r][s] for r in range(4))
+    bernstein = tuple(
+        tuple(
+            math.fsum(temp[i][s] * _BERNSTEIN_INV[j][s] for s in range(4))
+            for j in range(4))
+        for i in range(4))
+    if not all(math.isfinite(val) for row in bernstein for val in row):
+        raise ModelError(
+            f"element {element_index} has a non-finite Jacobian")
+    max_det = max(val for row in values for val in row)
+    min_allowed = 1e-12 * max_det
+    if min(val for row in bernstein for val in row) > min_allowed:
+        return
+    stack = [(bernstein, 0)]
+    visited = 0
+    while stack:
+        patch, depth = stack.pop()
+        visited += 1
+        corners = (patch[0][0], patch[3][0], patch[0][3], patch[3][3])
+        if any(not math.isfinite(c) or c <= min_allowed for c in corners):
+            raise ModelError(
+                f"element {element_index} has non-positive or singular Jacobian "
+                "determinant inside [-1, 1]^2 (degenerate or locally inverted Q8 quad)")
+        if min(val for row in patch for val in row) > min_allowed:
+            continue
+        if depth >= _BERNSTEIN_MAX_DEPTH or visited >= _BERNSTEIN_MAX_PATCHES:
+            raise ModelError(
+                f"element {element_index} Jacobian determinant could not be "
+                "certified strictly positive everywhere on [-1, 1]^2 "
+                "(degenerate or locally inverted Q8 quad)")
+        for child in _de_casteljau_subdivide_2d(patch):
+            stack.append((child, depth + 1))
+
+
+def _element_stiffness(points, cell, c11, c12, c33, thickness, element_index,
+                       *, young=1.0):
+    _certify_q8_jacobian_positive(points, cell, element_index)
     for xi, eta in _JACOBIAN_CHECK_POINTS:
         _reference_gradients_scaled(points, cell, xi, eta, element_index)
     d_scale = max(abs(c11), abs(c12), abs(c33))
@@ -548,9 +662,10 @@ def _element_stiffness(points, cell, c11, c12, c33, thickness, element_index):
     c12_n = c12 / d_scale
     c33_n = c33 / d_scale
     tm, te = math.frexp(thickness)
+    ym, ye = math.frexp(young)
     dm, de = math.frexp(d_scale)
-    scale_m = tm * dm
-    scale_e = te + de
+    scale_m = tm * ym * dm
+    scale_e = te + ye + de
     gauss_data = []
     for xi, eta, weight in _GAUSS_QUADRATURE:
         # Length scale cancels analytically in B^T D B * det(J) in 2D.
@@ -913,7 +1028,7 @@ def solve_q8(
     thickness = _check.number(thickness_m, "thickness_m")
     if not thickness > 0.0:
         raise ModelError("thickness_m must be greater than zero")
-    c11, c12, c33 = _elastic_matrix(young, nu, plane_strain)
+    c11_u, c12_u, c33_u = _elastic_matrix_unit(nu, plane_strain)
 
     points, cells = _validate_mesh_q8(mesh)
     n_nodes = len(points)
@@ -957,7 +1072,8 @@ def solve_q8(
     elements = []
     for element_index, cell in enumerate(cells):
         ke = _element_stiffness(
-            points, cell, c11, c12, c33, thickness, element_index)
+            points, cell, c11_u, c12_u, c33_u, thickness, element_index,
+            young=young)
         elements.append((cell, ke))
         local_dofs = []
         for node in cell:
@@ -1005,6 +1121,10 @@ def solve_q8(
         raise ModelError(
             "stiffness matrix K_ff is degenerate; a mechanism or "
             "unconstrained rigid-body mode is present, check fixed_dofs")
+    if k_scale < sys.float_info.min:
+        raise SolveFailed(
+            "stiffness matrix K_ff is subnormal and cannot be resolved "
+            "accurately")
     try:
         stiffness_scaled = [
             [value / k_scale for value in row] for row in stiffness]
@@ -1014,6 +1134,13 @@ def solve_q8(
     if not all(math.isfinite(value)
                for row in stiffness_scaled for value in row):
         raise SolveFailed("scaled stiffness matrix is not finite")
+    for i in range(n_free):
+        for j in range(n_free):
+            if (stiffness[i][j] != 0.0
+                    and abs(stiffness_scaled[i][j]) < sys.float_info.min):
+                raise SolveFailed(
+                    "scaled stiffness matrix entry underflowed to subnormal "
+                    "precision")
     if not all(math.isfinite(value) for value in rhs_scaled):
         raise SolveFailed("scaled load vector is not finite")
     lower_scaled = _cholesky(stiffness_scaled, "stiffness matrix K_ff")
@@ -1120,13 +1247,13 @@ def solve_q8(
             (term for k in range(8)
              for term in (dndy[k] * ux[k], dndx[k] * uy[k])),
             "element strain calculation overflowed f64")
-        sxx = _sum(
-            (c11 * exx, c12 * eyy),
+        sxx = young * _sum(
+            (c11_u * exx, c12_u * eyy),
             "element stress calculation overflowed f64")
-        syy = _sum(
-            (c12 * exx, c11 * eyy),
+        syy = young * _sum(
+            (c12_u * exx, c11_u * eyy),
             "element stress calculation overflowed f64")
-        sxy = c33 * gamma_xy
+        sxy = young * (c33_u * gamma_xy)
         if plane_strain:
             szz = nu * _sum(
                 (sxx, syy),

@@ -66,6 +66,24 @@ class T6Result:
 
     def to_dict(self):
         """Strictly JSON-serialisable dictionary (no NaN or infinity)."""
+        if self.plane_strain is not True and self.plane_strain is not False:
+            raise ModelError("plane_strain must be True or False")
+        for name in ("n_nodes", "n_elements", "n_free_dofs"):
+            value = getattr(self, name)
+            if type(value) is not int or not 0 <= value <= 10**9:
+                raise ModelError(
+                    f"{name} must be a non-negative integer no larger than "
+                    "10**9")
+        for name in ("relative_residual", "sum_fx_N", "sum_fy_N",
+                     "sum_mz_Nm"):
+            value = getattr(self, name)
+            try:
+                finite = (not isinstance(value, bool)
+                          and math.isfinite(float(value)))
+            except (OverflowError, ValueError, TypeError):
+                finite = False
+            if not finite:
+                raise ModelError(f"non-finite {name} in T6 result")
         return {
             "displacements": [list(row) for row in self.displacements],
             "reactions": [list(row) for row in self.reactions],

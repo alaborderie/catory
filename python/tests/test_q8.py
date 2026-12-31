@@ -570,6 +570,16 @@ class RefusalsQ8(unittest.TestCase):
                 "Jacobian|degenerate|inverted|concave"):
             solve_q8(moved, young_Pa=1e6, poisson=0.3,
                      fixed_dofs=self.fixed)
+        locally_inverted = MeshQ8(
+            points=((0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0),
+                    (2.0, 2.0), (7.0, 2.0), (2.0, 4.0), (0.0, 2.0)),
+            cells=(tuple(range(8)),))
+        with self.assertRaisesRegex(
+                catory.ModelError, "Jacobian|inverted|degenerate"):
+            solve_q8(
+                locally_inverted, young_Pa=1000.0, poisson=0.3,
+                fixed_dofs=[(i, a) for i in (0, 3, 7) for a in ("x", "y")],
+                nodal_forces={(5, "x"): -1.0})
 
     def test_rigid_translation_and_rotation_refused_at_any_E(self):
         for young in (1.0, 1e-170):
