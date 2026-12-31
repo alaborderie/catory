@@ -21,6 +21,7 @@ include examples/at2_strip.py
 include examples/bar_1d.py
 include examples/bilayer.py
 include examples/cohesive_bar.py
+include examples/complete_pipeline.py
 include examples/contact_bar.py
 include examples/dynamic_bar.py
 include examples/finite_strain.py

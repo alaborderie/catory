@@ -113,7 +113,7 @@ class TestDistributionManifest(unittest.TestCase):
         self.assertEqual(files("*.md"), GUIDES)
         self.assertEqual(files("catory/*.py"), MODULES)
         for pattern, count in (
-            ("examples/*.py", 31),
+            ("examples/*.py", 32),
             ("tests/data/*.msh", 5),
         ):
             with self.subTest(pattern=pattern):

@@ -362,6 +362,74 @@ model, for example swapping the two conductivities gives an exact interface at
 80 degC. Material assignments are serialized only as local element lines; the
 global values stay present.
 
+### Engineering materials
+
+`catory.materials` provides the immutable isotropic `EngineeringMaterial` and
+three keyword-only factories in SI units. `material_from_young_poisson` takes
+`young_Pa` (Pa) and `poisson` (dimensionless); `material_from_lame` takes
+`lame_lambda_Pa` (Pa) and `shear_modulus_Pa` (Pa); `material_from_bulk_shear`
+takes `bulk_modulus_Pa` (Pa) and `shear_modulus_Pa` (Pa). Each returns a frozen
+`EngineeringMaterial` with `name`, `young_Pa`, `poisson`, `shear_modulus_Pa`,
+`bulk_modulus_Pa`, `lame_lambda_Pa`, `density_kg_m3` (kg/m^3),
+`conductivity_W_mK` (W/(m K)), `specific_heat_J_kgK` (J/(kg K)),
+`thermal_expansion_1_K` (1/K) and optional `yield_stress_Pa` (Pa). The
+factories also accept those optional properties with defaults `"custom"`,
+7850 kg/m^3, 50 W/(m K), 460 J/(kg K), 12e-6 1/K and no yield stress.
+Conversions are evaluated with exact `Fraction` arithmetic on the binary64
+inputs and rounded once at the output boundary. `to_blood_material()` returns
+`catory.Material` carrying `young` and `poisson` only.
+
+Poisson's ratio must lie strictly in `(-1 + 1e-9, 0.5 - 1e-9)`;
+`lame_lambda_Pa` may be negative or zero (auxetic or `nu = 0`) and
+`thermal_expansion_1_K` may be zero. `young_Pa`, `shear_modulus_Pa`,
+`bulk_modulus_Pa`, `density_kg_m3`, `conductivity_W_mK`, `specific_heat_J_kgK`
+and a given `yield_stress_Pa` must be strictly positive. Names are non-empty
+printable strings of at most 128 characters. Inputs must be finite non-bool
+numbers; non-zero values must be normal binary64 values of magnitude at most
+`sys.float_info.max / 2`. Non-finite values, overflow, non-zero subnormal
+underflow, booleans or strings, out-of-range Poisson ratios, and inputs to
+`material_from_lame` with `shear_modulus_Pa <= 0`, `lambda + 2 G / 3 <= 0` or
+`lambda + G <= 0` are refused with `ModelError`; `material_from_lame` and
+`material_from_bulk_shear` also refuse a derived Poisson ratio outside the open
+interval. Direct construction of `EngineeringMaterial` validates the elastic
+identities among `E`, `nu`, `G`, `K` and `lambda`, and `to_dict()` revalidates
+with strict storage types and returns a JSON-serialisable dictionary. It rejects
+invalid, inconsistent or non-float fields, but cannot detect a field replaced by
+another valid value.
+
+The presets `STEEL_S355`, `ALUMINUM_6061_T6`, `TITANIUM_TI6AL4V`,
+`CONCRETE_C30_37`, `COPPER_C11000` and `GLASS_SODA_LIME` are nominal
+engineering-handbook values for prototyping, examples and verification only.
+They are not code-certified or design values and are not a standard; consult
+the governing material or product standard for design.
+
+```python
+import catory
+
+steel = catory.STEEL_S355
+built = catory.material_from_young_poisson(
+    name="check", young_Pa=steel.young_Pa, poisson=steel.poisson)
+from_lame = catory.material_from_lame(
+    name="check", lame_lambda_Pa=built.lame_lambda_Pa,
+    shear_modulus_Pa=built.shear_modulus_Pa)
+from_bulk = catory.material_from_bulk_shear(
+    name="check", bulk_modulus_Pa=built.bulk_modulus_Pa,
+    shear_modulus_Pa=built.shear_modulus_Pa)
+print(built.shear_modulus_Pa, built.bulk_modulus_Pa, built.lame_lambda_Pa)
+print(from_lame.young_Pa, from_bulk.poisson)
+print(steel.to_blood_material())
+print(sorted(steel.to_dict()))
+```
+
+The [complete pipeline example](examples/complete_pipeline.py) chains these
+materials and `sections` with `gmsh_elements` (ASCII v2.2 Q4 import),
+`mesh_refine`, `frame2d` and `solve_q8` on one steel cantilever, checking the
+frame deflection against Euler-Bernoulli and two Q8 meshes against Timoshenko:
+
+```sh
+PYTHONPATH=python python3 python/examples/complete_pipeline.py pipeline.vtu
+```
+
 ### Direct solver
 
 `solve(direct=True)` factorizes the matrix (sparse LDLt, factor limited to

@@ -403,7 +403,15 @@ PYTHONPATH=python python3 python/examples/friction_solid_cycle.py "$out/solid-co
 PYTHONPATH=python python3 python/examples/hyperelastic_strip.py "$out/stretch.json" "$out/stretch.vtu"
 PYTHONPATH=python python3 python/examples/hyperelastic_block.py "$out/block.json" "$out/stretch3d.vtu"
 PYTHONPATH=python python3 python/examples/gmsh_plate.py "$out/imported.vtu"
+PYTHONPATH=python python3 python/examples/complete_pipeline.py "$out/pipeline.vtu"
 ```
+
+The Python package also provides immutable isotropic engineering materials in
+`catory.materials` (`EngineeringMaterial`, `material_from_young_poisson`,
+`material_from_lame`, `material_from_bulk_shear`, and nominal presets such as
+`STEEL_S355` that are typical handbook values, not a standard or design
+values); the [Python guide](python/README.md#engineering-materials) gives
+units, refused inputs and the [end-to-end cantilever example](python/examples/complete_pipeline.py).
 
 Meshes can also come from ASCII Gmsh `.msh` files, versions 2.2 and 4.1,
 with physical groups mapped to boundary groups and cell groups; linear T3/T4
