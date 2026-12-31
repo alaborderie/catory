@@ -1,0 +1,1493 @@
+{
+  "case": {
+    "name": "NAFEMS LE1, elliptic membrane, plane stress, T3, stage 2",
+    "mesh_pattern": "diag_cross",
+    "estimator": "E0 = 1.5 * cell(0) - 0.5 * cell(1)",
+    "inner_semi_axes_m": [
+      2.0,
+      1.0
+    ],
+    "outer_semi_axes_m": [
+      3.25,
+      2.75
+    ],
+    "thickness_m": 0.1,
+    "young_Pa": 210000000000.0,
+    "poisson": 0.3,
+    "outward_pressure_Pa": 10000000.0,
+    "reference_sigma_yy_D_Pa": 92700000.0
+  },
+  "limits": {
+    "max_residual": 1e-08,
+    "max_error_vs_reference": 0.01,
+    "estimate_order": [
+      1.5,
+      2.5
+    ]
+  },
+  "date": "2026-12-31",
+  "protocol": {
+    "main": "plane/validation/le1_stage2/PROTOCOL.md",
+    "addendum": "plane/validation/le1_stage2/PROTOCOL_ADDENDUM.md",
+    "note": "The main protocol was committed before any run at n >= 128; the dated addendum was committed separately after it and before the n = 512 value was observed."
+  },
+  "load_average_before_after": [
+    [
+      2.7,
+      2.9,
+      2.3
+    ],
+    [
+      12.3,
+      9.2,
+      6.2
+    ]
+  ],
+  "control_diag_NE": {
+    "source": "plane/validation/le1/replay.json",
+    "pattern": "diag_NE",
+    "estimator": "E0",
+    "passed": false,
+    "failures": [
+      "extrapolated self-convergence order -0.04495291047054602, expected 1.5 to 2.5"
+    ],
+    "levels": [
+      {
+        "n_across": 4,
+        "dofs": 90,
+        "sigma_yy_D_Pa": 65808510.10873311,
+        "error_vs_reference": -0.2900915845875608,
+        "estimate_order": null,
+        "strain_energy_J": 566.4639832943365,
+        "true_relative_residual": 3.278363144447244e-11
+      },
+      {
+        "n_across": 8,
+        "dofs": 306,
+        "sigma_yy_D_Pa": 81136429.04762352,
+        "error_vs_reference": -0.1247418657214292,
+        "estimate_order": null,
+        "strain_energy_J": 594.7849374782328,
+        "true_relative_residual": 4.972480597824177e-11
+      },
+      {
+        "n_across": 16,
+        "dofs": 1122,
+        "sigma_yy_D_Pa": 89011893.56285721,
+        "error_vs_reference": -0.03978539845892981,
+        "estimate_order": 0.9607249115685637,
+        "strain_energy_J": 604.632911052943,
+        "true_relative_residual": 4.988696502300793e-11
+      },
+      {
+        "n_across": 32,
+        "dofs": 4290,
+        "sigma_yy_D_Pa": 92000701.14748363,
+        "error_vs_reference": -0.007543676941924149,
+        "estimate_order": 1.3977949986304943,
+        "strain_energy_J": 607.4096143966576,
+        "true_relative_residual": 5.0022720803914644e-11
+      },
+      {
+        "n_across": 64,
+        "dofs": 16770,
+        "sigma_yy_D_Pa": 92804907.15980281,
+        "error_vs_reference": 0.0011316845717670443,
+        "estimate_order": 1.8939329942440388,
+        "strain_energy_J": 608.1304562377657,
+        "true_relative_residual": 5.00099336535179e-11
+      },
+      {
+        "n_across": 128,
+        "dofs": 66306,
+        "sigma_yy_D_Pa": 92894587.46183915,
+        "error_vs_reference": 0.0020991096207028104,
+        "estimate_order": 3.1647020797514553,
+        "strain_energy_J": 608.3126590693041,
+        "true_relative_residual": 6.101039295180835e-11
+      },
+      {
+        "n_across": 256,
+        "dofs": 263682,
+        "sigma_yy_D_Pa": 92827280.42003487,
+        "error_vs_reference": 0.0013730358148313915,
+        "estimate_order": null,
+        "strain_energy_J": 608.3583515532054,
+        "true_relative_residual": 1.4990926228892287e-10
+      },
+      {
+        "n_across": 512,
+        "dofs": 1051650,
+        "sigma_yy_D_Pa": 92757843.14362478,
+        "error_vs_reference": 0.0006239821318747563,
+        "estimate_order": -0.04495291047054602,
+        "strain_energy_J": 608.3697845546997,
+        "true_relative_residual": 5.697420981798147e-10
+      }
+    ]
+  },
+  "stock_binary": {
+    "binary_kind": "stock",
+    "verdict": "NOT PASS (incomplete: pre-registered n = 512 level missing)",
+    "passed": false,
+    "failures": [
+      "pre-registered n = 512 level missing: stock binary refuses diag_cross at n = 512 (plane: line 1000003: more than 1000000 nodes; documented limits 1000000 nodes, 2000000 elements)"
+    ],
+    "failure": "pre-registered n = 512 level missing: stock binary refuses diag_cross at n = 512 (plane: line 1000003: more than 1000000 nodes; documented limits 1000000 nodes, 2000000 elements)",
+    "missing_levels": [
+      512
+    ],
+    "available_levels_failures": [],
+    "source_sha256": "c1ad589c14485d5a0fcdbdc6880ef725020946e81d7afe4b8739e99348ca7488",
+    "binary_sha256": "5167b37eee98b530bca80df88c54a505e32029b1523bbed84ae983f5b0ee58b3",
+    "environment": {
+      "cpu": "AMD Ryzen 7 3700X 8-Core Processor",
+      "physical_cores": 8,
+      "logical_cpus": 16,
+      "memory_total": "31719044 kB",
+      "kernel": "Linux 7.0.0-48-generic x86_64",
+      "python": "3.15.3",
+      "blood": "blood 0.0.22 (#22a8a91f, store vintage #97d9c993)",
+      "clang": "Homebrew clang version 23.1.7",
+      "solver_sources": [
+        "workspace.blood",
+        "fem/balance.blood",
+        "fem/components.blood",
+        "fem/direct.blood",
+        "fem/direct_tests.blood",
+        "fem/package.blood",
+        "fem/parallel.blood",
+        "fem/rank.blood",
+        "fem/report.blood",
+        "fem/solve.blood",
+        "fem/sparse.blood",
+        "fem/text.blood",
+        "fem/wide.blood",
+        "plane/src/at2.blood",
+        "plane/src/at2_coupled.blood",
+        "plane/src/at2_coupled_tests.blood",
+        "plane/src/at2_solve.blood",
+        "plane/src/at2_solve_tests.blood",
+        "plane/src/at2_spectral.blood",
+        "plane/src/at2_spectral_tests.blood",
+        "plane/src/at2_split.blood",
+        "plane/src/at2_split_tests.blood",
+        "plane/src/at2_tests.blood",
+        "plane/src/axisymmetric.blood",
+        "plane/src/axisymmetric_tests.blood",
+        "plane/src/contact.blood",
+        "plane/src/coupling.blood",
+        "plane/src/element.blood",
+        "plane/src/equilibrium.blood",
+        "plane/src/hyperelastic.blood",
+        "plane/src/input.blood",
+        "plane/src/main.blood",
+        "plane/src/mazars.blood",
+        "plane/src/mazars_tests.blood",
+        "plane/src/mechanism.blood",
+        "plane/src/model.blood",
+        "plane/src/nonlinear.blood",
+        "plane/src/package.blood",
+        "plane/src/plane_strain.blood",
+        "plane/src/plane_strain_tests.blood",
+        "plane/src/plastic_tests.blood",
+        "plane/src/plasticity.blood"
+      ],
+      "solver_sources_sha256": "c1ad589c14485d5a0fcdbdc6880ef725020946e81d7afe4b8739e99348ca7488",
+      "solver_binary_sha256": "5167b37eee98b530bca80df88c54a505e32029b1523bbed84ae983f5b0ee58b3",
+      "requested_thread_environment": {
+        "CATORY_THREADS": 1,
+        "BLOOD_THREADS": 1
+      }
+    },
+    "repeat": 1,
+    "levels": [
+      {
+        "n_across": 4,
+        "pattern": "diag_cross",
+        "n_around": 8,
+        "nodes": 77,
+        "elements": 128,
+        "dofs": 154,
+        "free_dofs": 144,
+        "prescribed_u_error_max_m": 0.0,
+        "true_relative_residual": 3.283988752546237e-11,
+        "applied_resultant_error": 0.0,
+        "reaction_resultant_error": 3.847159602757074e-12,
+        "reported_reaction_gap": 1.6406743401141005e-16,
+        "free_reaction_gap": 1.4287539045160292e-15,
+        "sum_fx": 2.8323302940543906e-12,
+        "sum_fy": 2.603512621788915e-12,
+        "sum_mz": 3.3050906051582688e-12,
+        "stress_vs_displacement_max_over_pressure": 1.3317912817001343e-14,
+        "strain_energy_J": 584.4460833881456,
+        "energy_vs_load_work": 8.656169358314652e-14,
+        "sigma_yy_D_Pa": 69076931.33117585,
+        "error_vs_reference": -0.25483353472302217,
+        "sigma_yy_D_corner_cell_Pa": 55217275.84752122,
+        "corner_cell_error_vs_reference": -0.4043443813643881,
+        "solver_iterations": 91,
+        "solver_reported_residual": 3.283891404046009e-11,
+        "identical_output_across_runs": true,
+        "wall_s": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        "cpu_s": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        "peak_rss_MiB": {
+          "median": 3.2,
+          "min": 3.2,
+          "max": 3.2
+        },
+        "model_bytes": 6470,
+        "preflight": {
+          "counts": {
+            "n_across": 4,
+            "pattern": "diag_cross",
+            "n_around": 8,
+            "nodes": 77,
+            "elements": 128,
+            "dofs": 154,
+            "free_dofs": 144
+          },
+          "estimated_peak_mib": 1,
+          "available_memory_mib": 21591.3,
+          "memory_cap_mib": 8192
+        },
+        "solver_binary_kind": "stock",
+        "solver_binary_sha256": "5167b37eee98b530bca80df88c54a505e32029b1523bbed84ae983f5b0ee58b3"
+      },
+      {
+        "n_across": 8,
+        "pattern": "diag_cross",
+        "n_around": 16,
+        "nodes": 281,
+        "elements": 512,
+        "dofs": 562,
+        "free_dofs": 544,
+        "prescribed_u_error_max_m": 0.0,
+        "true_relative_residual": 3.5858800578950734e-11,
+        "applied_resultant_error": 0.0,
+        "reaction_resultant_error": 1.892187581775378e-12,
+        "reported_reaction_gap": 1.2305057550855754e-16,
+        "free_reaction_gap": 7.605209180737237e-16,
+        "sum_fx": 1.4241591618458241e-12,
+        "sum_fy": 1.245952447642384e-12,
+        "sum_mz": 1.5940060947095793e-12,
+        "stress_vs_displacement_max_over_pressure": 2.3702159523963927e-14,
+        "strain_energy_J": 601.707198382221,
+        "energy_vs_load_work": 1.7004641829871774e-14,
+        "sigma_yy_D_Pa": 82020966.60506746,
+        "error_vs_reference": -0.11519992874792384,
+        "sigma_yy_D_corner_cell_Pa": 69575713.22052361,
+        "corner_cell_error_vs_reference": -0.24945293181743677,
+        "solver_iterations": 190,
+        "solver_reported_residual": 3.5856046388978786e-11,
+        "identical_output_across_runs": true,
+        "wall_s": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        "cpu_s": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        "peak_rss_MiB": {
+          "median": 3.5,
+          "min": 3.5,
+          "max": 3.5
+        },
+        "model_bytes": 25424,
+        "preflight": {
+          "counts": {
+            "n_across": 8,
+            "pattern": "diag_cross",
+            "n_around": 16,
+            "nodes": 281,
+            "elements": 512,
+            "dofs": 562,
+            "free_dofs": 544
+          },
+          "estimated_peak_mib": 1,
+          "available_memory_mib": 21591.1,
+          "memory_cap_mib": 8192
+        },
+        "solver_binary_kind": "stock",
+        "solver_binary_sha256": "5167b37eee98b530bca80df88c54a505e32029b1523bbed84ae983f5b0ee58b3"
+      },
+      {
+        "n_across": 16,
+        "pattern": "diag_cross",
+        "n_around": 32,
+        "nodes": 1073,
+        "elements": 2048,
+        "dofs": 2146,
+        "free_dofs": 2112,
+        "prescribed_u_error_max_m": 0.0,
+        "true_relative_residual": 4.430545719672459e-11,
+        "applied_resultant_error": 0.0,
+        "reaction_resultant_error": 4.442653501659379e-12,
+        "reported_reaction_gap": 1.5039514784379253e-16,
+        "free_reaction_gap": 1.4219177614322204e-15,
+        "sum_fx": 1.4423172396532486e-13,
+        "sum_fy": 4.440271472047444e-12,
+        "sum_mz": 2.742036675703384e-12,
+        "stress_vs_displacement_max_over_pressure": 5.4051633924245836e-14,
+        "strain_energy_J": 606.6483287818967,
+        "energy_vs_load_work": 8.995274447709588e-15,
+        "sigma_yy_D_Pa": 88654311.5274244,
+        "error_vs_reference": -0.04364280984439706,
+        "sigma_yy_D_corner_cell_Pa": 79420475.10471512,
+        "corner_cell_error_vs_reference": -0.14325269574201593,
+        "solver_iterations": 391,
+        "solver_reported_residual": 4.430085820174127e-11,
+        "identical_output_across_runs": true,
+        "wall_s": {
+          "median": 0.01,
+          "min": 0.01,
+          "max": 0.01
+        },
+        "cpu_s": {
+          "median": 0.01,
+          "min": 0.01,
+          "max": 0.01
+        },
+        "peak_rss_MiB": {
+          "median": 4.5,
+          "min": 4.5,
+          "max": 4.5
+        },
+        "model_bytes": 101612,
+        "preflight": {
+          "counts": {
+            "n_across": 16,
+            "pattern": "diag_cross",
+            "n_around": 32,
+            "nodes": 1073,
+            "elements": 2048,
+            "dofs": 2146,
+            "free_dofs": 2112
+          },
+          "estimated_peak_mib": 4,
+          "available_memory_mib": 21590.4,
+          "memory_cap_mib": 8192
+        },
+        "estimate_order": 0.9644789938232271,
+        "corner_order": 0.5444705322621481,
+        "corner_limit_Pa": 89265236.98890664,
+        "solver_binary_kind": "stock",
+        "solver_binary_sha256": "5167b37eee98b530bca80df88c54a505e32029b1523bbed84ae983f5b0ee58b3"
+      },
+      {
+        "n_across": 32,
+        "pattern": "diag_cross",
+        "n_around": 64,
+        "nodes": 4193,
+        "elements": 8192,
+        "dofs": 8386,
+        "free_dofs": 8320,
+        "prescribed_u_error_max_m": 0.0,
+        "true_relative_residual": 4.70990492315086e-11,
+        "applied_resultant_error": 0.0,
+        "reaction_resultant_error": 6.4866918663381976e-12,
+        "reported_reaction_gap": 2.2217465022378443e-16,
+        "free_reaction_gap": 1.573167427161489e-15,
+        "sum_fx": 1.3375113687027554e-12,
+        "sum_fy": 6.34727681959942e-12,
+        "sum_mz": 4.787129451396423e-12,
+        "stress_vs_displacement_max_over_pressure": 1.12876296043396e-13,
+        "strain_energy_J": 607.9381539651359,
+        "energy_vs_load_work": 1.8700395258978577e-14,
+        "sigma_yy_D_Pa": 91360282.12072164,
+        "error_vs_reference": -0.01445218855747965,
+        "sigma_yy_D_corner_cell_Pa": 85464997.39436594,
+        "corner_cell_error_vs_reference": -0.07804749304891112,
+        "solver_iterations": 793,
+        "solver_reported_residual": 4.7098707643693e-11,
+        "identical_output_across_runs": true,
+        "wall_s": {
+          "median": 0.12,
+          "min": 0.12,
+          "max": 0.12
+        },
+        "cpu_s": {
+          "median": 0.11,
+          "min": 0.11,
+          "max": 0.11
+        },
+        "peak_rss_MiB": {
+          "median": 8.6,
+          "min": 8.6,
+          "max": 8.6
+        },
+        "model_bytes": 424040,
+        "preflight": {
+          "counts": {
+            "n_across": 32,
+            "pattern": "diag_cross",
+            "n_around": 64,
+            "nodes": 4193,
+            "elements": 8192,
+            "dofs": 8386,
+            "free_dofs": 8320
+          },
+          "estimated_peak_mib": 13,
+          "available_memory_mib": 21589.2,
+          "memory_cap_mib": 8192
+        },
+        "estimate_order": 1.293590384307583,
+        "corner_order": 0.7037279870173029,
+        "corner_limit_Pa": 91509519.68401675,
+        "solver_binary_kind": "stock",
+        "solver_binary_sha256": "5167b37eee98b530bca80df88c54a505e32029b1523bbed84ae983f5b0ee58b3"
+      },
+      {
+        "n_across": 64,
+        "pattern": "diag_cross",
+        "n_around": 128,
+        "nodes": 16577,
+        "elements": 32768,
+        "dofs": 33154,
+        "free_dofs": 33024,
+        "prescribed_u_error_max_m": 0.0,
+        "true_relative_residual": 5.190483229871823e-11,
+        "applied_resultant_error": 0.0,
+        "reaction_resultant_error": 5.569400481163546e-12,
+        "reported_reaction_gap": 2.0679332828521474e-16,
+        "free_reaction_gap": 1.6346927149157678e-15,
+        "sum_fx": 1.7562692203681952e-12,
+        "sum_fy": 5.285111889063153e-12,
+        "sum_mz": 4.148535610900032e-12,
+        "stress_vs_displacement_max_over_pressure": 2.38930806517601e-13,
+        "strain_energy_J": 608.2644687200527,
+        "energy_vs_load_work": 1.3625274689058054e-13,
+        "sigma_yy_D_Pa": 92280675.16440777,
+        "error_vs_reference": -0.004523461009624863,
+        "sigma_yy_D_corner_cell_Pa": 88889044.12864114,
+        "corner_cell_error_vs_reference": -0.04111063507398982,
+        "solver_iterations": 1600,
+        "solver_reported_residual": 5.190081768173712e-11,
+        "identical_output_across_runs": true,
+        "wall_s": {
+          "median": 0.89,
+          "min": 0.89,
+          "max": 0.89
+        },
+        "cpu_s": {
+          "median": 0.88,
+          "min": 0.88,
+          "max": 0.88
+        },
+        "peak_rss_MiB": {
+          "median": 25.3,
+          "min": 25.3,
+          "max": 25.3
+        },
+        "model_bytes": 1774905,
+        "preflight": {
+          "counts": {
+            "n_across": 64,
+            "pattern": "diag_cross",
+            "n_around": 128,
+            "nodes": 16577,
+            "elements": 32768,
+            "dofs": 33154,
+            "free_dofs": 33024
+          },
+          "estimated_peak_mib": 49,
+          "available_memory_mib": 21578.1,
+          "memory_cap_mib": 8192
+        },
+        "estimate_order": 1.555824176288961,
+        "corner_order": 0.8199259319944641,
+        "corner_limit_Pa": 92313090.86291635,
+        "solver_binary_kind": "stock",
+        "solver_binary_sha256": "5167b37eee98b530bca80df88c54a505e32029b1523bbed84ae983f5b0ee58b3"
+      },
+      {
+        "n_across": 128,
+        "pattern": "diag_cross",
+        "n_around": 256,
+        "nodes": 65921,
+        "elements": 131072,
+        "dofs": 131842,
+        "free_dofs": 131584,
+        "prescribed_u_error_max_m": 0.0,
+        "true_relative_residual": 7.605818990068939e-11,
+        "applied_resultant_error": 0.0,
+        "reaction_resultant_error": 5.278180418599767e-12,
+        "reported_reaction_gap": 2.4866470467354335e-16,
+        "free_reaction_gap": 1.810296140381105e-15,
+        "sum_fx": 1.897690565188648e-12,
+        "sum_fy": 4.925612823275502e-12,
+        "sum_mz": 4.132865938474223e-12,
+        "stress_vs_displacement_max_over_pressure": 5.056615918874741e-13,
+        "strain_energy_J": 608.3462977210658,
+        "energy_vs_load_work": 2.4425018687352676e-13,
+        "sigma_yy_D_Pa": 92555664.59459604,
+        "error_vs_reference": -0.0015570162395248666,
+        "sigma_yy_D_corner_cell_Pa": 90725825.08031093,
+        "corner_cell_error_vs_reference": -0.021296385325664247,
+        "solver_iterations": 3219,
+        "solver_reported_residual": 7.602073689881241e-11,
+        "identical_output_across_runs": true,
+        "wall_s": {
+          "median": 8.96,
+          "min": 8.96,
+          "max": 8.96
+        },
+        "cpu_s": {
+          "median": 8.96,
+          "min": 8.96,
+          "max": 8.96
+        },
+        "peak_rss_MiB": {
+          "median": 86.2,
+          "min": 86.2,
+          "max": 86.2
+        },
+        "model_bytes": 7361899,
+        "preflight": {
+          "counts": {
+            "n_across": 128,
+            "pattern": "diag_cross",
+            "n_around": 256,
+            "nodes": 65921,
+            "elements": 131072,
+            "dofs": 131842,
+            "free_dofs": 131584
+          },
+          "estimated_peak_mib": 194,
+          "available_memory_mib": 21558.3,
+          "memory_cap_mib": 8192
+        },
+        "estimate_order": 1.7428739131322597,
+        "corner_order": 0.8985228072509787,
+        "corner_limit_Pa": 92562606.03198071,
+        "solver_binary_kind": "stock",
+        "solver_binary_sha256": "5167b37eee98b530bca80df88c54a505e32029b1523bbed84ae983f5b0ee58b3"
+      },
+      {
+        "n_across": 256,
+        "pattern": "diag_cross",
+        "n_around": 512,
+        "nodes": 262913,
+        "elements": 524288,
+        "dofs": 525826,
+        "free_dofs": 525312,
+        "prescribed_u_error_max_m": 0.0,
+        "true_relative_residual": 2.423175978018806e-10,
+        "applied_resultant_error": 0.0,
+        "reaction_resultant_error": 5.420732214673003e-12,
+        "reported_reaction_gap": 2.708821696959218e-16,
+        "free_reaction_gap": 2.0506292956712564e-15,
+        "sum_fx": 1.750123888235584e-12,
+        "sum_fy": 5.13058962094463e-12,
+        "sum_mz": 4.100282683131723e-12,
+        "stress_vs_displacement_max_over_pressure": 1.0594259947538376e-12,
+        "strain_energy_J": 608.3667707712384,
+        "energy_vs_load_work": 2.0499880495196058e-13,
+        "sigma_yy_D_Pa": 92631414.1588382,
+        "error_vs_reference": -0.0007398688366968553,
+        "sigma_yy_D_corner_cell_Pa": 91679389.86166832,
+        "corner_cell_error_vs_reference": -0.011009818104980362,
+        "solver_iterations": 6459,
+        "solver_reported_residual": 2.422912951573918e-10,
+        "identical_output_across_runs": true,
+        "wall_s": {
+          "median": 72.17,
+          "min": 72.17,
+          "max": 72.17
+        },
+        "cpu_s": {
+          "median": 72.15,
+          "min": 72.15,
+          "max": 72.15
+        },
+        "peak_rss_MiB": {
+          "median": 308.3,
+          "min": 308.3,
+          "max": 308.3
+        },
+        "model_bytes": 31084533,
+        "preflight": {
+          "counts": {
+            "n_across": 256,
+            "pattern": "diag_cross",
+            "n_around": 512,
+            "nodes": 262913,
+            "elements": 524288,
+            "dofs": 525826,
+            "free_dofs": 525312
+          },
+          "estimated_peak_mib": 771,
+          "available_memory_mib": 21595.3,
+          "memory_cap_mib": 8192
+        },
+        "estimate_order": 1.8600666721506824,
+        "corner_order": 0.9457767278594051,
+        "corner_limit_Pa": 92632954.64302571,
+        "solver_binary_kind": "stock",
+        "solver_binary_sha256": "5167b37eee98b530bca80df88c54a505e32029b1523bbed84ae983f5b0ee58b3"
+      }
+    ],
+    "fits_last_three_available": {
+      "n_across": [
+        64,
+        128,
+        256
+      ],
+      "sigma0_MPa": 92.66600028917904,
+      "c1_MPa": -3.5851298278867034,
+      "c2_MPa": -1348.8434020783752
+    },
+    "n512_failure": {
+      "binary_sha256": "5167b37eee98b530bca80df88c54a505e32029b1523bbed84ae983f5b0ee58b3",
+      "exit_code": 2,
+      "stderr": "plane: line 1000003: more than 1000000 nodes",
+      "documented_limits": {
+        "max_nodes": 1000000,
+        "max_elements": 2000000
+      },
+      "mesh_counts": {
+        "n_across": 512,
+        "pattern": "diag_cross",
+        "n_around": 1024,
+        "nodes": 1050113,
+        "elements": 2097152,
+        "dofs": 2100226,
+        "free_dofs": 2099200
+      }
+    }
+  },
+  "raised_ceiling_binary": {
+    "binary_kind": "raised_ceiling",
+    "verdict": "PASS",
+    "passed": true,
+    "failures": [],
+    "source_sha256": "deb52b7d95ad39da40ff53f8349b5841894b0d7aad65647a00252c9f3fd6727e",
+    "stock_source_sha256": "c1ad589c14485d5a0fcdbdc6880ef725020946e81d7afe4b8739e99348ca7488",
+    "binary_sha256": "bc4e32bc81977c98ffd7f583d44ac21f0cd1793a86b90c1410861d4594c7f839",
+    "stock_binary_sha256": "5167b37eee98b530bca80df88c54a505e32029b1523bbed84ae983f5b0ee58b3",
+    "patched_input_sha256": "b7ad093cfe1c57aca4f32b009e627044d102e9a8d9e972fd4e8f92d4335d75b7",
+    "patch": [
+      {
+        "file": "plane/src/input.blood",
+        "line": 3,
+        "old": "const MAX_NODES: u64 = 1000000",
+        "new": "const MAX_NODES: u64 = 1200000"
+      },
+      {
+        "file": "plane/src/input.blood",
+        "line": 4,
+        "old": "const MAX_ELEMENTS: u64 = 2000000",
+        "new": "const MAX_ELEMENTS: u64 = 2400000"
+      }
+    ],
+    "patch_description": "plane/src/input.blood only: MAX_NODES 1000000 -> 1200000; MAX_ELEMENTS 2000000 -> 2400000",
+    "rebuild_script": "plane/validation/le1_stage2/rebuild_raised.py",
+    "sidecar": {
+      "suffix": ".provenance.json",
+      "written_by": "plane/validation/le1_stage2/rebuild_raised.py",
+      "required_by": "plane/validation/le1_stage2/stage2.py",
+      "verified": true,
+      "probe": "tiny input declaring at2_crack node 1000001: stock refuses on ceiling, raised passes to mesh check",
+      "fields": [
+        "binary_kind",
+        "binary_sha256",
+        "source_sha256",
+        "stock_source_sha256",
+        "patched_input_sha256",
+        "patch"
+      ]
+    },
+    "addendum": "plane/validation/le1_stage2/PROTOCOL_ADDENDUM.md",
+    "environment": {
+      "cpu": "AMD Ryzen 7 3700X 8-Core Processor",
+      "physical_cores": 8,
+      "logical_cpus": 16,
+      "memory_total": "31719044 kB",
+      "kernel": "Linux 7.0.0-48-generic x86_64",
+      "python": "3.15.3",
+      "blood": "blood 0.0.22 (#22a8a91f, store vintage #97d9c993)",
+      "clang": "Homebrew clang version 23.1.7",
+      "solver_sources": [
+        "workspace.blood",
+        "fem/balance.blood",
+        "fem/components.blood",
+        "fem/direct.blood",
+        "fem/direct_tests.blood",
+        "fem/package.blood",
+        "fem/parallel.blood",
+        "fem/rank.blood",
+        "fem/report.blood",
+        "fem/solve.blood",
+        "fem/sparse.blood",
+        "fem/text.blood",
+        "fem/wide.blood",
+        "plane/src/at2.blood",
+        "plane/src/at2_coupled.blood",
+        "plane/src/at2_coupled_tests.blood",
+        "plane/src/at2_solve.blood",
+        "plane/src/at2_solve_tests.blood",
+        "plane/src/at2_spectral.blood",
+        "plane/src/at2_spectral_tests.blood",
+        "plane/src/at2_split.blood",
+        "plane/src/at2_split_tests.blood",
+        "plane/src/at2_tests.blood",
+        "plane/src/axisymmetric.blood",
+        "plane/src/axisymmetric_tests.blood",
+        "plane/src/contact.blood",
+        "plane/src/coupling.blood",
+        "plane/src/element.blood",
+        "plane/src/equilibrium.blood",
+        "plane/src/hyperelastic.blood",
+        "plane/src/input.blood",
+        "plane/src/main.blood",
+        "plane/src/mazars.blood",
+        "plane/src/mazars_tests.blood",
+        "plane/src/mechanism.blood",
+        "plane/src/model.blood",
+        "plane/src/nonlinear.blood",
+        "plane/src/package.blood",
+        "plane/src/plane_strain.blood",
+        "plane/src/plane_strain_tests.blood",
+        "plane/src/plastic_tests.blood",
+        "plane/src/plasticity.blood"
+      ],
+      "solver_sources_sha256": "deb52b7d95ad39da40ff53f8349b5841894b0d7aad65647a00252c9f3fd6727e",
+      "solver_binary_sha256": "bc4e32bc81977c98ffd7f583d44ac21f0cd1793a86b90c1410861d4594c7f839",
+      "requested_thread_environment": {
+        "CATORY_THREADS": 1,
+        "BLOOD_THREADS": 1
+      },
+      "stock_solver_sources_sha256": "c1ad589c14485d5a0fcdbdc6880ef725020946e81d7afe4b8739e99348ca7488",
+      "stock_solver_binary_sha256": "5167b37eee98b530bca80df88c54a505e32029b1523bbed84ae983f5b0ee58b3"
+    },
+    "repeat": 1,
+    "levels": [
+      {
+        "n_across": 4,
+        "pattern": "diag_cross",
+        "n_around": 8,
+        "nodes": 77,
+        "elements": 128,
+        "dofs": 154,
+        "free_dofs": 144,
+        "prescribed_u_error_max_m": 0.0,
+        "true_relative_residual": 3.283988752546237e-11,
+        "applied_resultant_error": 0.0,
+        "reaction_resultant_error": 3.847159602757074e-12,
+        "reported_reaction_gap": 1.6406743401141005e-16,
+        "free_reaction_gap": 1.4287539045160292e-15,
+        "sum_fx": 2.8323302940543906e-12,
+        "sum_fy": 2.603512621788915e-12,
+        "sum_mz": 3.3050906051582688e-12,
+        "stress_vs_displacement_max_over_pressure": 1.3317912817001343e-14,
+        "strain_energy_J": 584.4460833881456,
+        "energy_vs_load_work": 8.656169358314652e-14,
+        "sigma_yy_D_Pa": 69076931.33117585,
+        "error_vs_reference": -0.25483353472302217,
+        "sigma_yy_D_corner_cell_Pa": 55217275.84752122,
+        "corner_cell_error_vs_reference": -0.4043443813643881,
+        "solver_iterations": 91,
+        "solver_reported_residual": 3.283891404046009e-11,
+        "identical_output_across_runs": true,
+        "wall_s": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        "cpu_s": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        "peak_rss_MiB": {
+          "median": 3.2,
+          "min": 3.2,
+          "max": 3.2
+        },
+        "model_bytes": 6470,
+        "preflight": {
+          "counts": {
+            "n_across": 4,
+            "pattern": "diag_cross",
+            "n_around": 8,
+            "nodes": 77,
+            "elements": 128,
+            "dofs": 154,
+            "free_dofs": 144
+          },
+          "estimated_peak_mib": 1,
+          "available_memory_mib": 21007.2,
+          "memory_cap_mib": 8192
+        },
+        "solver_binary_kind": "raised_ceiling",
+        "solver_binary_sha256": "bc4e32bc81977c98ffd7f583d44ac21f0cd1793a86b90c1410861d4594c7f839"
+      },
+      {
+        "n_across": 8,
+        "pattern": "diag_cross",
+        "n_around": 16,
+        "nodes": 281,
+        "elements": 512,
+        "dofs": 562,
+        "free_dofs": 544,
+        "prescribed_u_error_max_m": 0.0,
+        "true_relative_residual": 3.5858800578950734e-11,
+        "applied_resultant_error": 0.0,
+        "reaction_resultant_error": 1.892187581775378e-12,
+        "reported_reaction_gap": 1.2305057550855754e-16,
+        "free_reaction_gap": 7.605209180737237e-16,
+        "sum_fx": 1.4241591618458241e-12,
+        "sum_fy": 1.245952447642384e-12,
+        "sum_mz": 1.5940060947095793e-12,
+        "stress_vs_displacement_max_over_pressure": 2.3702159523963927e-14,
+        "strain_energy_J": 601.707198382221,
+        "energy_vs_load_work": 1.7004641829871774e-14,
+        "sigma_yy_D_Pa": 82020966.60506746,
+        "error_vs_reference": -0.11519992874792384,
+        "sigma_yy_D_corner_cell_Pa": 69575713.22052361,
+        "corner_cell_error_vs_reference": -0.24945293181743677,
+        "solver_iterations": 190,
+        "solver_reported_residual": 3.5856046388978786e-11,
+        "identical_output_across_runs": true,
+        "wall_s": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        "cpu_s": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        "peak_rss_MiB": {
+          "median": 3.5,
+          "min": 3.5,
+          "max": 3.5
+        },
+        "model_bytes": 25424,
+        "preflight": {
+          "counts": {
+            "n_across": 8,
+            "pattern": "diag_cross",
+            "n_around": 16,
+            "nodes": 281,
+            "elements": 512,
+            "dofs": 562,
+            "free_dofs": 544
+          },
+          "estimated_peak_mib": 1,
+          "available_memory_mib": 21008.5,
+          "memory_cap_mib": 8192
+        },
+        "solver_binary_kind": "raised_ceiling",
+        "solver_binary_sha256": "bc4e32bc81977c98ffd7f583d44ac21f0cd1793a86b90c1410861d4594c7f839"
+      },
+      {
+        "n_across": 16,
+        "pattern": "diag_cross",
+        "n_around": 32,
+        "nodes": 1073,
+        "elements": 2048,
+        "dofs": 2146,
+        "free_dofs": 2112,
+        "prescribed_u_error_max_m": 0.0,
+        "true_relative_residual": 4.430545719672459e-11,
+        "applied_resultant_error": 0.0,
+        "reaction_resultant_error": 4.442653501659379e-12,
+        "reported_reaction_gap": 1.5039514784379253e-16,
+        "free_reaction_gap": 1.4219177614322204e-15,
+        "sum_fx": 1.4423172396532486e-13,
+        "sum_fy": 4.440271472047444e-12,
+        "sum_mz": 2.742036675703384e-12,
+        "stress_vs_displacement_max_over_pressure": 5.4051633924245836e-14,
+        "strain_energy_J": 606.6483287818967,
+        "energy_vs_load_work": 8.995274447709588e-15,
+        "sigma_yy_D_Pa": 88654311.5274244,
+        "error_vs_reference": -0.04364280984439706,
+        "sigma_yy_D_corner_cell_Pa": 79420475.10471512,
+        "corner_cell_error_vs_reference": -0.14325269574201593,
+        "solver_iterations": 391,
+        "solver_reported_residual": 4.430085820174127e-11,
+        "identical_output_across_runs": true,
+        "wall_s": {
+          "median": 0.03,
+          "min": 0.03,
+          "max": 0.03
+        },
+        "cpu_s": {
+          "median": 0.02,
+          "min": 0.02,
+          "max": 0.02
+        },
+        "peak_rss_MiB": {
+          "median": 4.5,
+          "min": 4.5,
+          "max": 4.5
+        },
+        "model_bytes": 101612,
+        "preflight": {
+          "counts": {
+            "n_across": 16,
+            "pattern": "diag_cross",
+            "n_around": 32,
+            "nodes": 1073,
+            "elements": 2048,
+            "dofs": 2146,
+            "free_dofs": 2112
+          },
+          "estimated_peak_mib": 4,
+          "available_memory_mib": 21006.4,
+          "memory_cap_mib": 8192
+        },
+        "estimate_order": 0.9644789938232271,
+        "corner_order": 0.5444705322621481,
+        "corner_limit_Pa": 89265236.98890664,
+        "solver_binary_kind": "raised_ceiling",
+        "solver_binary_sha256": "bc4e32bc81977c98ffd7f583d44ac21f0cd1793a86b90c1410861d4594c7f839"
+      },
+      {
+        "n_across": 32,
+        "pattern": "diag_cross",
+        "n_around": 64,
+        "nodes": 4193,
+        "elements": 8192,
+        "dofs": 8386,
+        "free_dofs": 8320,
+        "prescribed_u_error_max_m": 0.0,
+        "true_relative_residual": 4.70990492315086e-11,
+        "applied_resultant_error": 0.0,
+        "reaction_resultant_error": 6.4866918663381976e-12,
+        "reported_reaction_gap": 2.2217465022378443e-16,
+        "free_reaction_gap": 1.573167427161489e-15,
+        "sum_fx": 1.3375113687027554e-12,
+        "sum_fy": 6.34727681959942e-12,
+        "sum_mz": 4.787129451396423e-12,
+        "stress_vs_displacement_max_over_pressure": 1.12876296043396e-13,
+        "strain_energy_J": 607.9381539651359,
+        "energy_vs_load_work": 1.8700395258978577e-14,
+        "sigma_yy_D_Pa": 91360282.12072164,
+        "error_vs_reference": -0.01445218855747965,
+        "sigma_yy_D_corner_cell_Pa": 85464997.39436594,
+        "corner_cell_error_vs_reference": -0.07804749304891112,
+        "solver_iterations": 793,
+        "solver_reported_residual": 4.7098707643693e-11,
+        "identical_output_across_runs": true,
+        "wall_s": {
+          "median": 0.2,
+          "min": 0.2,
+          "max": 0.2
+        },
+        "cpu_s": {
+          "median": 0.2,
+          "min": 0.2,
+          "max": 0.2
+        },
+        "peak_rss_MiB": {
+          "median": 8.4,
+          "min": 8.4,
+          "max": 8.4
+        },
+        "model_bytes": 424040,
+        "preflight": {
+          "counts": {
+            "n_across": 32,
+            "pattern": "diag_cross",
+            "n_around": 64,
+            "nodes": 4193,
+            "elements": 8192,
+            "dofs": 8386,
+            "free_dofs": 8320
+          },
+          "estimated_peak_mib": 13,
+          "available_memory_mib": 20994.4,
+          "memory_cap_mib": 8192
+        },
+        "estimate_order": 1.293590384307583,
+        "corner_order": 0.7037279870173029,
+        "corner_limit_Pa": 91509519.68401675,
+        "solver_binary_kind": "raised_ceiling",
+        "solver_binary_sha256": "bc4e32bc81977c98ffd7f583d44ac21f0cd1793a86b90c1410861d4594c7f839"
+      },
+      {
+        "n_across": 64,
+        "pattern": "diag_cross",
+        "n_around": 128,
+        "nodes": 16577,
+        "elements": 32768,
+        "dofs": 33154,
+        "free_dofs": 33024,
+        "prescribed_u_error_max_m": 0.0,
+        "true_relative_residual": 5.190483229871823e-11,
+        "applied_resultant_error": 0.0,
+        "reaction_resultant_error": 5.569400481163546e-12,
+        "reported_reaction_gap": 2.0679332828521474e-16,
+        "free_reaction_gap": 1.6346927149157678e-15,
+        "sum_fx": 1.7562692203681952e-12,
+        "sum_fy": 5.285111889063153e-12,
+        "sum_mz": 4.148535610900032e-12,
+        "stress_vs_displacement_max_over_pressure": 2.38930806517601e-13,
+        "strain_energy_J": 608.2644687200527,
+        "energy_vs_load_work": 1.3625274689058054e-13,
+        "sigma_yy_D_Pa": 92280675.16440777,
+        "error_vs_reference": -0.004523461009624863,
+        "sigma_yy_D_corner_cell_Pa": 88889044.12864114,
+        "corner_cell_error_vs_reference": -0.04111063507398982,
+        "solver_iterations": 1600,
+        "solver_reported_residual": 5.190081768173712e-11,
+        "identical_output_across_runs": true,
+        "wall_s": {
+          "median": 1.43,
+          "min": 1.43,
+          "max": 1.43
+        },
+        "cpu_s": {
+          "median": 1.43,
+          "min": 1.43,
+          "max": 1.43
+        },
+        "peak_rss_MiB": {
+          "median": 25.4,
+          "min": 25.4,
+          "max": 25.4
+        },
+        "model_bytes": 1774905,
+        "preflight": {
+          "counts": {
+            "n_across": 64,
+            "pattern": "diag_cross",
+            "n_around": 128,
+            "nodes": 16577,
+            "elements": 32768,
+            "dofs": 33154,
+            "free_dofs": 33024
+          },
+          "estimated_peak_mib": 49,
+          "available_memory_mib": 20989.9,
+          "memory_cap_mib": 8192
+        },
+        "estimate_order": 1.555824176288961,
+        "corner_order": 0.8199259319944641,
+        "corner_limit_Pa": 92313090.86291635,
+        "solver_binary_kind": "raised_ceiling",
+        "solver_binary_sha256": "bc4e32bc81977c98ffd7f583d44ac21f0cd1793a86b90c1410861d4594c7f839"
+      },
+      {
+        "n_across": 128,
+        "pattern": "diag_cross",
+        "n_around": 256,
+        "nodes": 65921,
+        "elements": 131072,
+        "dofs": 131842,
+        "free_dofs": 131584,
+        "prescribed_u_error_max_m": 0.0,
+        "true_relative_residual": 7.605818990068939e-11,
+        "applied_resultant_error": 0.0,
+        "reaction_resultant_error": 5.278180418599767e-12,
+        "reported_reaction_gap": 2.4866470467354335e-16,
+        "free_reaction_gap": 1.810296140381105e-15,
+        "sum_fx": 1.897690565188648e-12,
+        "sum_fy": 4.925612823275502e-12,
+        "sum_mz": 4.132865938474223e-12,
+        "stress_vs_displacement_max_over_pressure": 5.056615918874741e-13,
+        "strain_energy_J": 608.3462977210658,
+        "energy_vs_load_work": 2.4425018687352676e-13,
+        "sigma_yy_D_Pa": 92555664.59459604,
+        "error_vs_reference": -0.0015570162395248666,
+        "sigma_yy_D_corner_cell_Pa": 90725825.08031093,
+        "corner_cell_error_vs_reference": -0.021296385325664247,
+        "solver_iterations": 3219,
+        "solver_reported_residual": 7.602073689881241e-11,
+        "identical_output_across_runs": true,
+        "wall_s": {
+          "median": 13.53,
+          "min": 13.53,
+          "max": 13.53
+        },
+        "cpu_s": {
+          "median": 13.46,
+          "min": 13.46,
+          "max": 13.46
+        },
+        "peak_rss_MiB": {
+          "median": 85.9,
+          "min": 85.9,
+          "max": 85.9
+        },
+        "model_bytes": 7361899,
+        "preflight": {
+          "counts": {
+            "n_across": 128,
+            "pattern": "diag_cross",
+            "n_around": 256,
+            "nodes": 65921,
+            "elements": 131072,
+            "dofs": 131842,
+            "free_dofs": 131584
+          },
+          "estimated_peak_mib": 194,
+          "available_memory_mib": 20546.7,
+          "memory_cap_mib": 8192
+        },
+        "estimate_order": 1.7428739131322597,
+        "corner_order": 0.8985228072509787,
+        "corner_limit_Pa": 92562606.03198071,
+        "solver_binary_kind": "raised_ceiling",
+        "solver_binary_sha256": "bc4e32bc81977c98ffd7f583d44ac21f0cd1793a86b90c1410861d4594c7f839"
+      },
+      {
+        "n_across": 256,
+        "pattern": "diag_cross",
+        "n_around": 512,
+        "nodes": 262913,
+        "elements": 524288,
+        "dofs": 525826,
+        "free_dofs": 525312,
+        "prescribed_u_error_max_m": 0.0,
+        "true_relative_residual": 2.423175978018806e-10,
+        "applied_resultant_error": 0.0,
+        "reaction_resultant_error": 5.420732214673003e-12,
+        "reported_reaction_gap": 2.708821696959218e-16,
+        "free_reaction_gap": 2.0506292956712564e-15,
+        "sum_fx": 1.750123888235584e-12,
+        "sum_fy": 5.13058962094463e-12,
+        "sum_mz": 4.100282683131723e-12,
+        "stress_vs_displacement_max_over_pressure": 1.0594259947538376e-12,
+        "strain_energy_J": 608.3667707712384,
+        "energy_vs_load_work": 2.0499880495196058e-13,
+        "sigma_yy_D_Pa": 92631414.1588382,
+        "error_vs_reference": -0.0007398688366968553,
+        "sigma_yy_D_corner_cell_Pa": 91679389.86166832,
+        "corner_cell_error_vs_reference": -0.011009818104980362,
+        "solver_iterations": 6459,
+        "solver_reported_residual": 2.422912951573918e-10,
+        "identical_output_across_runs": true,
+        "wall_s": {
+          "median": 94.09,
+          "min": 94.09,
+          "max": 94.09
+        },
+        "cpu_s": {
+          "median": 93.8,
+          "min": 93.8,
+          "max": 93.8
+        },
+        "peak_rss_MiB": {
+          "median": 308.2,
+          "min": 308.2,
+          "max": 308.2
+        },
+        "model_bytes": 31084533,
+        "preflight": {
+          "counts": {
+            "n_across": 256,
+            "pattern": "diag_cross",
+            "n_around": 512,
+            "nodes": 262913,
+            "elements": 524288,
+            "dofs": 525826,
+            "free_dofs": 525312
+          },
+          "estimated_peak_mib": 771,
+          "available_memory_mib": 20500.4,
+          "memory_cap_mib": 8192
+        },
+        "estimate_order": 1.8600666721506824,
+        "corner_order": 0.9457767278594051,
+        "corner_limit_Pa": 92632954.64302571,
+        "solver_binary_kind": "raised_ceiling",
+        "solver_binary_sha256": "bc4e32bc81977c98ffd7f583d44ac21f0cd1793a86b90c1410861d4594c7f839"
+      },
+      {
+        "n_across": 512,
+        "pattern": "diag_cross",
+        "n_around": 1024,
+        "nodes": 1050113,
+        "elements": 2097152,
+        "dofs": 2100226,
+        "free_dofs": 2099200,
+        "prescribed_u_error_max_m": 0.0,
+        "true_relative_residual": 9.479962684784914e-10,
+        "applied_resultant_error": 0.0,
+        "reaction_resultant_error": 5.525113917247775e-12,
+        "reported_reaction_gap": 3.0613103247181067e-16,
+        "free_reaction_gap": 1.9064026988132446e-15,
+        "sum_fx": 1.9452080391592912e-12,
+        "sum_fy": 5.171501280284676e-12,
+        "sum_mz": 4.0668878760027936e-12,
+        "stress_vs_displacement_max_over_pressure": 2.1818093955516816e-12,
+        "strain_energy_J": 608.3718900235461,
+        "energy_vs_load_work": 5.422985652002787e-13,
+        "sigma_yy_D_Pa": 92651337.96635488,
+        "error_vs_reference": -0.0005249410317704761,
+        "sigma_yy_D_corner_cell_Pa": 92165542.42896448,
+        "corner_cell_error_vs_reference": -0.005765453840728352,
+        "solver_iterations": 12946,
+        "solver_reported_residual": 9.47881434997225e-10,
+        "identical_output_across_runs": true,
+        "wall_s": {
+          "median": 774.25,
+          "min": 774.25,
+          "max": 774.25
+        },
+        "cpu_s": {
+          "median": 769.58,
+          "min": 769.58,
+          "max": 769.58
+        },
+        "peak_rss_MiB": {
+          "median": 1136.0,
+          "min": 1136.0,
+          "max": 1136.0
+        },
+        "model_bytes": 128307185,
+        "preflight": {
+          "counts": {
+            "n_across": 512,
+            "pattern": "diag_cross",
+            "n_around": 1024,
+            "nodes": 1050113,
+            "elements": 2097152,
+            "dofs": 2100226,
+            "free_dofs": 2099200
+          },
+          "estimated_peak_mib": 3077,
+          "available_memory_mib": 21738.9,
+          "memory_cap_mib": 8192
+        },
+        "solver_binary_kind": "raised_ceiling",
+        "estimate_order": 1.9267442109888493,
+        "corner_order": 0.9719218127227197,
+        "corner_limit_Pa": 92651694.99626064,
+        "solver_binary_sha256": "bc4e32bc81977c98ffd7f583d44ac21f0cd1793a86b90c1410861d4594c7f839"
+      }
+    ],
+    "fits_last_three": {
+      "n_across": [
+        128,
+        256,
+        512
+      ],
+      "sigma0_MPa": 92.65929445746862,
+      "c1_MPa": -1.0100904510836581,
+      "c2_MPa": -1568.5800955655686
+    },
+    "crosscheck": {
+      "pattern": "diag_cross",
+      "solver": "plane/validation/le1_diagnostic solver.py (NumPy banded Cholesky)",
+      "limit_relative": 1e-08,
+      "levels": [
+        {
+          "n": 4,
+          "rel_diff_E0": 7.261079438805029e-13,
+          "rel_diff_corner_cell": 1.4559168920758829e-13,
+          "rel_diff_strain_energy": 1.5133707327569354e-13,
+          "max_relative": 7.261079438805029e-13,
+          "independent_true_relative_residual": 2.3054131260196576e-14,
+          "passed": true
+        },
+        {
+          "n": 8,
+          "rel_diff_E0": 5.512020271572327e-13,
+          "rel_diff_corner_cell": 9.357169368787038e-13,
+          "rel_diff_strain_energy": 1.194103737386429e-13,
+          "max_relative": 9.357169368787038e-13,
+          "independent_true_relative_residual": 7.63706787976868e-14,
+          "passed": true
+        },
+        {
+          "n": 16,
+          "rel_diff_E0": 8.897233005798174e-12,
+          "rel_diff_corner_cell": 8.596353793055013e-12,
+          "rel_diff_strain_energy": 2.3575115115033534e-13,
+          "max_relative": 8.897233005798174e-12,
+          "independent_true_relative_residual": 2.9384172892898116e-13,
+          "passed": true
+        },
+        {
+          "n": 32,
+          "rel_diff_E0": 1.1943726601546361e-11,
+          "rel_diff_corner_cell": 1.1400657085802875e-11,
+          "rel_diff_strain_energy": 4.0168449016301365e-13,
+          "max_relative": 1.1943726601546361e-11,
+          "independent_true_relative_residual": 1.0877640277229672e-12,
+          "passed": true
+        },
+        {
+          "n": 64,
+          "rel_diff_E0": 1.118160228216032e-11,
+          "rel_diff_corner_cell": 1.0880194229045048e-11,
+          "rel_diff_strain_energy": 1.5531691723719067e-12,
+          "max_relative": 1.118160228216032e-11,
+          "independent_true_relative_residual": 4.307883526889355e-12,
+          "passed": true
+        }
+      ],
+      "max_relative": 1.1943726601546361e-11,
+      "passed": true
+    },
+    "equivalence_with_stock_n_4_to_256": {
+      "levels": [
+        {
+          "n": 4,
+          "solver_iterations_stock": 91,
+          "solver_iterations_raised": 91,
+          "max_relative_difference": 0.0,
+          "relative_differences": {
+            "sigma_yy_D_Pa": 0.0,
+            "sigma_yy_D_corner_cell_Pa": 0.0,
+            "strain_energy_J": 0.0,
+            "true_relative_residual": 0.0,
+            "applied_resultant_error": 0.0,
+            "reaction_resultant_error": 0.0,
+            "reported_reaction_gap": 0.0,
+            "free_reaction_gap": 0.0,
+            "sum_fx": 0.0,
+            "sum_fy": 0.0,
+            "sum_mz": 0.0,
+            "stress_vs_displacement_max_over_pressure": 0.0,
+            "energy_vs_load_work": 0.0
+          }
+        },
+        {
+          "n": 8,
+          "solver_iterations_stock": 190,
+          "solver_iterations_raised": 190,
+          "max_relative_difference": 0.0,
+          "relative_differences": {
+            "sigma_yy_D_Pa": 0.0,
+            "sigma_yy_D_corner_cell_Pa": 0.0,
+            "strain_energy_J": 0.0,
+            "true_relative_residual": 0.0,
+            "applied_resultant_error": 0.0,
+            "reaction_resultant_error": 0.0,
+            "reported_reaction_gap": 0.0,
+            "free_reaction_gap": 0.0,
+            "sum_fx": 0.0,
+            "sum_fy": 0.0,
+            "sum_mz": 0.0,
+            "stress_vs_displacement_max_over_pressure": 0.0,
+            "energy_vs_load_work": 0.0
+          }
+        },
+        {
+          "n": 16,
+          "solver_iterations_stock": 391,
+          "solver_iterations_raised": 391,
+          "max_relative_difference": 0.0,
+          "relative_differences": {
+            "sigma_yy_D_Pa": 0.0,
+            "sigma_yy_D_corner_cell_Pa": 0.0,
+            "strain_energy_J": 0.0,
+            "true_relative_residual": 0.0,
+            "applied_resultant_error": 0.0,
+            "reaction_resultant_error": 0.0,
+            "reported_reaction_gap": 0.0,
+            "free_reaction_gap": 0.0,
+            "sum_fx": 0.0,
+            "sum_fy": 0.0,
+            "sum_mz": 0.0,
+            "stress_vs_displacement_max_over_pressure": 0.0,
+            "energy_vs_load_work": 0.0
+          }
+        },
+        {
+          "n": 32,
+          "solver_iterations_stock": 793,
+          "solver_iterations_raised": 793,
+          "max_relative_difference": 0.0,
+          "relative_differences": {
+            "sigma_yy_D_Pa": 0.0,
+            "sigma_yy_D_corner_cell_Pa": 0.0,
+            "strain_energy_J": 0.0,
+            "true_relative_residual": 0.0,
+            "applied_resultant_error": 0.0,
+            "reaction_resultant_error": 0.0,
+            "reported_reaction_gap": 0.0,
+            "free_reaction_gap": 0.0,
+            "sum_fx": 0.0,
+            "sum_fy": 0.0,
+            "sum_mz": 0.0,
+            "stress_vs_displacement_max_over_pressure": 0.0,
+            "energy_vs_load_work": 0.0
+          }
+        },
+        {
+          "n": 64,
+          "solver_iterations_stock": 1600,
+          "solver_iterations_raised": 1600,
+          "max_relative_difference": 0.0,
+          "relative_differences": {
+            "sigma_yy_D_Pa": 0.0,
+            "sigma_yy_D_corner_cell_Pa": 0.0,
+            "strain_energy_J": 0.0,
+            "true_relative_residual": 0.0,
+            "applied_resultant_error": 0.0,
+            "reaction_resultant_error": 0.0,
+            "reported_reaction_gap": 0.0,
+            "free_reaction_gap": 0.0,
+            "sum_fx": 0.0,
+            "sum_fy": 0.0,
+            "sum_mz": 0.0,
+            "stress_vs_displacement_max_over_pressure": 0.0,
+            "energy_vs_load_work": 0.0
+          }
+        },
+        {
+          "n": 128,
+          "solver_iterations_stock": 3219,
+          "solver_iterations_raised": 3219,
+          "max_relative_difference": 0.0,
+          "relative_differences": {
+            "sigma_yy_D_Pa": 0.0,
+            "sigma_yy_D_corner_cell_Pa": 0.0,
+            "strain_energy_J": 0.0,
+            "true_relative_residual": 0.0,
+            "applied_resultant_error": 0.0,
+            "reaction_resultant_error": 0.0,
+            "reported_reaction_gap": 0.0,
+            "free_reaction_gap": 0.0,
+            "sum_fx": 0.0,
+            "sum_fy": 0.0,
+            "sum_mz": 0.0,
+            "stress_vs_displacement_max_over_pressure": 0.0,
+            "energy_vs_load_work": 0.0
+          }
+        },
+        {
+          "n": 256,
+          "solver_iterations_stock": 6459,
+          "solver_iterations_raised": 6459,
+          "max_relative_difference": 0.0,
+          "relative_differences": {
+            "sigma_yy_D_Pa": 0.0,
+            "sigma_yy_D_corner_cell_Pa": 0.0,
+            "strain_energy_J": 0.0,
+            "true_relative_residual": 0.0,
+            "applied_resultant_error": 0.0,
+            "reaction_resultant_error": 0.0,
+            "reported_reaction_gap": 0.0,
+            "free_reaction_gap": 0.0,
+            "sum_fx": 0.0,
+            "sum_fy": 0.0,
+            "sum_mz": 0.0,
+            "stress_vs_displacement_max_over_pressure": 0.0,
+            "energy_vs_load_work": 0.0
+          }
+        }
+      ],
+      "max_relative_difference": 0.0,
+      "passed": true
+    }
+  }
+}
