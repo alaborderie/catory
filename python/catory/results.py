@@ -516,7 +516,8 @@ class MechanicalResult(_IndexedResult):
     kappa: list = field(default_factory=list)  # per cell irreversible Mazars history, dimensionless
     mean_g: list = field(default_factory=list)  # per cell AT2 mean degradation, dimensionless
     stress_zz: list = field(default_factory=list)  # Pa per cell in plane strain
-    hypothesis: Optional[str] = None  # plane_stress or plane_strain for plane
+    stress_tt: list = field(default_factory=list)  # Pa per cell hoop stress in axisymmetric
+    hypothesis: Optional[str] = None  # plane_stress, plane_strain or axisymmetric for plane
     elastic_energy: Optional[float] = None  # J in plane strain
     _binding: InitVar[tuple] = _ResultBinding()
 
@@ -524,6 +525,16 @@ class MechanicalResult(_IndexedResult):
     def fractions(self):
         """Alias of `fraction_history`."""
         return self.fraction_history
+
+    @property
+    def stress_theta(self):
+        """Per-cell hoop stress (Pa) in the axisymmetric hypothesis, else empty."""
+        return self.stress_tt
+
+    @property
+    def stress_hoop(self):
+        """Alias of `stress_tt` (per-cell hoop stress in Pa)."""
+        return self.stress_tt
 
     @property
     def accumulated_plastic_strain(self):
@@ -632,20 +643,34 @@ class MechanicalResult(_IndexedResult):
 
         stress = self.stress
         has_zz = bool(_length(self.stress_zz))
+        has_tt = bool(_length(self.stress_tt))
         if has_zz:
             if dim != 2:
                 raise OutputError("stress_zz is only valid for a 2D mesh")
             if self.hypothesis == "plane_stress":
                 raise OutputError("plane_stress cannot have stress_zz")
+            if self.hypothesis == "axisymmetric":
+                raise OutputError("axisymmetric cannot have stress_zz")
             _scalars("stress_zz", self.stress_zz, m)
         elif self.hypothesis == "plane_strain":
             raise OutputError("plane_strain requires stress_zz")
+        if has_tt:
+            if dim != 2:
+                raise OutputError("stress_tt is only valid for a 2D mesh")
+            if self.hypothesis != "axisymmetric":
+                raise OutputError("stress_tt is only valid for axisymmetric results")
+            _scalars("stress_tt", self.stress_tt, m)
+        elif self.hypothesis == "axisymmetric":
+            raise OutputError("axisymmetric requires stress_tt")
         if dim == 2:
-            stress = [(sxx, syy, self.stress_zz[i] if has_zz else 0.0, sxy, 0.0, 0.0)
+            third = self.stress_tt if has_tt else self.stress_zz
+            stress = [(sxx, syy, third[i] if (has_tt or has_zz) else 0.0, sxy, 0.0, 0.0)
                       for i, (sxx, syy, sxy) in enumerate(stress)]
         cell_data = [("stress_Pa", stress, ("XX", "YY", "ZZ", "XY", "YZ", "XZ"))]
         if has_zz:
             cell_data.append(("stress_zz_Pa", [(szz,) for szz in self.stress_zz], None))
+        if has_tt:
+            cell_data.append(("stress_tt_Pa", [(stt,) for stt in self.stress_tt], None))
         if self.plastic_strain:
             plastic = self.plastic_strain
             if dim == 2:
@@ -2754,7 +2779,7 @@ _ENERGY = ("source_W", "boundary_flux_W", "reaction_W", "imbalance_W")
 
 def read_mechanical(solver, mesh, output, method="cg", fraction_history=(),
                     plastic_strain=None, equivalent_plastic_strain=None, plane_strain=False,
-                    expect_plastic_state=False):
+                    expect_plastic_state=False, axisymmetric=False):
     dim = mesh.dim
     if expect_plastic_state and dim != 3:
         raise OutputError("solid plastic state requires a 3D mesh")
@@ -2763,10 +2788,16 @@ def read_mechanical(solver, mesh, output, method="cg", fraction_history=(),
         solid_header += " epxx_p epyy_p epzz_p gxy_p gyz_p gzx_p p"
     if plane_strain and dim != 2:
         raise OutputError("plane_strain requires a 2D mesh")
-    hypothesis = "plane_stress" if dim == 2 else None
+    if axisymmetric and dim != 2:
+        raise OutputError("axisymmetric requires a 2D mesh")
+    if plane_strain and axisymmetric:
+        raise OutputError("plane_strain cannot be combined with axisymmetric")
+    hypothesis = "axisymmetric" if axisymmetric else ("plane_stress" if dim == 2 else None)
     energy = None
     header = "# element id sxx_Pa syy_Pa szz_Pa sxy_Pa von_mises_Pa".split()
+    axis_header = "# element id srr_Pa szz_Pa stt_Pa srz_Pa von_mises_Pa".split()
     have_header = False
+    have_hypothesis = not axisymmetric
     seen_node = False
     seen_element = False
     for line in output.splitlines():
@@ -2782,6 +2813,13 @@ def read_mechanical(solver, mesh, output, method="cg", fraction_history=(),
         if fields[0] != "#":
             continue
         if fields[:2] == ["#", "hypothesis"]:
+            if axisymmetric:
+                if (have_hypothesis or energy is not None or have_header
+                        or seen_node or seen_element
+                        or fields != ["#", "hypothesis", "axisymmetric"]):
+                    raise OutputError(f"unexpected hypothesis: {line!r}")
+                have_hypothesis = True
+                continue
             if (not plane_strain or hypothesis == "plane_strain"
                     or energy is not None or have_header or seen_node or seen_element
                     or fields != ["#", "hypothesis", "plane_strain"]):
@@ -2798,19 +2836,28 @@ def read_mechanical(solver, mesh, output, method="cg", fraction_history=(),
             if line != solid_header or (expect_plastic_state and (have_header or seen_element)):
                 raise OutputError(f"unexpected solid element header: {line!r}")
             have_header = True
+        elif axisymmetric and fields[:2] == ["#", "element"]:
+            if (not have_hypothesis or have_header or seen_element
+                    or fields != axis_header):
+                raise OutputError(f"unexpected axisymmetric element header: {line!r}")
+            have_header = True
         elif plane_strain and fields[:2] == ["#", "element"]:
             if (have_header or hypothesis != "plane_strain" or energy is None
                     or seen_element or fields != header):
                 raise OutputError(f"unexpected plane_strain element header: {line!r}")
             have_header = True
-    if plane_strain and (hypothesis != "plane_strain" or energy is None or not have_header):
+    if axisymmetric:
+        if not have_hypothesis or not have_header:
+            raise OutputError("missing axisymmetric hypothesis or element header")
+    elif plane_strain and (hypothesis != "plane_strain" or energy is None or not have_header):
         raise OutputError("missing plane_strain hypothesis, energy or element header")
     if expect_plastic_state and not have_header:
         raise OutputError("missing solid plastic element header")
-    components = 4 if plane_strain else (3 if dim == 2 else 6)
+    components = 4 if (plane_strain or axisymmetric) else (3 if dim == 2 else 6)
     cell_values = 14 if expect_plastic_state else components + 1
+    balance_names = ("sum_fr_N", "sum_fz_N") if axisymmetric else _EQUILIBRIUM[dim]
     nodes, cells, diagnostic, balance = _records(
-        solver, mesh, output, method, 2 * dim, cell_values, "equilibrium", _EQUILIBRIUM[dim])
+        solver, mesh, output, method, 2 * dim, cell_values, "equilibrium", balance_names)
     if expect_plastic_state:
         equivalent_plastic_strain = [row[13] for row in cells]
         if any(p < 0 for p in equivalent_plastic_strain):
@@ -2818,12 +2865,19 @@ def read_mechanical(solver, mesh, output, method="cg", fraction_history=(),
         plastic_strain = [row[7:10] + tuple(0.5 * g for g in row[10:13]) for row in cells]
     if any(row[components] < 0 for row in cells):
         raise OutputError("negative von_mises in solver output")
+    if axisymmetric:
+        stress = [(row[0], row[1], row[3]) for row in cells]
+    elif plane_strain:
+        stress = [(row[0], row[1], row[3]) for row in cells]
+    else:
+        stress = [row[:components] for row in cells]
     return MechanicalResult(
         mesh=mesh,
         displacement=[row[:dim] for row in nodes],
         reaction=[row[dim:] for row in nodes],
-        stress=[(row[0], row[1], row[3]) if plane_strain else row[:components] for row in cells],
+        stress=stress,
         stress_zz=[row[2] for row in cells] if plane_strain else [],
+        stress_tt=[row[2] for row in cells] if axisymmetric else [],
         hypothesis=hypothesis,
         elastic_energy=energy,
         von_mises=[row[components] for row in cells],

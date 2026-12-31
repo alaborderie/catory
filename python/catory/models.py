@@ -412,24 +412,44 @@ class PlaneModel(_Mechanical):
     """Plane stress on T3: linear isotropic elasticity, small-strain von Mises
     plasticity, local Mazars scalar damage or finite-strain compressible
     neo-Hookean hyperelasticity (with optional nodal Coulomb friction).
-    Set plane_strain=True for linear (thermo)elastic plane strain instead.
+    Set plane_strain=True for linear (thermo)elastic plane strain instead,
+    or axisymmetric=True for linear axisymmetric elasticity in (r, z) = (x, y),
+    which rejects thickness. A non-axisymmetric plane model requires an explicit
+    thickness.
     T3 elements may exhibit volumetric locking as poisson approaches 0.5.
     SI units: m, N, Pa.
     """
 
     _solver = "plane"
 
-    def __init__(self, mesh, young, poisson, thickness, plastic=None,
+    def __init__(self, mesh, young, poisson, thickness=None, plastic=None,
                  plastic_elements=None, fractions=None, hyperelastic=False,
                  frictions=None, mazars=None, at2=None, at2_cracks=None, *,
-                 at2_spectral=False, at2_platens=None, plane_strain=False):
+                 at2_spectral=False, at2_platens=None, plane_strain=False,
+                 axisymmetric=False):
         flag = _boolean(hyperelastic, "hyperelastic")
         spectral = _boolean(at2_spectral, "at2_spectral")
         self._plane_strain = _boolean(plane_strain, "plane_strain")
+        self._axisymmetric = _boolean(axisymmetric, "axisymmetric")
+        thickness_value = None if thickness is None else _check.number(
+            thickness, "thickness")
+        if self._axisymmetric and thickness_value is not None:
+            raise ModelError("'axisymmetric' cannot be combined with thickness")
+        if not self._axisymmetric and thickness_value is None:
+            raise ModelError(
+                "a plane model requires thickness unless axisymmetric=True")
+        if self._axisymmetric and self._plane_strain:
+            raise ModelError("'axisymmetric' cannot be combined with 'plane_strain'")
         if self._plane_strain and (flag or spectral or any(
                 value is not None for value in (plastic, plastic_elements, mazars,
                                                 at2, at2_cracks, at2_platens, frictions))):
             raise ModelError("'plane_strain' requires linear elasticity without contact")
+        if self._axisymmetric and (flag or spectral or any(
+                value is not None for value in (plastic, plastic_elements, mazars,
+                                                at2, at2_cracks, at2_platens, frictions))):
+            raise ModelError(
+                "'axisymmetric' requires linear elasticity without plastic, "
+                "damage, hyperelasticity or friction")
         if flag and (plastic is not None or plastic_elements is not None):
             raise ModelError("'hyperelastic' cannot be combined with 'plastic'")
         mazars_law = None
@@ -451,7 +471,7 @@ class PlaneModel(_Mechanical):
         if spectral and at2_law is None:
             raise ModelError("at2_spectral requires at2")
         super().__init__(mesh, young, poisson, 2)
-        self.thickness = _check.number(thickness, "thickness")
+        self.thickness = thickness_value
         self._thermal = None
         self._materials = {}
         self._plastic = None
@@ -514,6 +534,8 @@ class PlaneModel(_Mechanical):
     @plane_strain.setter
     def plane_strain(self, value):
         flag = _boolean(value, "plane_strain")
+        if flag and self._axisymmetric:
+            raise ModelError("'axisymmetric' cannot be combined with 'plane_strain'")
         if flag and (self._hyperelastic or self._plastic or self._plastic_elements
                      or self._mazars or self._at2 or self._at2_spectral
                      or self._at2_cracks or self._at2_platens or self._frictions):
@@ -521,13 +543,43 @@ class PlaneModel(_Mechanical):
         self._plane_strain = flag
 
     @property
+    def axisymmetric(self) -> bool:
+        """Whether the axisymmetric (r, z) hypothesis is selected."""
+        return self._axisymmetric
+
+    @axisymmetric.setter
+    def axisymmetric(self, value):
+        flag = _boolean(value, "axisymmetric")
+        if flag:
+            if self._plane_strain:
+                raise ModelError("'axisymmetric' cannot be combined with 'plane_strain'")
+            if (self._hyperelastic or self._plastic is not None or self._plastic_elements
+                    or self._mazars is not None or self._at2 is not None
+                    or self._at2_spectral or self._at2_cracks or self._at2_platens
+                    or self._frictions or self._thermal is not None):
+                raise ModelError(
+                    "'axisymmetric' requires linear elasticity without plastic, "
+                    "damage, hyperelasticity, expansion or friction")
+            if self.thickness is not None:
+                raise ModelError("'axisymmetric' cannot be combined with thickness")
+        else:
+            if self.thickness is None:
+                raise ModelError(
+                    "a plane model requires thickness unless axisymmetric=True")
+        self._axisymmetric = flag
+
+    @property
     def hypothesis(self) -> str:
         """The selected two-dimensional kinematic or stress assumption."""
+        if self._axisymmetric:
+            return "axisymmetric"
         return "plane_strain" if self._plane_strain else "plane_stress"
 
     def _require_plane_stress(self, option):
         if self._plane_strain:
             raise ModelError(f"'{option}' cannot be combined with 'plane_strain'")
+        if self._axisymmetric:
+            raise ModelError(f"'{option}' cannot be combined with 'axisymmetric'")
 
     @property
     def hyperelastic(self):
@@ -1044,6 +1096,8 @@ class PlaneModel(_Mechanical):
         temperature field is converted to that unit when needed. Invalid input
         raises ModelError and leaves the model unchanged.
         """
+        if self._axisymmetric:
+            raise ModelError("'expansion' cannot be combined with 'axisymmetric'")
         if self._frictions:
             raise ModelError("'friction' cannot be combined with 'expansion'")
         if self._hyperelastic:
@@ -1187,10 +1241,10 @@ class PlaneModel(_Mechanical):
                 or any(m.poisson < 0 for m in self._materials.values())))
         result = results.read_mechanical(
             self._solver, self.mesh, output, method, fraction_history=history,
-            plane_strain=self._plane_strain)
+            plane_strain=self._plane_strain, axisymmetric=self._axisymmetric)
         if self._plastic is not None:
             result.plastic_strain, result.equivalent_plastic_strain = self._plastic_fields(result)
-        elif not self._hyperelastic:
+        elif not self._hyperelastic and not self._axisymmetric:
             _linear_balance.verify_plane_linear(self, result)
         return result
 
@@ -1314,8 +1368,17 @@ class PlaneModel(_Mechanical):
     def _lines(self):
         if self._at2_spectral:
             self._check_at2_spectral_materials()
-        yield f"thickness {self.thickness!r}"
+        if self._axisymmetric:
+            if self.thickness is not None:
+                raise ModelError("'axisymmetric' cannot be combined with thickness")
+        else:
+            if self.thickness is None:
+                raise ModelError(
+                    "a plane model requires thickness unless axisymmetric=True")
+            yield f"thickness {self.thickness!r}"
         yield f"material {self.young!r} {self.poisson!r}"
+        if self._axisymmetric:
+            yield "axisymmetric"
         if self._plane_strain:
             yield "plane_strain"
         if self._hyperelastic:

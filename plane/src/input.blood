@@ -35,6 +35,7 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
     let cracks: Vec<u64> = Vec.new()
     let model = Model {
         plane_strain: false,
+        axisymmetric: false,
         has_at2: false,
         has_at2_spectral: false,
         at2_gc: 0.0,
@@ -103,6 +104,10 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
             fem.expect(line, f, 1, "plane_strain")?
             if model.plane_strain { fail fem.InputError.Line { line, reason: "plane_strain is given twice" } }
             model.plane_strain = true
+        } else if f[0] == "axisymmetric" {
+            fem.expect(line, f, 1, "axisymmetric")?
+            if model.axisymmetric { fail fem.InputError.Line { line, reason: "axisymmetric is given twice" } }
+            model.axisymmetric = true
         } else if f[0] == "thickness" {
             fem.expect(line, f, 2, "thickness t_m")?
             if has_thickness { fail fem.InputError.Line { line, reason: "thickness is given twice" } }
@@ -303,7 +308,33 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
             fail fem.InputError.Model { reason: "plane_strain cannot be combined with at2, at2_spectral, at2_crack or at2_platen" }
         }
     }
-    if !has_thickness { fail fem.InputError.Model { reason: "missing 'thickness' line" } }
+    if model.axisymmetric {
+        if model.plane_strain {
+            fail fem.InputError.Model { reason: "'axisymmetric' cannot be combined with 'plane_strain'" }
+        }
+        if has_thickness {
+            fail fem.InputError.Model { reason: "'axisymmetric' cannot be combined with 'thickness'" }
+        }
+        if model.has_plastic || !plastic_overrides.is_empty() {
+            fail fem.InputError.Model { reason: "'axisymmetric' cannot be combined with 'plastic' or 'plastic_element'" }
+        }
+        if model.has_mazars {
+            fail fem.InputError.Model { reason: "'axisymmetric' cannot be combined with 'mazars'" }
+        }
+        if model.has_hyperelastic {
+            fail fem.InputError.Model { reason: "'axisymmetric' cannot be combined with 'hyperelastic'" }
+        }
+        if model.has_expansion || !expansion_overrides.is_empty() {
+            fail fem.InputError.Model { reason: "'axisymmetric' cannot be combined with 'expansion'" }
+        }
+        if !pending_friction.is_empty() {
+            fail fem.InputError.Model { reason: "'axisymmetric' cannot be combined with 'friction'" }
+        }
+        if model.has_at2 || model.has_at2_spectral || !cracks.is_empty() || !pending_at2_platen.is_empty() {
+            fail fem.InputError.Model { reason: "'axisymmetric' cannot be combined with 'at2', 'at2_spectral', 'at2_crack' or 'at2_platen'" }
+        }
+    }
+    if !has_thickness && !model.axisymmetric { fail fem.InputError.Model { reason: "missing 'thickness' line" } }
     if !has_material { fail fem.InputError.Model { reason: "missing 'material' line" } }
     if model.elements() == 0 { fail fem.InputError.Model { reason: "the mesh has no element" } }
     if !model.has_expansion && !expansion_overrides.is_empty() {
@@ -424,6 +455,40 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
             }
         }
     }
+    if model.axisymmetric {
+        for node in 0..nodes {
+            let radius = model.coords[DIM * node]
+            if radius < 0.0 {
+                let shown = node + 1
+                fail fem.InputError.Model { reason: "axisymmetric requires every node radius r >= 0; node $shown has r = $radius" }
+            }
+        }
+        for e in 0..model.elements() {
+            let nu = model.element_poisson[e]
+            if !(1.0 + nu >= 1e-6 && 1.0 - 2.0 * nu >= 1e-6) {
+                let shown = e + 1
+                fail fem.InputError.Model { reason: "axisymmetric element $shown has nu too close to the singular limits -1 or 0.5" }
+            }
+            let a = model.conn[3 * e]
+            let b = model.conn[3 * e + 1]
+            let c = model.conn[3 * e + 2]
+            let r0 = model.coords[DIM * a]
+            let r1 = model.coords[DIM * b]
+            let r2 = model.coords[DIM * c]
+            let z0 = model.coords[DIM * a + 1]
+            let z1 = model.coords[DIM * b + 1]
+            let z2 = model.coords[DIM * c + 1]
+            let size = std.num.max(
+                std.num.max(std.f64.abs(r1 - r0), std.f64.abs(z1 - z0)),
+                std.num.max(std.f64.abs(r2 - r0), std.f64.abs(z2 - z0)),
+            )
+            let rc = (r0 + r1 + r2) / 3.0
+            if !(rc > 0.0) || !std.f64.is_finite(rc) || rc <= 1e-12 * size {
+                let shown = e + 1
+                fail fem.InputError.Model { reason: "axisymmetric element $shown has a non-positive or too small centroid radius r_c" }
+            }
+        }
+    }
     if !pending_at2_platen.is_empty() && !model.has_at2_spectral {
         fail fem.InputError.Model { reason: "'at2_platen' requires 'at2_spectral'" }
     }
@@ -451,7 +516,17 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
             }
         }
     }
+    if model.axisymmetric { check_axisymmetric_axis_fixes(model, fixes.view_of())? }
     fem.apply_loads(nodes, DIM, fixes, forces, mut model.fixed, mut model.prescribed, mut model.force)?
+    if model.axisymmetric {
+        for node in 0..nodes {
+            let dof = DIM * node
+            if model.coords[dof] == 0.0 {
+                model.fixed[dof] = true
+                model.prescribed[dof] = 0.0
+            }
+        }
+    }
     for spec in pending_friction {
         let node = spec.node
         if node >= nodes {

@@ -54,6 +54,16 @@ modifié. L'import, l'édition et l'export ne lancent aucun calcul.
       Ces opérations atomiques renvoient la pression créée, modifiée ou retirée.
       Renommer un groupe met à jour ses références. Sa suppression reste
       interdite tant qu'une pression le référence.
+    - `set_thermal_load(alpha_per_K, reference_temperature_K, temperatures)`
+      définit atomiquement un chargement thermoélastique global
+      (`ThermalLoad(alpha_per_K, reference_temperature_K,
+      nodal_temperatures_K)`). `temperatures` accepte un scalaire uniforme,
+      un mapping `{node_id: T_K}` ou une séquence de `N` températures (ou de
+      couples `(node_id, T_K)`), couvrant exactement les nœuds `1..N`.
+      `alpha_per_K` et `reference_temperature_K` sont finis, chaque
+      température est finie et l'écart exact `T - T_ref` ne déborde pas.
+      `clear_thermal_load()` retire le chargement et renvoie l'ancien (ou
+      `None`). Toute erreur laisse le modèle intact.
     - `add_body_force(name, fx_N_m3, fy_N_m3, *, group=None)` crée une
       `BodyForce(name, group, fx_N_m3, fy_N_m3)` persistante de densité
       volumique en N/m³, appliquée soit à un groupe de cellules
@@ -99,11 +109,12 @@ modifié. L'import, l'édition et l'export ne lancent aucun calcul.
       conformes, les sommets communs, les contours de trous et les contacts
       non conformes avec des nœuds pendants.
   - `model.save(path)` / `EditorModel.load(path)` : JSON versionné
-    (`format: "catory-editor-model"`, version 1, 2, 3, 4 ou 5), unités SI explicites,
+    (`format: "catory-editor-model"`, version 1, 2, 3, 4, 5 ou 6), unités SI explicites,
     écriture atomique, relecture stricte.
   - `model.to_plane_text()` / `model.write_plane(path)` : entrée texte
     complète pour `plane`, sans commentaire, lignes LF, ordre canonique
-    `thickness`, `material`, `node`, `element`, `material_element`, `fix`, `force`.
+    `thickness`, `material`, (`plane_strain`), (`expansion alpha T_ref`),
+    `node`, `element`, `material_element`, (`temperature id T`), `fix`, `force`.
 - Ligne de commande (mêmes conventions que `ui/bridge` : code 0 et stdout vide
   en succès, erreur française sur stderr et code non nul, écriture atomique) :
 
@@ -118,7 +129,10 @@ python3 ui/editor/run.py validate MODEL.json [--check-conformity] [--svg OUT.svg
 La commande `edit` applique atomiquement un lot fermé d'opérations JSON SI
 (`format: "catory-editor-edits"`, `version: 1`, champ `"operations"` non vide)
 sur une copie du modèle (appuis, charges, pressions persistantes, matériaux par
-groupe, gestion de groupes), sans interprétation de code ni dispatch libre. Elle
+groupe, forces volumiques, chargement thermique, gestion de groupes), sans
+interprétation de code ni dispatch libre. `set_thermal_load` accepte
+`alpha_per_K`, `reference_temperature_K` et `temperatures` (ou
+`temperatures_K`) ; `clear_thermal_load` n'a aucun autre champ. Elle
 refuse les clés JSON dupliquées, booléens numériques, nombres non finis et
 collisions source/lot/cible/verrou partagé, signale l'indice (1-based) de
 l'opération fautive (ou le diagnostic de validation finale pour une somme de
@@ -298,8 +312,12 @@ cellules triés, 0 hors groupe) si le modèle contient des groupes de cellules.
 Avec un résultat `CATORY-EDITOR-RESULT 1` (`plane_stress`) ou `2`
 (`plane_strain`, champ `szz_Pa` en plus), l'export ajoute le vecteur
 `displacement_m`, le vecteur `reaction_N` (composante z nulle) et les scalaires
-`sxx_Pa`, `syy_Pa`, `sxy_Pa`, `von_mises_Pa`. Les longueurs, déplacements,
-contraintes et contraintes de von Mises sont en unités SI (m, N, Pa).
+`sxx_Pa`, `syy_Pa`, `sxy_Pa`, `von_mises_Pa`. Avec un chargement thermique,
+`PointData` contient en plus les scalaires `temperature_K` (température nodale)
+et `delta_temperature_K` (`T - T_ref`, calculé exactement en rationnel puis
+arrondi une fois en f64, refusant tout débordement). Les longueurs,
+déplacements, contraintes et contraintes de von Mises sont en unités SI
+(m, N, Pa) et les températures en K.
 
 Le résultat est validé strictement contre le modèle (mêmes nombres de nœuds et
 de triangles, hypothèse cohérente, valeurs toutes finies, cohérence du von
@@ -385,12 +403,22 @@ Le JSON UTF-8 impose les clés exactes de chaque version.
   exactement les clés `{"name": "gravite", "group": "beam", "fx_N_m3": 0.0,
   "fy_N_m3": -9810.0}` (`group` vaut `null` pour tout le maillage). Chaque
   nom est unique ; un groupe fourni doit être un groupe de cellules existant.
+- La v6 exige les clés de la v5 et `thermal_load`, objet ayant exactement les
+  clés `{"alpha_per_K": 12e-6, "reference_temperature_K": 300.0,
+  "nodal_temperatures_K": [[1, 320.0], [2, 320.0]]}`. Les couples
+  `[node_id, T_K]` couvrent exactement les nœuds `1..N` sans doublon,
+  manque ni nœud inconnu ; les grandeurs sont finies et `T - T_ref` reste
+  représentable en f64. La v6 est écrite uniquement quand `thermal_load`
+  est présent ; sans lui, les versions v1 à v5 restent strictement
+  inchangées. Après `clear_thermal_load()`, la sérialisation redescend donc
+  exactement vers la version précédente.
 
 Toute autre version est refusée. L'écriture trie les affectations par groupe et
-les forces volumiques par nom. Elle produit la v5 dès qu'une force volumique
-est présente, sinon conserve exactement les versions précédentes : v4 en
-déformations planes. En contraintes planes, elle produit la v3 avec
-affectations, sinon la v2 avec pressions et la v1 sans pressions.
+les forces volumiques par nom. Elle produit la v6 dès qu'un chargement
+thermique est présent, sinon la v5 dès qu'une force volumique est présente,
+sinon conserve exactement les versions précédentes : v4 en déformations
+planes. En contraintes planes, elle produit la v3 avec affectations, sinon la
+v2 avec pressions et la v1 sans pressions.
 
 ```json
 {
@@ -484,6 +512,10 @@ Un recouvrement compatible produit une seule ligne. Les groupes physiques resten
 le modèle JSON pour l'édition et ne sont pas écrits dans l'entrée `plane`.
 `to_plane_text()` refuse tout modèle invalide. Les nombres sont écrits avec
 `repr(float)` comme le fait l'API Python `catory.PlaneModel.to_text()`.
+Avec un chargement thermique, l'export ajoute
+`expansion alpha_per_K T_ref` après `material` (et `plane_strain`) et une
+ligne `temperature node_id T_K` par nœud avant `fix`/`force`. Sans chargement
+thermique, le texte est strictement inchangé.
 
 ## Vérifier la provenance avant comparaison
 
@@ -593,8 +625,11 @@ puis écrit les variantes A (acier `E = 210 GPa`) et B (aluminium
 
 - Seule la commande `solve` lance le solveur Blood.
 - Matériau élastique isotrope en contraintes ou déformations planes (`E > 0`,
-  `-1 < nu < 0.5`), épaisseur unique `> 0`. Pas de plasticité, thermique,
-  AT2, endommagement, contact, anisotropie, éléments quadratiques ou 3D.
+  `-1 < nu < 0.5`), épaisseur unique `> 0`. Dilatation thermique isotrope
+  globale (`alpha` unique, températures nodales) persistée en v6, éditée et
+  exportée vers `plane` et VTU. Pas de plasticité, d'`expansion_element`
+  par cellule, d'AT2, d'endommagement, de contact, d'anisotropie, d'éléments
+  quadratiques ni de 3D.
 - Les fichiers Gmsh version 4.1, binaires, non planaires ou avec sections
   supplémentaires sont refusés explicitement ; aucun champ n'est ignoré
   silencieusement hormis les tags Gmsh au-delà du tag physique et `z` constant.

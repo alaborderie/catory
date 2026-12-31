@@ -15,6 +15,8 @@ from .damage import (CohesiveBar, CohesiveElement, CohesiveHistory,
                      CohesiveNodeState, CohesiveSectionState, CohesiveStep)
 from .dynamics import (DynamicBar, DynamicElement, DynamicElementState,
                        DynamicHistory, DynamicNodeState, DynamicStep)
+from .dynamics2d import (DynamicStep2D, TransientResult2D,
+                         solve_transient_2d)
 from .errors import (BinaryNotFoundError, CatoryError, InputRejected, ModelError,
                      OutputError, SolveFailed, SolverError)
 from .finite_strain import (FiniteStrainBar, FiniteStrainElement,
@@ -23,6 +25,8 @@ from .finite_strain import (FiniteStrainBar, FiniteStrainElement,
 from .gmsh import read_gmsh
 from .material import Material
 from .mesh import CellGroup, Mesh, box, rectangle
+from .modal import (ModeShape, ModalResult, modal_2d_from_model,
+                    solve_modal_2d)
 from .models import PlaneModel, SolidModel, ThermalModel
 from .plastic import PlasticHistory, PlasticMaterial, PlasticState, PlasticStep
 from .quality import ElementQuality, MeshQualityReport, mesh_quality
@@ -46,18 +50,21 @@ __all__ = [
     "CohesiveInterfaceState", "CohesiveNodeState", "CohesiveSectionState",
     "CohesiveStep",
     "DynamicBar", "DynamicElement", "DynamicElementState", "DynamicHistory",
-    "DynamicNodeState", "DynamicStep", "ElementQuality", "FiniteStrainBar",
+    "DynamicNodeState", "DynamicStep", "DynamicStep2D", "ElementQuality",
+    "FiniteStrainBar",
     "FiniteStrainElement", "FiniteStrainElementState", "FiniteStrainHistory",
     "FiniteStrainNodeState", "FiniteStrainStep", "FractionRecord",
     "FrictionFractionRecord",
     "FrictionNodeRecord", "HyperelasticFractionRecord", "InputRejected",
     "Material", "MazarsElementRecord", "MazarsFractionRecord",
-    "MechanicalResult", "Mesh", "MeshQualityReport", "ModelError",
+    "MechanicalResult", "Mesh", "MeshQualityReport", "ModalResult",
+    "ModeShape", "ModelError",
     "OutputError", "PlaneModel",
     "PlasticChain", "PlasticHistory", "PlasticMaterial", "PlasticState", "PlasticStep",
     "SolidFractionRecord", "SolidFrictionFractionRecord",
     "SolidFrictionNodeRecord", "SolidHyperelasticFractionRecord", "SolidModel",
     "SolveFailed", "SolverError", "ThermalModel", "ThermalResult",
-    "ThermalStepResult", "ThermalTransientResult", "box",
-    "mesh_quality", "read_gmsh", "rectangle",
+    "ThermalStepResult", "ThermalTransientResult", "TransientResult2D",
+    "box", "mesh_quality", "modal_2d_from_model", "read_gmsh", "rectangle",
+    "solve_modal_2d", "solve_transient_2d",
 ]

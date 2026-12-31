@@ -5,6 +5,7 @@ il valide le modèle, le sérialise en JSON de façon atomique, le relit de faç
 stricte et produit l'entrée texte réelle de `plane`.
 """
 
+from collections.abc import Mapping, Sequence
 from copy import copy
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -23,6 +24,7 @@ PRESSURE_FORMAT_VERSION = 2
 MATERIAL_FORMAT_VERSION = 3
 HYPOTHESIS_FORMAT_VERSION = 4
 BODY_FORCE_FORMAT_VERSION = 5
+THERMAL_FORMAT_VERSION = 6
 HYPOTHESES = ("plane_stress", "plane_strain")
 DEFAULT_HYPOTHESIS = "plane_stress"
 UNITS = {"system": "SI", "length": "m", "force": "N", "stress": "Pa"}
@@ -224,6 +226,13 @@ class BodyForce:
 
 
 @dataclass(frozen=True)
+class ThermalLoad:
+    alpha_per_K: float
+    reference_temperature_K: float
+    nodal_temperatures_K: tuple[tuple[int, float], ...]
+
+
+@dataclass(frozen=True)
 class Groups:
     nodes: dict = field(default_factory=dict)
     edges: dict = field(default_factory=dict)
@@ -352,6 +361,153 @@ def _coerce_body_force(value):
     )
 
 
+def _safe_identifier(value):
+    try:
+        return str(value)
+    except (ValueError, OverflowError):
+        return "<identifiant trop grand>"
+
+
+_MAX_FLOAT_FRACTION = Fraction(sys.float_info.max)
+
+
+def _temperature_delta(temperature, reference, node_id, *, error_cls=ModelError):
+    """Écart T - T_ref arrondi une fois, refusant tout débordement f64."""
+    try:
+        exact = Fraction(temperature) - Fraction(reference)
+    except (OverflowError, ValueError):
+        raise error_cls(
+            f"écart T - T_ref du nœud {_safe_identifier(node_id)} : "
+            "débordement f64") from None
+    if abs(exact) > _MAX_FLOAT_FRACTION:
+        raise error_cls(
+            f"écart T - T_ref du nœud {_safe_identifier(node_id)} : "
+            "débordement f64")
+    try:
+        delta = float(exact)
+    except (OverflowError, ValueError):
+        raise error_cls(
+            f"écart T - T_ref du nœud {_safe_identifier(node_id)} : "
+            "débordement f64") from None
+    if not math.isfinite(delta):
+        raise error_cls(
+            f"écart T - T_ref du nœud {_safe_identifier(node_id)} : "
+            "valeur non finie")
+    return 0.0 if delta == 0.0 else delta
+
+
+def _coerce_thermal_load(value, node_count):
+    if not isinstance(value, ThermalLoad):
+        raise ModelError("thermal_load doit être un ThermalLoad")
+    alpha = _number(value.alpha_per_K, "alpha_per_K du chargement thermique")
+    reference = _number(
+        value.reference_temperature_K,
+        "reference_temperature_K du chargement thermique")
+    rows = value.nodal_temperatures_K
+    if isinstance(rows, Mapping):
+        rows = _thermal_rows(rows, node_count)
+    if not isinstance(rows, (list, tuple)):
+        raise ModelError(
+            "nodal_temperatures_K doit être une liste ou un tuple de "
+            "couples (nœud, T_K)")
+    cleaned = []
+    seen = set()
+    for index, row in enumerate(rows):
+        if not isinstance(row, (list, tuple)) or len(row) != 2:
+            raise ModelError(
+                f"température nodale {index} : couple (nœud, T_K) attendu")
+        node_id = _integer(row[0], f"nœud de température {index}", minimum=1)
+        if node_id > node_count:
+            raise ModelError(
+                "température nodale : nœud inconnu "
+                f"{_safe_identifier(node_id)}")
+        temperature = _number(row[1], f"température_K du nœud {node_id}")
+        if node_id in seen:
+            raise ModelError(
+                f"température en double pour le nœud {node_id}")
+        seen.add(node_id)
+        _temperature_delta(temperature, reference, node_id)
+        cleaned.append((node_id, temperature))
+    if len(cleaned) != node_count:
+        missing = next(
+            index for index in range(1, node_count + 1)
+            if index not in seen)
+        raise ModelError(
+            f"température manquante pour le nœud {missing} : tous les "
+            f"nœuds 1..{node_count} sont requis")
+    cleaned.sort(key=lambda item: item[0])
+    return ThermalLoad(alpha, reference, tuple(cleaned))
+
+
+def _thermal_rows(temperatures, node_count):
+    """Normalise un champ uniforme, un mapping ou une séquence en couples."""
+    if isinstance(temperatures, Mapping):
+        mapping = {}
+        for key, value in temperatures.items():
+            if type(key) is not int:
+                raise ModelError(
+                    "les clés de températures doivent être des entiers de nœud")
+            if key < 1 or key > node_count:
+                raise ModelError(
+                    "température nodale : nœud inconnu "
+                    f"{_safe_identifier(key)}")
+            if key in mapping:
+                raise ModelError(
+                    f"température en double pour le nœud {key}")
+            mapping[key] = _number(value, f"température_K du nœud {key}")
+        if len(mapping) != node_count:
+            missing = next(
+                index for index in range(1, node_count + 1)
+                if index not in mapping)
+            raise ModelError(
+                f"température manquante pour le nœud {missing} : tous les "
+                f"nœuds 1..{node_count} sont requis")
+        return tuple(sorted(mapping.items()))
+    if isinstance(temperatures, bool):
+        raise ModelError(
+            "températures doit être un scalaire, un mapping ou une séquence")
+    if isinstance(temperatures, (int, float)):
+        value = _number(temperatures, "température_K uniforme")
+        return tuple((index, value) for index in range(1, node_count + 1))
+    if (isinstance(temperatures, Sequence)
+            and not isinstance(temperatures, (str, bytes, bytearray))):
+        items = list(temperatures)
+        if items and all(
+                isinstance(item, (list, tuple)) and len(item) == 2
+                for item in items):
+            mapping = {}
+            for index, (key, value) in enumerate(items):
+                if type(key) is not int:
+                    raise ModelError(
+                        f"température nodale {index} : nœud entier attendu")
+                if key < 1 or key > node_count:
+                    raise ModelError(
+                        "température nodale : nœud inconnu "
+                        f"{_safe_identifier(key)}")
+                if key in mapping:
+                    raise ModelError(
+                        f"température en double pour le nœud {key}")
+                mapping[key] = _number(
+                    value, f"température_K du nœud {key}")
+            if len(mapping) != node_count:
+                missing = next(
+                    index for index in range(1, node_count + 1)
+                    if index not in mapping)
+                raise ModelError(
+                    f"température manquante pour le nœud {missing} : tous "
+                    f"les nœuds 1..{node_count} sont requis")
+            return tuple(sorted(mapping.items()))
+        if len(items) != node_count:
+            raise ModelError(
+                f"températures : {node_count} valeurs attendues, "
+                f"{len(items)} reçues")
+        return tuple(
+            (index, _number(value, f"température_K du nœud {index}"))
+            for index, value in enumerate(items, 1))
+    raise ModelError(
+        "températures doit être un scalaire, un mapping ou une séquence")
+
+
 def _pressure_unit(unit):
     if not isinstance(unit, str) or unit != "Pa":
         raise UnitError(
@@ -462,7 +618,7 @@ class EditorModel:
     def __init__(self, nodes, triangles, material, thickness_m,
                  constraints=(), forces=(), groups=None, pressures=(),
                  material_assignments=(), hypothesis=DEFAULT_HYPOTHESIS,
-                 body_forces=()):
+                 body_forces=(), thermal_load=None):
         self.set_hypothesis(hypothesis)
         if not isinstance(nodes, (list, tuple)):
             raise ModelError("nodes doit être une liste de Node")
@@ -501,6 +657,9 @@ class EditorModel:
         self.body_forces = sorted(
             (_coerce_body_force(item) for item in body_forces),
             key=lambda item: item.name)
+        self.thermal_load = (
+            None if thermal_load is None
+            else _coerce_thermal_load(thermal_load, len(self.nodes)))
         self.validate()
 
     def validate(self):
@@ -789,10 +948,19 @@ class EditorModel:
                 if self.body_forces else None
             )
             self._check_force_candidate(additions, exact_body=exact_body)
+        if self.thermal_load is not None:
+            canonical = _coerce_thermal_load(
+                self.thermal_load, len(self.nodes))
+            if canonical != self.thermal_load:
+                raise ModelError("chargement thermique non canonique")
         return self
 
     def add_node(self, x_m, y_m):
         """Ajoute un nœud et renvoie son identifiant 1-based."""
+        if self.thermal_load is not None:
+            raise ModelError(
+                "impossible d'ajouter un nœud avec un chargement thermique "
+                "persistant")
         node_id = len(self.nodes) + 1
         if node_id > MAX_NODES:
             raise ModelError(f"plus de {MAX_NODES} nœuds")
@@ -1215,6 +1383,30 @@ class EditorModel:
         item = body_forces.pop(index)
         self._replace_body_forces(body_forces)
         return item
+
+    def set_thermal_load(self, alpha_per_K, reference_temperature_K,
+                         temperatures):
+        """Définit atomiquement un chargement thermoélastique global.
+
+        `temperatures` accepte un scalaire uniforme, un mapping
+        `{nœud: T_K}` couvrant exactement `1..N` ou une séquence de `N`
+        températures (ou de couples `(nœud, T_K)`).
+        """
+        rows = _thermal_rows(temperatures, len(self.nodes))
+        load = _coerce_thermal_load(
+            ThermalLoad(alpha_per_K, reference_temperature_K, rows),
+            len(self.nodes))
+        candidate = copy(self)
+        candidate.thermal_load = load
+        candidate.validate()
+        self.thermal_load = candidate.thermal_load
+        return load
+
+    def clear_thermal_load(self):
+        """Retire le chargement thermique persistant et renvoie l'ancien."""
+        previous = self.thermal_load
+        self.thermal_load = None
+        return previous
 
     def add_gravity(self, name, density_kg_m3, *, gx_m_s2=0.0,
                     gy_m_s2=-9.81, group=None):
@@ -1731,25 +1923,39 @@ class EditorModel:
             },
         }
         strain = self.hypothesis == "plane_strain"
-        if self.pressures or self.material_assignments or strain or self.body_forces:
+        thermal = self.thermal_load is not None
+        if (self.pressures or self.material_assignments or strain
+                or self.body_forces or thermal):
             data["version"] = PRESSURE_FORMAT_VERSION
             data["pressures"] = [
                 {"name": p.name, "group": p.group, "pressure_Pa": p.pressure_Pa}
                 for p in self.pressures]
-        if self.material_assignments or strain or self.body_forces:
+        if (self.material_assignments or strain or self.body_forces
+                or thermal):
             data["version"] = MATERIAL_FORMAT_VERSION
             data["material_assignments"] = [
                 {"group": a.group, "E_Pa": a.material.E_Pa, "nu": a.material.nu}
                 for a in self.material_assignments]
-        if strain or self.body_forces:
+        if strain or self.body_forces or thermal:
             data["version"] = HYPOTHESIS_FORMAT_VERSION
             data["hypothesis"] = self.hypothesis
-        if self.body_forces:
+        if self.body_forces or thermal:
             data["version"] = BODY_FORCE_FORMAT_VERSION
             data["body_forces"] = [
                 {"name": b.name, "group": b.group,
                  "fx_N_m3": b.fx_N_m3, "fy_N_m3": b.fy_N_m3}
                 for b in self.body_forces]
+        if thermal:
+            data["version"] = THERMAL_FORMAT_VERSION
+            load = self.thermal_load
+            data["thermal_load"] = {
+                "alpha_per_K": load.alpha_per_K,
+                "reference_temperature_K": load.reference_temperature_K,
+                "nodal_temperatures_K": [
+                    [node_id, temperature]
+                    for node_id, temperature in load.nodal_temperatures_K
+                ],
+            }
         return data
 
     def to_json(self):
@@ -1765,10 +1971,12 @@ class EditorModel:
         if (isinstance(version, bool) or not isinstance(version, int)
                 or version not in (FORMAT_VERSION, PRESSURE_FORMAT_VERSION,
                                    MATERIAL_FORMAT_VERSION, HYPOTHESIS_FORMAT_VERSION,
-                                   BODY_FORCE_FORMAT_VERSION)):
+                                   BODY_FORCE_FORMAT_VERSION,
+                                   THERMAL_FORMAT_VERSION)):
             raise ModelError(
-                f"version de modèle non prise en charge : {version!r} "
-                "(attendu 1, 2, 3, 4 ou 5)")
+                "version de modèle non prise en charge : "
+                f"{_safe_identifier(version)} "
+                "(attendu 1, 2, 3, 4, 5 ou 6)")
         keys = set(data)
         expected = _TOP_KEYS
         if version >= PRESSURE_FORMAT_VERSION:
@@ -1779,9 +1987,11 @@ class EditorModel:
             expected = expected | {"hypothesis"}
         if version >= BODY_FORCE_FORMAT_VERSION:
             expected = expected | {"body_forces"}
+        if version >= THERMAL_FORMAT_VERSION:
+            expected = expected | {"thermal_load"}
         if keys != expected:
             missing = sorted(expected - keys)
-            extra = sorted(map(str, keys - expected))
+            extra = sorted(map(_safe_identifier, keys - expected))
             details = []
             if missing:
                 details.append("champs manquants : " + ", ".join(missing))
@@ -1900,6 +2110,30 @@ class EditorModel:
                 body_forces.append(BodyForce(
                     entry["name"], entry["group"],
                     entry["fx_N_m3"], entry["fy_N_m3"]))
+        thermal_load = None
+        if version >= THERMAL_FORMAT_VERSION:
+            entry = data["thermal_load"]
+            if not isinstance(entry, dict) or set(entry) != {
+                    "alpha_per_K", "reference_temperature_K",
+                    "nodal_temperatures_K"}:
+                raise ModelError(
+                    "thermal_load : clés attendues alpha_per_K, "
+                    "reference_temperature_K, nodal_temperatures_K")
+            rows = entry["nodal_temperatures_K"]
+            if not isinstance(rows, list):
+                raise ModelError(
+                    "thermal_load.nodal_temperatures_K doit être une liste")
+            pairs = []
+            for index, row in enumerate(rows):
+                if not isinstance(row, list) or len(row) != 2:
+                    raise ModelError(
+                        f"température nodale {index} : paire [nœud, T_K] "
+                        "attendue")
+                pairs.append((row[0], row[1]))
+            thermal_load = _coerce_thermal_load(
+                ThermalLoad(entry["alpha_per_K"],
+                            entry["reference_temperature_K"], tuple(pairs)),
+                len(nodes))
         groups_entry = data["groups"]
         if not isinstance(groups_entry, dict) or set(groups_entry) != {
                 "nodes", "edges", "cells"}:
@@ -1916,7 +2150,7 @@ class EditorModel:
         return cls(nodes, triangles, material, thickness,
                    constraints, forces, groups, pressures, assignments,
                    hypothesis=data.get("hypothesis", DEFAULT_HYPOTHESIS),
-                   body_forces=body_forces)
+                   body_forces=body_forces, thermal_load=thermal_load)
 
     @classmethod
     def loads(cls, text):
@@ -1949,6 +2183,11 @@ class EditorModel:
         ]
         if self.hypothesis == "plane_strain":
             lines.append("plane_strain")
+        if self.thermal_load is not None:
+            load = self.thermal_load
+            lines.append(
+                f"expansion {load.alpha_per_K!r} "
+                f"{load.reference_temperature_K!r}")
         for node in self.nodes:
             lines.append(f"node {node.id} {node.x_m!r} {node.y_m!r}")
         for triangle in self.triangles:
@@ -1958,6 +2197,9 @@ class EditorModel:
         if self.material_assignments:
             for cell_id, mat in self.resolved_cell_materials().items():
                 lines.append(f"material_element {cell_id} {mat.E_Pa!r} {mat.nu!r}")
+        if self.thermal_load is not None:
+            for node_id, temperature in self.thermal_load.nodal_temperatures_K:
+                lines.append(f"temperature {node_id} {temperature!r}")
         for item in self.constraints:
             lines.append(
                 f"fix {item.node} {item.axis} {item.value_m!r}")

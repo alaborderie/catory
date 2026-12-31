@@ -7,12 +7,13 @@ Aucun fichier source n'est modifié et l'écriture reste atomique.
 """
 
 from collections.abc import Mapping
+from fractions import Fraction
 import math
 import os
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from .model import EditorError, OutputError, _atomic_write
+from .model import EditorError, OutputError, _atomic_write, _temperature_delta
 
 VTK_TRIANGLE = 5
 VTK_VERSION = "0.1"
@@ -329,6 +330,26 @@ def _build_vtu(model, result):
                 cell_data, "Float64", "szz_Pa", validated["stress_zz"])
         _data_array(
             cell_data, "Float64", "von_mises_Pa", validated["von_mises"])
+
+    if model.thermal_load is not None:
+        load = model.thermal_load
+        temperatures = {
+            node_id: value
+            for node_id, value in load.nodal_temperatures_K
+        }
+        ordered_temperatures = []
+        deltas = []
+        for node in model.nodes:
+            temperature = temperatures[node.id]
+            delta = _temperature_delta(
+                temperature, load.reference_temperature_K, node.id,
+                error_cls=VtuError)
+            ordered_temperatures.append(temperature)
+            deltas.append(delta)
+        _data_array(
+            point_data, "Float64", "temperature_K", ordered_temperatures)
+        _data_array(
+            point_data, "Float64", "delta_temperature_K", deltas)
 
     _data_array(
         cell_data, "Int64", "cell_id",

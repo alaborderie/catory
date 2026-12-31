@@ -1,0 +1,313 @@
+namespace plane;
+
+const AX_TEST_PI: f64 = 3.14159265358979323846
+
+fn ax_close(got: f64, want: f64, scale: f64, tol: f64) -> bool {
+    std.f64.abs(got - want) <= tol * std.num.max(std.f64.abs(scale), 1.0)
+}
+
+fn ax_parse_rejected(text: str) -> bool {
+    try {
+        let _ = parse(text)?
+        false
+    } catch {
+        fem.InputError.Line { .. } => true,
+        fem.InputError.Model { .. } => true,
+    }
+}
+
+fn ax_triangle(extra: str) -> str {
+    "axisymmetric\nmaterial 1000 0.25\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\n$extra\n"
+}
+
+fn ax_rect_text(
+    nr: u64, nz: u64, radius: f64, length: f64, young: f64, nu: f64,
+    top_stress: f64,
+) -> str {
+    let text = "axisymmetric\nmaterial $young $nu\n"
+    for j in 0..nz + 1 {
+        for i in 0..nr + 1 {
+            let id = j * (nr + 1) + i + 1
+            let r = radius * i.to_f64() / nr.to_f64()
+            let z = length * j.to_f64() / nz.to_f64()
+            text = "${text}node $id $r $z\n"
+        }
+    }
+    let eid = 1u64
+    for j in 0..nz {
+        for i in 0..nr {
+            let a = j * (nr + 1) + i + 1
+            let b = a + 1
+            let c = a + nr + 1
+            let d = c + 1
+            text = "${text}element $eid $a $b $d\n"
+            eid = eid + 1
+            text = "${text}element $eid $a $d $c\n"
+            eid = eid + 1
+        }
+    }
+    for i in 0..nr + 1 {
+        text = "${text}fix ${i + 1} y 0\n"
+    }
+    for i in 0..nr {
+        let r0 = radius * i.to_f64() / nr.to_f64()
+        let r1 = radius * (i + 1).to_f64() / nr.to_f64()
+        let dr = r1 - r0
+        let n0 = nz * (nr + 1) + i + 1
+        let n1 = n0 + 1
+        let f0 = 2.0 * AX_TEST_PI * top_stress * dr * (2.0 * r0 + r1) / 6.0
+        let f1 = 2.0 * AX_TEST_PI * top_stress * dr * (r0 + 2.0 * r1) / 6.0
+        text = "${text}force $n0 y $f0\nforce $n1 y $f1\n"
+    }
+    text
+}
+
+fn ax_lame_text(
+    nr: u64, nz: u64, a: f64, b: f64, length: f64, young: f64, nu: f64,
+    pressure_in: f64, pressure_out: f64,
+) -> str {
+    let text = "axisymmetric\nmaterial $young $nu\n"
+    for j in 0..nz + 1 {
+        for i in 0..nr + 1 {
+            let id = j * (nr + 1) + i + 1
+            let r = a + (b - a) * i.to_f64() / nr.to_f64()
+            let z = length * j.to_f64() / nz.to_f64()
+            text = "${text}node $id $r $z\n"
+        }
+    }
+    let eid = 1u64
+    for j in 0..nz {
+        for i in 0..nr {
+            let p = j * (nr + 1) + i + 1
+            let q = p + 1
+            let s = p + nr + 1
+            let t = s + 1
+            text = "${text}element $eid $p $q $t\n"
+            eid = eid + 1
+            text = "${text}element $eid $p $t $s\n"
+            eid = eid + 1
+        }
+    }
+    for i in 0..nr + 1 {
+        text = "${text}fix ${i + 1} y 0\n"
+    }
+    let dz = length / nz.to_f64()
+    for j in 0..nz {
+        let lo = j * (nr + 1) + 1
+        let hi = lo + nr
+        let fi = AX_TEST_PI * a * pressure_in * dz
+        let fo = 0.0 - AX_TEST_PI * b * pressure_out * dz
+        text = "${text}force $lo x $fi\nforce ${lo + nr + 1} x $fi\n"
+        text = "${text}force $hi x $fo\nforce ${hi + nr + 1} x $fo\n"
+    }
+    text
+}
+
+fn ax_solve(model: Model, method: fem.Method) -> fem.Solution needs { std.tasks.Tasks } fails { Degenerate, AxisRadius, AxisScale, AxisMaterialRange, fem.SolveError } {
+    let (stiffness, _) = assemble_axisymmetric(model)?
+    solve_axisymmetric_fraction(model, stiffness, method, fem.sequential(), 1.0)?
+}
+
+test "axisymmetric directive validation, radius and support rules" {
+    let plain = parse("thickness 1\nmaterial 1000 0.25\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\n")?
+    assert !plain.axisymmetric
+    let model = parse(ax_triangle("fractions 0 1"))?
+    assert model.axisymmetric
+    assert ax_parse_rejected(ax_triangle("axisymmetric 1"))
+    assert ax_parse_rejected(ax_triangle("axisymmetric\naxisymmetric"))
+    assert ax_parse_rejected("axisymmetric\nthickness 1\nmaterial 1000 0.25\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\n")
+    assert ax_parse_rejected("axisymmetric\nplane_strain\nmaterial 1000 0.25\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\n")
+    let bad = [
+        "plastic 1 0", "plastic_element 1 1 0", "hyperelastic", "mazars 1 0 0 0 0",
+        "at2 1 1 0.1", "at2_spectral 1 1 0.1", "at2_crack 1", "at2_platen 1 0",
+        "friction 1 0 0", "expansion 0.001 0\n", "expansion 0.001 0\ntemperature 1 0\ntemperature 2 0\ntemperature 3 0\n",
+    ]
+    for directive in bad {
+        assert ax_parse_rejected(ax_triangle(directive))
+        assert ax_parse_rejected("${directive}\naxisymmetric\nmaterial 1000 0.25\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\n")
+    }
+    assert ax_parse_rejected("axisymmetric\nmaterial 1000 0.25\nnode 1 -1 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\n")
+    assert ax_parse_rejected("axisymmetric\nmaterial 1000 0.25\nnode 1 0 0\nnode 2 0 1\nnode 3 0 2\nelement 1 1 2 3\n")
+
+    let d = axisymmetric_elasticity(0.25)
+    assert ax_close(d.d11, 1.2, 1.2, 1e-14)
+    assert ax_close(d.d12, 0.4, 0.4, 1e-14)
+    assert ax_close(d.d44, 0.4, 0.4, 1e-14)
+
+    let on_axis = parse("axisymmetric\nmaterial 1000 0.25\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\nfix 1 x 0\n")?
+    let mechanism = try {
+        check_axisymmetric_supports(on_axis)?
+        false
+    } catch {
+        SupportError.Mechanism => true,
+        err => fail err,
+    }
+    assert mechanism
+    let grounded = parse("axisymmetric\nmaterial 1000 0.25\nnode 1 0 0\nnode 2 1 0\nnode 3 0 1\nelement 1 1 2 3\nfix 1 y 0\n")?
+    check_axisymmetric_supports(grounded)?
+}
+
+test "axisymmetric uniform axial traction is exact including the axis" {
+    provide { std.tasks.PoolTasks } {
+        let radius = 2.0
+        let length = 3.0
+        let young = 210e9
+        let nu = 0.3
+        let stress0 = 100e6
+        let model = parse(ax_rect_text(4, 4, radius, length, young, nu, stress0))?
+        let (_, geoms) = assemble_axisymmetric(model)?
+        let methods = [fem.Method.Pcg, fem.Method.Direct { limit: 1 << 20 }]
+        for method in methods {
+            let solution = ax_solve(model, method)?
+            for node in 0..model.nodes() {
+                let r = model.coords[DIM * node]
+                let z = model.coords[DIM * node + 1]
+                let ur = 0.0 - nu * stress0 * r / young
+                let uz = stress0 * z / young
+                assert ax_close(solution.u[DIM * node], ur, stress0 * radius / young, 1e-10)
+                assert ax_close(solution.u[DIM * node + 1], uz, stress0 * length / young, 1e-10)
+            }
+            for e in 0..model.elements() {
+                let found = stress_axisymmetric(model, geoms[e], e, solution.u.view_of())
+                if found is .Some(s) {
+                    assert ax_close(s.rr, 0.0, stress0, 1e-9)
+                    assert ax_close(s.tt, 0.0, stress0, 1e-9)
+                    assert ax_close(s.rz, 0.0, stress0, 1e-9)
+                    assert ax_close(s.zz, stress0, stress0, 1e-9)
+                    assert ax_close(s.von_mises, stress0, stress0, 1e-9)
+                } else { assert false }
+            }
+            let found = axisymmetric_equilibrium(
+                model, geoms.view_of(), solution.u.view_of(), model.force.view_of(),
+            )?
+            if found is .Some(value) {
+                let (_, balance) = value
+                assert ax_close(balance.fr, 0.0, AX_TEST_PI * radius * radius * stress0, 1e-7)
+                assert ax_close(balance.fz, 0.0, AX_TEST_PI * radius * radius * stress0, 1e-7)
+            } else { assert false }
+        }
+    }
+}
+
+test "axisymmetric axis regularity and axial equilibrium balance" {
+    provide { std.tasks.PoolTasks } {
+        let methods = [fem.Method.Pcg, fem.Method.Direct { limit: 1 << 20 }]
+        let radial = parse("axisymmetric\nmaterial 1000 0.25\nnode 1 0 0\nnode 2 2 0\nnode 3 0 1\nelement 1 1 2 3\nfix 1 y 0\nfix 2 y 0\nfix 3 y 0\nforce 2 x 1\n")?
+        for method in methods {
+            let solution = ax_solve(radial, method)?
+            assert solution.u[0] == 0.0
+            assert solution.u[4] == 0.0
+        }
+        assert ax_parse_rejected("axisymmetric\nmaterial 1000 0.25\nnode 1 0 0\nnode 2 2 0\nnode 3 0 1\nelement 1 1 2 3\nfix 1 x 1e-6\nfix 1 y 0\n")
+        let _ = parse("axisymmetric\nmaterial 1000 0.25\nnode 1 0 0\nnode 2 2 0\nnode 3 0 1\nelement 1 1 2 3\nfix 1 x 0\nfix 1 y 0\nfix 2 y 0\nfix 3 y 0\n")?
+        let axial = parse("axisymmetric\nmaterial 1000 0.25\nnode 1 1 0\nnode 2 2 0\nnode 3 1 1\nelement 1 1 2 3\nfix 1 y 0\nforce 2 x 1\n")?
+        for method in methods {
+            let (_, geoms) = assemble_axisymmetric(axial)?
+            let solution = ax_solve(axial, method)?
+            let found = axisymmetric_equilibrium(
+                axial, geoms.view_of(), solution.u.view_of(), axial.force.view_of(),
+            )?
+            if found is .Some(value) {
+                let (_, balance) = value
+                assert std.f64.abs(balance.fz) < 1e-10
+            } else { assert false }
+        }
+    }
+}
+
+test "axisymmetric geometric weights are scale normalised or refused" {
+    provide { std.tasks.PoolTasks } {
+        let methods = [fem.Method.Pcg, fem.Method.Direct { limit: 1 << 20 }]
+        let tiny = parse("axisymmetric\nmaterial 1000 0.25\nnode 1 0 0\nnode 2 1e-110 0\nnode 3 0 1e-110\nelement 1 1 2 3\nfix 1 y 0\nfix 2 x 0\nfix 2 y 0\nfix 3 y 1e-113\n")?
+        let expected = 0.4 * AX_TEST_PI * 1e-220
+        for method in methods {
+            let (_, geoms) = assemble_axisymmetric(tiny)?
+            let solution = ax_solve(tiny, method)?
+            let found = axisymmetric_equilibrium(
+                tiny, geoms.view_of(), solution.u.view_of(), tiny.force.view_of(),
+            )?
+            if found is .Some(value) {
+                let (reactions, balance) = value
+                assert std.f64.is_finite(balance.fz)
+                assert std.f64.abs(reactions[5] / expected - 1.0) < 1e-9
+                assert std.f64.abs(reactions[1] / expected + 1.0) < 1e-9
+            } else { assert false }
+        }
+        let huge = parse("axisymmetric\nmaterial 1000 0.25\nnode 1 0 0\nnode 2 1e110 0\nnode 3 0 1e110\nelement 1 1 2 3\nfix 1 y 0\nfix 2 x 0\nfix 2 y 0\nfix 3 y 1e-113\n")?
+        let refused = try {
+            let _ = assemble_axisymmetric(huge)?
+            false
+        } catch {
+            AxisScale { .. } => true,
+            err => fail err,
+        }
+        assert refused
+    }
+}
+
+test "axisymmetric Lame thick cylinder converges in both solvers" {
+    provide { std.tasks.PoolTasks } {
+        let a = 1.0
+        let b = 2.0
+        let length = 1.0
+        let young = 1000.0
+        let nu = 0.3
+        let pi = 3.0
+        let po = 1.0
+        let denom = b * b - a * a
+        let aa = (pi * a * a - po * b * b) / denom
+        let bb = a * a * b * b * (pi - po) / denom
+        let methods = [fem.Method.Pcg, fem.Method.Direct { limit: 1 << 20 }]
+        for method in methods {
+            let previous_u = 1.0
+            let previous_s = 1.0
+            for nr in [2u64, 4u64, 8u64] {
+                let nz = nr
+                let model = parse(ax_lame_text(nr, nz, a, b, length, young, nu, pi, po))?
+                let (_, geoms) = assemble_axisymmetric(model)?
+                let solution = ax_solve(model, method)?
+                let u_scale = ((1.0 + nu) * (aa * b + bb / a)) / young
+                let ur_error = 0.0
+                for node in 0..model.nodes() {
+                    let r = model.coords[DIM * node]
+                    let want = ((1.0 - nu) * aa * r + (1.0 + nu) * bb / r) / young
+                    let diff = (solution.u[DIM * node] - want) / u_scale
+                    ur_error = ur_error + diff * diff
+                }
+                ur_error = std.f64.sqrt(ur_error / model.nodes().to_f64())
+                let stress_scale = std.f64.abs(aa) + std.f64.abs(bb) / (a * a)
+                let stress_error = 0.0
+                for e in 0..model.elements() {
+                    let found = stress_axisymmetric(model, geoms[e], e, solution.u.view_of())
+                    if found is .Some(s) {
+                        let rc = axisymmetric_centroid_radius(model, e)
+                        let srr = aa - bb / (rc * rc)
+                        let stt = aa + bb / (rc * rc)
+                        let dr = (s.rr - srr) / stress_scale
+                        let dt = (s.tt - stt) / stress_scale
+                        let dz = s.zz / stress_scale
+                        stress_error = stress_error + dr * dr + dt * dt + dz * dz
+                    } else { assert false }
+                }
+                stress_error = std.f64.sqrt(stress_error / (3.0 * model.elements().to_f64()))
+                if nr > 2 { assert ur_error < previous_u * 0.8 }
+                if nr > 2 { assert stress_error < previous_s * 0.8 }
+                previous_u = ur_error
+                previous_s = stress_error
+                if nr == 8 {
+                    assert ur_error < 0.03
+                    assert stress_error < 0.15
+                    let found = axisymmetric_equilibrium(
+                        model, geoms.view_of(), solution.u.view_of(), model.force.view_of(),
+                    )?
+                    if found is .Some(value) {
+                        let (_, balance) = value
+                        let radial = 2.0 * AX_TEST_PI * length * (a * pi - b * po)
+                        assert ax_close(balance.fr, radial, radial, 1e-6)
+                        assert ax_close(balance.fz, 0.0, radial, 1e-5)
+                    } else { assert false }
+                }
+            }
+        }
+    }
+}

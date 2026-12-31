@@ -1,0 +1,545 @@
+namespace plane;
+
+// Linear axisymmetric T3 elasticity in cylindrical coordinates (r, z).
+// Displacements are (u_r, u_z), strains are (eps_rr, eps_zz, eps_tt, gamma_rz)
+// with eps_tt = u_r / r, and every nodal force and reaction is integrated over
+// the full angle 2*pi.
+
+const AXIS_PI: f64 = 3.14159265358979323846
+
+/// Three interior Gauss points of the reference triangle, barycentric order.
+fn axis_gauss_bary(point: u64) -> [f64; 3] {
+    if point == 0u64 { return [2.0 / 3.0, 1.0 / 6.0, 1.0 / 6.0] }
+    if point == 1u64 { return [1.0 / 6.0, 2.0 / 3.0, 1.0 / 6.0] }
+    [1.0 / 6.0, 1.0 / 6.0, 2.0 / 3.0]
+}
+
+/// Isotropic 3D elasticity coefficients for E = 1 in the order
+/// (s_rr, s_zz, s_tt, s_rz) paired with (e_rr, e_zz, e_tt, gamma_rz).
+@derive(Copy)
+pub struct AxisElasticity {
+    d11: f64,
+    d12: f64,
+    d44: f64,
+}
+
+pub fn axisymmetric_elasticity(poisson: f64) -> AxisElasticity {
+    let denominator = (1.0 + poisson) * (1.0 - 2.0 * poisson)
+    AxisElasticity {
+        d11: (1.0 - poisson) / denominator,
+        d12: poisson / denominator,
+        d44: 0.5 / (1.0 + poisson),
+    }
+}
+
+fn axis_d_entry(d: AxisElasticity, row: u64, column: u64) -> f64 {
+    if row == 3u64 || column == 3u64 {
+        if row == column { d.d44 } else { 0.0 }
+    } else if row == column {
+        d.d11
+    } else {
+        d.d12
+    }
+}
+
+@derive(Copy)
+pub struct AxisGeom {
+    t: Triangle,
+}
+
+@derive(Copy)
+pub struct AxisRadius {
+    element: u64,
+}
+
+@derive(Copy)
+pub struct AxisMaterialRange {
+    element: u64,
+}
+
+@derive(Copy)
+pub struct AxisScale {
+    element: u64,
+}
+
+/// Refuses an explicit non-zero radial displacement on the symmetry axis r = 0.
+/// The zero radial displacement itself is imposed by the input parser on every
+/// axis node, so the axis is never a singular hoop-strain point.
+pub fn check_axisymmetric_axis_fixes(model: Model, fixes: [fem.Load]) -> () fails { fem.InputError } {
+    let nodes = model.nodes()
+    for fix in fixes {
+        if fix.axis == 0 && fix.node < nodes
+            && model.coords[DIM * fix.node] == 0.0 && fix.value != 0.0 {
+            let shown = fix.node + 1
+            fail fem.InputError.Line {
+                line: fix.line,
+                reason: "axisymmetric: radial displacement on the symmetry axis r = 0 must be zero; node $shown has ${fix.value}",
+            }
+        }
+    }
+}
+
+/// Centroid radius r_c of one axisymmetric element.
+pub fn axisymmetric_centroid_radius(model: Model, element: u64) -> f64 {
+    let a = model.conn[3 * element]
+    let b = model.conn[3 * element + 1]
+    let c = model.conn[3 * element + 2]
+    (model.coords[DIM * a] + model.coords[DIM * b] + model.coords[DIM * c]) / 3.0
+}
+
+/// Triangle data of one axisymmetric element. Refuses a non-positive,
+/// non-finite or size-negligible centroid radius, a non-positive Gauss radius,
+/// and a physical integration weight that overflows f64. Small geometric
+/// weights that would underflow f64 are kept in normalized form by the
+/// assembly and internal-force routines instead of being refused.
+pub fn axisymmetric_geometry(model: Model, element: u64) -> AxisGeom fails { Degenerate, AxisRadius, AxisScale } {
+    let t = triangle(model, element)?
+    let rc = axisymmetric_centroid_radius(model, element)
+    if !(rc > 0.0) || !std.f64.is_finite(rc) || rc <= 1e-12 * t.size {
+        fail AxisRadius { element }
+    }
+    let a = model.conn[3 * element]
+    let b = model.conn[3 * element + 1]
+    let c = model.conn[3 * element + 2]
+    let r0 = model.coords[DIM * a]
+    let r1 = model.coords[DIM * b]
+    let r2 = model.coords[DIM * c]
+    for point in 0..3u64 {
+        let bary = axis_gauss_bary(point)
+        let radius = bary[0] * r0 + bary[1] * r1 + bary[2] * r2
+        if !(radius > 0.0) || !std.f64.is_finite(radius) {
+            fail AxisRadius { element }
+        }
+        let weight = fem.wide(2.0 * AXIS_PI / 3.0)
+            .times(fem.wide(radius))
+            .times(fem.wide(t.area))
+            .times(fem.wide(t.size))
+            .times(fem.wide(t.size))
+        if weight.mantissa == 0.0 || !std.f64.is_finite(weight.value()) {
+            fail AxisScale { element }
+        }
+    }
+    AxisGeom { t }
+}
+
+/// Local gradient part G of the strain-displacement matrix for local dofs
+/// (u_r0, u_z0, u_r1, u_z1, u_r2, u_z2), row-major in
+/// (eps_rr, eps_zz, eps_tt, gamma_rz). The physical matrix is
+/// B = G / size + H / radius.
+fn axis_g_matrix(t: Triangle) -> [f64; 24] {
+    let out = [0.0f64; 24]
+    for i in 0..3u64 {
+        let column = 2u64 * i
+        let gx = t.gx[i]
+        let gy = t.gy[i]
+        out[column] = gx
+        out[6 + column + 1] = gy
+        out[18 + column] = gy
+        out[18 + column + 1] = gx
+    }
+    out
+}
+
+/// Hoop part H of the strain-displacement matrix at one Gauss point, with
+/// B = G / size + H / radius.
+fn axis_h_matrix(bary: [f64; 3]) -> [f64; 24] {
+    let out = [0.0f64; 24]
+    for i in 0..3u64 {
+        out[12 + 2u64 * i] = bary[i]
+    }
+    out
+}
+
+/// (G^T D G, G^T D H + H^T D G, H^T D H) of one local dof pair.
+fn axis_unit_entry(g: [f64; 24], h: [f64; 24], d: AxisElasticity, row: u64, column: u64) -> [f64; 3] {
+    let gg = 0.0
+    let gh = 0.0
+    let hh = 0.0
+    for i in 0..4u64 {
+        let gi = g[6 * i + row]
+        let hi = h[6 * i + row]
+        if gi != 0.0 || hi != 0.0 {
+            for j in 0..4u64 {
+                let coefficient = axis_d_entry(d, i, j)
+                if coefficient != 0.0 {
+                    let gj = g[6 * j + column]
+                    let hj = h[6 * j + column]
+                    gg = gg + gi * coefficient * gj
+                    gh = gh + gi * coefficient * hj + hi * coefficient * gj
+                    hh = hh + hi * coefficient * hj
+                }
+            }
+        }
+    }
+    [gg, gh, hh]
+}
+
+/// Assembles the axisymmetric stiffness normalized by the largest element
+/// Young modulus: physical K = E_ref * K_csr. The integration weight is split
+/// as 2*pi/3 * A0 * (r_g * G^T D G + size * G^T D H + size^2/r_g * H^T D H),
+/// so a small element near the axis never forms the sub-f64 product
+/// r * size^2 before its middle factor cancels. Representability of each
+/// element entry is checked in wide range.
+pub fn assemble_axisymmetric(model: Model) -> (fem.Csr, Vec<AxisGeom>) fails { Degenerate, AxisRadius, AxisScale, AxisMaterialRange } {
+    let nodes = model.nodes()
+    let k = fem.pattern(nodes, model.conn.view_of(), 3, DIM)
+    let geoms: Vec<AxisGeom> = Vec.new()
+    if !(model.reference_young > 0.0) || !std.f64.is_finite(model.reference_young) {
+        fail AxisMaterialRange { element: 0 }
+    }
+    for e in 0..model.elements() {
+        let geom = axisymmetric_geometry(model, e)?
+        let d = axisymmetric_elasticity(model.element_poisson[e])
+        if !std.f64.is_finite(d.d11) || !std.f64.is_finite(d.d12) || !std.f64.is_finite(d.d44) {
+            fail AxisMaterialRange { element: e }
+        }
+        let ratio_w = fem.wide(model.element_young[e]).over(fem.wide(model.reference_young))
+        let ratio = ratio_w.value()
+        if !std.f64.is_finite(ratio) || !(ratio > 0.0) {
+            fail AxisMaterialRange { element: e }
+        }
+        let t = geom.t
+        let gmat = axis_g_matrix(t)
+        let common = fem.wide(2.0 * AXIS_PI / 3.0 * t.area).times(ratio_w)
+        let a = model.conn[3 * e]
+        let b = model.conn[3 * e + 1]
+        let c = model.conn[3 * e + 2]
+        let r0 = model.coords[DIM * a]
+        let r1 = model.coords[DIM * b]
+        let r2 = model.coords[DIM * c]
+        for point in 0..3u64 {
+            let bary = axis_gauss_bary(point)
+            let radius = bary[0] * r0 + bary[1] * r1 + bary[2] * r2
+            if !(radius > 0.0) || !std.f64.is_finite(radius) {
+                fail AxisRadius { element: e }
+            }
+            let hmat = axis_h_matrix(bary)
+            let fgg = common.times(fem.wide(radius))
+            let fgh = common.times(fem.wide(t.size))
+            let fhh = common.times(fem.wide(t.size)).times(fem.wide(t.size)).over(fem.wide(radius))
+            for p in 0..6u64 {
+                let corner_p = p / DIM
+                let axis_p = p % DIM
+                let row = DIM * model.conn[3 * e + corner_p] + axis_p
+                for q in 0..6u64 {
+                    let corner_q = q / DIM
+                    let axis_q = q % DIM
+                    let column = DIM * model.conn[3 * e + corner_q] + axis_q
+                    let parts = axis_unit_entry(gmat, hmat, d, p, q)
+                    let gg = fem.wide(parts[0]).times(fgg)
+                    let gh = fem.wide(parts[1]).times(fgh)
+                    let hh = fem.wide(parts[2]).times(fhh)
+                    let value_w = wide_add(wide_add(gg, gh), hh)
+                    let mag_w = wide_add(
+                        wide_add(
+                            fem.wide(std.f64.abs(parts[0])).times(fgg),
+                            fem.wide(std.f64.abs(parts[1])).times(fgh),
+                        ),
+                        fem.wide(std.f64.abs(parts[2])).times(fhh),
+                    )
+                    let value = value_w.value()
+                    if !std.f64.is_finite(value) {
+                        fail AxisScale { element: e }
+                    }
+                    let entry = if std.f64.abs(value) < std.f64.MIN_POSITIVE {
+                        if value_w.mantissa != 0.0 && exceeds(value_w, mag_w, NOISE) {
+                            fail AxisScale { element: e }
+                        }
+                        0.0
+                    } else {
+                        value
+                    }
+                    if p == q && !(entry > 0.0) {
+                        fail AxisScale { element: e }
+                    }
+                    k.add(row, column, entry)
+                }
+            }
+        }
+        geoms.push(geom)
+    }
+    (k, geoms)
+}
+
+@derive(Copy)
+pub struct AxisStress {
+    rr: f64,
+    zz: f64,
+    tt: f64,
+    rz: f64,
+    von_mises: f64,
+}
+
+fn axis_stress_from_strain(
+    d: AxisElasticity, young: f64, strain: [f64; 4],
+) -> Option<AxisStress> {
+    let err = strain[0]
+    let ezz = strain[1]
+    let ett = strain[2]
+    let grz = strain[3]
+    let rr = young * (d.d11 * err + d.d12 * ezz + d.d12 * ett)
+    let zz = young * (d.d12 * err + d.d11 * ezz + d.d12 * ett)
+    let tt = young * (d.d12 * err + d.d12 * ezz + d.d11 * ett)
+    let rz = young * d.d44 * grz
+    if !std.f64.is_finite(rr) || !std.f64.is_finite(zz)
+        || !std.f64.is_finite(tt) || !std.f64.is_finite(rz) {
+        return .None
+    }
+    let scale = std.num.max(
+        std.num.max(std.f64.abs(rr), std.f64.abs(zz)),
+        std.num.max(std.f64.abs(tt), std.f64.abs(rz)),
+    )
+    let von_mises = if scale > 0.0 {
+        let a = rr / scale
+        let b = zz / scale
+        let c = tt / scale
+        let s = rz / scale
+        let diff = (a - b) * (a - b) + (b - c) * (b - c) + (c - a) * (c - a)
+        scale * std.f64.sqrt(0.5 * diff + 3.0 * s * s)
+    } else {
+        0.0
+    }
+    if !std.f64.is_finite(von_mises) { return .None }
+    .Some(AxisStress { rr, zz, tt, rz, von_mises })
+}
+
+/// Element stress evaluated at the triangle centroid (r_c > 0).
+pub fn stress_axisymmetric(
+    model: Model, geom: AxisGeom, element: u64, u: [f64],
+) -> Option<AxisStress> {
+    let first = model.conn[3 * element]
+    let err = 0.0
+    let ezz = 0.0
+    let grz = 0.0
+    for i in 1..3u64 {
+        let node = model.conn[3 * element + i]
+        let dur = u[DIM * node] - u[DIM * first]
+        let duz = u[DIM * node + 1] - u[DIM * first + 1]
+        err = err + geom.t.gx[i] * (dur / geom.t.size)
+        ezz = ezz + geom.t.gy[i] * (duz / geom.t.size)
+        grz = grz + geom.t.gy[i] * (dur / geom.t.size)
+            + geom.t.gx[i] * (duz / geom.t.size)
+    }
+    let ur = (u[DIM * model.conn[3 * element]]
+        + u[DIM * model.conn[3 * element + 1]]
+        + u[DIM * model.conn[3 * element + 2]]) / 3.0
+    let rc = axisymmetric_centroid_radius(model, element)
+    if !(rc > 0.0) || !std.f64.is_finite(rc) { return .None }
+    let ett = ur / rc
+    let d = axisymmetric_elasticity(model.element_poisson[element])
+    axis_stress_from_strain(d, model.element_young[element], [err, ezz, ett, grz])
+}
+
+/// Internal nodal force (N) of one element from its Gauss-point stresses,
+/// integrated over 2*pi and local dofs (u_r0, u_z0, ...), and the sum of the
+/// absolute stress-gradient contributions at each local dof before cancellation.
+fn element_internal_axisymmetric(
+    model: Model, geom: AxisGeom, element: u64, u: [f64],
+) -> Option<([f64; 6], [f64; 6])> {
+    let d = axisymmetric_elasticity(model.element_poisson[element])
+    let young = model.element_young[element]
+    let t = geom.t
+    let a0 = model.conn[3 * element]
+    let b0 = model.conn[3 * element + 1]
+    let c0 = model.conn[3 * element + 2]
+    let r0 = model.coords[DIM * a0]
+    let r1 = model.coords[DIM * b0]
+    let r2 = model.coords[DIM * c0]
+    let common = fem.wide(2.0 * AXIS_PI / 3.0 * t.area)
+    let sums = [fem.wide(0.0); 6]
+    let mags = [fem.wide(0.0); 6]
+    for point in 0..3u64 {
+        let bary = axis_gauss_bary(point)
+        let radius = bary[0] * r0 + bary[1] * r1 + bary[2] * r2
+        if !(radius > 0.0) || !std.f64.is_finite(radius) { return .None }
+        let err = 0.0
+        let ezz = 0.0
+        let grz = 0.0
+        let strain_mag = 0.0
+        for i in 1..3u64 {
+            let node = model.conn[3 * element + i]
+            let first = model.conn[3 * element]
+            let dur = u[DIM * node] - u[DIM * first]
+            let duz = u[DIM * node + 1] - u[DIM * first + 1]
+            let ar = std.f64.abs(dur / t.size)
+            let az = std.f64.abs(duz / t.size)
+            err = err + t.gx[i] * (dur / t.size)
+            ezz = ezz + t.gy[i] * (duz / t.size)
+            grz = grz + t.gy[i] * (dur / t.size) + t.gx[i] * (duz / t.size)
+            strain_mag = strain_mag
+                + (std.f64.abs(t.gx[i]) + std.f64.abs(t.gy[i])) * (ar + az)
+        }
+        let a = model.conn[3 * element]
+        let b = model.conn[3 * element + 1]
+        let c = model.conn[3 * element + 2]
+        let ur = bary[0] * u[DIM * a] + bary[1] * u[DIM * b] + bary[2] * u[DIM * c]
+        let ur_mag = bary[0] * std.f64.abs(u[DIM * a])
+            + bary[1] * std.f64.abs(u[DIM * b])
+            + bary[2] * std.f64.abs(u[DIM * c])
+        let ett = ur / radius
+        strain_mag = strain_mag + ur_mag / radius
+        let Some(stress) = axis_stress_from_strain(d, young, [err, ezz, ett, grz]) else {
+            return .None
+        }
+        let stress_mag = fem.wide(young)
+            .times(fem.wide(std.f64.abs(d.d11) + 2.0 * std.f64.abs(d.d12) + std.f64.abs(d.d44)))
+            .times(fem.wide(strain_mag))
+        let f_non = common.times(fem.wide(t.size)).times(fem.wide(radius))
+        let f_hoop = common.times(fem.wide(t.size)).times(fem.wide(t.size))
+        for p in 0..6u64 {
+            let corner = p / DIM
+            let axis = p % DIM
+            let hoop = if axis == 0 { bary[corner] * stress.tt } else { 0.0 }
+            let term_non = if axis == 0 {
+                wide_add(
+                    fem.wide(t.gx[corner] * stress.rr).times(f_non),
+                    fem.wide(t.gy[corner] * stress.rz).times(f_non),
+                )
+            } else {
+                wide_add(
+                    fem.wide(t.gy[corner] * stress.zz).times(f_non),
+                    fem.wide(t.gx[corner] * stress.rz).times(f_non),
+                )
+            }
+            let term_hoop = fem.wide(hoop).times(f_hoop)
+            let contribution = wide_add(term_non, term_hoop)
+            let non_mag = stress_mag
+                .times(fem.wide(std.f64.abs(t.gx[corner]) + std.f64.abs(t.gy[corner])))
+                .times(f_non)
+            let hoop_mag = if axis == 0 {
+                stress_mag.times(fem.wide(bary[corner])).times(f_hoop)
+            } else {
+                fem.wide(0.0)
+            }
+            let magnitude = wide_add(
+                wide_add(wide_abs(term_non), wide_abs(term_hoop)),
+                wide_add(non_mag, hoop_mag),
+            )
+            sums[p] = wide_add(sums[p], contribution)
+            mags[p] = wide_add(mags[p], magnitude)
+        }
+    }
+    let out = [0.0f64; 6]
+    let noise = [0.0f64; 6]
+    for p in 0..6u64 {
+        let value = sums[p].value()
+        if !std.f64.is_finite(value) { return .None }
+        if std.f64.abs(value) < std.f64.MIN_POSITIVE {
+            if sums[p].mantissa != 0.0 && exceeds(sums[p], mags[p], NOISE) {
+                return .None
+            }
+            out[p] = 0.0
+        } else {
+            out[p] = value
+        }
+        let scale = mags[p].value()
+        if !std.f64.is_finite(scale) { return .None }
+        noise[p] = scale
+    }
+    .Some((out, noise))
+}
+
+@derive(Copy)
+pub struct AxisBalance {
+    fr: f64,
+    fz: f64,
+}
+
+/// Reactions (N) and global resultants from the axisymmetric element stresses
+/// and external nodal forces. The axial resultant closes to zero; the radial
+/// resultant is the integrated hoop-stress reaction integral, not a zero.
+pub fn axisymmetric_equilibrium(
+    model: Model, geoms: [AxisGeom], u: [f64], forces: [f64],
+) -> Option<(Vec<f64>, AxisBalance)> fails { fem.BalanceError } {
+    let nodes = model.nodes()
+    let dofs = nodes * DIM
+    let internal = fem.zeros(dofs)
+    let terms = fem.zeros(dofs)
+    for e in 0..model.elements() {
+        let Some(found) = element_internal_axisymmetric(model, geoms[e], e, u) else {
+            return .None
+        }
+        let (local, local_noise) = found
+        for corner in 0..3u64 {
+            let node = model.conn[3 * e + corner]
+            let dr = DIM * node
+            let dz = dr + 1
+            internal[dr] = internal[dr] + local[2 * corner]
+            internal[dz] = internal[dz] + local[2 * corner + 1]
+            terms[dr] = terms[dr] + local_noise[2 * corner]
+            terms[dz] = terms[dz] + local_noise[2 * corner + 1]
+        }
+    }
+    let reactions = fem.zeros(dofs)
+    for i in 0..dofs {
+        let x = internal[i] - forces[i]
+        let scale = terms[i] + std.f64.abs(forces[i])
+        if !std.f64.is_finite(x) || !std.f64.is_finite(scale) { return .None }
+        let significant = model.fixed[i] && std.f64.abs(x) > 1e-12 * scale
+        let value = if significant { x } else { 0.0 }
+        if !std.f64.is_finite(value) { return .None }
+        reactions[i] = value
+    }
+    let fr = 0.0
+    let fr_noise = 0.0
+    let fz_sum = fem.Sum {}
+    for node in 0..nodes {
+        let dr = DIM * node
+        let dz = dr + 1
+        let pr = if model.fixed[dr] { internal[dr] } else { forces[dr] }
+        let pz = if model.fixed[dz] { internal[dz] } else { forces[dz] }
+        if !std.f64.is_finite(pr) || !std.f64.is_finite(pz) { return .None }
+        let nr = terms[dr] + std.f64.abs(forces[dr])
+        let nz = terms[dz] + std.f64.abs(forces[dz])
+        if !std.f64.is_finite(nr) || !std.f64.is_finite(nz) { return .None }
+        fr = fr + pr
+        fr_noise = fr_noise + nr
+        fz_sum = fz_sum.add(pz, nz)
+    }
+    if !std.f64.is_finite(fr) || !std.f64.is_finite(fr_noise) { return .None }
+    let fz = fz_sum.close(fem.wide(1.0))?
+    .Some((reactions, AxisBalance { fr, fz }))
+}
+
+/// Applied nodal forces at one load fraction. Fractions scale every force and
+/// prescribed displacement; the axisymmetric path has no thermal load.
+pub fn axisymmetric_scaled_force(model: Model, fraction: f64) -> Vec<f64> fails { fem.SolveError } {
+    let dofs = model.nodes() * DIM
+    let out = fem.zeros(dofs)
+    for i in 0..dofs {
+        let value = model.force[i] * fraction
+        if !std.f64.is_finite(value) { fail fem.SolveError.Range }
+        out[i] = value
+    }
+    out
+}
+
+/// Solves one axisymmetric load fraction with the shared PCG or LDLt engine.
+pub fn solve_axisymmetric_fraction(
+    model: Model, stiffness: fem.Csr, method: fem.Method, plan: fem.Plan, fraction: f64,
+) -> fem.Solution needs { std.tasks.Tasks } fails { fem.SolveError } {
+    if fraction == 1.0 {
+        fem.solve_planned(
+            stiffness, model.fixed.view_of(), model.prescribed.view_of(),
+            model.force.view_of(), fem.wide(model.reference_young), method, plan,
+        )?
+    } else {
+        let dofs = model.nodes() * DIM
+        let force = fem.zeros(dofs)
+        let prescribed = fem.zeros(dofs)
+        for i in 0..dofs {
+            let value = model.force[i] * fraction
+            if !std.f64.is_finite(value) { fail fem.SolveError.Range }
+            force[i] = value
+            if model.fixed[i] {
+                let pres = model.prescribed[i] * fraction
+                if !std.f64.is_finite(pres) { fail fem.SolveError.Range }
+                prescribed[i] = pres
+            }
+        }
+        fem.solve_planned(
+            stiffness, model.fixed.view_of(), prescribed.view_of(),
+            force.view_of(), fem.wide(model.reference_young), method, plan,
+        )?
+    }
+}

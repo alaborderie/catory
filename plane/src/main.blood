@@ -160,6 +160,47 @@ fn solve_linear_fraction(
     }
 }
 
+fn write_axisymmetric_state(
+    model: Model, method: fem.Method, u: [f64], iterations: u64, residual: f64,
+    factor_bytes: u64, stresses: Vec<AxisStress>, reactions: Vec<f64>, balance: AxisBalance,
+) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    let nodes = model.nodes()
+    let elements = model.elements()
+    let entries = nodes * DIM
+    let free = 0u64
+    for i in 0..entries {
+        if !model.fixed[i] { free = free + 1 }
+    }
+    let fr = balance.fr
+    let fz = balance.fz
+    out.push_str("# catory plane: nodes $nodes elements $elements dofs $entries\n")
+    out.push_str("# dofs total $entries free $free\n")
+    out.push_str(fem.solver_line(method, iterations, residual, factor_bytes))
+    out.push_str("# equilibrium sum_fr_N $fr sum_fz_N $fz\n")
+    out.push_str("# hypothesis axisymmetric\n")
+    out.push_str("# node id r_m z_m ur_m uz_m rr_N rz_N\n")
+    for i in 0..nodes {
+        let id = i + 1
+        let r = model.coords[DIM * i]
+        let z = model.coords[DIM * i + 1]
+        let ur = u[DIM * i]
+        let uz = u[DIM * i + 1]
+        let rr = reactions[DIM * i]
+        let rz = reactions[DIM * i + 1]
+        out.push_str("node $id $r $z $ur $uz $rr $rz\n")
+        fem.flush(mut out, false)?
+    }
+    out.push_str("# element id srr_Pa szz_Pa stt_Pa srz_Pa von_mises_Pa\n")
+    for e in 0..elements {
+        let id = e + 1
+        let s = stresses[e]
+        out.push_str("element $id ${s.rr} ${s.zz} ${s.tt} ${s.rz} ${s.von_mises}\n")
+        fem.flush(mut out, false)?
+    }
+    fem.flush(mut out, true)?
+}
+
 /// Applied nodal forces at one fraction, used for the final equilibrium check
 /// when a fraction is not the full load.
 fn scaled_force(model: Model, fraction: f64) -> Vec<f64> fails { fem.SolveError } {
@@ -192,6 +233,173 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         e => { std.sys.Stdio.eprintln("plane: ${fem.describe_input(e)}"); return 2 },
     }
     let parsed = std.perf.now_ns()
+    if model.axisymmetric {
+        let (stiffness, geoms) = try { assemble_axisymmetric(model)? } catch {
+            Degenerate { element } => {
+                let shown = element + 1
+                std.sys.Stdio.eprintln("plane: element $shown is degenerate (zero or near-zero area)")
+                return 2
+            },
+            AxisRadius { element } => {
+                let shown = element + 1
+                std.sys.Stdio.eprintln("plane: axisymmetric element $shown has a non-positive or too small radius")
+                return 2
+            },
+            AxisScale { element } => {
+                let shown = element + 1
+                std.sys.Stdio.eprintln("plane: axisymmetric element $shown has a geometry scale outside the f64 range (scale overflow or underflow)")
+                return 2
+            },
+            AxisMaterialRange { element } => {
+                let shown = element + 1
+                std.sys.Stdio.eprintln("plane: the material contrast of element $shown is outside the f64 range")
+                return 2
+            },
+        }
+        let assembled = std.perf.now_ns()
+        try { check_axisymmetric_supports(model)? } catch {
+            e => { std.sys.Stdio.eprintln("plane: ${describe_support(e)}"); return 2 },
+        }
+        let checked = std.perf.now_ns()
+        let solved = checked
+        if model.fractions.is_empty() {
+            let solution = try {
+                provide { std.tasks.PoolTasks } {
+                    solve_axisymmetric_fraction(model, stiffness, method, plan, 1.0)?
+                }
+            } catch {
+                e => { std.sys.Stdio.eprintln("plane: ${fem.describe_solve(e)}"); return 1 },
+            }
+            solved = std.perf.now_ns()
+            let stresses: Vec<AxisStress> = Vec.new()
+            let failed = false
+            for e in 0..model.elements() {
+                match stress_axisymmetric(model, geoms[e], e, solution.u.view_of()) {
+                    .Some(s) => stresses.push(s),
+                    .None => failed = true,
+                }
+            }
+            if failed {
+                std.sys.Stdio.eprintln("plane: axisymmetric stresses leave the f64 range")
+                return 1
+            }
+            let found = try {
+                axisymmetric_equilibrium(
+                    model, geoms.view_of(), solution.u.view_of(), model.force.view_of(),
+                )?
+            } catch {
+                e => { std.sys.Stdio.eprintln("plane: ${fem.describe_balance(e)}"); return 1 },
+            }
+            let Some((reactions, balance)) = found else {
+                std.sys.Stdio.eprintln("plane: axisymmetric equilibrium leaves the f64 range")
+                return 1
+            }
+            try {
+                write_axisymmetric_state(
+                    model, method, solution.u.view_of(), solution.iterations,
+                    solution.residual, solution.factor_bytes, stresses, reactions, balance,
+                )?
+            } catch {
+                std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot write results"); return 1 },
+            }
+        } else {
+            let count = model.fractions.len()
+            let final_u: Vec<f64> = Vec.new()
+            let final_stresses: Vec<AxisStress> = Vec.new()
+            let final_reactions: Vec<f64> = Vec.new()
+            let final_balance = AxisBalance { fr: 0.0, fz: 0.0 }
+            let final_iterations = 0u64
+            let final_residual = 0.0
+            let final_factor_bytes = 0u64
+            for f in 0..count {
+                let fraction = model.fractions[f]
+                let solution = try {
+                    provide { std.tasks.PoolTasks } {
+                        solve_axisymmetric_fraction(model, stiffness, method, plan, fraction)?
+                    }
+                } catch {
+                    e => {
+                        std.sys.Stdio.eprintln("plane: fraction $fraction: ${fem.describe_solve(e)}")
+                        return 1
+                    },
+                }
+                solved = std.perf.now_ns()
+                let stresses: Vec<AxisStress> = Vec.new()
+                let failed = false
+                for e in 0..model.elements() {
+                    match stress_axisymmetric(model, geoms[e], e, solution.u.view_of()) {
+                        .Some(s) => stresses.push(s),
+                        .None => failed = true,
+                    }
+                }
+                if failed {
+                    std.sys.Stdio.eprintln("plane: axisymmetric stresses leave the f64 range")
+                    return 1
+                }
+                let scaled = try { axisymmetric_scaled_force(model, fraction)? } catch {
+                    e => {
+                        std.sys.Stdio.eprintln("plane: fraction $fraction: ${fem.describe_solve(e)}")
+                        return 1
+                    },
+                }
+                let forces = if fraction == 1.0 { model.force.view_of() } else { scaled.view_of() }
+                let found = try {
+                    axisymmetric_equilibrium(
+                        model, geoms.view_of(), solution.u.view_of(), forces,
+                    )?
+                } catch {
+                    e => { std.sys.Stdio.eprintln("plane: ${fem.describe_balance(e)}"); return 1 },
+                }
+                let Some((reactions, balance)) = found else {
+                    std.sys.Stdio.eprintln("plane: axisymmetric equilibrium leaves the f64 range")
+                    return 1
+                }
+                let sum_rr = try {
+                    reaction_resultant(model, reactions.view_of(), 0)?
+                } catch {
+                    e => { std.sys.Stdio.eprintln("plane: ${fem.describe_balance(e)}"); return 1 },
+                }
+                let sum_fz = try {
+                    reaction_resultant(model, reactions.view_of(), 1)?
+                } catch {
+                    e => { std.sys.Stdio.eprintln("plane: ${fem.describe_balance(e)}"); return 1 },
+                }
+                std.sys.Stdio.eprintln(
+                    "# fraction $fraction: newton iterations 0 accepted_residual_norm ${solution.residual} sum_rx_N $sum_rr sum_fy_N $sum_fz",
+                )
+                if f + 1 == count {
+                    for i in 0..model.nodes() * DIM { final_u.push(solution.u[i]) }
+                    for s in stresses { final_stresses.push(move s) }
+                    for r in reactions { final_reactions.push(r) }
+                    final_balance = balance
+                    final_iterations = solution.iterations
+                    final_residual = solution.residual
+                    final_factor_bytes = solution.factor_bytes
+                }
+            }
+            try {
+                write_axisymmetric_state(
+                    model, method, final_u.view_of(), final_iterations, final_residual,
+                    final_factor_bytes, final_stresses, final_reactions, final_balance,
+                )?
+            } catch {
+                std.sys.IoError { .. } => { std.sys.Stdio.eprintln("plane: cannot write results"); return 1 },
+            }
+        }
+        if std.sys.Env.var("CATORY_TIMING") is .Some(_) {
+            let dofs = model.nodes() * DIM
+            let tasks = if method is .Pcg { provide { std.tasks.PoolTasks } { plan.tasks(dofs) } } else { 1u64 }
+            let parse_ns = parsed - start
+            let assembly_ns = assembled - parsed
+            let supports_ns = checked - assembled
+            let solve_ns = solved - checked
+            let total_ns = std.perf.now_ns() - start
+            std.sys.Stdio.eprintln(
+                "timing tasks=$tasks parse_ns=$parse_ns assembly_ns=$assembly_ns supports_ns=$supports_ns solve_ns=$solve_ns total_ns=$total_ns",
+            )
+        }
+        return 0
+    }
     let (stiffness, triangles) = try { assemble(model)? } catch {
         Degenerate { element } => {
             let shown = element + 1

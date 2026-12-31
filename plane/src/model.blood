@@ -27,9 +27,13 @@ pub const MAX_FRICTION_NODES: u64 = 128
 /// `friction_nodes`, `friction_gaps` and `friction_mus` hold the nodal
 /// unilateral Coulomb contacts against the horizontal plane y = y_node - gap,
 /// normal +y; a node absent from these lists lies outside contact.
+/// `axisymmetric` selects linear axisymmetric T3 elasticity in (r, z) = (x, y),
+/// incompatible with plane strain, thickness, expansion, plasticity, damage,
+/// hyperelasticity and friction.
 /// SI units.
 pub struct Model {
     plane_strain: bool,
+    axisymmetric: bool,
     thickness: f64,
     young: f64,
     poisson: f64,

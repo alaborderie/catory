@@ -502,6 +502,27 @@ ALL_SOURCE_PATTERNS = ("workspace.blood", "fem/*.blood", "plane/src/*.blood", "t
 # plane/src/at2_spectral.blood a évolué avec la correction d'itéré AT2 spectral, sans
 # rejeu de ces mesures : les résultats conservent donc ces empreintes historiques, et
 # chaque enregistrement est comparé exactement à l'empreinte épinglée correspondante.
+HISTORICAL_PLANE_SOURCES = (
+    "workspace.blood",
+    "fem/balance.blood", "fem/components.blood", "fem/direct.blood",
+    "fem/direct_tests.blood", "fem/package.blood", "fem/parallel.blood",
+    "fem/rank.blood", "fem/report.blood", "fem/solve.blood", "fem/sparse.blood",
+    "fem/text.blood", "fem/wide.blood",
+    "plane/src/at2.blood", "plane/src/at2_coupled.blood",
+    "plane/src/at2_coupled_tests.blood", "plane/src/at2_solve.blood",
+    "plane/src/at2_solve_tests.blood", "plane/src/at2_spectral.blood",
+    "plane/src/at2_spectral_tests.blood", "plane/src/at2_split.blood",
+    "plane/src/at2_split_tests.blood", "plane/src/at2_tests.blood",
+    "plane/src/contact.blood", "plane/src/coupling.blood",
+    "plane/src/element.blood", "plane/src/equilibrium.blood",
+    "plane/src/hyperelastic.blood", "plane/src/input.blood",
+    "plane/src/main.blood", "plane/src/mazars.blood",
+    "plane/src/mazars_tests.blood", "plane/src/mechanism.blood",
+    "plane/src/model.blood", "plane/src/nonlinear.blood",
+    "plane/src/package.blood", "plane/src/plane_strain.blood",
+    "plane/src/plane_strain_tests.blood", "plane/src/plastic_tests.blood",
+    "plane/src/plasticity.blood",
+)
 HISTORICAL_PLANE_SOURCES_SHA256 = (
     "a5ae2b19745a2a3b8aac4e397843529c78ed90b020a8727875674de84dd61497")
 HISTORICAL_THERMAL_SOURCES_SHA256 = (
@@ -2946,8 +2967,8 @@ def check_integrated_bending(d):
     digest = env.get("solver_binary_sha256")
     claim(isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest) is not None
           and digest != "0" * 64, "empreinte binaire intégrée valide")
-    claim(env.get("solver_sources") == solver_source_files(d.root),
-          "les sources intégrées listent workspace.blood, fem/*.blood et plane/src/*.blood")
+    claim(env.get("solver_sources") == list(HISTORICAL_PLANE_SOURCES),
+          "les sources intégrées listent les sources historiques workspace.blood, fem/*.blood et plane/src/*.blood")
     claim(env.get("solver_sources_sha256") == HISTORICAL_PLANE_SOURCES_SHA256,
           "l'empreinte des sources intégrées correspond aux sources mesurées historiques plane et fem")
     load = raw["load_average_before_after"]

@@ -91,6 +91,56 @@ pub fn check_supports(model: Model) -> () fails { SupportError } {
     check_connected_supports(model, model.conn.view_of(), false)?
 }
 
+/// Axisymmetric support check. The only zero-strain motion of a connected
+/// part is a uniform axial translation u_z = constant (u_r must vanish for
+/// zero hoop strain). Parts joined at a shared node share that translation.
+/// Every connected group of parts therefore needs at least one fixed z dof.
+pub fn check_axisymmetric_supports(model: Model) -> () fails { SupportError } {
+    let nodes = model.nodes()
+    let (part, parts) = rigid_parts(model, model.conn.view_of())
+    if parts > MAX_PARTS { fail .TooManyParts { parts } }
+    let owners: Vec<Vec<u64>> = Vec.new()
+    for _ in 0..nodes { owners.push(Vec.new()) }
+    for e in 0..model.elements() {
+        for i in 0..3u64 {
+            let node = model.conn[3 * e + i]
+            if !owners[node].contains(part[e]) { owners[node].push(part[e]) }
+        }
+    }
+    for node in 0..nodes {
+        if owners[node].is_empty() {
+            fail SupportError.Orphan { node }
+        }
+    }
+    if parts == 0 { return }
+    let parent: Vec<u64> = Vec.new()
+    for p in 0..parts { parent.push(p) }
+    for node in 0..nodes {
+        let list = owners[node]
+        if list.len() > 1 {
+            let first = list[0]
+            for k in 1..list.len() {
+                let a = fem.root(mut parent, first)
+                let b = fem.root(mut parent, list[k])
+                parent[a] = b
+            }
+        }
+    }
+    let grounded: Vec<bool> = Vec.new()
+    for _ in 0..parts { grounded.push(false) }
+    for node in 0..nodes {
+        if model.fixed[DIM * node + 1] {
+            let p = owners[node][0]
+            let root_part = fem.root(mut parent, p)
+            grounded[root_part] = true
+        }
+    }
+    for p in 0..parts {
+        let root_part = fem.root(mut parent, p)
+        if !grounded[root_part] { fail SupportError.Mechanism }
+    }
+}
+
 /// Removed triangles may leave fully prescribed nodes outside the active
 /// mesh. Such nodes have no unknowns and add no constraints on rigid parts.
 fn check_connected_supports(

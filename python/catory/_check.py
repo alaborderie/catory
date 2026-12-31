@@ -13,7 +13,9 @@ def number(value, name):
             raise TypeError
         result = float(value)
     except (TypeError, ValueError, OverflowError):
-        raise ModelError(f"{name} must be a number, got {value!r}") from None
+        raise ModelError(
+            f"{name} must be a finite number ({type(value).__name__})"
+        ) from None
     if not math.isfinite(result):
         raise ModelError(f"{name} must be finite, got {result!r}")
     return result
@@ -26,9 +28,11 @@ def index(value, count, name):
             raise TypeError
         result = operator.index(value)
     except TypeError:
-        raise ModelError(f"{name} index must be an integer, got {value!r}") from None
+        raise ModelError(
+            f"{name} index must be an integer ({type(value).__name__})"
+        ) from None
     if not 0 <= result < count:
-        raise ModelError(f"{name} index {result} is out of range 0..{count - 1}")
+        raise ModelError(f"{name} index is out of range 0..{count - 1}")
     return result
 
 

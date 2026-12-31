@@ -30,7 +30,8 @@ Statements may come in any order. SI units: m, N, Pa.
 | Statement | Meaning |
 | --- | --- |
 | `plane_strain` | optional, once, no arguments. Selects linear plane strain for the entire mesh. |
-| `thickness t` | once, `t > 0` |
+| `axisymmetric` | optional, once, no arguments. Selects linear axisymmetric T3 elasticity in `(r, z) = (x, y)`; incompatible with `plane_strain`, `thickness` and the nonlinear/contact/thermal options. |
+| `thickness t` | once, `t > 0` (omitted with `axisymmetric`) |
 | `material E nu` | once, `E > 0`, `-1 < nu < 0.5`; default for every element |
 | `material_element id E nu` | optional, once per element; overrides `E` and `nu` for the T3 element `id` |
 | `hyperelastic` | optional, once, no arguments; enables the finite-strain plane-stress compressible neo-Hookean path; cannot be combined with `plastic` or `expansion` |
@@ -163,6 +164,25 @@ A small solver residual cannot detect this error. Check mesh convergence against
 an analytical or mixed-formulation reference. For nearly incompressible
 materials consider a mixed displacement-pressure element, which this solver
 does not provide.
+
+## Linear axisymmetric elasticity
+
+Add a single `axisymmetric` line and omit `thickness`. Coordinates are `(r, z)` =
+`(x, y)`; every node must satisfy `r >= 0` and every element must have a strictly
+positive centroid radius `r_c` safely above zero. The T3 formulation uses three
+interior Gauss points, the isotropic 3D constitutive matrix in
+`(eps_rr, eps_zz, eps_tt, gamma_rz)` with `eps_tt = u_r / r`, and integrates
+stiffness, loads, reactions and stresses over `2 pi` radians. Nodal forces and
+reactions are total ring forces in N. `plane_strain`, `thickness`, `plastic`,
+`plastic_element`, `mazars`, `at2`, `at2_spectral`, `at2_crack`, `at2_platen`,
+`hyperelastic`, `friction` and `expansion` are refused together with
+`axisymmetric`. The only zero-strain motion of an axisymmetric body is a uniform
+axial translation, so the support check requires every connected part group to
+have at least one fixed `z` dof. The output uses `# hypothesis axisymmetric`,
+the node columns `r_m z_m ur_m uz_m rr_N rz_N`, the element header
+`# element id srr_Pa szz_Pa stt_Pa srz_Pa von_mises_Pa` (stresses at `r_c`),
+and `# equilibrium sum_fr_N ... sum_fz_N ...`; `sum_fz_N` closes to zero while
+`sum_fr_N` equals the integrated hoop-stress resultant `integral sigma_tt/r dV`.
 
 ## Output
 

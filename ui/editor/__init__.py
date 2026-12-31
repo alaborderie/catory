@@ -6,6 +6,7 @@ from .gmsh22 import (
 from .model import (
     DEFAULT_HYPOTHESIS, HYPOTHESES, HYPOTHESIS_FORMAT_VERSION, import_gmsh,
     BODY_FORCE_FORMAT_VERSION, BodyForce,
+    THERMAL_FORMAT_VERSION, ThermalLoad,
     EdgePressure, PRESSURE_FORMAT_VERSION,
     MaterialAssignment, MATERIAL_FORMAT_VERSION,
     AXES, Constraint, EditorError, EditorModel, ElasticMaterial, FORMAT_NAME,
@@ -37,6 +38,7 @@ __all__ = [
     "EDITS_FORMAT_NAME", "EDITS_FORMAT_VERSION", "EditError",
     "apply_operations", "edit_command", "load_operations",
     "BODY_FORCE_FORMAT_VERSION", "BodyForce",
+    "THERMAL_FORMAT_VERSION", "ThermalLoad",
     "EdgePressure", "PRESSURE_FORMAT_VERSION",
     "MaterialAssignment", "MATERIAL_FORMAT_VERSION",
     "AXES", "Constraint", "EditorError", "EditorModel", "ElasticMaterial",

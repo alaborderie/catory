@@ -292,6 +292,7 @@ def _differences(expected, actual):
         "charges": expected.forces != actual.forces,
         "pressions": expected.pressures != actual.pressures,
         "forces volumiques": expected.body_forces != actual.body_forces,
+        "chargement thermique": expected.thermal_load != actual.thermal_load,
         "groupes": expected.groups != actual.groups,
     }
     changes = [label for label, changed in fields.items() if changed]

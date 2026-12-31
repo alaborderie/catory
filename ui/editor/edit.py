@@ -88,6 +88,33 @@ def _fields(entry, required, optional=(), nullable=()):
             raise EditError(f"type invalide pour {key}")
 
 
+def _thermal_temperatures(raw):
+    """Convertit les clés JSON textuelles d'un champ nodal en entiers."""
+    if isinstance(raw, dict):
+        converted = {}
+        for key, value in raw.items():
+            if type(key) is int:
+                node = key
+            elif isinstance(key, str):
+                if not key or not key.isascii() or not key.isdigit():
+                    raise EditError("clé de température invalide")
+                try:
+                    node = int(key)
+                except (ValueError, OverflowError):
+                    raise EditError("clé de température invalide") from None
+                if str(node) != key:
+                    raise EditError("clé de température invalide")
+            else:
+                raise EditError("clé de température invalide")
+            if node in converted:
+                raise EditError(f"température en double pour le nœud {node}")
+            converted[node] = value
+        return converted
+    if isinstance(raw, bool) or raw is None or isinstance(raw, str):
+        raise EditError("températures : nombre, objet ou liste attendu")
+    return raw
+
+
 def _apply_one(target, op, entry):
     if op == "set_material":
         _fields(entry, ("E_Pa", "nu"))
@@ -159,6 +186,24 @@ def _apply_one(target, op, entry):
             gx_m_s2=entry.get("gx_m_s2", 0.0),
             gy_m_s2=entry.get("gy_m_s2", -9.81),
             group=entry.get("group"))
+    elif op == "set_thermal_load":
+        allowed = {"alpha_per_K", "reference_temperature_K", "temperatures",
+                   "temperatures_K", "nodal_temperatures_K", "temperature_K"}
+        keys = set(entry) - {"op"}
+        temp_keys = keys & {"temperatures", "temperatures_K",
+                            "nodal_temperatures_K", "temperature_K"}
+        if (not {"alpha_per_K", "reference_temperature_K"}.issubset(keys)
+                or len(temp_keys) != 1 or not keys.issubset(allowed)):
+            raise EditError(
+                "clés attendues : alpha_per_K, reference_temperature_K et "
+                "temperatures (ou temperatures_K)")
+        raw = entry[next(iter(temp_keys))]
+        target.set_thermal_load(
+            entry["alpha_per_K"], entry["reference_temperature_K"],
+            _thermal_temperatures(raw))
+    elif op == "clear_thermal_load":
+        _fields(entry, ())
+        target.clear_thermal_load()
     elif op == "assign_material":
         _fields(entry, ("group", "E_Pa", "nu"))
         target.assign_material(entry["group"], entry["E_Pa"], entry["nu"])
