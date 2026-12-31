@@ -42,6 +42,7 @@ Statements may come in any order. SI units: m, N, Pa.
 | `at2 Gc ell eta` | [Isotropic AT2 fracture](AT2.md), Gc > 0 in J/m², ell > 0 in m, 0 < eta < 1 |
 | `at2_spectral Gc ell eta` | [Spectral AT2 fracture](AT2.md), same parameters as `at2`, requires 0 ≤ ν < 0.5 in every element. Choose one AT2 law. |
 | `at2_platen NODE UY` | [Frictionless upper stop](AT2.md#unilateral-loading) for spectral AT2. At fraction f, vertical displacement ≤ f UY (m). |
+| `at2_stability` | optional, once, no argument; [stability check and branch switch](#spectral-at2-stability-control) for spectral AT2. |
 | `at2_crack NODE` | optional fully damaged seed, once per node, requires either AT2 law |
 | `mazars K0 AT BT AC BC` | optional, once; enables local plane-stress Mazars damage for every element, `K0 > 0`, `AT, BT, AC, BC >= 0`; `AC` may exceed 1; cannot be combined with `plastic`, `hyperelastic`, `expansion` or `friction` |
 | `friction NODE GAP_M MU` | optional, once per node; nodal unilateral Coulomb contact against the horizontal rigid plane at `y = y_node - GAP_M`, `GAP_M >= 0`, `MU >= 0`; enables the friction contact path |
@@ -915,6 +916,52 @@ component's right-hand side; after the restarts `1e-8` is accepted. Either limit
 to `1.5e-14 || |K||u| + |f| ||`, an estimate of what rounding alone produces, which
 matters when the right-hand side is only noise (a prescribed rigid motion).
 
+## Spectral AT2 stability control
+
+The default spectral AT2 solve accepts any state that is stationary for
+mechanics and damage, including a saddle point. The line `at2_stability` adds a
+check after each accepted fraction. Without the line, stdout is unchanged.
+
+The check looks for negative curvature of the coupled energy at the converged
+state. Damage increments are restricted to be non-negative, and zero where
+`d = 1` or where the accepted bound is active with a positive gradient. A power
+iteration on the damage Schur complement raises the curvature ratio
+`x' Kdu inverse(Kuu) Kud x / (x' Kdd x)` from three fixed seeds, using one
+sparse mechanical solve and Gauss-Seidel sweeps on `Kdd` per step. A ratio
+above `1 + 1e-6` is a descent direction of the quadratic model.
+
+When it is found, the solver adds that direction to the state, scaled to a
+largest damage increment of 1/64, and runs the usual alternation again with
+all its checks. The damage of the unstable state becomes the lower bound, so no
+node heals below it. The new state is kept only if the elastic plus fracture
+energy minus the work of the applied forces drops by more than
+`1e-9 max(1, |energy|)` J. It is then searched again, up to 4 switches. The
+fraction is refused with `stability control refused` when the alternation fails
+after a detection, when the energy does not drop, or when an instability
+remains after 4 switches.
+
+The output gains comment records after the `at2_element` records:
+
+```
+# at2_stability step outcome switches curvature_ratio potential_J detected_ratio potential_before_J
+# at2_stability 1 not_detected 1 0.93 151.7507 1.07 151.7578
+```
+
+`outcome` is always `not_detected`. It does not mean the state is stable:
+
+- the power iteration can stall on another mode and miss a negative one;
+- the curvature uses the semismooth tangent, which is an average where a
+  principal strain or the trace is zero;
+- closed `at2_platen` contacts are held closed during the search;
+- the switched state is stationary, has lower energy, and the search finds no
+  further instability there; it is not proven to be a local minimum or the lowest
+  branch;
+- the lower bound of a switch is the converged unstable state, as if loading
+  had reached it before branching.
+
+A fraction that fails to converge in the first place still fails. The check
+runs only on accepted states.
+
 ## Limits
 
 - A small residual is not a small error: on ill-conditioned models (slender parts,
@@ -1042,12 +1089,13 @@ convergence order.
 
 The six-level study was replayed with `blood build` of the sources listed in
 `results.json`: `workspace.blood`, `fem/` and `plane/src/`, with the direct solver and
-the parallel PCG merged (SHA-256 of paths, lengths and contents `c1ad589c14485d5a...`;
-executable `5167b37eee98b530...`). A test fails when the sources no longer match the
-recorded hash. Every physical value is bit-identical to the previous record on sources
+the parallel PCG merged (SHA-256 of paths, lengths and contents `bb320ad9fa3416e9...`;
+executable `174130efe281c6a9...`). A test fails when the sources no longer match the
+recorded hash. Every physical value is bit-identical to the records on sources
+`c1ad589c...` ([archived replay](validation/history/results-c1ad589c.json)) and
 `a5ae2b19...`, archived as the
 [earlier six-level study](validation/history/results-a5ae2b19.json). The replay ran on a
-shared machine, so the tables below keep the timings and memory of the archived record.
+shared machine, so the tables below keep the timings and memory of the `a5ae2b19...` record.
 The combined 256 and 512 run was not replayed: it stays on sources `a5ae2b19...`
 (executable `b9d3893672450242...`). Both reports record
 `requested_thread_environment`; this field records the requested settings, not the

@@ -1,0 +1,380 @@
+{
+ "schema": "h8_bisect3_newer_solver_rerun_v1",
+ "scope": "rerun of the bisect-3 input with a solver newer than the frozen one, called directly; not the frozen-plan launch. The refusal in bisect3_refusal.json stands. No spatial, validation or general convergence claim.",
+ "provenance": {
+  "solver_commit": "3a97c5ab65362e4c245b483ee92e8d1e8256a036",
+  "solver_tree_clean": true,
+  "at2_spectral_sha256": "828790a164022b7116337d8252aa739a74f4c129948261b1ad82029a02923502",
+  "binary_sha256": "5167b37eee98b530bca80df88c54a505e32029b1523bbed84ae983f5b0ee58b3",
+  "frozen_binary_sha256": "505ba9a60bdb5f93c0364e49aeea02daaa0716454e07e3d4bd43d19d5ce54d38",
+  "command": "plane --direct /dev/stdin < model.txt",
+  "input_sha256": "e578f8d07063e9bb176aaece1dce79a21f5ff9a2fd24a7ff3e69df64c7b871af",
+  "stdout_sha256": "f125e8ba109e8f82b20778423d17f9ce1e3c6347c6db93f574f6c6794ad92c7e",
+  "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "returncode": 0,
+  "started_utc": "2026-12-31T14:49:04Z",
+  "bisect2_stdout_sha256": "04afac83b4fe3fe6caec5f11c6b41ca014c9ced717216a084cb8c25ee4b3be00",
+  "bisect1_proof_sha256": "2dd3757ac60901e07f02ee092357c627d11b725848ead4acd064c3f77f7dfb5f",
+  "bisect2_proof_sha256": "158bacac4d56407f43b55ea87bc9b96ee293353ea7d424e900343b07d7ac7643",
+  "refusal_record_sha256": "fc6a24831628b60ff64dc9af1fb53ae2d79b3fce77fabf752d8080e9c62d1076"
+ },
+ "frozen_protocol_unchanged": {
+  "mechanical_residual_max": 1e-10,
+  "damage_residual_max": 1e-09,
+  "stability_relative_tolerance": 0.05,
+  "convergence_relative_tolerance": 0.01,
+  "prefix_abs_force_N": 1e-06,
+  "prefix_abs_cmod_m": 1e-12,
+  "prefix_abs_energy_J": 1e-09,
+  "prefix_relative_tolerance": 1e-09,
+  "target_grid_resolution": 0.00625,
+  "thresholds_modified": false
+ },
+ "solve": {
+  "steps": 27,
+  "residuals": {
+   "max_mechanical_residual": 9.840697786650534e-11,
+   "max_damage_residual": 9.955551876428236e-11,
+   "max_abs_force_imbalance_N": 4.490630090003833e-11,
+   "max_tensile_pad_N": 0.0,
+   "min_pad_gap_m": 0.0
+  },
+  "irreversibility": {
+   "damage_non_decreasing": true,
+   "damage_decrease_count": 0,
+   "max_damage_decrease": 0.0
+  },
+  "total_alternations": 1840,
+  "final": {
+   "force_N": 1081.350376808502,
+   "cmod_m": 4.157387664985973e-05,
+   "elastic_J": 0.016679091233920865,
+   "fracture_J": 0.02285989340350333,
+   "work_trapezoid_J": 0.04117231570626691,
+   "work_gap_J": 0.001633331068842711,
+   "max_damage": 1.0
+  }
+ },
+ "history_fractions_force_N": [
+  [
+   0.05,
+   155.2838652753877
+  ],
+  [
+   0.1,
+   310.3392498518455
+  ],
+  [
+   0.15,
+   464.93332927601404
+  ],
+  [
+   0.2,
+   618.8243128106648
+  ],
+  [
+   0.25,
+   771.7562250392527
+  ],
+  [
+   0.3,
+   923.4526888634867
+  ],
+  [
+   0.35,
+   1073.6091518087978
+  ],
+  [
+   0.4,
+   1221.882729678648
+  ],
+  [
+   0.45,
+   1367.8783689231846
+  ],
+  [
+   0.5,
+   1511.1291997980388
+  ],
+  [
+   0.55,
+   1651.0672178049838
+  ],
+  [
+   0.6,
+   1786.977167958487
+  ],
+  [
+   0.65,
+   1917.9199599472463
+  ],
+  [
+   0.7,
+   2042.5953722921745
+  ],
+  [
+   0.75,
+   2159.062701707184
+  ],
+  [
+   0.8,
+   2264.081696981505
+  ],
+  [
+   0.85,
+   2351.0851715086756
+  ],
+  [
+   0.9,
+   2398.391638631648
+  ],
+  [
+   0.90625,
+   2396.9532763746006
+  ],
+  [
+   0.9125,
+   2390.5729373951867
+  ],
+  [
+   0.91875,
+   2370.1163210857558
+  ],
+  [
+   0.925,
+   1256.2318561277912
+  ],
+  [
+   0.93125,
+   1248.8744893253502
+  ],
+  [
+   0.9375,
+   1243.499608225991
+  ],
+  [
+   0.94375,
+   1238.4614506502949
+  ],
+  [
+   0.95,
+   1232.6805266409856
+  ],
+  [
+   1.0,
+   1081.350376808502
+  ]
+ ],
+ "prefix_up_to_0_90": {
+  "vs_baseline": {
+   "fractions": [
+    0.05,
+    0.1,
+    0.15,
+    0.2,
+    0.25,
+    0.3,
+    0.35,
+    0.4,
+    0.45,
+    0.5,
+    0.55,
+    0.6,
+    0.65,
+    0.7,
+    0.75,
+    0.8,
+    0.85,
+    0.9
+   ],
+   "metrics": {
+    "force_N": {
+     "samples": 18,
+     "max_abs_difference": 4.2265583033440635e-08,
+     "max_relative_difference": 1.797705312630562e-11,
+     "max_normalised_change": 1.797705312630562e-11,
+     "violations": 0,
+     "pass": true
+    },
+    "cmod_m": {
+     "samples": 18,
+     "max_abs_difference": 2.1495663322240732e-16,
+     "max_relative_difference": 7.66153398087202e-12,
+     "max_normalised_change": 7.66153398087202e-12,
+     "violations": 0,
+     "pass": true
+    },
+    "elastic_J": {
+     "samples": 18,
+     "max_abs_difference": 3.382467916868137e-13,
+     "max_relative_difference": 1.0973380777350107e-11,
+     "max_normalised_change": 1.0973380777350107e-11,
+     "violations": 0,
+     "pass": true
+    },
+    "fracture_J": {
+     "samples": 18,
+     "max_abs_difference": 3.3835521190406226e-13,
+     "max_relative_difference": 1.5245635201804859e-10,
+     "max_normalised_change": 1.5245635201804859e-10,
+     "violations": 0,
+     "pass": true
+    },
+    "work_trapezoid_J": {
+     "samples": 18,
+     "max_abs_difference": 6.986078382453798e-14,
+     "max_relative_difference": 2.4400052473624024e-12,
+     "max_normalised_change": 2.4400052473624024e-12,
+     "violations": 0,
+     "pass": true
+    },
+    "work_gap_J": {
+     "samples": 18,
+     "max_abs_difference": 6.987596265495277e-14,
+     "max_relative_difference": 1.4794094126062509e-08,
+     "max_normalised_change": 1.4794094126062509e-08,
+     "violations": 0,
+     "pass": true
+    }
+   },
+   "pass": true
+  },
+  "vs_bisect2_old_solver": {
+   "fraction_count": 18,
+   "max_abs_difference": {
+    "force_N": 4.2265583033440635e-08,
+    "cmod_m": 2.1495663322240732e-16,
+    "elastic_J": 3.382467916868137e-13,
+    "fracture_J": 3.3835521190406226e-13,
+    "work_trapezoid_J": 6.986078382453798e-14,
+    "work_gap_J": 6.987596265495277e-14,
+    "damage": 4.2405079447860317e-11
+   }
+  }
+ },
+ "common_fractions_vs_bisect2": {
+  "fraction_count": 23,
+  "max_abs_difference": {
+   "force_N": 0.12138358728589083,
+   "cmod_m": 6.023049161537329e-10,
+   "elastic_J": 1.731839489871323e-06,
+   "fracture_J": 4.6156723331469696e-06,
+   "work_trapezoid_J": 0.00010590858236483869,
+   "work_gap_J": 0.000101035393868458,
+   "damage": 0.010772571055079727
+  }
+ },
+ "localization": {
+  "dominant_drop": {
+   "status": "present",
+   "present": true,
+   "ambiguous": false,
+   "before_fraction": 0.91875,
+   "after_fraction": 0.925,
+   "before_force_N": 2370.1163210857558,
+   "after_force_N": 1256.2318561277912,
+   "drop_N": 1113.8844649579646,
+   "relative_drop": 0.46997037868913183,
+   "grid_resolution": 0.00625,
+   "inside_window": true,
+   "grid_resolution_within_target": true,
+   "candidate_count": 9,
+   "quasi_tie_count": 0
+  },
+  "all_levels_inside_window_and_target_reached": true
+ },
+ "acceptance": {
+  "peak_at_boundary": false,
+  "max_gap_rel_stored_over_path": 0.04316217674728759,
+  "max_gap_rel_stored_signed_at_max": 0.04316217674728759,
+  "max_gap_rel_stored_fraction": 0.925,
+  "global_gap_within_5pct": true,
+  "max_gap_rel_stored_before_or_at_peak": 0.0005170258142661473,
+  "max_gap_rel_stored_before_or_at_peak_signed": -0.0005170258142661473,
+  "max_gap_rel_stored_before_or_at_peak_fraction": 0.9,
+  "prepeak_gap_within_0_1pct": true
+ },
+ "pair_bisect2_to_bisect3": {
+  "previous_level": "bisect-2",
+  "next_level": "bisect-3",
+  "both_drops_present": true,
+  "bracket_nested": true,
+  "previous_bracket": [
+   0.9125,
+   0.925
+  ],
+  "next_bracket": [
+   0.91875,
+   0.925
+  ],
+  "amplitude": {
+   "previous_drop_N": 1134.4620748206266,
+   "next_drop_N": 1113.8844649579646,
+   "abs_difference_N": 20.57760986266203,
+   "relative_difference": 0.018138649426350916,
+   "normalised_change": 0.018138649426350916,
+   "stability_pass": true,
+   "convergence_pass": false
+  },
+  "normalised_changes": {
+   "force_N": 9.662514661906726e-05,
+   "cmod_m": 1.5970557851949965e-05,
+   "elastic_J": 9.662514418333936e-05,
+   "fracture_J": 0.00023606241400348865,
+   "work_trapezoid_J": 0.0027559946685969785,
+   "work_gap_J": 0.06354322462399582,
+   "dominant_drop": 0.018138649426350916
+  },
+  "stability_pass": false,
+  "convergence_pass": false,
+  "common_fraction_stability": {
+   "relative_tolerance": 0.05,
+   "pass": false,
+   "failing_fields": {
+    "work_gap_J": {
+     "samples": 23,
+     "max_abs_difference": 0.000101035393868458,
+     "max_relative_difference": 0.06354322462399582,
+     "max_normalised_change": 0.06354322462399582,
+     "violations": 4,
+     "pass": false
+    }
+   }
+  },
+  "common_fraction_convergence": {
+   "relative_tolerance": 0.01,
+   "pass": false,
+   "failing_fields": {
+    "work_gap_J": {
+     "samples": 23,
+     "max_abs_difference": 0.000101035393868458,
+     "max_relative_difference": 0.06354322462399582,
+     "max_normalised_change": 0.06354322462399582,
+     "violations": 4,
+     "pass": false
+    }
+   }
+  }
+ },
+ "recorded_earlier_pairs": {
+  "baseline->bisect-1": {
+   "source": "bisect2_proof.json",
+   "stability_pass": false,
+   "convergence_pass": false
+  },
+  "bisect-1->bisect-2": {
+   "source": "bisect2_proof.json",
+   "stability_pass": false,
+   "convergence_pass": false
+  }
+ },
+ "frozen_verdict": {
+  "levels_from_two_solver_versions": true,
+  "prefix_agreement_up_to_0_90_pass": true,
+  "localization_pass": true,
+  "stability_pass": false,
+  "convergence_pass": false,
+  "global_pass": false,
+  "thresholds_or_protocol_changed": false
+ }
+}

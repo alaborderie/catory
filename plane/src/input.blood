@@ -44,6 +44,7 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
         at2_initial: Vec.new(),
         at2_platen_nodes: Vec.new(),
         at2_platen_uy: Vec.new(),
+        at2_stability: false,
         thickness: 0.0,
         young: 0.0,
         poisson: 0.0,
@@ -181,6 +182,10 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
                 fail fem.InputError.Line { line, reason: "at2_spectral requires Gc > 0, length > 0 and 0 < eta < 1" }
             }
             model.has_at2_spectral = true
+        } else if f[0] == "at2_stability" {
+            fem.expect(line, f, 1, "at2_stability")?
+            if model.at2_stability { fail fem.InputError.Line { line, reason: "at2_stability is given twice" } }
+            model.at2_stability = true
         } else if f[0] == "at2_crack" {
             fem.expect(line, f, 2, "at2_crack NODE")?
             let node = fem.id(line, f[1])?
@@ -488,6 +493,9 @@ pub fn parse(text: str) -> Model fails { fem.InputError } {
                 fail fem.InputError.Model { reason: "axisymmetric element $shown has a non-positive or too small centroid radius r_c" }
             }
         }
+    }
+    if model.at2_stability && !model.has_at2_spectral {
+        fail fem.InputError.Model { reason: "'at2_stability' requires 'at2_spectral'" }
     }
     if !pending_at2_platen.is_empty() && !model.has_at2_spectral {
         fail fem.InputError.Model { reason: "'at2_platen' requires 'at2_spectral'" }

@@ -1,0 +1,307 @@
+namespace plane;
+
+// Opt-in search for negative curvature of the coupled spectral AT2 energy
+// at a converged state (`at2_stability` in the model file).
+//
+// With H = [[Kuu, Kud], [Kdu, Kdd]] and Kuu positive definite, a damage
+// increment x with the displacement increment -inverse(Kuu) Kud x has
+//
+//   curvature = x' Kdd x - x' Kdu inverse(Kuu) Kud x,
+//
+// so it is negative exactly when the ratio
+// x' Kdu inverse(Kuu) Kud x / (x' Kdd x) exceeds one. Increments are
+// restricted to the admissible cone: x >= 0, and x = 0 where d = 1 or where
+// the accepted lower bound is active with a positive damage gradient. The
+// ratio is raised by a cone-projected power iteration: one mechanical solve
+// with the existing linear solver and one projected Gauss-Seidel solve with
+// Kdd per step, on sparse matrices only.
+//
+// A direction with ratio above one is a descent witness for the quadratic
+// model built from the semismooth tangent. Finding none proves nothing: the
+// iteration starts from three fixed seeds, can stall on another mode and
+// ignores closed platen contacts opening. The only negative outcome is
+// therefore "not detected".
+
+/// Curvature ratio above one by this much counts as a detected instability.
+const AT2_STABILITY_MARGIN: f64 = 1e-6
+
+/// Cap of power steps from each seed.
+const AT2_STABILITY_MAX_ITERATIONS: u64 = 100
+
+/// Cap of projected Gauss-Seidel sweeps of one power step.
+const AT2_STABILITY_MAX_SWEEPS: u64 = 200
+
+/// Relative damage gradient above which an active lower bound admits no
+/// increase at second order.
+const AT2_STABILITY_ACTIVE_TOL: f64 = 1e-8
+
+pub struct At2Instability {
+    detected: bool,
+    /// Largest curvature ratio found.
+    ratio: f64,
+    /// Admissible nodal damage increment of that ratio, largest entry one.
+    damage: Vec<f64>,
+    /// Matching displacement increment -inverse(Kuu) Kud x.
+    displacement: Vec<f64>,
+}
+
+struct At2StabilitySystem {
+    /// Physical positive stress of each element, d sigma / d g.
+    positive_stress: Vec<[f64; 3]>,
+    /// Derivative of the element mean degradation by its three nodal values.
+    slope: Vec<[f64; 3]>,
+    mechanical: fem.Csr,
+    damage: fem.Csr,
+    diagonal: Vec<f64>,
+    cone: Vec<bool>,
+}
+
+fn at2_stability_system(
+    model: Model, triangles: [Triangle], parameters: [At2Parameters], mean_g: [f64],
+    tangents: [[f64; 9]], u: [f64], d: [f64], lower: [f64], eta: f64,
+) -> At2StabilitySystem fails { At2SpectralError } {
+    let nodes = model.nodes()
+    let elements = model.elements()
+    let mechanical = at2_spectral_assemble_tangent(model, triangles, mean_g, tangents)?
+    let damage = fem.pattern(nodes, model.conn.view_of(), 3, 1)
+    let gradient = fem.zeros(nodes)
+    let terms = fem.zeros(nodes)
+    let positive_stress: Vec<[f64; 3]> = Vec.with_capacity(elements)
+    let slope: Vec<[f64; 3]> = Vec.with_capacity(elements)
+    for e in 0..elements {
+        let strain = at2_spectral_strain(model, e, u)?
+        let young = model.element_young[e]
+        let poisson = model.element_poisson[e]
+        // sigma(g) = g sigma+ + sigma-, so two degradations isolate sigma+.
+        let whole = at2_spectral_split(young, poisson, strain, 1.0, e)?
+        let half = at2_spectral_split(young, poisson, strain, 0.5, e)?
+        let stress = [0.0f64; 3]
+        for i in 0..3u64 {
+            stress[i] = at2_spectral_checked(
+                2.0 * (whole.stress[i] - half.stress[i]), "AT2 stability positive stress",
+            )?
+        }
+        positive_stress.push(stress)
+        let local = [model.conn[3 * e], model.conn[3 * e + 1], model.conn[3 * e + 2]]
+        let local_d = [d[local[0]], d[local[1]], d[local[2]]]
+        let remaining = 3.0 - local_d[0] - local_d[1] - local_d[2]
+        let part = [0.0f64; 3]
+        for i in 0..3u64 { part[i] = -(1.0 - eta) * (remaining + 1.0 - local_d[i]) / 6.0 }
+        slope.push(part)
+        let element = at2_spectral_element(triangles[e], parameters[e], local_d, e)?
+        for i in 0..3u64 {
+            gradient[local[i]] = gradient[local[i]] - element.rhs[i]
+            terms[local[i]] = terms[local[i]] + std.f64.abs(element.rhs[i])
+            for j in 0..3u64 {
+                let value = element.stiffness.m[3 * i + j]
+                damage.add(local[i], local[j], value)
+                gradient[local[i]] = gradient[local[i]] + value * local_d[j]
+                terms[local[i]] = terms[local[i]] + std.f64.abs(value * local_d[j])
+            }
+        }
+    }
+    let diagonal = fem.zeros(nodes)
+    let cone: Vec<bool> = Vec.with_capacity(nodes)
+    for node in 0..nodes {
+        for at in damage.start[node]..damage.start[node + 1] {
+            if damage.col[at] == node { diagonal[node] = damage.val[at] }
+        }
+        if !(diagonal[node] > 0.0) {
+            fail At2SpectralError.Range { what: "AT2 stability damage diagonal" }
+        }
+        let active = d[node] == lower[node]
+            && gradient[node] > AT2_STABILITY_ACTIVE_TOL * terms[node]
+        cone.push(d[node] < 1.0 && !active)
+    }
+    At2StabilitySystem { positive_stress, slope, mechanical, damage, diagonal, cone }
+}
+
+// Physical nodal force of the positive stress in one element corner.
+fn at2_stability_corner(
+    model: Model, t: Triangle, stress: [f64; 3], corner: u64,
+) -> (f64, f64) {
+    let geom = model.thickness * t.area * t.size
+    (
+        geom * (t.gx[corner] * stress[0] + t.gy[corner] * stress[2]),
+        geom * (t.gy[corner] * stress[1] + t.gx[corner] * stress[2]),
+    )
+}
+
+// Kud x.
+fn at2_stability_forces(
+    model: Model, triangles: [Triangle], system: At2StabilitySystem, x: [f64],
+) -> Vec<f64> {
+    let out = fem.zeros(model.nodes() * DIM)
+    for e in 0..model.elements() {
+        let part = system.slope[e]
+        let change = part[0] * x[model.conn[3 * e]] + part[1] * x[model.conn[3 * e + 1]]
+            + part[2] * x[model.conn[3 * e + 2]]
+        if change == 0.0 { continue }
+        for corner in 0..3u64 {
+            let (fx, fy) = at2_stability_corner(model, triangles[e], system.positive_stress[e], corner)
+            let dof = DIM * model.conn[3 * e + corner]
+            out[dof] = out[dof] + fx * change
+            out[dof + 1] = out[dof + 1] + fy * change
+        }
+    }
+    out
+}
+
+// Kdu w.
+fn at2_stability_drive(
+    model: Model, triangles: [Triangle], system: At2StabilitySystem, w: [f64],
+) -> Vec<f64> {
+    let out = fem.zeros(model.nodes())
+    for e in 0..model.elements() {
+        let work = 0.0
+        for corner in 0..3u64 {
+            let (fx, fy) = at2_stability_corner(model, triangles[e], system.positive_stress[e], corner)
+            let dof = DIM * model.conn[3 * e + corner]
+            work = work + fx * w[dof] + fy * w[dof + 1]
+        }
+        let part = system.slope[e]
+        for i in 0..3u64 {
+            let node = model.conn[3 * e + i]
+            out[node] = out[node] + part[i] * work
+        }
+    }
+    out
+}
+
+fn at2_stability_norm(system: At2StabilitySystem, x: [f64]) -> f64 {
+    let total = 0.0
+    for row in 0..x.len() {
+        for at in system.damage.start[row]..system.damage.start[row + 1] {
+            total = total + x[row] * system.damage.val[at] * x[system.damage.col[at]]
+        }
+    }
+    total
+}
+
+// Scales x to largest entry one; false when x vanishes.
+fn at2_stability_normalize(mut x: Vec<f64>) -> bool {
+    let top = 0.0
+    for i in 0..x.len() { top = std.num.max(top, x[i]) }
+    if !(top > 0.0) || !std.f64.is_finite(top) { return false }
+    for i in 0..x.len() { x[i] = x[i] / top }
+    true
+}
+
+// Minimises x' Kdd x / 2 - x' y over the cone, starting from x.
+fn at2_stability_cone_solve(system: At2StabilitySystem, y: [f64], mut x: Vec<f64>) {
+    for _ in 0..AT2_STABILITY_MAX_SWEEPS {
+        let change = 0.0
+        let top = 0.0
+        for row in 0..x.len() {
+            if !system.cone[row] { continue }
+            let sum = y[row]
+            for at in system.damage.start[row]..system.damage.start[row + 1] {
+                let column = system.damage.col[at]
+                if column != row { sum = sum - system.damage.val[at] * x[column] }
+            }
+            let next = std.num.max(0.0, sum / system.diagonal[row])
+            change = std.num.max(change, std.f64.abs(next - x[row]))
+            top = std.num.max(top, next)
+            x[row] = next
+        }
+        if change <= 1e-10 * top { break }
+    }
+}
+
+// Fixed seeds: a scattered field and the two ramps along x.
+fn at2_stability_seed(model: Model, cone: [bool], seed: u64) -> Vec<f64> {
+    let nodes = model.nodes()
+    let low = model.coords[0]
+    let high = model.coords[0]
+    for node in 0..nodes {
+        low = std.num.min(low, model.coords[DIM * node])
+        high = std.num.max(high, model.coords[DIM * node])
+    }
+    let out = fem.zeros(nodes)
+    for node in 0..nodes {
+        if !cone[node] { continue }
+        let ramp = (model.coords[DIM * node] - low) / (high - low)
+        out[node] = if seed == 0 {
+            0.1 + (((node + 1) * 7919) % 1009).to_f64() / 1009.0
+        } else if seed == 1 {
+            ramp
+        } else {
+            1.0 - ramp
+        }
+    }
+    out
+}
+
+/// Searches the admissible damage cone at the converged state `(u, d)` for a
+/// curvature ratio above one. `parameters` carry the positive energy density of
+/// `u`, `mean_g` and `tangents` belong to `(u, d)`, `lower` is the accepted
+/// damage bound of the state and `fixed` its mechanical constraints.
+fn at2_stability_probe(
+    model: Model, triangles: [Triangle], method: fem.Method, plan: fem.Plan,
+    stiffness_factor: fem.Wide, parameters: [At2Parameters], mean_g: [f64],
+    tangents: [[f64; 9]], u: [f64], d: [f64], lower: [f64], fixed: [bool],
+    eta: f64, fraction: f64,
+) -> At2Instability needs { std.tasks.Tasks } fails { At2SpectralError } {
+    let nodes = model.nodes()
+    let dofs = nodes * DIM
+    let system = at2_stability_system(
+        model, triangles, parameters, mean_g, tangents, u, d, lower, eta,
+    )?
+    let zero = fem.zeros(dofs)
+    let best = At2Instability {
+        detected: false, ratio: 0.0, damage: fem.zeros(nodes), displacement: fem.zeros(dofs),
+    }
+    for seed in 0..3u64 {
+        let x = at2_stability_seed(model, system.cone.view_of(), seed)
+        if !at2_stability_normalize(mut x) { continue }
+        let previous = 0.0
+        for step in 0..AT2_STABILITY_MAX_ITERATIONS {
+            let force = at2_stability_forces(model, triangles, system, x.view_of())
+            let loaded = false
+            for i in 0..dofs {
+                if !fixed[i] && force[i] != 0.0 { loaded = true }
+            }
+            if !loaded { break }
+            let solution = try {
+                fem.solve_planned(
+                    system.mechanical, fixed, zero.view_of(), force.view_of(),
+                    stiffness_factor, method, plan,
+                )?
+            } catch {
+                err => fail At2SpectralError.Stability {
+                    fraction, reason: "curvature search linear solve failed: ${fem.describe_solve(err)}",
+                },
+            }
+            let work = 0.0
+            for i in 0..dofs {
+                if !fixed[i] { work = work + force[i] * solution.u[i] }
+            }
+            let norm = at2_stability_norm(system, x.view_of())
+            if !(norm > 0.0) { break }
+            let ratio = at2_spectral_checked(work / norm, "AT2 stability curvature ratio")?
+            if ratio > best.ratio {
+                best.ratio = ratio
+                for node in 0..nodes { best.damage[node] = x[node] }
+                for i in 0..dofs {
+                    best.displacement[i] = if fixed[i] { 0.0 } else { -solution.u[i] }
+                }
+            }
+            let settled = std.f64.abs(ratio - previous)
+            if best.ratio > 1.0 + AT2_STABILITY_MARGIN {
+                // A few more steps sharpen the direction of the switch.
+                if settled <= 1e-3 * ratio || step >= 10 {
+                    best.detected = true
+                    return best
+                }
+            } else if settled <= 1e-6 * ratio {
+                break
+            }
+            previous = ratio
+            let drive = at2_stability_drive(model, triangles, system, solution.u.view_of())
+            at2_stability_cone_solve(system, drive.view_of(), mut x)
+            if !at2_stability_normalize(mut x) { break }
+        }
+    }
+    best.detected = best.ratio > 1.0 + AT2_STABILITY_MARGIN
+    best
+}

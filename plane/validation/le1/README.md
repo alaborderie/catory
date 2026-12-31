@@ -102,9 +102,11 @@ quantity is unchanged. The largest gap between a printed free component and its
 reconstructed value, divided by the norm of the pressure resultant, is 1.69e-15.
 The replay requests one thread (`CATORY_THREADS=1`, `BLOOD_THREADS=1`) and ran on
 a shared machine: the wall and CPU times recorded in it are not a performance
-measurement. The previous replay, on sources `a5ae2b19...`, left both variables
+measurement. The replay on sources `a5ae2b19...`, left both variables
 unset and is archived as
 [`history/le1-replay-a5ae2b19.json`](../history/le1-replay-a5ae2b19.json).
+The replay on sources `c1ad589c...`, before the AT2 stability control, is archived as
+[`history/le1-replay-c1ad589c.json`](../history/le1-replay-c1ad589c.json).
 The earlier replay on sources `c4380be4...`
 is kept privately and is not linked here. The older replay on sources `ab2ec602...` is archived as
 [`history/le1-replay-ab2ec602.json`](../history/le1-replay-ab2ec602.json).

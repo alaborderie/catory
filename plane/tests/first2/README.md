@@ -278,8 +278,9 @@ actuel. Une évolution ultérieure de ces fichiers ne demande donc rien.
 | `plane/src/mechanism.blood` | `2e0a2cfd72941a01615628a87e1ae86c8fc86d999edac820de5f7ba624ab2ae9` |
 | `plane/src/model.blood` | `aa462cebb6b9f557fc76c58eb4a8f4da1da5a2a63d7384d9cc30e1cf47ec965f` |
 
-Deux sources ajoutées depuis sont retirées de la vue :
-`plane/src/axisymmetric.blood` et `plane/src/axisymmetric_tests.blood`.
+Trois sources ajoutées depuis sont retirées de la vue :
+`plane/src/at2_stability.blood`, `plane/src/axisymmetric.blood` et
+`plane/src/axisymmetric_tests.blood`.
 Le manifeste les liste dans `restored_to_pinned_sources` et
 `removed_later_sources`. L'arbre obtenu doit avoir l'empreinte épinglée :
 tout autre changement ou ajout est refusé. Deux contenus connus ne sont pas
