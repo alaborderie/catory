@@ -65,6 +65,8 @@ from .frame_modal import (FrameModalMember2D, FrameModalResult2D, FrameMode2D,
 from .frame_modal3d import (FrameModalMember3D, FrameModalResult3D,
                             FrameMode3D, solve_frame_modal_3d)
 from .gmsh import read_gmsh
+from .gmsh_elements import (GmshHigherOrderMesh, read_gmsh_h8, read_gmsh_q4,
+                            read_gmsh_q8, read_gmsh_t10, read_gmsh_t6)
 from .h8 import H8Result, MeshH8, box_h8, solve_h8
 from .harmonic import (HarmonicResult, HarmonicStep, solve_harmonic_2d,
                        solve_harmonic_3d)
@@ -96,6 +98,11 @@ from .plastic import PlasticHistory, PlasticMaterial, PlasticState, PlasticStep
 from .q4 import MeshQ4, Q4Result, rectangle_q4, solve_q4
 from .q8 import MeshQ8, Q8Result, q4_to_q8, solve_q8
 from .quality import ElementQuality, MeshQualityReport, mesh_quality
+from .quality_elements import (HigherOrderElementQuality,
+                               HigherOrderMeshQuality,
+                               mesh_quality_element, mesh_quality_h8,
+                               mesh_quality_q4, mesh_quality_q8,
+                               mesh_quality_t6, mesh_quality_t10)
 from .results import (At2ElementRecord, At2FractionRecord, At2NodeRecord,
                       ConvectionResult, FractionRecord, FrictionFractionRecord,
                       FrictionNodeRecord, HyperelasticFractionRecord,
@@ -175,8 +182,10 @@ __all__ = [
     "FrameModalResult3D", "FrameMode2D", "FrameMode3D",
     "FrameResult2D", "FrameResult3D",
     "FrictionFractionRecord",
-    "FrictionNodeRecord", "H8BucklingMode", "H8BucklingResult",
+    "FrictionNodeRecord", "GmshHigherOrderMesh",
+    "H8BucklingMode", "H8BucklingResult",
     "H8ModalResult", "H8ModeShape", "H8Result",
+    "HigherOrderElementQuality", "HigherOrderMeshQuality",
     "HARMONIC_DOF_LIMIT", "HarmonicQ4H8Result", "HarmonicQ4H8Step",
     "HarmonicQ8Result", "HarmonicQ8Step", "HarmonicResult", "HarmonicStep",
     "HarmonicT10Result", "HarmonicT10Step", "HarmonicT6Result",
@@ -217,9 +226,13 @@ __all__ = [
     "TrussModalResult", "TrussMode", "TrussResult",
     "MAX_FREE_DOFS", "MAX_FREQUENCIES",
     "box", "box_h8",
-    "element_principal_stresses", "mesh_quality",
+    "element_principal_stresses", "mesh_quality", "mesh_quality_element",
+    "mesh_quality_h8", "mesh_quality_q4", "mesh_quality_q8",
+    "mesh_quality_t6", "mesh_quality_t10",
     "modal_2d_from_model", "modal_3d_from_model", "nodal_stress_average",
     "principal_stresses_2d", "principal_stresses_3d", "read_gmsh",
+    "read_gmsh_h8", "read_gmsh_q4", "read_gmsh_q8", "read_gmsh_t10",
+    "read_gmsh_t6",
     "q4_to_q8", "rectangle", "rectangle_q4", "solve_buckling_2d",
     "solve_buckling_3d", "solve_buckling_h8", "solve_buckling_q4",
     "solve_buckling_q8", "solve_buckling_t10", "solve_buckling_t6",
