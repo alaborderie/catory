@@ -88,6 +88,7 @@ LATER_REPLACED_SOURCES = (
     "fem/parallel.blood",
     "fem/solve.blood",
     "fem/sparse.blood",
+    "fem/wide.blood",
     "plane/src/at2_spectral.blood",
     "plane/src/at2_spectral_tests.blood",
     "plane/src/input.blood",
@@ -98,6 +99,7 @@ LATER_REPLACED_SOURCES = (
     "plane/src/plastic_tests.blood",
 )
 LATER_ADDED_SOURCES = (
+    "fem/solve_tests.blood",
     "plane/src/at2_stability.blood",
     "plane/src/axisymmetric.blood",
     "plane/src/axisymmetric_tests.blood",
@@ -174,6 +176,9 @@ PINNED_SHA256 = {
     ),
     "fem/sparse.blood": (
         "409f31cf83c8f778152cc9ba1adde5e8cbb8e36b655dd947b010c12a0583fbb5"
+    ),
+    "fem/wide.blood": (
+        "404084adea2109cc846856e0f774010b457bbaedba287955e6a67dba22a31f75"
     ),
     "plane/src/at2_spectral.blood": (
         "095d1a8ec8178b04d07d63f255f16a85372fabf080d06bccd52f06da2b9bdf1a"

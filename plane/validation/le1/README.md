@@ -110,7 +110,9 @@ The replay on sources `c1ad589c...`, before the AT2 stability control, is archiv
 on sources `bb320ad9...`, before the fused PCG reductions, is archived as
 [`history/le1-replay-bb320ad9.json`](../history/le1-replay-bb320ad9.json). The replay
 on sources `ceb88fa8...`, before the storage-rounding rule of the J2 solver, is archived as
-[`history/le1-replay-ceb88fa8.json`](../history/le1-replay-ceb88fa8.json).
+[`history/le1-replay-ceb88fa8.json`](../history/le1-replay-ceb88fa8.json). The replay
+on sources `b0370dd3...`, before the shared translation of the supports was removed, is archived as
+[`history/le1-replay-b0370dd3.json`](../history/le1-replay-b0370dd3.json).
 The earlier replay on sources `c4380be4...`
 is kept privately and is not linked here. The older replay on sources `ab2ec602...` is archived as
 [`history/le1-replay-ab2ec602.json`](../history/le1-replay-ab2ec602.json).

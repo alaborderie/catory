@@ -217,6 +217,11 @@ A closed pipe ends the program with SIGPIPE.
 - Conjugate gradient with Jacobi preconditioner, the same code and acceptance rule
   as `plane`. Each independent system (free dofs linked by non-zero coefficients)
   is judged on its own residual.
+- In the linear path, a translation shared by all the supports of a body strains
+  nothing: the model is solved in place, without it, and it is added back to the
+  displacements only. `plane/README.md` gives the rule and its limits: a shared rigid
+  rotation is not removed, nor is anything along an axis where the supports of a body
+  include zero or both signs.
 - Supports are checked before solving: tetrahedra sharing a face form a rigid
   part, and the rank of the constraints (fixed dofs, shared nodes between parts)
   must remove all `6 * parts` motions. A refusal names one element of a part

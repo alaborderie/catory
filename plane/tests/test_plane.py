@@ -5221,12 +5221,315 @@ class FineMeshResolution(Base):
                     self.assertIn("fraction 1e-10", result.stderr)
 
 
+class TranslatedSupports(Base):
+    """Supports that all share a translation strain nothing: the stresses of
+    the linear solve must be those of the same model left in place."""
+
+    def twins(self, shift, nodes, elements, fixes, forces, e, nu, t, options,
+              axis=0, **kwargs):
+        """Solves in place, then with every support along `axis` moved."""
+        moved = {key: v + shift if key[1] == axis else v for key, v in fixes.items()}
+        outputs = []
+        for supports in (fixes, moved):
+            result = run(model_text(nodes, elements, supports, forces, e, nu, t, **kwargs), options)
+            self.assertEqual(result.returncode, 0, result.stderr[-400:])
+            outputs.append(parse(result.stdout)[:2])
+        return outputs
+
+    def strip(self, extra_nodes=(), extra_elements=()):
+        """Five equal bars between fixed ends under self-balanced loads of
+        2^-51: the central stress is -4/5 of one load."""
+        nodes = [(i, j) for j in range(2) for i in range(6)] + list(extra_nodes)
+        elements = [t for i in range(5) for t in ((i, i + 1, i + 7), (i, i + 7, i + 6))]
+        elements += extra_elements
+        fixes = {(n, 1): 0.0 for n in range(12)}
+        fixes.update({(n, 0): 0.0 for n in (0, 5, 6, 11)})
+        load = 2 ** -51
+        forces = {(n, 0): load if n % 6 == 1 else -load for n in (1, 4, 7, 10)}
+        return nodes, elements, fixes, forces, load
+
+    def test_tiny_loads_on_a_body_shifted_far(self):
+        alone = self.strip()
+        # A triangle pulled along y adds no axial force but a much larger load.
+        attached = self.strip([(2, 2), (3, 2)], [(8, 13, 12)])
+        attached[2][(13, 1)] = 0.0
+        attached[3][(12, 1)] = 2 ** -20
+        # Such a triangle on each of the four loaded nodes, each free along x.
+        hung = self.strip([(1, -1), (2, -1), (4, -1), (5, -1),
+                           (1, 2), (2, 2), (4, 2), (5, 2)],
+                          [(1, 12, 13), (4, 14, 15), (7, 17, 16), (10, 19, 18)])
+        for tip, other, sense in ((12, 13, -1), (14, 15, -1), (16, 17, 1), (18, 19, 1)):
+            hung[2][(other, 1)] = 0.0
+            hung[3][(tip, 1)] = sense * 2 ** -20
+        for name, (nodes, elements, fixes, forces, load) in (
+                ("alone", alone), ("attached", attached), ("hung", hung)):
+            for options in ((), ("--direct",)):
+                with self.subTest(model=name, options=options):
+                    (_, in_place), (out, moved) = self.twins(
+                        1.0625, nodes, elements, fixes, forces, 2.0, 0.0, 1.0, options)
+                    # In place too, the large pulls set the target of the
+                    # conjugate gradient, which leaves the strip 1 percent.
+                    tolerance = 1e-2 if name == "hung" and not options else 1e-6
+                    for rows in (in_place, moved):
+                        for row in rows[4:6]:
+                            self.close(row[0], -0.8 * load, load, tolerance)
+                    self.assertEqual(moved[:10], in_place[:10])
+                    for row in out[:12]:
+                        # The nearest value f64 can print beside the shift.
+                        self.close(row[2], 1.0625, math.ulp(1.0625), 1.0)
+
+    def test_a_strain_below_the_resolution_of_the_translation(self):
+        # Both supports at x = 1, and a load of 2^-58 on the third corner of
+        # the unit triangle: its stiffness along x is 1, so sxx = E F.
+        load = 2.0 ** -58
+        fixes = {(0, 0): 1.0, (2, 0): 1.0, (0, 1): 0.0, (1, 1): 0.0, (2, 1): 0.0}
+        text = model_text([(0, 0), (1, 0), (0, 1)], [(0, 1, 2)], fixes,
+                          {(1, 0): load}, 2.0, 0.0, 1.0)
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options):
+                result = run(text, options)
+                self.assertEqual(result.returncode, 0, result.stderr[-400:])
+                nodes, elements, _ = parse(result.stdout)
+                self.assertEqual(elements[0], [2 * load, 0.0, 0.0, 2 * load])
+                self.assertEqual([row[2] for row in nodes], [1.0, 1.0, 1.0])
+
+    def test_a_part_that_shares_only_a_support_with_a_stretched_one(self):
+        # Two unit triangles joined at a support, E = 2, nu = 0. The first has
+        # its supports at x = 1 and a load of 2^-58, so sxx = 2 F. The second
+        # is stretched from x = 3 to that support, so sxx = -4.
+        load = 2.0 ** -58
+        fixes = {(0, 0): 1.0, (2, 0): 1.0, (3, 0): 3.0, (4, 0): 1.0}
+        fixes.update({(n, 1): 0.0 for n in range(5)})
+        text = model_text([(0, 0), (1, 0), (0, 1), (-1, 0), (0, -1)], [(0, 1, 2), (0, 3, 4)],
+                          fixes, {(1, 0): load}, 2.0, 0.0, 1.0)
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options):
+                result = run(text, options)
+                self.assertEqual(result.returncode, 0, result.stderr[-400:])
+                self.assertEqual(parse(result.stdout)[1],
+                                 [[2 * load, 0.0, 0.0, 2 * load], [-4.0, 0.0, 0.0, 4.0]])
+
+    def test_supports_an_ulp_apart_stay_apart(self):
+        # Two triangles of a unit square, E = 2, nu = 0, every dof prescribed.
+        # The first has ux = (1.5, 1.5 + 2^-52, 1.5) / 1024: sxx = 2^-61.
+        # Subtracting the smallest support as it is would round that away.
+        ux = [v / 1024 for v in (1.5, 1.5000000000000002, 1.5, 0.1250000000000001)]
+        fixes = {(n, 0): v for n, v in enumerate(ux)}
+        fixes.update({(n, 1): 0.0 for n in range(4)})
+        text = model_text([(0, 0), (1, 0), (0, 1), (1, 1)], [(0, 1, 2), (1, 3, 2)],
+                          fixes, {}, 2.0, 0.0, 1.0)
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options):
+                result = run(text, options)
+                self.assertEqual(result.returncode, 0, result.stderr[-400:])
+                nodes, elements, _ = parse(result.stdout)
+                self.assertEqual([row[2] for row in nodes], ux)
+                self.assertEqual(elements[0], [2.0 ** -61, 0.0, 0.0, 2.0 ** -61])
+                sxx, sxy = 2 * (ux[3] - ux[2]), ux[3] - ux[1]
+                for got, want in zip(elements[1], (sxx, 0.0, sxy, math.hypot(sxx, math.sqrt(3) * sxy))):
+                    self.close(got, want, abs(sxx), 1e-12)
+
+    def test_a_relative_displacement_out_of_range_is_solved_as_given(self):
+        # Supports at x = 1.2e308 and a load that sends the third corner of the
+        # unit triangle to -1.2e308: the displacement relative to the supports
+        # leaves the f64 range, the displacement and the stress do not.
+        fixes = {(0, 0): 1.2e308, (2, 0): 1.2e308, (0, 1): 0.0, (1, 1): 0.0, (2, 1): 0.0}
+        text = model_text([(0, 0), (1, 0), (0, 1)], [(0, 1, 2)], fixes,
+                          {(1, 0): -1.5e307}, 0.03125, 0.0, 4.0)
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options):
+                result = run(text, options)
+                self.assertEqual(result.returncode, 0, result.stderr[-400:])
+                nodes, elements, _ = parse(result.stdout)
+                for row, want in zip(nodes, (1.2e308, -1.2e308, 1.2e308)):
+                    self.close(row[2], want, 1.2e308, 1e-12)
+                for got, want in zip(elements[0], (-7.5e306, 0.0, 0.0, 7.5e306)):
+                    self.close(got, want, 7.5e306, 1e-12)
+
+    def test_a_pure_translation_has_no_stress_at_all(self):
+        nodes, elements = grid(2, 1, 2.0, 1.0)
+        fixes = {(n, 0): 1e6 for n in (0, 2, 3, 5)}
+        fixes.update({(n, 1): 0.0 for n in range(6)})
+        for ys in (range(6), (0, 2, 3, 5)):
+            held = {k: v for k, v in fixes.items() if k[1] == 0 or k[0] in ys}
+            text = model_text(nodes, elements, held, {}, 2e11, 0.3, 1.0)
+            for options in ((), ("--direct",)):
+                with self.subTest(ys=tuple(ys), options=options):
+                    result = run(text, options)
+                    self.assertEqual(result.returncode, 0, result.stderr[-400:])
+                    out, rows, _ = parse(result.stdout)
+                    self.assertEqual(rows, [[0.0] * 4] * 4)
+                    self.assertEqual([row[2:] for row in out], [[1e6, 0.0, 0.0, 0.0]] * 6)
+
+    def plate(self, n, sigma=60e6, t=0.004):
+        nodes, elements = holed_panel(n)
+        fixes, forces = FineMeshResolution.pulled(self, nodes, elements, sigma, t)
+        return nodes, elements, fixes, forces, 205e9, 0.29, t
+
+    def assert_same(self, in_place, moved, shift, axis=0, tolerance=1e-9):
+        stress = max(abs(v) for row in in_place[1] for v in row)
+        for want, got in zip(in_place[1], moved[1]):
+            for a, b in zip(want, got):
+                self.close(b, a, stress, tolerance)
+        size = max(abs(row[2 + axis]) for row in in_place[0])
+        for want, got in zip(in_place[0], moved[0]):
+            self.close(got[2 + axis] - shift, want[2 + axis],
+                       size + math.ulp(shift) / tolerance, tolerance)
+
+    def test_ordinary_loads_on_a_body_translated_far(self):
+        # A conjugate gradient stopped on the right-hand side of the moved
+        # model leaves 1e-4 at 1 m and 10 percent at 1000 m.
+        for shift in (1.0, 1000.0):
+            for options in ((), ("--direct",)):
+                with self.subTest(shift=shift, options=options):
+                    self.assert_same(*self.twins(shift, *self.plate(32), options), shift)
+
+    def test_fine_holed_panel_translated(self):
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options):
+                self.assert_same(*self.twins(1.0, *self.plate(128), options), 1.0)
+
+    def test_small_stretch_of_a_body_translated_far(self):
+        # Uniaxial stress E * d / L with no load: only the difference of the
+        # two support values drives it.
+        nodes, elements = grid(8, 2, 4.0, 1.0)
+        stretch = 2 ** -30
+        fixes = {(n, 0): 0.0 for n, (x, _) in enumerate(nodes) if x == 0.0}
+        fixes.update({(n, 0): stretch for n, (x, _) in enumerate(nodes) if x == 4.0})
+        fixes[(0, 1)] = 0.0
+        for plane_strain in (False, True):
+            for options in ((), ("--direct",)):
+                with self.subTest(plane_strain=plane_strain, options=options):
+                    outputs = []
+                    for shift in (0.0, 2.0 ** 20):
+                        moved = {k: v + shift if k[1] == 0 else v for k, v in fixes.items()}
+                        text = model_text(nodes, elements, moved, {}, 200e9, 0.25, 0.01)
+                        if plane_strain:
+                            text = "plane_strain\n" + text
+                        result = run(text, options)
+                        self.assertEqual(result.returncode, 0, result.stderr[-400:])
+                        rows = [line.split() for line in result.stdout.splitlines()
+                                if line.startswith("element ")]
+                        outputs.append([float(row[2]) for row in rows])
+                    want = 200e9 * stretch / 4.0 / ((1 - 0.25 ** 2) if plane_strain else 1.0)
+                    for got in outputs[1]:
+                        self.close(got, want, want, 1e-9)
+
+    def test_thermal_strain_on_a_body_translated_far(self):
+        nodes, elements = grid(6, 3, 2.0, 1.0, distort=0.2)
+        held = {(n, a): 0.0 for n, (x, _) in enumerate(nodes) if x == 0.0 for a in (0, 1)}
+        temperatures = [20.0 + 40.0 * x + 10.0 * y for x, y in nodes]
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options):
+                self.assert_same(*self.twins(
+                    1000.0, nodes, elements, held, {}, 70e9, 0.3, 0.01, options,
+                    expansion=(23e-6, 20.0), temperatures=temperatures), 1000.0,
+                    tolerance=REL)
+
+    def test_load_fractions_on_a_body_translated_far(self):
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options):
+                nodes, elements, fixes, forces, load = self.strip()
+                (_, in_place), (_, moved) = self.twins(
+                    1.0625, nodes, elements, fixes, forces, 2.0, 0.0, 1.0,
+                    options, fractions=[0.5, 1.0])
+                self.assertEqual(moved, in_place)
+                for row in moved[4:6]:
+                    self.close(row[0], -0.8 * load, load, 1e-6)
+
+    def test_axisymmetric_body_translated_along_its_axis(self):
+        # Only z is a rigid motion of a solid of revolution.
+        nodes = [(r, z) for z in range(6) for r in (1.0, 2.0)]
+        elements = [t for j in range(5) for t in ((2 * j, 2 * j + 1, 2 * j + 3),
+                                                  (2 * j, 2 * j + 3, 2 * j + 2))]
+        fixes = {(n, 1): 0.0 for n in (0, 1, 10, 11)}
+        load = 2 ** -51
+        forces = {(n, 1): load if n < 4 else -load for n in (2, 3, 8, 9)}
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options):
+                outputs = []
+                for shift in (0.0, 1.0625):
+                    text = model_text(nodes, elements, {k: shift for k in fixes}, forces, 2.0, 0.0, 1.0)
+                    result = run(text.replace("thickness 1.0\n", "axisymmetric\n"), options)
+                    self.assertEqual(result.returncode, 0, result.stderr[-400:])
+                    outputs.append([line for line in result.stdout.splitlines()
+                                    if line.startswith("element ")])
+                self.assertEqual(outputs[1], outputs[0])
+                self.assertTrue(any(float(line.split()[3]) != 0.0 for line in outputs[0]))
+
+    def test_load_fractions_scale_the_supports_after_the_translation(self):
+        # Supports q + t, every sum exact, q unequal: at any fraction the
+        # element lines and the residuals must be those of the supports q.
+        # Scaling q + t first would round q away. The resultants sum over the
+        # non-zero supports, which the translation changes by definition.
+        nodes, elements = grid(3, 2, 3.0, 2.0, distort=0.2)
+        nodes = [(x + 1.0, y) for x, y in nodes]
+        held = {0: (0, 4, 8, 3), 1: (0, 1, 2, 3, 11)}
+        e = 2.0 ** 36
+        for shift, unit in ((1.5000000000000004, 2.0 ** -52), (1000.0, 2.0 ** -20),
+                            (-1000.0, 2.0 ** -20)):
+            step = math.copysign(unit, shift)
+            supports = {(n, a): step * (0, 1, 3, 2, 1)[i]
+                        for a, ids in held.items() for i, n in enumerate(ids)}
+            forces = {(5, 0): e * unit / 4, (6, 1): -e * unit / 8, (10, 1): e * unit / 2}
+            for kind, thermal in (("plane", False), ("plane", True), ("plane_strain", True),
+                                  ("axisymmetric", False)):
+                axes = (1,) if kind == "axisymmetric" else (0, 1)
+                moved = {k: v + shift if k[1] in axes else v for k, v in supports.items()}
+                for fractions in ((0.3,), (0.75,), (1.0, 0.3), (0.3, 0.75, 0.0)):
+                    for options in ((), ("--direct",)):
+                        with self.subTest(shift=shift, kind=kind, thermal=thermal,
+                                          fractions=fractions, options=options):
+                            outputs = []
+                            for fixes in (supports, moved):
+                                text = model_text(
+                                    nodes, elements, fixes, forces, e, 0.25, 1.0,
+                                    expansion=(unit, 0.0) if thermal else None,
+                                    temperatures=[x for x, _ in nodes] if thermal else None,
+                                    fractions=fractions)
+                                if kind == "plane_strain":
+                                    text = "plane_strain\n" + text
+                                if kind == "axisymmetric":
+                                    text = text.replace("thickness 1.0\n", "axisymmetric\n")
+                                result = run(text, options)
+                                self.assertEqual(result.returncode, 0, result.stderr[-400:])
+                                outputs.append(
+                                    [line for line in result.stdout.splitlines()
+                                     if line.startswith("element ")]
+                                    + [line.split(" sum_rx_N")[0]
+                                       for line in result.stderr.splitlines()
+                                       if line.startswith("# fraction")])
+                            self.assertEqual(outputs[1], outputs[0])
+                            if fractions[-1]:
+                                self.assertNotEqual(float(outputs[0][0].split()[2]), 0.0)
+
+
+def patch_linear_field():
+    """The patch test of the golden file: a general linear field prescribed on
+    the boundary of a distorted mesh. Returns the mesh, ux and uy as
+    coefficients of (1, x, y), the supports and (E, nu, t)."""
+    nodes, elements = grid(4, 3, 2.0, 1.0, distort=0.25)
+    field = (1e-4, 2e-3, 5e-4), (-3e-4, -7e-4, 1e-3)
+    width = max(x for x, _ in nodes)
+    height = max(y for _, y in nodes)
+    fixes = {(n, a): c0 + cx * x + cy * y
+             for n, (x, y) in enumerate(nodes)
+             if x in (0.0, width) or y in (0.0, height)
+             for a, (c0, cx, cy) in enumerate(field)}
+    return nodes, elements, field, fixes, (70e9, 0.33, 0.002)
+
+
 class ByteIdentity(unittest.TestCase):
     """Linear models must keep the exact stdout bytes recorded from the
     21916da solver, the last purely linear public engine. The golden files
     live in golden/ next to this file and were recorded from a build of
     git archive 21916da; they contain no path, no timing and no thread
-    count, so the comparison is deterministic and needs no git history."""
+    count, so the comparison is deterministic and needs no git history.
+
+    patch_linear_field.stdout alone was re-recorded: all its ux supports are
+    positive, so the solver now removes the value nearest zero before the
+    solve, which moves the last digits. Its 21916da content is kept as
+    patch_linear_field.21916da.stdout, and both are held to the exact field."""
 
     GOLDEN = ROOT / "tests" / "golden"
 
@@ -5235,17 +5538,9 @@ class ByteIdentity(unittest.TestCase):
         models.append(("cantilever_example",
                        (ROOT / "examples" / "cantilever.txt").read_text(), ()))
         # Patch test general linear field.
-        nodes, elements = grid(4, 3, 2.0, 1.0, distort=0.25)
-        field = lambda x, y: (1e-4 + 2e-3 * x + 5e-4 * y,
-                              -3e-4 - 7e-4 * x + 1e-3 * y)
-        width = max(x for x, _ in nodes)
-        height = max(y for _, y in nodes)
-        boundary = [n for n, (x, y) in enumerate(nodes)
-                    if x in (0.0, width) or y in (0.0, height)]
-        fixes = {(n, a): field(*nodes[n])[a]
-                 for n in boundary for a in (0, 1)}
+        nodes, elements, _, fixes, material = patch_linear_field()
         models.append(("patch_linear_field",
-                       model_text(nodes, elements, fixes, {}, 70e9, 0.33, 0.002), ()))
+                       model_text(nodes, elements, fixes, {}, *material), ()))
         # Uniaxial traction with distorted mesh.
         nodes, elements = grid(6, 3, 2.0, 0.5, distort=0.2)
         left = [j * 7 for j in range(4)]
@@ -5300,6 +5595,79 @@ class ByteIdentity(unittest.TestCase):
                 self.assertEqual(result.stderr, "")
                 expected = (self.GOLDEN / f"{name}.stdout").read_bytes()
                 self.assertEqual(result.stdout.encode(), expected)
+
+    def test_both_patch_records_agree_with_the_exact_field(self):
+        """The bound, in exact arithmetic. A solve at rounding level leaves
+        equation i a residual of at most gamma sum_k |K_ik| S_k, where S_k is
+        the sum of the absolute terms of the field at dof k and gamma = m eps
+        for the m terms of the longest row (twice the inner product bound
+        m eps / 2, the other half for assembly). S also covers the rounding of
+        the prescribed values. So a free dof errs by at most
+        |K_ff^-1| gamma |K| S and a prescribed one by gamma S; stresses and
+        reactions are sums over those displacements."""
+        nodes, elements, field, fixes, material = patch_linear_field()
+        e, nu, t = map(Fraction, material)
+        dofs = range(2 * len(nodes))
+        exact, terms = [], []
+        for x, y in nodes:
+            for coefficients in field:
+                parts = [Fraction(c) * v for c, v in zip(coefficients, (1, Fraction(x), Fraction(y)))]
+                exact.append(sum(parts))
+                terms.append(sum(map(abs, parts)))
+        c = e / (1 - nu * nu)
+        d = [[c, c * nu, 0], [c * nu, c, 0], [0, 0, c * (1 - nu) / 2]]
+        k = [[0] * len(dofs) for _ in dofs]
+        recover = []
+        for tri in elements:
+            (x0, y0), (x1, y1), (x2, y2) = [tuple(map(Fraction, nodes[n])) for n in tri]
+            det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+            gx = [(y1 - y2) / det, (y2 - y0) / det, (y0 - y1) / det]
+            gy = [(x2 - x1) / det, (x0 - x2) / det, (x1 - x0) / det]
+            b = [[v for g in gx for v in (g, 0)], [v for g in gy for v in (0, g)],
+                 [v for pair in zip(gy, gx) for v in pair]]
+            own = [2 * n + a for n in tri for a in (0, 1)]
+            db = [[sum(d[r][s] * b[s][j] for s in range(3)) for j in range(6)] for r in range(3)]
+            for i in range(6):
+                for j in range(6):
+                    k[own[i]][own[j]] += sum(b[r][i] * db[r][j] for r in range(3)) * abs(det) / 2 * t
+            recover.append((own, db, [[sum(abs(d[r][s] * b[s][j]) for s in range(3))
+                                       for j in range(6)] for r in range(3)]))
+        free = [i for i in dofs if (i // 2, i % 2) not in fixes]
+        # Gauss-Jordan on [K_ff | 1].
+        rows = [[k[i][j] for j in free] + [int(i == j) for j in free] for i in free]
+        for p in range(len(free)):
+            rows[p] = [v / rows[p][p] for v in rows[p]]
+            for q in range(len(free)):
+                if q != p:
+                    rows[q] = [a - rows[q][p] * b for a, b in zip(rows[q], rows[p])]
+        inverse = [row[len(free):] for row in rows]
+        gamma = max(sum(1 for v in k[i] if v) for i in free) * Fraction(sys.float_info.epsilon)
+        residual = [gamma * sum(abs(k[i][j]) * terms[j] for j in dofs) for i in free]
+        bound = [gamma * s for s in terms]
+        for i, row in zip(free, inverse):
+            bound[i] = sum(abs(a) * r for a, r in zip(row, residual))
+        # A record that meets the bound is right to about twelve digits.
+        self.assertLess(max(bound), max(map(abs, exact)) / 10 ** 12)
+        spread = [b + gamma * s for b, s in zip(bound, terms)]
+
+        for name in ("patch_linear_field", "patch_linear_field.21916da"):
+            with self.subTest(record=name):
+                out, stresses, _ = parse((self.GOLDEN / f"{name}.stdout").read_text())
+                self.assertEqual((len(out), len(stresses)), (len(nodes), len(elements)))
+                for i in dofs:
+                    got = Fraction(out[i // 2][2 + i % 2])
+                    self.assertLessEqual(abs(got - exact[i]), bound[i])
+                for row, (own, db, absolute) in zip(stresses, recover):
+                    for r in range(3):
+                        want = sum(db[r][j] * exact[own[j]] for j in range(6))
+                        self.assertLessEqual(abs(Fraction(row[r]) - want),
+                                             sum(absolute[r][j] * spread[own[j]] for j in range(6)))
+                for i in dofs:
+                    if i in free:
+                        continue
+                    want = sum(k[i][j] * exact[j] for j in dofs)
+                    self.assertLessEqual(abs(Fraction(out[i // 2][4 + i % 2]) - want),
+                                         sum(abs(k[i][j]) * spread[j] for j in dofs))
 
 
 if __name__ == "__main__":

@@ -118,43 +118,33 @@ fn solve_linear_fraction(
     model: Model, triangles: [Triangle], stiffness: fem.Csr, factor: fem.Wide,
     method: fem.Method, plan: fem.Plan, fraction: f64,
 ) -> fem.Solution needs { std.tasks.Tasks } fails { fem.SolveError } {
+    // A uniform translation strains nothing along any axis.
+    let rigid = [true, true]
     if fraction == 1.0 {
         if model.has_expansion {
             let (force, effective) = thermal_load(model, triangles, factor)?
-            fem.solve_scaled_planned(
-                stiffness, model.fixed.view_of(), model.prescribed.view_of(),
-                force.view_of(), effective, factor, method, plan,
+            fem.solve_linear_planned(
+                stiffness, model.fixed.view_of(), model.prescribed.view_of(), 1.0,
+                force.view_of(), effective, factor, method, plan, rigid,
             )?
         } else {
-            fem.solve_planned(
-                stiffness, model.fixed.view_of(), model.prescribed.view_of(),
-                model.force.view_of(), factor, method, plan,
+            fem.solve_linear_planned(
+                stiffness, model.fixed.view_of(), model.prescribed.view_of(), 1.0,
+                model.force.view_of(), factor, factor, method, plan, rigid,
             )?
         }
     } else {
-        let dofs = model.nodes() * DIM
-        let force = fem.zeros(dofs)
-        let prescribed = fem.zeros(dofs)
-        for i in 0..dofs {
-            let value = model.force[i] * fraction
-            if !std.f64.is_finite(value) { fail fem.SolveError.Range }
-            force[i] = value
-            if model.fixed[i] {
-                let pres = model.prescribed[i] * fraction
-                if !std.f64.is_finite(pres) { fail fem.SolveError.Range }
-                prescribed[i] = pres
-            }
-        }
+        let force = scaled_force(model, fraction)?
         if model.has_expansion {
             let (thermal, effective) = thermal_load_fraction(model, triangles, factor, fraction)?
-            fem.solve_scaled_planned(
-                stiffness, model.fixed.view_of(), prescribed.view_of(),
-                thermal.view_of(), effective, factor, method, plan,
+            fem.solve_linear_planned(
+                stiffness, model.fixed.view_of(), model.prescribed.view_of(), fraction,
+                thermal.view_of(), effective, factor, method, plan, rigid,
             )?
         } else {
-            fem.solve_planned(
-                stiffness, model.fixed.view_of(), prescribed.view_of(),
-                force.view_of(), factor, method, plan,
+            fem.solve_linear_planned(
+                stiffness, model.fixed.view_of(), model.prescribed.view_of(), fraction,
+                force.view_of(), factor, factor, method, plan, rigid,
             )?
         }
     }
@@ -274,7 +264,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             let stresses: Vec<AxisStress> = Vec.new()
             let failed = false
             for e in 0..model.elements() {
-                match stress_axisymmetric(model, geoms[e], e, solution.u.view_of()) {
+                match stress_axisymmetric(model, geoms[e], e, solution.relative.view_of()) {
                     .Some(s) => stresses.push(s),
                     .None => failed = true,
                 }
@@ -285,7 +275,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             }
             let found = try {
                 axisymmetric_equilibrium(
-                    model, geoms.view_of(), solution.u.view_of(), model.force.view_of(),
+                    model, geoms.view_of(), solution.relative.view_of(), model.force.view_of(),
                 )?
             } catch {
                 e => { std.sys.Stdio.eprintln("plane: ${fem.describe_balance(e)}"); return 1 },
@@ -327,7 +317,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 let stresses: Vec<AxisStress> = Vec.new()
                 let failed = false
                 for e in 0..model.elements() {
-                    match stress_axisymmetric(model, geoms[e], e, solution.u.view_of()) {
+                    match stress_axisymmetric(model, geoms[e], e, solution.relative.view_of()) {
                         .Some(s) => stresses.push(s),
                         .None => failed = true,
                     }
@@ -345,7 +335,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 let forces = if fraction == 1.0 { model.force.view_of() } else { scaled.view_of() }
                 let found = try {
                     axisymmetric_equilibrium(
-                        model, geoms.view_of(), solution.u.view_of(), forces,
+                        model, geoms.view_of(), solution.relative.view_of(), forces,
                     )?
                 } catch {
                     e => { std.sys.Stdio.eprintln("plane: ${fem.describe_balance(e)}"); return 1 },
@@ -548,15 +538,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
     } else if model.fractions.is_empty() {
         let solution = try {
-            if model.has_expansion {
-                let (force, effective) = thermal_load(model, triangles.view_of(), factor)?
-                provide { std.tasks.PoolTasks } {
-                    fem.solve_scaled_planned(stiffness, model.fixed.view_of(), model.prescribed.view_of(), force.view_of(), effective, factor, method, plan)?
-                }
-            } else {
-                provide { std.tasks.PoolTasks } {
-                    fem.solve_planned(stiffness, model.fixed.view_of(), model.prescribed.view_of(), model.force.view_of(), factor, method, plan)?
-                }
+            provide { std.tasks.PoolTasks } {
+                solve_linear_fraction(model, triangles.view_of(), stiffness, factor, method, plan, 1.0)?
             }
         } catch {
             e => { std.sys.Stdio.eprintln("plane: ${fem.describe_solve(e)}"); return 1 },
@@ -628,7 +611,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 try {
                     equilibrium_final(
                         model, triangles.view_of(), stresses.view_of(), forces.view_of(),
-                        stiffness, solution.u.view_of(), factor, .None,
+                        stiffness, solution.relative.view_of(), factor, .None,
                     )?
                 } catch {
                     e => { std.sys.Stdio.eprintln("plane: ${fem.describe_balance(e)}"); return 1 },
