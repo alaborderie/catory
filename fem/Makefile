@@ -6,7 +6,7 @@ check:
 	"$(BLOOD)" check && "$(BLOOD)" lint
 
 unit:
-	"$(BLOOD)" test direct.blood
+	"$(BLOOD)" test direct.blood && "$(BLOOD)" test solve.blood
 
 binaries:
 	$(MAKE) -C ../plane plane

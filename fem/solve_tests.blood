@@ -1,0 +1,74 @@
+namespace fem;
+
+/// xorshift64: the same draws on every run.
+fn draw(mut state: u64) -> u64 {
+    state = state ^ (state << 13)
+    state = state ^ (state >> 7)
+    state = state ^ (state << 17)
+    state
+}
+
+/// The part of `a - b` that rounding loses, exactly (Knuth's two-difference).
+fn lost(a: f64, b: f64) -> f64 {
+    let difference = a - b
+    let back_b = a - difference
+    let back_a = difference + back_b
+    (a - back_a) + (back_b - b)
+}
+
+test "every support minus the shared translation is exact" {
+    let state = 0x9e37_79b9_7f4a_7c15u64
+    let removed = 0u64
+    let rounded = 0u64
+    let needed = 0u64
+    for trial in 0..200000u64 {
+        let n = 2 + draw(mut state) % 5
+        let conn: Vec<u64> = Vec.new()
+        for i in 0..n - 1 {
+            conn.push(i)
+            conn.push(i + 1)
+        }
+        let k = pattern(n, conn.view_of(), 2, 1)
+        // Biased exponents within `width` of `low`: 0 is subnormal, 2046 the top.
+        let low = draw(mut state) % 2047
+        let width = [1u64, 2, 4, 60, 2047][draw(mut state) % 5]
+        let sign = (draw(mut state) % 2) << 63
+        let mixed = draw(mut state) % 16 == 0
+        let fixed: Vec<bool> = Vec.new()
+        let prescribed: Vec<f64> = Vec.new()
+        for i in 0..n {
+            let exponent = std.num.min(low + draw(mut state) % width, 2046)
+            // Full fractions, and short ones that repeat between supports.
+            let full = draw(mut state) & 0x000f_ffff_ffff_ffff
+            let fraction = if draw(mut state) % 3 == 0 { full & 3 } else { full }
+            let flip = if mixed && i == 0 { 1u64 << 63 } else { 0u64 }
+            fixed.push(true)
+            prescribed.push(f64.from_bits((sign ^ flip) | (exponent << 52) | fraction))
+        }
+        let shared = shared_translation(k, fixed.view_of(), prescribed.view_of(), [true])
+        let nearest = prescribed[0]
+        let equal = true
+        for p in prescribed {
+            if std.f64.abs(p) < std.f64.abs(nearest) { nearest = p }
+            if p != prescribed[0] { equal = false }
+        }
+        let s = shared[0]
+        // Equal supports are a pure translation: all of it is removed.
+        if equal { assert s == prescribed[0] }
+        if s != 0.0 {
+            removed = removed + 1
+            if s != nearest { rounded = rounded + 1 }
+        }
+        for i in 0..n {
+            let p = prescribed[i]
+            assert shared[i] == s
+            if s != 0.0 {
+                assert (s > 0.0) == (p > 0.0) && std.f64.abs(s) <= std.f64.abs(p)
+                assert lost(p, s) == 0.0
+                if lost(p, nearest) != 0.0 { needed = needed + 1 }
+            }
+        }
+    }
+    // The draws reach both the removal and the rounding that it needs.
+    assert removed > 50000 && rounded > 1000 && needed > 1000
+}

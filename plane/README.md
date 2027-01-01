@@ -339,6 +339,30 @@ contact `(T, N)` values live in the diagnostics above.
   Both PCG and `--direct` use the same load and correction.
 - Conjugate gradient with Jacobi preconditioner, restarted from the recomputed residual
   (`../fem/solve.blood`).
+- **Supports that share a translation** (linear paths, plane and axisymmetric; only
+  along `z` for the latter). A translation common to all the supports of a body along
+  an axis strains nothing, but it would inflate the right-hand side and take digits of
+  `u` away from the strains. It is the prescribed value nearest zero when all have one
+  sign, else zero, rounded toward zero to a multiple of the unit in the last place of
+  the largest of them, so that subtracting it from each support is exact. It is taken
+  from the supports as written and subtracted before any load fraction, which then
+  scales what is left: scaling first would round a small stretch away next to a large
+  translation. When it is not zero, the model is solved in place, with it subtracted,
+  and its fraction is added back to `ux, uy` only; if that fails (a relative
+  displacement can leave the f64 range), the model is solved as given. Stresses,
+  reactions and the solver line come from the in-place field, so they are not reproducible from the printed
+  displacements, which f64 cannot hold finely enough. A shared rigid rotation is not
+  removed. Nor is anything removed along an axis where the supports of a body include
+  zero or both signs, even from a part that only shares a support with the rest: a unit
+  triangle held at `x = 1` with a load of `2^-58` (`E = 2`, `nu = 0`), joined at one
+  support to a triangle with a support at `-3`, exits 0 with a zero stress instead of
+  `2^-57`. Where it is removed, the result is that of the same model with its
+  supports brought back near zero, with the accuracy of that model and no better. The
+  accepted residual is relative to the loads of each component of linked free dofs,
+  not of a whole body (see "Free dofs linked by" below), equivalent thermal forces
+  included, so a stress far below those that the loads, or a fully restrained thermal
+  strain, would cause in its component is not certified, with or without a
+  translation. The nonlinear paths are unchanged.
 - **Physical scales.** Loads and prescribed values are divided by one power of two
   before the solve, and unit conversions use a separate mantissa and exponent
   (`../fem/wide.blood`), so an intermediate such as `E t` may leave the f64 range. A
@@ -1105,9 +1129,10 @@ convergence order.
 
 The six-level study was replayed with `blood build` of the sources listed in
 `results.json`: `workspace.blood`, `fem/` and `plane/src/`, with the direct solver and
-the parallel PCG merged (SHA-256 of paths, lengths and contents `b0370dd3a4e03866...`;
-executable `bd6818b24f72681f...`). A test fails when the sources no longer match the
+the parallel PCG merged (SHA-256 of paths, lengths and contents `7f408ec47802ed25...`;
+executable `e8fbb8a3a7a96ddc...`). A test fails when the sources no longer match the
 recorded hash. Every physical value is bit-identical to the records on sources
+`b0370dd3...` ([archived replay](validation/history/results-b0370dd3.json)),
 `ceb88fa8...` ([archived replay](validation/history/results-ceb88fa8.json)),
 `bb320ad9...` ([archived replay](validation/history/results-bb320ad9.json)),
 `c1ad589c...` ([archived replay](validation/history/results-c1ad589c.json)) and

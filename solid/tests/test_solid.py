@@ -572,29 +572,33 @@ class Rejections(Base):
 
     def test_prescribed_translation_beside_extreme_scales(self):
         """A small stiff body translated along x, one x dof left free, beside a
-        unit body translated by 1 m. The answer is the translation with zero
-        stress; when stiffness times displacement underflows it is refused."""
+        unit body translated by 1 m. Each translation is removed before the
+        solve, so the answer is exact. Supports that spread beyond their value
+        nearest zero are kept, and the model is refused when stiffness times
+        displacement then underflows."""
         def body(origin, size):
             return [origin] + [tuple(origin[a] + size * (a == b) for a in range(3)) for b in range(3)]
 
-        def model(size, shift):
+        def model(size, unit, small):
+            """`unit` and `small`: ux of the first three and of the last support."""
             nodes = body((2.0, 2.0, 2.0), 1.0) + body((0.0, 0.0, 0.0), size)
             fixes = {(n, a): 0.0 for n in range(8) for a in range(3)}
-            fixes.update({(n, 0): 1.0 if n < 4 else shift for n in range(8)})
+            fixes.update({(n, 0): unit[n == 3] if n < 4 else small[n == 7] for n in range(8)})
             del fixes[(5, 0)]
             return model_text(nodes, [(0, 1, 2, 3), (4, 5, 6, 7)], fixes, {}, 1e300, 0.0)
 
-        for size, shift in ((1e-40, 1e-300), (1e-90, 1e-250), (1e-10, 1e-300)):
+        extreme = ((1e-40, 1e-300), (1e-90, 1e-250), (1e-10, 1e-300))
+        for size, shift in extreme + ((1e-40, 1e-200), (1.0, 1e-300), (1e-40, 1.0)):
             with self.subTest(size=size, shift=shift):
-                self.refused(model(size, shift), "underflows", status=1)
-        for size, shift in ((1e-40, 1e-200), (1.0, 1e-300), (1e-40, 1.0)):
-            with self.subTest(size=size, shift=shift):
-                result = run(model(size, shift))
+                result = run(model(size, (1.0, 1.0), (shift, shift)))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 nodes, elements, _ = parse(result.stdout)
-                self.close(nodes[5][3], shift, shift)
-                # Rounding of the displacement, seen through E / size.
-                self.close(elements[1][0], 0.0, 1e300 * shift / size)
+                self.assertEqual([row[3:] for row in nodes],
+                                 [[ux, 0.0, 0.0, 0.0, 0.0, 0.0] for ux in [1.0] * 4 + [shift] * 4])
+                self.assertEqual(elements, [[0.0] * 7] * 2)
+        for size, shift in extreme:
+            with self.subTest(size=size, shift=shift, spread=True):
+                self.refused(model(size, (1.0, 3.0), (0.0, shift)), "underflows", status=1)
 
     def test_command_line_and_range(self):
         for args, message in (([], "usage"), (["/nonexistent"], "cannot read")):
@@ -1928,6 +1932,87 @@ class FrictionContact3D(Base):
                 self.assertEqual((result.returncode, result.stdout), (2, ""),
                                  result.stderr)
                 self.assertIn(message, result.stderr)
+
+
+class TranslatedSupports(Base):
+    """A translation shared by the supports strains nothing: the stresses of
+    the linear solve must be those of the same model left in place."""
+
+    def test_tiny_loads_on_a_bar_shifted_far(self):
+        nodes, elements = box(5, 1, 1, (5.0, 1.0, 1.0))
+        ends = {(n, 0): 0.0 for n, p in enumerate(nodes) if p[0] in (0.0, 5.0)}
+        sides = {(n, a): 0.0 for n in range(len(nodes)) for a in (1, 2)}
+        load = 2 ** -51
+        forces = {(n, 0): load if p[0] == 1.0 else -load
+                  for n, p in enumerate(nodes) if p[0] in (1.0, 4.0)}
+        for options in ((), ("--direct",)):
+            for fractions in (None, [0.5, 1.0]):
+                with self.subTest(options=options, fractions=fractions):
+                    outputs = []
+                    for shift in (0.0, 1.0625):
+                        fixes = dict(sides)
+                        fixes.update({key: shift for key in ends})
+                        result = run(model_text(nodes, elements, fixes, forces, 2.0, 0.0,
+                                                fractions=fractions), options)
+                        self.assertEqual(result.returncode, 0, result.stderr[-400:])
+                        outputs.append(parse(result.stdout)[1])
+                    self.assertEqual(outputs[1], outputs[0])
+                    self.assertTrue(any(row[0] < 0.0 for row in outputs[0]))
+
+
+    def test_a_strain_below_the_resolution_of_the_translation(self):
+        # Three corners at x = 1 and a load of 2^-58 on the fourth: with E = 6
+        # the stiffness of the unit tetrahedron along x is 1, so sxx = E F.
+        nodes = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
+        load = 2.0 ** -58
+        fixes = {(n, 0): 1.0 for n in (0, 2, 3)}
+        fixes.update({(n, a): 0.0 for n in range(4) for a in (1, 2)})
+        text = model_text(nodes, [(0, 1, 2, 3)], fixes, {(1, 0): load}, 6.0, 0.0)
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options):
+                result = run(text, options)
+                self.assertEqual(result.returncode, 0, result.stderr[-400:])
+                out, elements, _ = parse(result.stdout)
+                self.assertEqual(elements[0], [6 * load, 0.0, 0.0, 0.0, 0.0, 0.0, 6 * load])
+                self.assertEqual([row[3] for row in out], [1.0] * 4)
+
+    def test_load_fractions_scale_the_supports_after_the_translation(self):
+        # Supports q + t, every sum exact, q unequal: at any fraction the
+        # element and fraction lines must be those of the supports q.
+        nodes, elements = box(2, 1, 1, (2.0, 1.0, 1.0))
+        held = {(n, a) for n, p in enumerate(nodes) for a in range(3) if p[a] == 0.0}
+        held.add((len(nodes) - 1, 0))
+        e = 2.0 ** 36
+        for shift, unit in ((1.5000000000000004, 2.0 ** -52), (1000.0, 2.0 ** -20),
+                            (-1000.0, 2.0 ** -20)):
+            step = math.copysign(unit, shift)
+            # Zero at one support of each axis at least, so that q keeps its place.
+            supports = {key: step * (i % 3) for i, key in enumerate(sorted(held, key=lambda k: k[::-1]))}
+            moved = {key: v + shift for key, v in supports.items()}
+            free = [(n, a) for n in range(len(nodes)) for a in range(3) if (n, a) not in held]
+            forces = {key: e * unit * (1 if i % 2 else -1) / 8 for i, key in enumerate(free[::3])}
+            for thermal in (False, True):
+                heat = (f"expansion {unit!r} 0.0\n" + "".join(
+                    f"temperature {i + 1} {p[0] + 1.0!r}\n" for i, p in enumerate(nodes))
+                    if thermal else "")
+                for fractions in ((0.3,), (0.75,), (1.0, 0.3), (0.3, 0.75, 0.0)):
+                    for options in ((), ("--direct",)):
+                        with self.subTest(shift=shift, thermal=thermal,
+                                          fractions=fractions, options=options):
+                            outputs = []
+                            for fixes in (supports, moved):
+                                text = model_text(nodes, elements, fixes, forces, e, 0.25,
+                                                  fractions=fractions)
+                                result = run(text + heat, options)
+                                self.assertEqual(result.returncode, 0, result.stderr[-400:])
+                                outputs.append(
+                                    [line for line in result.stdout.splitlines()
+                                     if line.startswith("element ")]
+                                    + [line for line in result.stderr.splitlines()
+                                       if line.startswith("# fraction")])
+                            self.assertEqual(outputs[1], outputs[0])
+                            if fractions[-1]:
+                                self.assertNotEqual(float(outputs[0][0].split()[2]), 0.0)
 
 
 class ByteIdentity(unittest.TestCase):

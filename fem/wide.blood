@@ -49,6 +49,19 @@ pub fn shifted(x: f64, exponent: i64) -> f64 {
     Wide { mantissa: a.mantissa, exponent: a.exponent + exponent }.value()
 }
 
+/// `x` rounded toward zero to a multiple of the unit in the last place of
+/// `largest`, where |x| <= |largest|. For any `p` of the sign of `x` with
+/// |x| <= |p| <= |largest|, `p - on_grid(x, largest)` is then exact: `p` is a
+/// multiple of its own unit, the result is a multiple of the unit of
+/// `largest`, which is no finer, and the difference lies between zero and `p`.
+fn on_grid(x: f64, largest: f64) -> f64 {
+    // A subnormal has the unit of the smallest normal binade.
+    let unit = std.num.max((largest.to_bits() & EXPONENT) >> 52, 1)
+    let coarser = unit - std.num.max((x.to_bits() & EXPONENT) >> 52, 1)
+    if coarser > 52 { return 0.0 }
+    f64.from_bits(x.to_bits() & (0xffff_ffff_ffff_ffff << coarser))
+}
+
 /// `x * factor`, or None when the result cannot be held to full precision:
 /// infinite, or below the normal range although `significant`.
 pub fn scaled(x: f64, factor: Wide, significant: bool) -> Option<f64> {

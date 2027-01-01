@@ -518,28 +518,19 @@ pub fn axisymmetric_scaled_force(model: Model, fraction: f64) -> Vec<f64> fails 
 pub fn solve_axisymmetric_fraction(
     model: Model, stiffness: fem.Csr, method: fem.Method, plan: fem.Plan, fraction: f64,
 ) -> fem.Solution needs { std.tasks.Tasks } fails { fem.SolveError } {
+    // Only the axial translation strains nothing: a radial one stretches hoops.
+    let rigid = [false, true]
+    let factor = fem.wide(model.reference_young)
     if fraction == 1.0 {
-        fem.solve_planned(
-            stiffness, model.fixed.view_of(), model.prescribed.view_of(),
-            model.force.view_of(), fem.wide(model.reference_young), method, plan,
+        fem.solve_linear_planned(
+            stiffness, model.fixed.view_of(), model.prescribed.view_of(), 1.0,
+            model.force.view_of(), factor, factor, method, plan, rigid,
         )?
     } else {
-        let dofs = model.nodes() * DIM
-        let force = fem.zeros(dofs)
-        let prescribed = fem.zeros(dofs)
-        for i in 0..dofs {
-            let value = model.force[i] * fraction
-            if !std.f64.is_finite(value) { fail fem.SolveError.Range }
-            force[i] = value
-            if model.fixed[i] {
-                let pres = model.prescribed[i] * fraction
-                if !std.f64.is_finite(pres) { fail fem.SolveError.Range }
-                prescribed[i] = pres
-            }
-        }
-        fem.solve_planned(
-            stiffness, model.fixed.view_of(), prescribed.view_of(),
-            force.view_of(), fem.wide(model.reference_young), method, plan,
+        let force = axisymmetric_scaled_force(model, fraction)?
+        fem.solve_linear_planned(
+            stiffness, model.fixed.view_of(), model.prescribed.view_of(), fraction,
+            force.view_of(), factor, factor, method, plan, rigid,
         )?
     }
 }

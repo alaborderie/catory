@@ -48,6 +48,7 @@
       "fem/rank.blood",
       "fem/report.blood",
       "fem/solve.blood",
+      "fem/solve_tests.blood",
       "fem/sparse.blood",
       "fem/text.blood",
       "fem/wide.blood",
@@ -93,11 +94,11 @@
       "thermal/src/systems.blood",
       "thermal/src/transient.blood"
     ],
-    "solver_sources_sha256": "fa966683f5177a014c001fdeae76c30a7f2e388b3812df667054eefbae5d45bf",
-    "plane_sources_sha256": "b0370dd3a4e03866316d39687775bda48076580e0aab58ede92e07996c145f72",
-    "thermal_sources_sha256": "31541fd57fc9947ae699b2bb15a35ed5927840a9509293dfbf57bc84fe6173ab",
-    "plane_binary_sha256": "bd6818b24f72681f1d7e82104fbc42d877b5d6f732abe7cc01c44f5d3e9f7259",
-    "thermal_binary_sha256": "f0a65519e349b2af5204d7db15b99a79836a7544363e7435b48aa2b47a49c4fc"
+    "solver_sources_sha256": "5e1abe6cf99fc380396894410987f3f363fc06e57547969911246534e82d9534",
+    "plane_sources_sha256": "7f408ec47802ed2572cb20a2e68a20dbf081ea4c8f7a4de936415496d58678a2",
+    "thermal_sources_sha256": "a0b9124a780486dfaaa82516b446254fa0c5a6528c1b252fa5b1faddf30526b0",
+    "plane_binary_sha256": "e8fbb8a3a7a96ddcbeed94895ce35d0cbefee982587a8c7b9774049bce4feb16",
+    "thermal_binary_sha256": "5679f7d5e6cf2d636ca056338409ca36141d14cb752cd406a57ac7ad3298fd9f"
   },
   "thresholds": {
     "uniform": {

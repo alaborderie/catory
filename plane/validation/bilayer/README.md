@@ -92,9 +92,10 @@ Résultat du 27 décembre 2026 sous Linux : `measure.py` termine avec
 Blood, des binaires `plane` et `thermal`, l'environnement, les seuils et
 `passed = true`.
 
-Le rapport a été rejoué le 31 décembre 2026 sur les sources présentes : toutes
-les valeurs physiques sont identiques au bit près, seules les empreintes des
-sources et des binaires changent. Les quatre rapports précédents sont archivés sous
+Le rapport a été rejoué le 1er janvier 2027 sur les sources présentes : toutes
+les valeurs physiques sont identiques au bit près, seules la liste des
+sources et les empreintes changent. Les cinq rapports précédents sont archivés sous
+[`history/bilayer-fa966683.json`](../history/bilayer-fa966683.json),
 [`history/bilayer-a8926302.json`](../history/bilayer-a8926302.json),
 [`history/bilayer-8a8b5edb.json`](../history/bilayer-8a8b5edb.json),
 [`history/bilayer-1c3de4b5.json`](../history/bilayer-1c3de4b5.json) et
