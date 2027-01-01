@@ -60,6 +60,7 @@
       "plane/src/at2_spectral_tests.blood",
       "plane/src/at2_split.blood",
       "plane/src/at2_split_tests.blood",
+      "plane/src/at2_stability.blood",
       "plane/src/at2_tests.blood",
       "plane/src/axisymmetric.blood",
       "plane/src/axisymmetric_tests.blood",
@@ -92,10 +93,10 @@
       "thermal/src/systems.blood",
       "thermal/src/transient.blood"
     ],
-    "solver_sources_sha256": "1c3de4b5c45c387732081e645e89da7634a908c9a16ad0cdebc250823af6c4ca",
-    "plane_sources_sha256": "c1ad589c14485d5a0fcdbdc6880ef725020946e81d7afe4b8739e99348ca7488",
+    "solver_sources_sha256": "8a8b5edbe8b180c0186e19132a8ba4fc584122cdb1c33e2ab21c2f198a3460c5",
+    "plane_sources_sha256": "bb320ad9fa3416e92917f26c6ee9bb73cd5bfea5e61ba3082450d107005bf3de",
     "thermal_sources_sha256": "c475e461332a2b24bbdf397cbd5b245d12f136b261c8c11777697eab1d7614f7",
-    "plane_binary_sha256": "5167b37eee98b530bca80df88c54a505e32029b1523bbed84ae983f5b0ee58b3",
+    "plane_binary_sha256": "174130efe281c6a9b72d93285aeeef204dc2b9827f858bc1a1a707fc9b46dec9",
     "thermal_binary_sha256": "fd2b41d9518b5b9a99edb0e9a6e6d977b2eeb6dcb9d944e5988931174544afe1"
   },
   "thresholds": {

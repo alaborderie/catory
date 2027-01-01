@@ -2168,3 +2168,112 @@ test "at2 spectral reduced direction refuses unattainable frozen force cleanly" 
         }
     }
 }
+
+// A 2 m by 0.2 m strip in two rectangles, each split into two triangles
+// along either diagonal, pulled to 1e-3 strain at fraction 1.
+fn at2sp_strip_model(left: str, right: str, extra: str) -> Model fails { fem.InputError } {
+    let first = if left == "slash" { "element 1 1 2 5\nelement 2 1 5 4\n" } else { "element 1 1 2 4\nelement 2 2 5 4\n" }
+    let second = if right == "slash" { "element 3 2 3 6\nelement 4 2 6 5\n" } else { "element 3 2 3 5\nelement 4 3 6 5\n" }
+    parse(
+        "${extra}thickness 0.1\nmaterial 30000000000.0 0\nat2_spectral 996.09375 0.1 0.00390625\nnode 1 0 0\nnode 2 1 0\nnode 3 2 0\nnode 4 0 0.2\nnode 5 1 0.2\nnode 6 2 0.2\n${first}${second}fix 1 x 0\nfix 1 y 0\nfix 4 x 0\nfix 3 x 0.002\nfix 6 x 0.002\n",
+    )?
+}
+
+// Homogeneous stationary state at fraction 1: eps_xx = 0.001 and d = 3/4 up
+// to rounding, built without the alternation so that no mesh can drift off it.
+fn at2sp_strip_homogeneous(
+    model: Model, triangles: [Triangle],
+) -> At2SpectralState fails { At2SpectralError } {
+    let u = fem.zeros(12)
+    for node in 0..6u64 { u[DIM * node] = 0.001 * model.coords[DIM * node] }
+    let d: Vec<f64> = Vec.new()
+    for _ in 0..6 { d.push(0.75) }
+    let mean_g = at2_spectral_mean_g(model, triangles, 0.00390625, d.view_of())?
+    let (external, _) = at2_spectral_loads(model, 1.0)?
+    let eval = at2_spectral_evaluate(
+        model, triangles, mean_g.view_of(), u.view_of(), external.view_of(), model.fixed.view_of(),
+    )?
+    assert eval.force_residual <= 1e-10
+    let parameters = at2_spectral_parameters(model, eval.positive.view_of(), 996.09375, 0.1, 0.00390625)?
+    let kkt = at2_spectral_verify_damage(
+        model, triangles, parameters.view_of(), d.view_of(), d.view_of(), 1.0,
+    )?
+    assert kkt <= 1e-9
+    // Fracture energy of the uniform field: volume 0.04 m3.
+    let fracture = 0.04 * 996.09375 / 0.2 * 0.5625
+    let At2SpectralEvaluation { stresses, positive, tangents, elastic_energy, .. } = move eval
+    At2SpectralState {
+        iterations: 1, linear_iterations: 0, damage_iterations: 0, mechanical_residual: 0.0,
+        damage_residual: kkt, elastic_energy, fracture_energy: fracture,
+        total_energy: elastic_energy + fracture, u, reactions: fem.zeros(12), damage: d,
+        mean_g, stresses, balance: Balance { fx: 0.0, fy: 0.0, mz: 0.0 }, factor_bytes: 0,
+        positive, tangents,
+    }
+}
+
+test "at2 spectral stability switches the homogeneous strip on every diagonal" {
+    provide { std.tasks.PoolTasks } {
+        let diagonals = [("slash", "slash"), ("backslash", "backslash"),
+                         ("slash", "backslash"), ("backslash", "slash")]
+        for pair in diagonals {
+            let (left, right) = pair
+            for method in at2sp_methods() {
+                let model = at2sp_strip_model(left, right, "")?
+                let triangles = at2sp_triangles(model)?
+                let homogeneous = at2sp_strip_homogeneous(model, triangles.view_of())?
+                let (external, prescribed) = at2_spectral_loads(model, 1.0)?
+                let lower = fem.zeros(6)
+                let fixed: Vec<bool> = Vec.new()
+                for flag in model.fixed { fixed.push(flag) }
+                let (state, report) = at2_spectral_control(
+                    model, triangles.view_of(), method, 996.09375, 0.1, 0.00390625,
+                    fem.sequential(), fem.wide(30000000000.0).times(fem.wide(0.1)),
+                    1.0, external.view_of(), prescribed.view_of(), lower.view_of(),
+                    move homogeneous, mut fixed,
+                )?
+                assert report.switches == 1
+                assert report.detected_ratio > 1.0 && report.curvature_ratio < 1.0
+                // Energy drops of the same switch computed by an independent
+                // Python minimisation of this strip.
+                let reference = if left == right { -0.007146124149 } else { -0.007137563041 }
+                let drop = report.potential - report.potential_before
+                assert std.f64.abs(drop - reference) < 1e-9
+                let lowest = 1.0
+                let highest = 0.0
+                for node in 0..6u64 {
+                    assert state.damage[node] >= 0.75 && state.damage[node] <= 1.0
+                    lowest = std.num.min(lowest, state.damage[node])
+                    highest = std.num.max(highest, state.damage[node])
+                }
+                assert highest - lowest > 0.04
+            }
+        }
+    }
+}
+
+test "at2 spectral stability refuses a switch that does not lower the energy" {
+    provide { std.tasks.PoolTasks } {
+        let model = at2sp_strip_model("backslash", "backslash", "")?
+        let triangles = at2sp_triangles(model)?
+        let homogeneous = at2sp_strip_homogeneous(model, triangles.view_of())?
+        // Understate the unstable energy so that no branch can lie below it.
+        homogeneous.total_energy = 1.0
+        let (external, prescribed) = at2_spectral_loads(model, 1.0)?
+        let lower = fem.zeros(6)
+        let fixed: Vec<bool> = Vec.new()
+        for flag in model.fixed { fixed.push(flag) }
+        let refused = try {
+            let (_, _) = at2_spectral_control(
+                model, triangles.view_of(), fem.Method.Pcg, 996.09375, 0.1, 0.00390625,
+                fem.sequential(), fem.wide(30000000000.0).times(fem.wide(0.1)),
+                1.0, external.view_of(), prescribed.view_of(), lower.view_of(),
+                move homogeneous, mut fixed,
+            )?
+            false
+        } catch {
+            At2SpectralError.Stability { reason, .. } => reason.contains("does not lower"),
+            err => fail err,
+        }
+        assert refused
+    }
+}

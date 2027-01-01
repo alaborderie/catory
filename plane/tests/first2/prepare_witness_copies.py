@@ -93,6 +93,7 @@ LATER_REPLACED_SOURCES = (
     "plane/src/model.blood",
 )
 LATER_ADDED_SOURCES = (
+    "plane/src/at2_stability.blood",
     "plane/src/axisymmetric.blood",
     "plane/src/axisymmetric_tests.blood",
 )
