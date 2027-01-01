@@ -23,6 +23,7 @@ const COUPLED_BARY_TOL: f64 = 1e-9
 const COUPLED_MESH_EPS: f64 = 1e-12
 const COUPLED_LINE_SEARCH_BUDGET: u64 = 50
 const COUPLED_CYCLE_RECURRENCE_REL: f64 = 1e-6
+const COUPLED_CANCEL_WORK: f64 = 5e-14
 
 @derive(Show)
 pub enum CoupledError {
@@ -874,6 +875,119 @@ fn coupled_free_vector(vector: Vec<f64>, free_idx: Vec<u64>) -> Vec<f64> {
     out
 }
 
+/// Adds the steel nodal forces of the bar chain. With N_s the axial force of
+/// segment s and d_s = L_s b_s its barycentric increments, computed from Q - P
+/// and so accurate at any length, the force is F = sum_s N_s d_s. With one
+/// reference force R for the whole bar,
+///     F = sum_s (N_s - R) d_s + R G,
+/// where G is sum_s d_s with the crossing points taken as single-valued (see
+/// coupled_bar_total). Summed segment by segment, a crossing point rounded off
+/// the edge shared by its two triangles gets two weights and leaves
+/// M = sum_s d_s - G, of order ulp(x) / h. G is exactly zero away from the end
+/// triangles, so a bar with equal axial forces leaves nothing at the crossings.
+///
+/// Dropping M also takes R M.u out of the work identity
+/// F.u = sum_s N_s eps_s L_s, about |M| |x| / length of the bar's work.
+/// R is one value so that a rigid motion, often far larger than the bar strain,
+/// cancels from M.u. It is the force of the longest segment, which carries its
+/// share of that work: a tiny end segment may be far more stressed. R is zero,
+/// the plain sum, unless |M| |x| / length is at rounding level: tiny bars, or
+/// points a partitioner tolerance rather than rounding put off the edge.
+fn coupled_steel_scatter(
+    model: CoupledModel, axial: Vec<f64>,
+    mut force: Vec<f64>, mut steel_force: Vec<f64>,
+) -> () fails { CoupledError } {
+    let count = model.mesh.segments.len()
+    let dof = 2 * model.node_count
+    let (direction, bar_length) = try {
+        mesh_direction(
+            model.mesh.bar_q[0] - model.mesh.bar_p[0],
+            model.mesh.bar_q[1] - model.mesh.bar_p[1],
+        )?
+    } catch {
+        e => fail CoupledError.Geometry { reason: describe_mesh_bar(e) },
+    }
+    let remainder: Vec<f64> = Vec.new()
+    for _ in 0..dof { remainder.push(0.0) }
+    coupled_bar_total(model, -1.0, direction, mut remainder)
+    let extent = 0.0
+    let longest = 0u64
+    for s in 0..count {
+        let seg = model.mesh.segments[s]
+        let nodes = seg.nodes
+        let shape = BarGeometry.shape_vector(seg.geometry)
+        let length = BarGeometry.length(seg.geometry)
+        if length > BarGeometry.length(model.mesh.segments[longest].geometry) { longest = s }
+        for i in 0..6u64 {
+            let row = 2 * nodes[i / 2] + i % 2
+            remainder[row] = remainder[row] + length * shape[i]
+            extent = std.num.max(extent, std.f64.abs(model.coords[row]))
+        }
+    }
+    let left = 0.0
+    for row in 0..dof { left = std.num.max(left, std.f64.abs(remainder[row])) }
+    let reference = 0.0
+    if left * extent <= COUPLED_CANCEL_WORK * bar_length { reference = axial[longest] }
+    for s in 0..count {
+        let seg = model.mesh.segments[s]
+        let nodes = seg.nodes
+        let shape = BarGeometry.shape_vector(seg.geometry)
+        let length = BarGeometry.length(seg.geometry)
+        for i in 0..6u64 {
+            let fi = (axial[s] - reference) * length * shape[i]
+            coupled_add_steel(2 * nodes[i / 2] + i % 2, fi, s, mut force, mut steel_force)?
+        }
+    }
+    let total: Vec<f64> = Vec.new()
+    for _ in 0..dof { total.push(0.0) }
+    coupled_bar_total(model, reference, direction, mut total)
+    for row in 0..dof {
+        coupled_add_steel(row, total[row], count - 1, mut force, mut steel_force)?
+    }
+}
+
+/// Adds scale * G. G telescopes to the weights of the bar end minus those of
+/// the bar start, so only the two end segments are needed:
+///     G = (w(last) - w(first)) e + d(last),
+/// where w are the barycentric coordinates of a segment's start and e is the
+/// direction of the whole bar: that of a tiny segment is too badly rounded to
+/// carry w. A one-segment bar gives G = d, so it gets N L b.
+fn coupled_bar_total(model: CoupledModel, scale: f64, direction: [f64; 2], mut out: Vec<f64>) {
+    let first = model.mesh.segments[0]
+    let last = model.mesh.segments[model.mesh.segments.len() - 1]
+    let start = BarGeometry.barycentric_p(first.geometry)
+    let end = BarGeometry.barycentric_p(last.geometry)
+    let shape = BarGeometry.shape_vector(last.geometry)
+    let length = BarGeometry.length(last.geometry)
+    for i in 0..3u64 {
+        let node = last.nodes[i]
+        let weight = end[i]
+        for j in 0..3u64 {
+            if first.nodes[j] == node { weight = weight - start[j] }
+        }
+        for axis in 0..2u64 {
+            out[2 * node + axis] = out[2 * node + axis]
+                + (scale * length * shape[2 * i + axis] + scale * weight * direction[axis])
+        }
+    }
+    for j in 0..3u64 {
+        let node = first.nodes[j]
+        if node == last.nodes[0] || node == last.nodes[1] || node == last.nodes[2] { continue }
+        for axis in 0..2u64 {
+            out[2 * node + axis] = out[2 * node + axis] - scale * start[j] * direction[axis]
+        }
+    }
+}
+
+fn coupled_add_steel(
+    row: u64, value: f64, segment: u64,
+    mut force: Vec<f64>, mut steel_force: Vec<f64>,
+) -> () fails { CoupledError } {
+    if !coupled_finite(value) { fail CoupledError.Range { what: "segment $segment nodal force" } }
+    force[row] = force[row] + value
+    steel_force[row] = steel_force[row] + value
+}
+
 struct CoupledTrialSystem {
     force: Vec<f64>,
     concrete_force: Vec<f64>,
@@ -1029,6 +1143,7 @@ fn coupled_trial_system(
         }
     }
     let segment_count = model.mesh.segments.len()
+    let axial: Vec<f64> = Vec.new()
     for s in 0..segment_count {
         let seg = model.mesh.segments[s]
         let nodes = seg.nodes
@@ -1041,12 +1156,9 @@ fn coupled_trial_system(
             e => fail CoupledError.Solve { step, reason: "segment $s trial failed: ${describe_rebar(e)}" },
         }
         if candidate.steel.plastic { active.push(1u8) } else { active.push(0u8) }
+        axial.push(candidate.axial_force)
         for i in 0..6u64 {
             let row = 2 * nodes[i / 2] + i % 2
-            let fi = candidate.forces[i]
-            if !coupled_finite(fi) { fail CoupledError.Range { what: "segment $s nodal force" } }
-            force[row] = force[row] + fi
-            steel_force[row] = steel_force[row] + fi
             for j in 0..6u64 {
                 let col = 2 * nodes[j / 2] + j % 2
                 let value = candidate.tangent[6 * i + j]
@@ -1055,6 +1167,7 @@ fn coupled_trial_system(
             }
         }
     }
+    coupled_steel_scatter(model, axial, mut force, mut steel_force)?
     CoupledTrialSystem { force, concrete_force, steel_force, tangent, active }
 }
 
@@ -1293,6 +1406,7 @@ fn coupled_accept(
     let diss_steel_step = 0.0
     let diss_steel_cum = 0.0
     let volume_steel = 0.0
+    let axial: Vec<f64> = Vec.new()
     let steel_area = BarGeometry.steel_area(model.mesh.segments[0].geometry)
     for s in 0..segment_count {
         let seg = model.mesh.segments[s]
@@ -1320,11 +1434,9 @@ fn coupled_accept(
         diss_steel_step = diss_steel_step + seg_ddiss
         diss_steel_cum = diss_steel_cum + seg_dcum
         volume_steel = volume_steel + seg_volume
+        axial.push(accepted.axial_force)
         for i in 0..6u64 {
             let row = 2 * nodes[i / 2] + i % 2
-            let fi = accepted.forces[i]
-            force[row] = force[row] + fi
-            steel_force[row] = steel_force[row] + fi
             for j in 0..6u64 {
                 let col = 2 * nodes[j / 2] + j % 2
                 tangent[row * dof + col] = tangent[row * dof + col] + accepted.tangent[6 * i + j]
@@ -1333,6 +1445,7 @@ fn coupled_accept(
         new_states.push(RebarStep.updated_state(accepted))
         steel_steps.push(accepted)
     }
+    coupled_steel_scatter(model, axial, mut force, mut steel_force)?
     CoupledAccepted {
         concrete_elements,
         steel_steps,
