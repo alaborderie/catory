@@ -96,6 +96,19 @@ class SplitSolve(unittest.TestCase):
         self.assertEqual(alone.stdout, reference.stdout)
         self.assertIn("tasks=1 ", alone.stderr)
 
+    def test_uneven_shares_of_blocks_at_1_2_3_4_8_threads(self):
+        # Five blocks: tasks take unequal shares, and 8 threads are bounded to 5.
+        text, dofs = plane_model(150, 60)
+        self.assertEqual((dofs + BLOCK - 1) // BLOCK, 5)
+        reference = None
+        for threads, tasks in (("1", 1), ("2", 2), ("3", 3), ("4", 4), ("8", 5)):
+            done = self.run_solver(PLANE, text, BLOOD_THREADS="8", CATORY_THREADS=threads,
+                                   CATORY_PARALLEL_MIN="0", CATORY_TIMING="1")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn(f"tasks={tasks} ", done.stderr)
+            reference = reference or done.stdout
+            self.assertEqual(done.stdout, reference, f"{threads} threads")
+
     def test_plane_same_bytes_for_every_thread_count(self):
         self.check_same_bytes(PLANE, *plane_model(150, 30))
 

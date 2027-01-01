@@ -1,0 +1,200 @@
+namespace fem;
+
+// CPU parallelism of the conjugate gradient kernels.
+//
+// A matrix row or a vector entry depends on no other one of the same pass, so
+// each task gets its own contiguous slice of the output. Reductions are taken
+// over blocks of fixed size and the block values are combined in order: the
+// result depends on the block size, never on the thread count. One thread runs
+// every kernel in the calling thread and is the reference; any thread count
+// gives the same bits.
+
+/// Terms per block of a reduction. Sums over at most this many terms are the
+/// plain left-to-right sum.
+const BLOCK: u64 = 4096
+
+/// One thread unless asked: on a busy machine several were measured slower than
+/// one. Systems with fewer dofs than the threshold stay on the calling thread
+/// whatever the request. See perf/pcg/.
+const DEFAULT_MIN_ROWS: u64 = 50000
+const DEFAULT_THREADS: u64 = 1
+const MAX_THREADS: u64 = 4096
+
+/// How many tasks a kernel may be split into, and from how many dofs.
+@derive(Copy)
+pub struct Plan { threads: u64, min_rows: u64 }
+
+pub fn sequential() -> Plan { Plan { threads: 1, min_rows: 0 } }
+
+/// A rejected environment variable.
+pub struct PlanError { name: str, text: str }
+
+pub fn describe_plan(error: PlanError) -> str {
+    let name = error.name
+    let text = error.text
+    "$name: '$text' is not an accepted integer"
+}
+
+fn setting(name: str, default: u64, low: u64, high: u64) -> u64
+    needs { std.sys.Env }
+    fails { PlanError }
+{
+    let text = std.sys.Env.var(name) ?? return default
+    let value = try { std.num.parse_u64(text)? } catch {
+        std.Malformed { .. } => fail PlanError { name: name.clone(), text: text.clone() },
+        std.Overflow { .. } => fail PlanError { name: name.clone(), text: text.clone() },
+    }
+    if value < low || value > high { fail PlanError { name: name.clone(), text: text.clone() } }
+    value
+}
+
+/// `CATORY_THREADS` and `CATORY_PARALLEL_MIN` (in dofs), or the defaults.
+pub fn plan() -> Plan needs { std.sys.Env } fails { PlanError } {
+    Plan {
+        threads: setting("CATORY_THREADS", DEFAULT_THREADS, 1, MAX_THREADS)?,
+        min_rows: setting("CATORY_PARALLEL_MIN", DEFAULT_MIN_ROWS, 0, std.u64.MAX)?,
+    }
+}
+
+/// Tasks used on `rows` dofs: the request, bounded by the number of blocks and
+/// by the pool width.
+pub fn Plan.tasks(p: Plan, rows: u64) -> u64 needs { std.tasks.Tasks } {
+    if p.threads <= 1 || rows < p.min_rows { return 1 }
+    let blocks = (rows + BLOCK - 1) / BLOCK
+    std.num.max(1, std.num.min(p.threads, std.num.min(blocks, std.tasks.Tasks.width())))
+}
+
+/// Writes (K x)[row] on free rows and zero on the rows marked in `zeroed`.
+fn product_part(k: Csr, x: [f64], zeroed: [bool], first: u64, mut out: [f64]) {
+    multiply_rows(k, x, first, mut out)
+    if zeroed.len() > 0 {
+        for i in 0..out.len() {
+            if zeroed[first + i] { out[i] = 0.0 }
+        }
+    }
+}
+
+/// out = K x, with zero on the rows marked in `zeroed` (empty: none).
+fn product(k: Csr, x: [f64], zeroed: [bool], mut out: Vec<f64>, tasks: u64) needs { std.tasks.Tasks } {
+    let n = out.len()
+    let all = out.items.slice_mut(0, n)
+    if tasks <= 1 {
+        product_part(k, x, zeroed, 0, mut all)
+    } else {
+        let size = (n + tasks - 1) / tasks
+        std.tasks.par_for_chunks_mut(mut all, size, |c, mut part| product_part(k, x, zeroed, c * size, mut part))
+    }
+}
+
+/// An elementwise update of y.
+@derive(Copy)
+enum Update {
+    /// y = y + alpha a
+    Add { alpha: f64 },
+    /// y = a b + beta y
+    Direction { beta: f64 },
+}
+
+fn update_part(op: Update, a: [f64], b: [f64], first: u64, mut y: [f64]) {
+    match op {
+        .Add { alpha } => {
+            for i in 0..y.len() { y[i] = y[i] + alpha * a[first + i] }
+        },
+        .Direction { beta } => {
+            for i in 0..y.len() { y[i] = a[first + i] * b[first + i] + beta * y[i] }
+        },
+    }
+}
+
+fn update(op: Update, a: [f64], b: [f64], mut y: Vec<f64>, tasks: u64) needs { std.tasks.Tasks } {
+    let n = y.len()
+    let all = y.items.slice_mut(0, n)
+    if tasks <= 1 {
+        update_part(op, a, b, 0, mut all)
+    } else {
+        let size = (n + tasks - 1) / tasks
+        std.tasks.par_for_chunks_mut(mut all, size, |c, mut part| update_part(op, a, b, c * size, mut part))
+    }
+}
+
+/// A reduction of vector entries to one number.
+@derive(Copy)
+enum Reduction {
+    /// Sum of a b.
+    Dot,
+    /// Sum of a b a.
+    Weighted,
+    /// Sum of (a / top) squared.
+    Squares { top: f64 },
+    /// Largest |a|, infinite when an entry is not finite.
+    Largest,
+}
+
+fn reduce_block(op: Reduction, a: [f64], b: [f64], block: u64) -> f64 {
+    let first = block * BLOCK
+    let end = std.num.min(first + BLOCK, a.len())
+    let total = 0.0
+    match op {
+        .Dot => {
+            for i in first..end { total = total + a[i] * b[i] }
+        },
+        .Weighted => {
+            for i in first..end { total = total + a[i] * b[i] * a[i] }
+        },
+        .Squares { top } => {
+            for i in first..end {
+                let s = a[i] / top
+                total = total + s * s
+            }
+        },
+        .Largest => {
+            for i in first..end {
+                let size = if std.f64.is_finite(a[i]) { std.f64.abs(a[i]) } else { std.f64.INFINITY }
+                total = std.num.max(total, size)
+            }
+        },
+    }
+    total
+}
+
+fn combine(op: Reduction, total: f64, value: f64) -> f64 {
+    match op {
+        .Largest => std.num.max(total, value),
+        _ => total + value,
+    }
+}
+
+/// `reduce` in the calling thread. `b` is only read by `Dot` and `Weighted`.
+fn reduce_here(op: Reduction, a: [f64], b: [f64]) -> f64 {
+    let blocks = (a.len() + BLOCK - 1) / BLOCK
+    let total = 0.0
+    for block in 0..blocks { total = combine(op, total, reduce_block(op, a, b, block)) }
+    total
+}
+
+fn reduce(op: Reduction, a: [f64], b: [f64], tasks: u64) -> f64 needs { std.tasks.Tasks } {
+    let blocks = (a.len() + BLOCK - 1) / BLOCK
+    if tasks <= 1 { return reduce_here(op, a, b) }
+    let total = 0.0
+    let values = zeros(blocks)
+    let size = (blocks + tasks - 1) / tasks
+    std.tasks.par_for_chunks_mut(mut values.items.slice_mut(0, blocks), size, |c, mut part| {
+        for i in 0..part.len() { part[i] = reduce_block(op, a, b, c * size + i) }
+    })
+    for value in values { total = combine(op, total, value) }
+    total
+}
+
+/// `norm` in the calling thread.
+fn norm_here(v: [f64]) -> f64 {
+    let top = reduce_here(.Largest, v, v)
+    if !(top > 0.0 && std.f64.is_finite(top)) { return top }
+    top * std.f64.sqrt(reduce_here(.Squares { top }, v, v))
+}
+
+/// Euclidean norm, scaled so that squares neither overflow nor underflow.
+fn norm(v: [f64], tasks: u64) -> f64 needs { std.tasks.Tasks } {
+    let top = reduce(.Largest, v, v, tasks)
+    if !(top > 0.0 && std.f64.is_finite(top)) { return top }
+    top * std.f64.sqrt(reduce(.Squares { top }, v, v, tasks))
+}

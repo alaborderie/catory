@@ -5,6 +5,7 @@ Run from the repository root after building ``plane`` and ``thermal``:
     python3 -m unittest discover -s plane/validation/thermoelastic -v
 """
 
+import json
 import math
 import os
 import subprocess
@@ -416,6 +417,15 @@ class OracleMath(unittest.TestCase):
         self.assertNotEqual(sxx, 0.0)
         self.assertEqual((syy, sxy), (0.0, 0.0))
         self.assertTrue(math.isfinite(oracles.multilayer_displacement(ref, x, 0.01)[0]))
+
+
+class RecordedResults(unittest.TestCase):
+    def test_recorded_results_match_sources_and_pass(self):
+        report = json.loads((HERE / "results.json").read_text())
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["failures"], [])
+        self.assertEqual(report["environment"]["solver_sources_sha256"],
+                         measure.sources_sha256(measure.ALL_SOURCE_PATTERNS))
 
 
 class MeasureVerdict(unittest.TestCase):

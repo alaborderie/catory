@@ -1,0 +1,299 @@
+namespace fem;
+
+/// Target of the iteration, on ||residual|| / ||right-hand side||.
+const TARGET: f64 = 1e-10
+
+/// Largest accepted relative residual, recomputed from the final displacements.
+const ACCEPT: f64 = 1e-8
+
+/// Residual that rounding alone can produce, relative to |K||u| + |f|.
+const ROUNDING: f64 = 1.5e-14
+
+@derive(Copy)
+pub enum SolveError {
+    Range,
+    Underflow,
+    Breakdown,
+    NotConverged { iterations: u64, residual: f64 },
+    /// The direct factorization met a vanishing pivot on `dof`.
+    Singular { dof: u64 },
+    /// The direct factor needs more bytes than allowed.
+    Memory { needed: u64, limit: u64 },
+}
+
+/// A reaction or displacement below this share of its terms is rounding noise.
+const NEGLIGIBLE: f64 = 1e-12
+
+/// Smallest size of the terms of a row that can absorb a product lost to
+/// underflow: below it, the loss exceeds rounding.
+const RESOLVED: f64 = std.f64.MIN_POSITIVE / std.f64.EPSILON
+
+/// `u` (m) and `reaction` (N) hold one value per dof; `reaction` is K u - f:
+/// support reactions on prescribed dofs, force residual (near zero) on free ones.
+/// `residual` is ||K u - f|| over free dofs, relative to the free right-hand side,
+/// for the worst connected component.
+///
+/// `v`, `load` and `internal` are u, f and K u in the solver's units: `v * unit`
+/// is in metres, `load * force_unit` and `internal * force_unit` in newtons.
+pub struct Solution {
+    u: Vec<f64>,
+    reaction: Vec<f64>,
+    v: Vec<f64>,
+    load: Vec<f64>,
+    internal: Vec<f64>,
+    unit: Wide,
+    force_unit: Wide,
+    iterations: u64,
+    residual: f64,
+    /// Bytes of the direct factor, 0 with the conjugate gradient.
+    factor_bytes: u64,
+}
+
+pub fn zeros(n: u64) -> Vec<f64> {
+    let v: Vec<f64> = Vec.new()
+    for _ in 0..n { v.push(0.0) }
+    v
+}
+
+fn max_abs(v: [f64]) -> f64 {
+    let top = 0.0
+    for value in v {
+        if !std.f64.is_finite(value) { return std.f64.INFINITY }
+        top = std.num.max(top, std.f64.abs(value))
+    }
+    top
+}
+
+/// Writes load - K u on free dofs, zero on prescribed ones.
+fn free_residual(k: Csr, fixed: [bool], load: [f64], u: [f64], mut r: Vec<f64>) {
+    multiply(k, u, mut r)
+    for i in 0..r.len() {
+        r[i] = if fixed[i] { 0.0 } else { load[i] - r[i] }
+    }
+}
+
+/// Inverse of the diagonal on free dofs, zero on prescribed ones.
+fn jacobi(k: Csr, fixed: [bool]) -> Vec<f64> {
+    let inverse = zeros(fixed.len())
+    for i in 0..fixed.len() {
+        if !fixed[i] { inverse[i] = 1.0 / diagonal(k, i) }
+    }
+    inverse
+}
+
+/// Conjugate gradient with Jacobi preconditioner for K d = r, d = 0 on prescribed
+/// dofs, until ||r|| <= `target`. `r` is consumed as the running residual.
+fn conjugate_gradient(k: Csr, fixed: [bool], mut r: Vec<f64>, target: f64, limit: u64) -> (Vec<f64>, u64) fails { SolveError } {
+    let n = r.len()
+    let inverse = jacobi(k, fixed)
+    let d = zeros(n)
+    let p = zeros(n)
+    let q = zeros(n)
+    for i in 0..n { p[i] = inverse[i] * r[i] }
+    let rz = reduce_here(.Dot, r.view_of(), p.view_of())
+    loop (iteration: u64 = 0, rz: f64 = rz) {
+        if norm_here(r.view_of()) <= target || iteration == limit { break (d, iteration) }
+        product_part(k, p.view_of(), fixed, 0, mut q.items.slice_mut(0, n))
+        let curvature = reduce_here(.Dot, p.view_of(), q.view_of())
+        if !(curvature > 0.0 && std.f64.is_finite(curvature)) { fail SolveError.Breakdown }
+        let alpha = rz / curvature
+        update_part(.Add { alpha }, p.view_of(), p.view_of(), 0, mut d.items.slice_mut(0, n))
+        update_part(.Add { alpha: 0.0 - alpha }, q.view_of(), q.view_of(), 0, mut r.items.slice_mut(0, n))
+        let next = reduce_here(.Weighted, r.view_of(), inverse.view_of())
+        let beta = next / rz
+        update_part(.Direction { beta }, inverse.view_of(), r.view_of(), 0, mut p.items.slice_mut(0, n))
+        continue(iteration + 1, next)
+    }
+}
+
+/// `conjugate_gradient` with each kernel split over `tasks`: the same operations
+/// in the same order, so the same bits.
+fn conjugate_gradient_split(k: Csr, fixed: [bool], mut r: Vec<f64>, target: f64, limit: u64, tasks: u64) -> (Vec<f64>, u64) needs { std.tasks.Tasks } fails { SolveError } {
+    let n = r.len()
+    let inverse = jacobi(k, fixed)
+    let d = zeros(n)
+    let p = zeros(n)
+    let q = zeros(n)
+    for i in 0..n { p[i] = inverse[i] * r[i] }
+    let rz = reduce(.Dot, r.view_of(), p.view_of(), tasks)
+    loop (iteration: u64 = 0, rz: f64 = rz) {
+        if norm(r.view_of(), tasks) <= target || iteration == limit { break (d, iteration) }
+        product(k, p.view_of(), fixed, mut q, tasks)
+        let curvature = reduce(.Dot, p.view_of(), q.view_of(), tasks)
+        if !(curvature > 0.0 && std.f64.is_finite(curvature)) { fail SolveError.Breakdown }
+        let alpha = rz / curvature
+        update(.Add { alpha }, p.view_of(), p.view_of(), mut d, tasks)
+        update(.Add { alpha: 0.0 - alpha }, q.view_of(), q.view_of(), mut r, tasks)
+        let next = reduce(.Weighted, r.view_of(), inverse.view_of(), tasks)
+        let beta = next / rz
+        update(.Direction { beta }, inverse.view_of(), r.view_of(), mut p, tasks)
+        continue(iteration + 1, next)
+    }
+}
+
+/// Solves `stiffness` K u = f with prescribed dofs, where `stiffness` is the
+/// scalar factored out of K (E t in plane stress, E times a length in 3D).
+/// `fixed`, `prescribed` and `force` hold one value per dof. Loads and prescribed
+/// values are first divided by one power of two, `unit`, so that the largest is
+/// near 1 and no intermediate value leaves the f64 range.
+pub fn solve(k: Csr, fixed: [bool], prescribed: [f64], force: [f64], stiffness: Wide) -> Solution fails { SolveError } {
+    solve_with(k, fixed, prescribed, force, stiffness, Method.Pcg)?
+}
+
+/// `solve` with a choice of linear solver, on one thread. Both share the scaling,
+/// the residual test and the restarts from the recomputed residual; with the
+/// direct method a restart is one step of iterative refinement, and `iterations`
+/// counts the substitutions.
+pub fn solve_with(k: Csr, fixed: [bool], prescribed: [f64], force: [f64], stiffness: Wide, method: Method) -> Solution fails { SolveError } {
+    solve_on<SolveError>(k, fixed, prescribed, force, stiffness, stiffness, method, |r, target, limit| conjugate_gradient(k, fixed, mut r, target, limit)?)?
+}
+
+/// `solve_with` with the conjugate gradient split over tasks as `plan` says. The
+/// solution is the same, bit for bit, for every plan. The direct method does not
+/// read the plan: it runs on the calling thread.
+pub fn solve_planned(k: Csr, fixed: [bool], prescribed: [f64], force: [f64], stiffness: Wide, method: Method, plan: Plan) -> Solution needs { std.tasks.Tasks } fails { SolveError } {
+    let tasks = plan.tasks(force.len())
+    solve_on<SolveError>(k, fixed, prescribed, force, stiffness, stiffness, method, |r, target, limit| conjugate_gradient_split(k, fixed, mut r, target, limit, tasks)?)?
+}
+
+/// `solve_planned` for a load multiplied by an exact power of two: `force` is
+/// already scaled, `effective` is the physical `stiffness` times the same
+/// power, and `stiffness` stays physical. Loads are normalised with
+/// `effective`; `solution.force_unit` and the reactions use `stiffness`.
+pub fn solve_scaled_planned(k: Csr, fixed: [bool], prescribed: [f64], force: [f64], effective: Wide, stiffness: Wide, method: Method, plan: Plan) -> Solution needs { std.tasks.Tasks } fails { SolveError } {
+    let tasks = plan.tasks(force.len())
+    solve_on<SolveError>(k, fixed, prescribed, force, effective, stiffness, method, |r, target, limit| conjugate_gradient_split(k, fixed, mut r, target, limit, tasks)?)?
+}
+
+/// `effective` normalises the scaled `force` (see `solve_scaled_planned`);
+/// `stiffness` converts `solution.force_unit` and the reactions. `inner` is the
+/// conjugate gradient used when `method` asks for it.
+fn solve_on<E>(k: Csr, fixed: [bool], prescribed: [f64], force: [f64], effective: Wide, stiffness: Wide, method: Method, inner: (mut Vec<f64>, f64, u64) -> (Vec<f64>, u64) fails E) -> Solution fails { SolveError, E } {
+    let n = force.len()
+
+    let top: Option<i64> = .None
+    for i in 0..n {
+        let f = wide(force[i]).over(effective)
+        if f.mantissa != 0.0 { top = .Some(std.num.max(top ?? f.exponent, f.exponent)) }
+        let p = wide(prescribed[i])
+        if p.mantissa != 0.0 { top = .Some(std.num.max(top ?? p.exponent, p.exponent)) }
+    }
+    let exponent = top ?? 0
+    let unit = Wide { mantissa: 1.0, exponent }
+    let load_unit = effective.times(unit)
+    let force_unit = stiffness.times(unit)
+
+    let load = zeros(n)
+    let v = zeros(n)
+    for i in 0..n {
+        load[i] = wide(force[i]).over(load_unit).value()
+        if force[i] != 0.0 && std.f64.abs(load[i]) < std.f64.MIN_POSITIVE { fail SolveError.Range }
+        if fixed[i] {
+            v[i] = shifted(prescribed[i], 0 - exponent)
+            if prescribed[i] != 0.0 && std.f64.abs(v[i]) < std.f64.MIN_POSITIVE { fail SolveError.Range }
+        }
+    }
+    let parts = components(k, fixed)
+    let r = zeros(n)
+    free_residual(k, fixed, load.view_of(), v.view_of(), mut r)
+    let reference = parts.norms(r.view_of())
+    for size in reference {
+        if !std.f64.is_finite(size) { fail SolveError.Range }
+    }
+    let limit = 4 * n + 1000
+    // Factorized before any residual test, so that a singular matrix is refused
+    // even without loads.
+    let factor: Option<Factor> = match method {
+        .Pcg => .None,
+        .Direct { limit: bytes } => .Some(factorize(k, fixed, bytes)?),
+    }
+
+    // The recursive residual of CG drifts from the true one: restart from the
+    // recomputed residual until every component is acceptable.
+    let iterations = loop (pass: u64 = 0, total: u64 = 0) {
+        free_residual(k, fixed, load.view_of(), v.view_of(), mut r)
+        let check = judge(k, fixed, parts, load.view_of(), v.view_of(), r.view_of(), reference.view_of(), TARGET)?
+        if check.goal is .None { break total }
+        let goal = check.goal ?? 0.0
+        if pass == 4 || total >= limit {
+            let last = judge(k, fixed, parts, load.view_of(), v.view_of(), r.view_of(), reference.view_of(), ACCEPT)?
+            if last.goal is .None { break total }
+            fail SolveError.NotConverged { iterations: total, residual: last.worst }
+        }
+        // Unit-size right-hand side, so the dot products stay in range.
+        let scale = max_abs(r.view_of())
+        for i in 0..n { r[i] = r[i] / scale }
+        let (d, used) = if factor is .Some(f) {
+            (f.substitute(r.view_of()), 1u64)
+        } else {
+            inner(mut r, goal / scale * 0.5, limit - total)?
+        }
+        for i in 0..n { v[i] = v[i] + scale * d[i] }
+        continue(pass + 1, total + used)
+    }
+
+    // Convert to metres, then keep in `v` exactly what will be printed, so the
+    // residual and the reactions below belong to the printed displacements.
+    let largest = max_abs(v.view_of())
+    if !std.f64.is_finite(largest) { fail .Range }
+    let u = zeros(n)
+    for i in 0..n {
+        if fixed[i] {
+            u[i] = prescribed[i]
+        } else {
+            let significant = std.f64.abs(v[i]) > NEGLIGIBLE * largest
+            let Some(value) = scaled(v[i], unit, significant) else { fail SolveError.Range }
+            u[i] = value
+            v[i] = shifted(value, 0 - exponent)
+        }
+    }
+    free_residual(k, fixed, load.view_of(), v.view_of(), mut r)
+    let check = judge(k, fixed, parts, load.view_of(), v.view_of(), r.view_of(), reference.view_of(), ACCEPT)?
+    if check.goal is .Some(_) { fail SolveError.Range }
+    let residual = check.worst
+    // A residual or reaction computed from vanished products would read as zero.
+    for i in 0..n {
+        if underflows(k, v.view_of(), i) && magnitude(k, v.view_of(), i) + std.f64.abs(load[i]) < RESOLVED {
+            fail SolveError.Underflow
+        }
+    }
+
+    let internal = zeros(n)
+    multiply(k, v.view_of(), mut internal)
+    let reaction = zeros(n)
+    for i in 0..n {
+        let x = internal[i] - load[i]
+        let terms = magnitude(k, v.view_of(), i) + std.f64.abs(load[i])
+        let significant = fixed[i] && std.f64.abs(x) > NEGLIGIBLE * terms
+        let Some(value) = scaled(x, force_unit, significant) else { fail SolveError.Range }
+        reaction[i] = value
+    }
+    let factor_bytes = if factor is .Some(f) { f.bytes() } else { 0u64 }
+    Solution { u, reaction, v, load, internal, unit, force_unit, iterations, residual, factor_bytes }
+}
+
+/// `goal` is None when every component's residual is within `tolerance` of its
+/// right-hand side, or within rounding; otherwise it is the smallest residual
+/// norm that one of the others still has to reach. `worst` is the largest
+/// relative residual of a component.
+@derive(Copy)
+struct Check { goal: Option<f64>, worst: f64 }
+
+fn judge(k: Csr, fixed: [bool], parts: Components, load: [f64], u: [f64], r: [f64], reference: [f64], tolerance: f64) -> Check fails { SolveError } {
+    let terms = zeros(u.len())
+    for i in 0..u.len() {
+        if !fixed[i] { terms[i] = magnitude(k, u, i) + std.f64.abs(load[i]) }
+    }
+    let size = parts.norms(r)
+    let around = parts.norms(terms.view_of())
+    let goal: Option<f64> = .None
+    let worst = 0.0
+    for c in 0..parts.count {
+        let floor = ROUNDING * around[c]
+        if !std.f64.is_finite(size[c]) || !std.f64.is_finite(floor) { fail SolveError.Range }
+        if reference[c] > 0.0 { worst = std.num.max(worst, size[c] / reference[c]) }
+        let allowed = std.num.max(tolerance * reference[c], floor)
+        if !(size[c] <= allowed) { goal = .Some(std.num.min(goal ?? allowed, allowed)) }
+    }
+    Check { goal, worst }
+}

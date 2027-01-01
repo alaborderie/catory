@@ -17,10 +17,16 @@ of 4096-row blocks and by the pool width (`BLOOD_THREADS`, else the CPU count).
 
 ## What is split
 
-Matrix-vector product by rows, the three vector updates, and the reductions (two dot products
-and the scaled norm). Reductions are summed over blocks of 4096 terms and the block sums are
-added in order. So the output is the same, byte for byte, for every thread count. Assembly,
-the residual checks, stresses and text output stay sequential.
+Matrix-vector product and the three vector updates. The product and the updates of `r` and `p`
+go by whole blocks of 4096 rows, so they can start fewer tasks than requested: three for
+18,422 rows and four requested tasks. The update of `x` has no reduction and is cut evenly by
+rows. The other three passes also take the reductions that read what they write: `p . q` with
+the product, `r . D r` and `max |r|` with the update of `r`, and the scaled squares with the
+update of `p`. Reductions are summed over those blocks and the block sums are added in order.
+So the output is the same, byte for byte, for every thread count. Assembly, the residual
+checks, stresses and text output stay sequential.
+
+The sections below were measured before the reductions were folded into these passes.
 
 Two different comparisons:
 

@@ -94,7 +94,8 @@ Blood, des binaires `plane` et `thermal`, l'environnement, les seuils et
 
 Le rapport a été rejoué le 31 décembre 2026 sur les sources présentes : toutes
 les valeurs physiques sont identiques au bit près, seules les empreintes des
-sources et des binaires changent. Les deux rapports précédents sont archivés sous
+sources et des binaires changent. Les trois rapports précédents sont archivés sous
+[`history/bilayer-8a8b5edb.json`](../history/bilayer-8a8b5edb.json),
 [`history/bilayer-1c3de4b5.json`](../history/bilayer-1c3de4b5.json) et
 [`history/bilayer-fbec1a2e.json`](../history/bilayer-fbec1a2e.json).
 

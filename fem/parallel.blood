@@ -8,6 +8,10 @@ namespace fem;
 // result depends on the block size, never on the thread count. One thread runs
 // every kernel in the calling thread and is the reference; any thread count
 // gives the same bits.
+//
+// Each pass over a vector also takes the reductions that read what it writes:
+// p . q with the product, r . D r and max |r| with the update of r, and the
+// squares of r / max |r| with the update of p.
 
 /// Terms per block of a reduction. Sums over at most this many terms are the
 /// plain left-to-right sum.
@@ -64,57 +68,164 @@ pub fn Plan.tasks(p: Plan, rows: u64) -> u64 needs { std.tasks.Tasks } {
     std.num.max(1, std.num.min(p.threads, std.num.min(blocks, std.tasks.Tasks.width())))
 }
 
-/// Writes (K x)[row] on free rows and zero on the rows marked in `zeroed`.
-fn product_part(k: Csr, x: [f64], zeroed: [bool], first: u64, mut out: [f64]) {
-    multiply_rows(k, x, first, mut out)
-    if zeroed.len() > 0 {
-        for i in 0..out.len() {
-            if zeroed[first + i] { out[i] = 0.0 }
+fn block_count(n: u64) -> u64 { (n + BLOCK - 1) / BLOCK }
+
+// The three passes of one iteration, over block `block` of the slice written,
+// which starts at dof `base`. Every other slice is indexed by dof.
+
+/// q = K x, zero on the rows marked in `zeroed`. Returns the block's x . q.
+fn product_block(k: Csr, x: [f64], zeroed: [bool], base: u64, block: u64, mut q: [f64]) -> f64 {
+    let total = 0.0
+    for i in block * BLOCK..std.num.min(block * BLOCK + BLOCK, q.len()) {
+        let row = base + i
+        let value = if zeroed[row] { 0.0 } else { row_product(k, x, row) }
+        q[i] = value
+        total = total + x[row] * value
+    }
+    total
+}
+
+/// r = r - alpha q. Returns the block's sum of r d r, `d` being the inverse
+/// diagonal, and its largest |r|, infinite when an entry is not finite.
+fn residual_block(alpha: f64, q: [f64], d: [f64], base: u64, block: u64, mut r: [f64]) -> (f64, f64) {
+    let total = 0.0
+    let top = 0.0
+    let minus = 0.0 - alpha
+    for i in block * BLOCK..std.num.min(block * BLOCK + BLOCK, r.len()) {
+        let value = r[i] + minus * q[base + i]
+        r[i] = value
+        total = total + value * d[base + i] * value
+        let size = if std.f64.is_finite(value) { std.f64.abs(value) } else { std.f64.INFINITY }
+        top = std.num.max(top, size)
+    }
+    (total, top)
+}
+
+/// p = d r + beta p. Returns the block's sum of (r / top) squared, or zero when
+/// `top` cannot scale a norm.
+fn direction_block(beta: f64, top: f64, r: [f64], d: [f64], base: u64, block: u64, mut p: [f64]) -> f64 {
+    let total = 0.0
+    let summed = scalable(top)
+    for i in block * BLOCK..std.num.min(block * BLOCK + BLOCK, p.len()) {
+        let value = r[base + i]
+        p[i] = d[base + i] * value + beta * p[i]
+        if summed {
+            let s = value / top
+            total = total + s * s
         }
     }
+    total
 }
 
-/// out = K x, with zero on the rows marked in `zeroed` (empty: none).
-fn product(k: Csr, x: [f64], zeroed: [bool], mut out: Vec<f64>, tasks: u64) needs { std.tasks.Tasks } {
-    let n = out.len()
-    let all = out.items.slice_mut(0, n)
-    if tasks <= 1 {
-        product_part(k, x, zeroed, 0, mut all)
-    } else {
-        let size = (n + tasks - 1) / tasks
-        std.tasks.par_for_chunks_mut(mut all, size, |c, mut part| product_part(k, x, zeroed, c * size, mut part))
+/// `product_block` over the whole vector, in the calling thread.
+fn product_here(k: Csr, x: [f64], zeroed: [bool], mut q: [f64]) -> f64 {
+    let total = 0.0
+    for block in 0..block_count(q.len()) { total = total + product_block(k, x, zeroed, 0, block, mut q) }
+    total
+}
+
+fn residual_here(alpha: f64, q: [f64], d: [f64], mut r: [f64]) -> (f64, f64) {
+    let total = 0.0
+    let top = 0.0
+    for block in 0..block_count(r.len()) {
+        let (part, largest) = residual_block(alpha, q, d, 0, block, mut r)
+        total = total + part
+        top = std.num.max(top, largest)
     }
+    (total, top)
 }
 
-/// An elementwise update of y.
-@derive(Copy)
-enum Update {
-    /// y = y + alpha a
-    Add { alpha: f64 },
-    /// y = a b + beta y
-    Direction { beta: f64 },
+fn direction_here(beta: f64, top: f64, r: [f64], d: [f64], mut p: [f64]) -> f64 {
+    let total = 0.0
+    for block in 0..block_count(p.len()) { total = total + direction_block(beta, top, r, d, 0, block, mut p) }
+    total
 }
 
-fn update_part(op: Update, a: [f64], b: [f64], first: u64, mut y: [f64]) {
-    match op {
-        .Add { alpha } => {
-            for i in 0..y.len() { y[i] = y[i] + alpha * a[first + i] }
-        },
-        .Direction { beta } => {
-            for i in 0..y.len() { y[i] = a[first + i] * b[first + i] + beta * y[i] }
-        },
+/// Block results of a split pass, one slot each. A task writes the slots of its
+/// own blocks and the caller reads them after the join, which orders the two.
+/// A pass writes one vector only, so its reductions cannot use a second slice.
+fn slots(n: u64) -> Vec<std.sync.Atomic<u64>> {
+    let v: Vec<std.sync.Atomic<u64>> = Vec.new()
+    for _ in 0..n { v.push(std.sync.Atomic.new(0u64)) }
+    v
+}
+
+fn put(out: [std.sync.Atomic<u64>], at: u64, value: f64) {
+    out[at].store(std.f64.to_bits(value), std.sync.Ordering.Relaxed)
+}
+
+fn get(from: [std.sync.Atomic<u64>], at: u64) -> f64 {
+    std.f64.from_bits(from[at].load(std.sync.Ordering.Relaxed))
+}
+
+/// Dofs per task when each takes whole blocks.
+fn task_dofs(n: u64, tasks: u64) -> u64 { (block_count(n) + tasks - 1) / tasks * BLOCK }
+
+/// `product_here` over `tasks`. `parts` holds one slot per block or more.
+fn product_split(k: Csr, x: [f64], zeroed: [bool], mut q: [f64], parts: [std.sync.Atomic<u64>], tasks: u64) -> f64
+    needs { std.tasks.Tasks }
+{
+    let blocks = block_count(q.len())
+    let size = task_dofs(q.len(), tasks)
+    std.tasks.par_for_chunks_mut(mut q, size, |c, mut part| {
+        let base = c * size
+        for block in 0..block_count(part.len()) {
+            put(parts, base / BLOCK + block, product_block(k, x, zeroed, base, block, mut part))
+        }
+    })
+    let total = 0.0
+    for block in 0..blocks { total = total + get(parts, block) }
+    total
+}
+
+/// `residual_here` over `tasks`. `parts` holds two slots per block.
+fn residual_split(alpha: f64, q: [f64], d: [f64], mut r: [f64], parts: [std.sync.Atomic<u64>], tasks: u64) -> (f64, f64)
+    needs { std.tasks.Tasks }
+{
+    let blocks = block_count(r.len())
+    let size = task_dofs(r.len(), tasks)
+    std.tasks.par_for_chunks_mut(mut r, size, |c, mut part| {
+        let base = c * size
+        for block in 0..block_count(part.len()) {
+            let (sum, largest) = residual_block(alpha, q, d, base, block, mut part)
+            put(parts, 2 * (base / BLOCK + block), sum)
+            put(parts, 2 * (base / BLOCK + block) + 1, largest)
+        }
+    })
+    let total = 0.0
+    let top = 0.0
+    for block in 0..blocks {
+        total = total + get(parts, 2 * block)
+        top = std.num.max(top, get(parts, 2 * block + 1))
     }
+    (total, top)
 }
 
-fn update(op: Update, a: [f64], b: [f64], mut y: Vec<f64>, tasks: u64) needs { std.tasks.Tasks } {
-    let n = y.len()
-    let all = y.items.slice_mut(0, n)
-    if tasks <= 1 {
-        update_part(op, a, b, 0, mut all)
-    } else {
-        let size = (n + tasks - 1) / tasks
-        std.tasks.par_for_chunks_mut(mut all, size, |c, mut part| update_part(op, a, b, c * size, mut part))
-    }
+/// `direction_here` over `tasks`. `parts` holds one slot per block or more.
+fn direction_split(beta: f64, top: f64, r: [f64], d: [f64], mut p: [f64], parts: [std.sync.Atomic<u64>], tasks: u64) -> f64
+    needs { std.tasks.Tasks }
+{
+    let blocks = block_count(p.len())
+    let size = task_dofs(p.len(), tasks)
+    std.tasks.par_for_chunks_mut(mut p, size, |c, mut part| {
+        let base = c * size
+        for block in 0..block_count(part.len()) {
+            put(parts, base / BLOCK + block, direction_block(beta, top, r, d, base, block, mut part))
+        }
+    })
+    let total = 0.0
+    for block in 0..blocks { total = total + get(parts, block) }
+    total
+}
+
+/// y = y + alpha a, on the entries of `y`, which start at dof `first`.
+fn add_part(alpha: f64, a: [f64], first: u64, mut y: [f64]) {
+    for i in 0..y.len() { y[i] = y[i] + alpha * a[first + i] }
+}
+
+fn add_split(alpha: f64, a: [f64], mut y: [f64], tasks: u64) needs { std.tasks.Tasks } {
+    let size = (y.len() + tasks - 1) / tasks
+    std.tasks.par_for_chunks_mut(mut y, size, |c, mut part| add_part(alpha, a, c * size, mut part))
 }
 
 /// A reduction of vector entries to one number.
@@ -122,8 +233,6 @@ fn update(op: Update, a: [f64], b: [f64], mut y: Vec<f64>, tasks: u64) needs { s
 enum Reduction {
     /// Sum of a b.
     Dot,
-    /// Sum of a b a.
-    Weighted,
     /// Sum of (a / top) squared.
     Squares { top: f64 },
     /// Largest |a|, infinite when an entry is not finite.
@@ -137,9 +246,6 @@ fn reduce_block(op: Reduction, a: [f64], b: [f64], block: u64) -> f64 {
     match op {
         .Dot => {
             for i in first..end { total = total + a[i] * b[i] }
-        },
-        .Weighted => {
-            for i in first..end { total = total + a[i] * b[i] * a[i] }
         },
         .Squares { top } => {
             for i in first..end {
@@ -164,17 +270,15 @@ fn combine(op: Reduction, total: f64, value: f64) -> f64 {
     }
 }
 
-/// `reduce` in the calling thread. `b` is only read by `Dot` and `Weighted`.
+/// `reduce` in the calling thread. `b` is only read by `Dot`.
 fn reduce_here(op: Reduction, a: [f64], b: [f64]) -> f64 {
-    let blocks = (a.len() + BLOCK - 1) / BLOCK
     let total = 0.0
-    for block in 0..blocks { total = combine(op, total, reduce_block(op, a, b, block)) }
+    for block in 0..block_count(a.len()) { total = combine(op, total, reduce_block(op, a, b, block)) }
     total
 }
 
 fn reduce(op: Reduction, a: [f64], b: [f64], tasks: u64) -> f64 needs { std.tasks.Tasks } {
-    let blocks = (a.len() + BLOCK - 1) / BLOCK
-    if tasks <= 1 { return reduce_here(op, a, b) }
+    let blocks = block_count(a.len())
     let total = 0.0
     let values = zeros(blocks)
     let size = (blocks + tasks - 1) / tasks
@@ -185,16 +289,24 @@ fn reduce(op: Reduction, a: [f64], b: [f64], tasks: u64) -> f64 needs { std.task
     total
 }
 
+/// True when `top`, a largest magnitude, can scale a norm.
+fn scalable(top: f64) -> bool { top > 0.0 && std.f64.is_finite(top) }
+
+/// Euclidean norm from the largest magnitude and the squares scaled by it.
+fn norm_of(top: f64, squares: f64) -> f64 {
+    if scalable(top) { top * std.f64.sqrt(squares) } else { top }
+}
+
 /// `norm` in the calling thread.
 fn norm_here(v: [f64]) -> f64 {
     let top = reduce_here(.Largest, v, v)
-    if !(top > 0.0 && std.f64.is_finite(top)) { return top }
-    top * std.f64.sqrt(reduce_here(.Squares { top }, v, v))
+    if !scalable(top) { return top }
+    norm_of(top, reduce_here(.Squares { top }, v, v))
 }
 
 /// Euclidean norm, scaled so that squares neither overflow nor underflow.
 fn norm(v: [f64], tasks: u64) -> f64 needs { std.tasks.Tasks } {
     let top = reduce(.Largest, v, v, tasks)
-    if !(top > 0.0 && std.f64.is_finite(top)) { return top }
-    top * std.f64.sqrt(reduce(.Squares { top }, v, v, tasks))
+    if !scalable(top) { return top }
+    norm_of(top, reduce(.Squares { top }, v, v, tasks))
 }

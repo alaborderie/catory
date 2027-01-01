@@ -91,24 +91,24 @@ fn conjugate_gradient(k: Csr, fixed: [bool], mut r: Vec<f64>, target: f64, limit
     let q = zeros(n)
     for i in 0..n { p[i] = inverse[i] * r[i] }
     let rz = reduce_here(.Dot, r.view_of(), p.view_of())
-    loop (iteration: u64 = 0, rz: f64 = rz) {
-        if norm_here(r.view_of()) <= target || iteration == limit { break (d, iteration) }
-        product_part(k, p.view_of(), fixed, 0, mut q.items.slice_mut(0, n))
-        let curvature = reduce_here(.Dot, p.view_of(), q.view_of())
+    let size = norm_here(r.view_of())
+    loop (iteration: u64 = 0, rz: f64 = rz, size: f64 = size) {
+        if size <= target || iteration == limit { break (d, iteration) }
+        let curvature = product_here(k, p.view_of(), fixed, mut q.items.slice_mut(0, n))
         if !(curvature > 0.0 && std.f64.is_finite(curvature)) { fail SolveError.Breakdown }
         let alpha = rz / curvature
-        update_part(.Add { alpha }, p.view_of(), p.view_of(), 0, mut d.items.slice_mut(0, n))
-        update_part(.Add { alpha: 0.0 - alpha }, q.view_of(), q.view_of(), 0, mut r.items.slice_mut(0, n))
-        let next = reduce_here(.Weighted, r.view_of(), inverse.view_of())
+        add_part(alpha, p.view_of(), 0, mut d.items.slice_mut(0, n))
+        let (next, top) = residual_here(alpha, q.view_of(), inverse.view_of(), mut r.items.slice_mut(0, n))
         let beta = next / rz
-        update_part(.Direction { beta }, inverse.view_of(), r.view_of(), 0, mut p.items.slice_mut(0, n))
-        continue(iteration + 1, next)
+        let squares = direction_here(beta, top, r.view_of(), inverse.view_of(), mut p.items.slice_mut(0, n))
+        continue(iteration + 1, next, norm_of(top, squares))
     }
 }
 
-/// `conjugate_gradient` with each kernel split over `tasks`: the same operations
+/// `conjugate_gradient` with each pass split over `tasks`: the same operations
 /// in the same order, so the same bits.
 fn conjugate_gradient_split(k: Csr, fixed: [bool], mut r: Vec<f64>, target: f64, limit: u64, tasks: u64) -> (Vec<f64>, u64) needs { std.tasks.Tasks } fails { SolveError } {
+    if tasks <= 1 { return conjugate_gradient(k, fixed, mut r, target, limit)? }
     let n = r.len()
     let inverse = jacobi(k, fixed)
     let d = zeros(n)
@@ -116,18 +116,18 @@ fn conjugate_gradient_split(k: Csr, fixed: [bool], mut r: Vec<f64>, target: f64,
     let q = zeros(n)
     for i in 0..n { p[i] = inverse[i] * r[i] }
     let rz = reduce(.Dot, r.view_of(), p.view_of(), tasks)
-    loop (iteration: u64 = 0, rz: f64 = rz) {
-        if norm(r.view_of(), tasks) <= target || iteration == limit { break (d, iteration) }
-        product(k, p.view_of(), fixed, mut q, tasks)
-        let curvature = reduce(.Dot, p.view_of(), q.view_of(), tasks)
+    let size = norm(r.view_of(), tasks)
+    let parts = slots(2 * block_count(n))
+    loop (iteration: u64 = 0, rz: f64 = rz, size: f64 = size) {
+        if size <= target || iteration == limit { break (d, iteration) }
+        let curvature = product_split(k, p.view_of(), fixed, mut q.items.slice_mut(0, n), parts.view_of(), tasks)
         if !(curvature > 0.0 && std.f64.is_finite(curvature)) { fail SolveError.Breakdown }
         let alpha = rz / curvature
-        update(.Add { alpha }, p.view_of(), p.view_of(), mut d, tasks)
-        update(.Add { alpha: 0.0 - alpha }, q.view_of(), q.view_of(), mut r, tasks)
-        let next = reduce(.Weighted, r.view_of(), inverse.view_of(), tasks)
+        add_split(alpha, p.view_of(), mut d.items.slice_mut(0, n), tasks)
+        let (next, top) = residual_split(alpha, q.view_of(), inverse.view_of(), mut r.items.slice_mut(0, n), parts.view_of(), tasks)
         let beta = next / rz
-        update(.Direction { beta }, inverse.view_of(), r.view_of(), mut p, tasks)
-        continue(iteration + 1, next)
+        let squares = direction_split(beta, top, r.view_of(), inverse.view_of(), mut p.items.slice_mut(0, n), parts.view_of(), tasks)
+        continue(iteration + 1, next, norm_of(top, squares))
     }
 }
 
