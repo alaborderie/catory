@@ -86,6 +86,22 @@ class EngineeringExamplesTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertIn(line, stdout)
 
+    def test_complete_pipeline(self):
+        stdout = self.run_example("complete_pipeline.py")
+        for line in (
+            "STEEL_S355, rectangle 0.05 x 0.1 m, L = 2.0 m, P = 1000.0 N",
+            "Frame2d tip deflection: 3.047619e-03 m "
+            "(Euler-Bernoulli 3.047619e-03 m, rel error",
+            "Q8 coarse mesh (4 Q4 cells, 23 Q8 nodes): tip 2.964044e-03 m, "
+            "rel error vs Timoshenko",
+            "Q8 refined mesh (16 Q4 cells, 69 Q8 nodes): tip 3.032365e-03 m, "
+            "rel error vs Timoshenko",
+            "Q8 convergence: error reduced by",
+            "all checks passed",
+        ):
+            with self.subTest(line=line):
+                self.assertIn(line, stdout)
+
     def test_stress_and_harmonic(self):
         stdout = self.run_example("stress_and_harmonic.py")
         for line in (
