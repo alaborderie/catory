@@ -257,9 +257,39 @@ check_sha d8cab25a053021ad8c45252214458981fc6250198d164faa8de16ea74809b83c \
 
 ## 4. Publication 40 et générations des sources
 
-Seule la génération `plane_strain` de la publication 40 est admise en entrée.
-Son empreinte SHA-256 avant intégration du témoin est
+La préparation travaille toujours sur la génération `plane_strain` de la
+publication 40, dont l'empreinte SHA-256 avant intégration du témoin est
 `a5ae2b19745a2a3b8aac4e397843529c78ed90b020a8727875674de84dd61497`.
+Les copies `reference/` et `mutated/` contiennent cette génération, et non les
+sources actuelles de l'archive.
+
+### Sources modifiées depuis la publication 40
+
+En mémoire, chaque source ci-dessous est remplacée par sa fixture sous
+`plane/tests/first2/history/a5ae2b19/plane/src/`, quel que soit son contenu
+actuel. Une évolution ultérieure de ces fichiers ne demande donc rien.
+
+| Source | Fixture épinglée `a5ae2b19` |
+|---|---|
+| `plane/src/at2_spectral.blood` | `095d1a8ec8178b04d07d63f255f16a85372fabf080d06bccd52f06da2b9bdf1a` |
+| `plane/src/at2_spectral_tests.blood` | `7074eac6ee5d7b0d3f049ed3c8ef4b1730ed14f2cf2ec24ee5cc2f35c748aa12` |
+| `plane/src/input.blood` | `3c90bb07401be0c0f829e6ec8e02e1b71861e76dce6ce3aee9c74f3a0ce8ff3b` |
+| `plane/src/main.blood` | `5c7c1ea8a49b8584381c17c6b53798f4614057f3c1e4ea87c209ce2410ad591c` |
+| `plane/src/mechanism.blood` | `2e0a2cfd72941a01615628a87e1ae86c8fc86d999edac820de5f7ba624ab2ae9` |
+| `plane/src/model.blood` | `aa462cebb6b9f557fc76c58eb4a8f4da1da5a2a63d7384d9cc30e1cf47ec965f` |
+
+Deux sources ajoutées depuis sont retirées de la vue :
+`plane/src/axisymmetric.blood` et `plane/src/axisymmetric_tests.blood`.
+Le manifeste les liste dans `restored_to_pinned_sources` et
+`removed_later_sources`. L'arbre obtenu doit avoir l'empreinte épinglée :
+tout autre changement ou ajout est refusé. Deux contenus connus ne sont pas
+remplacés et restent jugés par les contrôles suivants : les octets obsolètes
+`c4380be4` et le fichier de tests avec le témoin intégré.
+
+La première évolution d'une autre source demande d'ajouter sa fixture (les
+octets de la publication 40) et son empreinte au préparateur ; un nouveau
+fichier source demande de l'ajouter à la liste des ajouts.
+
 Les constantes et les preuves Blood des sections 1 à 3 restent celles de
 l'archive historique pré-J2. La préparation vérifie les trois générations en
 mémoire, sans Git et sans écriture dans l'archive.
@@ -298,7 +328,8 @@ Les deux nouvelles sources n'ont pas de fixture historique.
 
 ### Vérification en mémoire
 
-La chaîne stricte `plane_strain -> J2 -> historical` utilise exactement sept
+Après ce retour à la publication 40, la chaîne stricte
+`plane_strain -> J2 -> historical` utilise exactement sept
 fixtures sous `plane/tests/first2/history/c4380be4/plane/src/`, portant les
 mêmes noms que les sept sources remplacées.
 
@@ -313,7 +344,8 @@ mêmes noms que les sept sources remplacées.
    `validate_source_snapshot` reste strictement historique.
 
 Les copies `reference/` et `mutated/` conservent les sept sources remplacées
-et les deux ajouts de `plane_strain`. Les sept fixtures en sont exclues.
+et les deux ajouts de `plane_strain`. Les fixtures des deux dossiers en sont
+exclues.
 Le manifeste indique `source_generation` égal à `plane_strain`, les empreintes
 des vues d'entrée `j2_sources_sha256` et `historical_sources_sha256`, puis les
 empreintes des deux copies pour chaque génération.
@@ -336,8 +368,9 @@ Cela vaut aussi si le témoin est déjà intégré. Les liens symboliques sont
 interdits dans les sources et les fixtures, y compris sur les répertoires
 et le parent `history/`.
 
-Une archive distincte passée à `--source` doit fournir ses propres sept
-fixtures sous `plane/tests/first2/history/`. Leur contrôle précède toute
+Une archive distincte passée à `--source` doit fournir ses propres fixtures,
+sept sous `history/c4380be4/` et six sous `history/a5ae2b19/`, dans
+`plane/tests/first2/`. Leur contrôle précède toute
 écriture et s'applique aussi à `--self-check`. Aucun fichier ou répertoire
 supplémentaire n'est admis dans cet inventaire. Seule l'API interne appelée
 avec un inventaire de sources seules peut utiliser les fixtures du script.

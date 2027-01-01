@@ -24,6 +24,7 @@ HERE = Path(__file__).resolve().parent
 REPOSITORY = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 import bench  # noqa: E402
+import campaign_fixture  # noqa: E402
 
 PLANE = REPOSITORY / "plane" / "build" / "plane"
 GIB = 1024 ** 3
@@ -560,19 +561,21 @@ def copy_snapshot(destination, *, use_real_binary=False):
     return dest, binary
 
 
-def current_solver_campaign():
-    digest = bench.bending.sources_sha256()
-    for name, entry in bench.SOLVER_VERSIONS.items():
-        if entry["sources_sha256"] == digest:
-            return name, entry
-    raise AssertionError(f"current solver sources match no campaign: {digest}")
+def allow_current_sources(test):
+    """Add the current sources to the allow-list for the duration of a test."""
+    name, entry = campaign_fixture.current_campaign(PLANE)
+    patcher = mock.patch.dict(bench.SOLVER_VERSIONS, {name: entry})
+    patcher.start()
+    test.addCleanup(patcher.stop)
+    return name, entry
 
 
-def snapshot_provenance(snapshot, binary):
+def snapshot_provenance(snapshot, binary, campaign):
     code = (
         "import json, sys\n"
         f"sys.path.insert(0, {str(snapshot / 'perf' / 'phase5')!r})\n"
         "import bench\n"
+        + campaign_fixture.patch_line(campaign) +
         f"env, prov = bench.build_provenance(bench.Path({str(binary)!r}))\n"
         "print(json.dumps(prov, sort_keys=True))\n"
     )
@@ -592,10 +595,10 @@ def snapshot_provenance(snapshot, binary):
 
 class ProvenanceWithoutPrivateHistory(unittest.TestCase):
     def test_copy_without_git_accepts_matching_sources(self):
-        campaign, entry = current_solver_campaign()
+        campaign, entry = allow_current_sources(self)
         with tempfile.TemporaryDirectory() as folder:
             snapshot, binary = copy_snapshot(folder)
-            prov = snapshot_provenance(snapshot, binary)
+            prov = snapshot_provenance(snapshot, binary, (campaign, entry))
             self.assertFalse(prov["git_available"])
             self.assertFalse(prov["pinned_base_commit_available"])
             self.assertEqual(prov["campaign"], campaign)
@@ -611,7 +614,7 @@ class ProvenanceWithoutPrivateHistory(unittest.TestCase):
             bench.validate_solver_provenance(prov)
 
     def test_git_snapshot_without_private_object_accepts_hash_only(self):
-        campaign, entry = current_solver_campaign()
+        campaign, entry = allow_current_sources(self)
         with tempfile.TemporaryDirectory() as folder:
             snapshot, binary = copy_snapshot(folder)
             subprocess.run(["git", "init", "-q", str(snapshot)], check=True)
@@ -628,7 +631,7 @@ class ProvenanceWithoutPrivateHistory(unittest.TestCase):
                 f"{entry['commit']}^{{commit}}",
             ], capture_output=True)
             self.assertNotEqual(missing.returncode, 0)
-            prov = snapshot_provenance(snapshot, binary)
+            prov = snapshot_provenance(snapshot, binary, (campaign, entry))
             self.assertTrue(prov["git_available"])
             self.assertFalse(prov["pinned_base_commit_available"])
             self.assertEqual(prov["campaign"], campaign)
@@ -639,12 +642,32 @@ class ProvenanceWithoutPrivateHistory(unittest.TestCase):
             self.assertIsNotNone(prov["measured_head_commit"])
             bench.validate_solver_provenance(prov)
 
+    def test_unpatched_harness_refuses_unlisted_current_sources(self):
+        with tempfile.TemporaryDirectory() as folder:
+            snapshot, binary = copy_snapshot(folder)
+            binary.chmod(0o755)
+            campaign_fixture.make_unlisted(snapshot)
+            out = Path(folder) / "report.json"
+            done = subprocess.run(
+                [sys.executable, "-I",
+                 str(snapshot / "perf" / "phase5" / "bench.py"),
+                 "--ny", "2", "--threads", "1", "--repeat", "1",
+                 "--binary", str(binary), "--out", str(out)],
+                cwd=snapshot, capture_output=True, text=True, timeout=120,
+                env={"PATH": os.environ.get("PATH", ""),
+                     "HOME": str(snapshot), "BLOOD": "/bin/false"},
+            )
+            self.assertEqual(done.returncode, 1, done.stderr)
+            self.assertIn("diverge", done.stderr)
+            self.assertFalse(out.exists())
+
     def test_mutated_sources_are_refused_as_divergence(self):
+        campaign = campaign_fixture.current_campaign(PLANE)
         with tempfile.TemporaryDirectory() as folder:
             snapshot, binary = copy_snapshot(folder)
             source = snapshot / "workspace.blood"
             source.write_text(source.read_text() + "# mutation\n")
-            prov = snapshot_provenance(snapshot, binary)
+            prov = snapshot_provenance(snapshot, binary, campaign)
             self.assertIsNone(prov["campaign"])
             self.assertFalse(prov["solver_sources_hash_matches_pinned"])
             self.assertFalse(prov["solver_sources_hash_matches_campaign"])
@@ -669,8 +692,8 @@ class ProvenanceWithoutPrivateHistory(unittest.TestCase):
             subprocess.run(["git", "-C", str(parent), "commit", "-q", "-m",
                             "parent commit"], check=True)
             snapshot, binary = copy_snapshot(parent / "snapshot")
-            campaign, entry = current_solver_campaign()
-            prov = snapshot_provenance(snapshot, binary)
+            campaign, entry = allow_current_sources(self)
+            prov = snapshot_provenance(snapshot, binary, (campaign, entry))
             self.assertTrue(prov["git_parent_repository"])
             self.assertEqual(prov["campaign"], campaign)
             self.assertEqual(prov["campaign_commit"], entry["commit"])
@@ -698,8 +721,8 @@ class ProvenanceWithoutPrivateHistory(unittest.TestCase):
             # An extra non-source file under a tracked path leaves the solver
             # source fingerprint intact but dirties the real worktree.
             (snapshot / "fem" / "untracked.tmp").write_text("mutation\n")
-            campaign, entry = current_solver_campaign()
-            prov = snapshot_provenance(snapshot, binary)
+            campaign, entry = allow_current_sources(self)
+            prov = snapshot_provenance(snapshot, binary, (campaign, entry))
             self.assertFalse(prov["git_parent_repository"])
             self.assertTrue(prov["git_available"])
             self.assertEqual(prov["campaign"], campaign)
@@ -943,6 +966,7 @@ class RealSolverIntegration(unittest.TestCase):
     def test_small_case_runs_locks_verifies_and_cleans_report(self):
         if not PLANE.is_file():
             self.fail(f"plane binary is missing: {PLANE}; run make -C plane plane")
+        campaign, entry = allow_current_sources(self)
         report = bench.measure_case(
             ny=32, threads=(1, 2), repeats=2, parallel_min=0, binary=PLANE,
         )
@@ -956,7 +980,6 @@ class RealSolverIntegration(unittest.TestCase):
         self.assertEqual(report["bottleneck"]["dominant_phase"], "solve")
         self.assertTrue(report["preflight"]["margin_ok"])
         self.assertTrue(report["preflight"]["cgroup"]["swap_excluded"])
-        campaign, entry = current_solver_campaign()
         self.assertEqual(report["provenance"]["campaign"], campaign)
         self.assertEqual(report["provenance"]["pinned_base_commit"],
                          entry["commit"])
@@ -988,6 +1011,7 @@ class RealSolverIntegration(unittest.TestCase):
             mutated = Path(folder) / "plane"
             mutated.write_bytes(PLANE.read_bytes() + b"x")
             mutated.chmod(0o755)
+            allow_current_sources(self)
             with self.assertRaisesRegex(bench.HarnessError, "does not match campaign"):
                 bench.measure_case(
                     ny=32, threads=(1,), repeats=1, parallel_min=0,
@@ -1020,21 +1044,23 @@ class RealSolverIntegration(unittest.TestCase):
             self.fail(f"plane binary is missing: {PLANE}; run make -C plane plane")
         with tempfile.TemporaryDirectory() as folder:
             snapshot, binary = copy_snapshot(folder, use_real_binary=True)
+            campaign, entry = campaign_fixture.current_campaign(PLANE)
             out = Path(folder) / "report.json"
             env = {key: value for key, value in os.environ.items()
                    if not key.startswith(("CATORY_", "BLOOD_"))}
             done = subprocess.run(
-                [sys.executable, "-I", str(snapshot / "perf" / "phase5" /
-                                           "bench.py"),
-                 "--ny", "32", "--threads", "1", "--repeat", "1",
-                 "--parallel-min", "0", "--binary", str(binary),
-                 "--out", str(out)],
+                campaign_fixture.wrapped_command(
+                    snapshot / "perf" / "phase5" / "bench.py",
+                    (campaign, entry),
+                    ["--ny", "32", "--threads", "1", "--repeat", "1",
+                     "--parallel-min", "0", "--binary", str(binary),
+                     "--out", str(out)],
+                ),
                 cwd=snapshot, capture_output=True, text=True, env=env,
                 timeout=180,
             )
             self.assertEqual(done.returncode, 0, done.stderr)
             report = json.loads(out.read_text())
-            campaign, entry = current_solver_campaign()
             self.assertTrue(report["passed"], report["failures"])
             self.assertFalse(report["provenance"]["git_available"])
             self.assertEqual(report["provenance"]["campaign"], campaign)

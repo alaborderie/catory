@@ -61,6 +61,8 @@
       "plane/src/at2_split.blood",
       "plane/src/at2_split_tests.blood",
       "plane/src/at2_tests.blood",
+      "plane/src/axisymmetric.blood",
+      "plane/src/axisymmetric_tests.blood",
       "plane/src/contact.blood",
       "plane/src/coupling.blood",
       "plane/src/element.blood",
@@ -90,11 +92,11 @@
       "thermal/src/systems.blood",
       "thermal/src/transient.blood"
     ],
-    "solver_sources_sha256": "fbec1a2e5bf3a2442271e220f66de4eb696e43b4da36a76ee2f4cf935c0f3260",
-    "plane_sources_sha256": "a5ae2b19745a2a3b8aac4e397843529c78ed90b020a8727875674de84dd61497",
-    "thermal_sources_sha256": "3ef2df2527c95048fe2ed1574a7e7c52b7ed2a3f22a563d939c3ff433bb8680a",
-    "plane_binary_sha256": "b9d38936724502422fa503060f853393078405633960fb65a132d028efde263c",
-    "thermal_binary_sha256": "6887d67852d1db45027aad6f56065c4696dcdbb125d6c4563afdc379dc134dfe"
+    "solver_sources_sha256": "1c3de4b5c45c387732081e645e89da7634a908c9a16ad0cdebc250823af6c4ca",
+    "plane_sources_sha256": "c1ad589c14485d5a0fcdbdc6880ef725020946e81d7afe4b8739e99348ca7488",
+    "thermal_sources_sha256": "c475e461332a2b24bbdf397cbd5b245d12f136b261c8c11777697eab1d7614f7",
+    "plane_binary_sha256": "5167b37eee98b530bca80df88c54a505e32029b1523bbed84ae983f5b0ee58b3",
+    "thermal_binary_sha256": "fd2b41d9518b5b9a99edb0e9a6e6d977b2eeb6dcb9d944e5988931174544afe1"
   },
   "thresholds": {
     "uniform": {

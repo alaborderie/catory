@@ -54,7 +54,7 @@
     "protocol": "En D, on extrapole les moyennes des contraintes des deux premières cellules le long de l’axe horizontal. L’estimation est non monotone. Son écart ponctuel à la référence arrondie reste inférieur à un pour cent sur le maillage final, mais le critère initial de convergence d’ordre deux a échoué. L’ordre proche de un observé sur la cellule de coin seule est une analyse exploratoire, choisie après les mesures. Le résidu libre a été recalculé à partir des déplacements. La nouvelle campagne contrôle aussi chaque composante libre imprimée. La commande de reproduction renvoie le code de sortie un lorsque le critère d’ordre échoue. Cette campagne linéaire actualisée après le correctif J2 documente une non-régression élastique et ne constitue pas une validation de la plasticité J2.",
     "result": {
       "file": "plane/validation/le1/replay.json",
-      "command": "make -C plane plane && env -u CATORY_THREADS -u BLOOD_THREADS python3 -I -B plane/validation/le1/le1.py --n 4 8 16 32 64 128 256 512 --repeat 1 --json plane/validation/le1/replay.new.json",
+      "command": "make -C plane plane && CATORY_THREADS=1 BLOOD_THREADS=1 python3 -I -B plane/validation/le1/le1.py --n 4 8 16 32 64 128 256 512 --repeat 1 --json plane/validation/le1/replay.new.json",
       "require": {
         "case/reference_sigma_yy_D_Pa": 92700000.0,
         "passed": false,

@@ -1,0 +1,471 @@
+namespace plane;
+
+const MAX_NODES: u64 = 1000000
+const MAX_ELEMENTS: u64 = 2000000
+
+/// A `material_element` statement, resolved once every element is known.
+@derive(Copy)
+struct MaterialOverride { line: u64, element: u64, young: f64, poisson: f64 }
+
+/// An `expansion_element` statement, resolved once every element is known.
+@derive(Copy)
+struct ExpansionOverride { line: u64, element: u64, alpha: f64 }
+
+/// A `plastic_element` statement, resolved once every element is known.
+@derive(Copy)
+struct PlasticOverride { line: u64, element: u64, sy: f64, hardening: f64 }
+
+/// A `friction` statement, resolved once the mesh and loads are known.
+@derive(Copy)
+struct FrictionSpec { line: u64, node: u64, gap: f64, mu: f64 }
+
+/// An `at2_platen` statement, resolved once the mesh and loads are known.
+@derive(Copy)
+struct At2PlatenSpec { line: u64, node: u64, uy: f64 }
+
+fn axis(line: u64, text: str) -> u64 fails { fem.InputError } {
+    if text == "x" { return 0 }
+    if text == "y" { return 1 }
+    fail fem.InputError.Line { line, reason: "axis '$text' is not x or y" }
+}
+
+/// Reads the text format documented in the README.
+pub fn parse(text: str) -> Model fails { fem.InputError } {
+    let seeded: Map<u64, u64> = Map.new()
+    let cracks: Vec<u64> = Vec.new()
+    let model = Model {
+        plane_strain: false,
+        has_at2: false,
+        has_at2_spectral: false,
+        at2_gc: 0.0,
+        at2_length: 0.0,
+        at2_eta: 0.0,
+        at2_initial: Vec.new(),
+        at2_platen_nodes: Vec.new(),
+        at2_platen_uy: Vec.new(),
+        thickness: 0.0,
+        young: 0.0,
+        poisson: 0.0,
+        has_expansion: false,
+        alpha: 0.0,
+        reference: 0.0,
+        reference_young: 0.0,
+        element_young: Vec.new(),
+        element_poisson: Vec.new(),
+        element_alpha: Vec.new(),
+        has_hyperelastic: false,
+        has_mazars: false,
+        mazars_k0: 0.0,
+        mazars_at: 0.0,
+        mazars_bt: 0.0,
+        mazars_ac: 0.0,
+        mazars_bc: 0.0,
+        has_plastic: false,
+        plastic_sy: 0.0,
+        plastic_hardening: 0.0,
+        element_sy: Vec.new(),
+        element_hardening: Vec.new(),
+        friction_nodes: Vec.new(),
+        friction_gaps: Vec.new(),
+        friction_mus: Vec.new(),
+        fractions: Vec.new(),
+        temperature: Vec.new(),
+        coords: Vec.new(),
+        conn: Vec.new(),
+        fixed: Vec.new(),
+        prescribed: Vec.new(),
+        force: Vec.new(),
+    }
+    let fixes: Vec<fem.Load> = Vec.new()
+    let forces: Vec<fem.Load> = Vec.new()
+    let temperatures: Vec<fem.Load> = Vec.new()
+    let element_lines: Vec<u64> = Vec.new()
+    let material_overrides: Vec<MaterialOverride> = Vec.new()
+    let expansion_overrides: Vec<ExpansionOverride> = Vec.new()
+    let plastic_overrides: Vec<PlasticOverride> = Vec.new()
+    let pending_friction: Vec<FrictionSpec> = Vec.new()
+    let pending_at2_platen: Vec<At2PlatenSpec> = Vec.new()
+    let seen_material: Map<u64, u64> = Map.new()
+    let seen_expansion: Map<u64, u64> = Map.new()
+    let seen_plastic: Map<u64, u64> = Map.new()
+    let seen_friction: Map<u64, u64> = Map.new()
+    let seen_at2_platen: Map<u64, u64> = Map.new()
+    let has_thickness = false
+    let has_material = false
+    let has_fractions = false
+    let line: u64 = 0
+    for raw in text.split("\n") {
+        line = line + 1
+        let fields = fem.fields(raw)
+        if fields.is_empty() { continue }
+        let f = fields.view_of()
+        if f[0] == "plane_strain" {
+            fem.expect(line, f, 1, "plane_strain")?
+            if model.plane_strain { fail fem.InputError.Line { line, reason: "plane_strain is given twice" } }
+            model.plane_strain = true
+        } else if f[0] == "thickness" {
+            fem.expect(line, f, 2, "thickness t_m")?
+            if has_thickness { fail fem.InputError.Line { line, reason: "thickness is given twice" } }
+            model.thickness = fem.number(line, f[1])?
+            if !(model.thickness > 0.0) { fail fem.InputError.Line { line, reason: "thickness must be greater than zero" } }
+            has_thickness = true
+        } else if f[0] == "material" {
+            fem.expect(line, f, 3, "material E_Pa nu")?
+            if has_material { fail fem.InputError.Line { line, reason: "material is given twice" } }
+            model.young = fem.number(line, f[1])?
+            model.poisson = fem.number(line, f[2])?
+            if !(model.young > 0.0) { fail fem.InputError.Line { line, reason: "invalid material: E must be greater than zero" } }
+            if !(model.poisson > -1.0 && model.poisson < 0.5) {
+                fail fem.InputError.Line { line, reason: "invalid material: nu must satisfy -1 < nu < 0.5" }
+            }
+            has_material = true
+        } else if f[0] == "material_element" {
+            fem.expect(line, f, 4, "material_element id E_Pa nu")?
+            let element = fem.id(line, f[1])?
+            let before = seen_material.lookup(element) ?? 0u64
+            if before != 0 {
+                fail fem.InputError.Line { line, reason: "the material of element $element is given twice (first on line $before)" }
+            }
+            let young = fem.number(line, f[2])?
+            let poisson = fem.number(line, f[3])?
+            if !(young > 0.0) { fail fem.InputError.Line { line, reason: "invalid material: E must be greater than zero" } }
+            if !(poisson > -1.0 && poisson < 0.5) {
+                fail fem.InputError.Line { line, reason: "invalid material: nu must satisfy -1 < nu < 0.5" }
+            }
+            seen_material.insert(element, line)
+            material_overrides.push(MaterialOverride { line, element: element - 1, young, poisson })
+        } else if f[0] == "expansion" {
+            fem.expect(line, f, 3, "expansion alpha_per_K T_ref")?
+            if model.has_expansion { fail fem.InputError.Line { line, reason: "expansion is given twice" } }
+            model.alpha = fem.number(line, f[1])?
+            model.reference = fem.number(line, f[2])?
+            model.has_expansion = true
+        } else if f[0] == "expansion_element" {
+            fem.expect(line, f, 3, "expansion_element id alpha_per_K")?
+            let element = fem.id(line, f[1])?
+            let before = seen_expansion.lookup(element) ?? 0u64
+            if before != 0 {
+                fail fem.InputError.Line { line, reason: "the expansion of element $element is given twice (first on line $before)" }
+            }
+            let alpha = fem.number(line, f[2])?
+            seen_expansion.insert(element, line)
+            expansion_overrides.push(ExpansionOverride { line, element: element - 1, alpha })
+        } else if f[0] == "hyperelastic" {
+            fem.expect(line, f, 1, "hyperelastic")?
+            if model.has_hyperelastic { fail fem.InputError.Line { line, reason: "hyperelastic is given twice" } }
+            model.has_hyperelastic = true
+        } else if f[0] == "at2" {
+            fem.expect(line, f, 4, "at2 GC_J_M2 LENGTH_M ETA")?
+            if model.has_at2 { fail fem.InputError.Line { line, reason: "at2 is given twice" } }
+            model.at2_gc = fem.number(line, f[1])?
+            model.at2_length = fem.number(line, f[2])?
+            model.at2_eta = fem.number(line, f[3])?
+            if !(model.at2_gc > 0.0 && model.at2_length > 0.0
+                && model.at2_eta > 0.0 && model.at2_eta < 1.0) {
+                fail fem.InputError.Line { line, reason: "at2 requires Gc > 0, length > 0 and 0 < eta < 1" }
+            }
+            model.has_at2 = true
+        } else if f[0] == "at2_spectral" {
+            fem.expect(line, f, 4, "at2_spectral GC_J_M2 LENGTH_M ETA")?
+            if model.has_at2_spectral { fail fem.InputError.Line { line, reason: "at2_spectral is given twice" } }
+            model.at2_gc = fem.number(line, f[1])?
+            model.at2_length = fem.number(line, f[2])?
+            model.at2_eta = fem.number(line, f[3])?
+            if !(model.at2_gc > 0.0 && model.at2_length > 0.0
+                && model.at2_eta > 0.0 && model.at2_eta < 1.0) {
+                fail fem.InputError.Line { line, reason: "at2_spectral requires Gc > 0, length > 0 and 0 < eta < 1" }
+            }
+            model.has_at2_spectral = true
+        } else if f[0] == "at2_crack" {
+            fem.expect(line, f, 2, "at2_crack NODE")?
+            let node = fem.id(line, f[1])?
+            let before = seeded.lookup(node) ?? 0u64
+            if before != 0 || node > MAX_NODES {
+                fail fem.InputError.Line { line, reason: "invalid or repeated at2_crack node $node" }
+            }
+            seeded.insert(node, line)
+            cracks.push(node)
+        } else if f[0] == "at2_platen" {
+            fem.expect(line, f, 3, "at2_platen NODE UY")?
+            let node = fem.id(line, f[1])?
+            let before = seen_at2_platen.lookup(node) ?? 0u64
+            if before != 0 {
+                fail fem.InputError.Line { line, reason: "the at2_platen condition of node $node is given twice (first on line $before)" }
+            }
+            let uy = fem.number(line, f[2])?
+            seen_at2_platen.insert(node, line)
+            pending_at2_platen.push(At2PlatenSpec { line, node, uy })
+        } else if f[0] == "mazars" {
+            fem.expect(line, f, 6, "mazars K0 AT BT AC BC")?
+            if model.has_mazars { fail fem.InputError.Line { line, reason: "mazars is given twice" } }
+            let k0 = fem.number(line, f[1])?
+            let at = fem.number(line, f[2])?
+            let bt = fem.number(line, f[3])?
+            let ac = fem.number(line, f[4])?
+            let bc = fem.number(line, f[5])?
+            if !(k0 > 0.0) { fail fem.InputError.Line { line, reason: "invalid mazars: K0 must be greater than zero" } }
+            if !(at >= 0.0) { fail fem.InputError.Line { line, reason: "invalid mazars: AT must be non-negative" } }
+            if !(bt >= 0.0) { fail fem.InputError.Line { line, reason: "invalid mazars: BT must be non-negative" } }
+            if !(ac >= 0.0) { fail fem.InputError.Line { line, reason: "invalid mazars: AC must be non-negative" } }
+            if !(bc >= 0.0) { fail fem.InputError.Line { line, reason: "invalid mazars: BC must be non-negative" } }
+            model.mazars_k0 = k0
+            model.mazars_at = at
+            model.mazars_bt = bt
+            model.mazars_ac = ac
+            model.mazars_bc = bc
+            model.has_mazars = true
+        } else if f[0] == "plastic" {
+            fem.expect(line, f, 3, "plastic sy_Pa H_Pa")?
+            if model.has_plastic { fail fem.InputError.Line { line, reason: "plastic is given twice" } }
+            model.plastic_sy = fem.number(line, f[1])?
+            model.plastic_hardening = fem.number(line, f[2])?
+            if !(model.plastic_sy > 0.0) { fail fem.InputError.Line { line, reason: "invalid plastic: sy must be greater than zero" } }
+            if !(model.plastic_hardening >= 0.0) { fail fem.InputError.Line { line, reason: "invalid plastic: H must be non-negative" } }
+            model.has_plastic = true
+        } else if f[0] == "plastic_element" {
+            fem.expect(line, f, 4, "plastic_element id sy_Pa H_Pa")?
+            let element = fem.id(line, f[1])?
+            let before = seen_plastic.lookup(element) ?? 0u64
+            if before != 0 {
+                fail fem.InputError.Line { line, reason: "the plastic law of element $element is given twice (first on line $before)" }
+            }
+            let sy = fem.number(line, f[2])?
+            let hardening = fem.number(line, f[3])?
+            if !(sy > 0.0) { fail fem.InputError.Line { line, reason: "invalid plastic: sy must be greater than zero" } }
+            if !(hardening >= 0.0) { fail fem.InputError.Line { line, reason: "invalid plastic: H must be non-negative" } }
+            seen_plastic.insert(element, line)
+            plastic_overrides.push(PlasticOverride { line, element: element - 1, sy, hardening })
+        } else if f[0] == "friction" {
+            fem.expect(line, f, 4, "friction NODE GAP_M MU")?
+            let node = fem.id(line, f[1])?
+            let before = seen_friction.lookup(node) ?? 0u64
+            if before != 0 {
+                fail fem.InputError.Line { line, reason: "the friction condition of node $node is given twice (first on line $before)" }
+            }
+            let gap = fem.number(line, f[2])?
+            let mu = fem.number(line, f[3])?
+            if !(gap >= 0.0) {
+                fail fem.InputError.Line { line, reason: "invalid friction: gap must be non-negative" }
+            }
+            if !(mu >= 0.0) {
+                fail fem.InputError.Line { line, reason: "invalid friction: mu must be non-negative" }
+            }
+            if pending_friction.len() >= MAX_FRICTION_NODES {
+                fail fem.InputError.Line { line, reason: "more than $MAX_FRICTION_NODES friction nodes" }
+            }
+            seen_friction.insert(node, line)
+            pending_friction.push(FrictionSpec { line, node: node - 1, gap, mu })
+        } else if f[0] == "fractions" {
+            if has_fractions { fail fem.InputError.Line { line, reason: "fractions is given twice" } }
+            if f.len() < 2 { fail fem.InputError.Line { line, reason: "expected: fractions v1 v2 ..." } }
+            for i in 1..f.len() {
+                let value = fem.number(line, f[i])?
+                if !(value >= 0.0) { fail fem.InputError.Line { line, reason: "fraction values must be non-negative" } }
+                model.fractions.push(value)
+            }
+            has_fractions = true
+        } else if f[0] == "node" {
+            fem.expect(line, f, 4, "node id x_m y_m")?
+            let next = model.nodes() + 1
+            if next > MAX_NODES { fail fem.InputError.Line { line, reason: "more than $MAX_NODES nodes" } }
+            if fem.id(line, f[1])? != next { fail fem.InputError.Line { line, reason: "node ids must be 1, 2, 3, ... in order; expected $next" } }
+            model.coords.push(fem.number(line, f[2])?)
+            model.coords.push(fem.number(line, f[3])?)
+        } else if f[0] == "element" {
+            fem.expect(line, f, 5, "element id n1 n2 n3")?
+            let next = model.elements() + 1
+            if next > MAX_ELEMENTS { fail fem.InputError.Line { line, reason: "more than $MAX_ELEMENTS elements" } }
+            if fem.id(line, f[1])? != next { fail fem.InputError.Line { line, reason: "element ids must be 1, 2, 3, ... in order; expected $next" } }
+            for k in 2..5u64 { model.conn.push(fem.id(line, f[k])? - 1) }
+            element_lines.push(line)
+        } else if f[0] == "fix" {
+            fem.expect(line, f, 4, "fix node x|y displacement_m")?
+            fixes.push(fem.Load { line, node: fem.id(line, f[1])? - 1, axis: axis(line, f[2])?, value: fem.number(line, f[3])? })
+        } else if f[0] == "force" {
+            fem.expect(line, f, 4, "force node x|y force_N")?
+            forces.push(fem.Load { line, node: fem.id(line, f[1])? - 1, axis: axis(line, f[2])?, value: fem.number(line, f[3])? })
+        } else if f[0] == "temperature" {
+            fem.expect(line, f, 3, "temperature node T")?
+            temperatures.push(fem.Load { line, node: fem.id(line, f[1])? - 1, axis: 0, value: fem.number(line, f[2])? })
+        } else {
+            let word = f[0].clone()
+            fail fem.InputError.Line { line, reason: "unknown keyword '$word'" }
+        }
+    }
+    if model.plane_strain {
+        if model.has_plastic || !plastic_overrides.is_empty() {
+            fail fem.InputError.Model { reason: "plane_strain cannot be combined with plastic or plastic_element" }
+        }
+        if model.has_hyperelastic || model.has_mazars || !pending_friction.is_empty() {
+            fail fem.InputError.Model { reason: "plane_strain cannot be combined with hyperelastic, mazars or friction" }
+        }
+        if model.has_at2 || model.has_at2_spectral || !cracks.is_empty() || !pending_at2_platen.is_empty() {
+            fail fem.InputError.Model { reason: "plane_strain cannot be combined with at2, at2_spectral, at2_crack or at2_platen" }
+        }
+    }
+    if !has_thickness { fail fem.InputError.Model { reason: "missing 'thickness' line" } }
+    if !has_material { fail fem.InputError.Model { reason: "missing 'material' line" } }
+    if model.elements() == 0 { fail fem.InputError.Model { reason: "the mesh has no element" } }
+    if !model.has_expansion && !expansion_overrides.is_empty() {
+        fail fem.InputError.Model { reason: "'expansion_element' requires an 'expansion' line" }
+    }
+    if !model.has_plastic && !plastic_overrides.is_empty() {
+        fail fem.InputError.Model { reason: "'plastic_element' requires a 'plastic' line" }
+    }
+    if model.has_hyperelastic && model.has_plastic {
+        fail fem.InputError.Model { reason: "'hyperelastic' cannot be combined with 'plastic'" }
+    }
+    if model.has_hyperelastic && model.has_expansion {
+        fail fem.InputError.Model { reason: "'hyperelastic' cannot be combined with 'expansion'" }
+    }
+    if model.has_at2 && model.has_at2_spectral {
+        fail fem.InputError.Model { reason: "'at2' cannot be combined with 'at2_spectral'" }
+    }
+    if model.has_at2 || model.has_at2_spectral {
+        let label = if model.has_at2_spectral { "at2_spectral" } else { "at2" }
+        if model.has_mazars || model.has_plastic || model.has_expansion
+            || model.has_hyperelastic || pending_friction.len() > 0 {
+            fail fem.InputError.Model { reason: "$label cannot be combined with mazars, plastic, expansion, hyperelastic or friction" }
+        }
+        model.at2_initial = fem.zeros(model.nodes())
+        for node in cracks {
+            if node > model.nodes() {
+                fail fem.InputError.Model { reason: "at2_crack node $node does not exist" }
+            }
+            model.at2_initial[node - 1] = 1.0
+        }
+    } else if cracks.len() > 0 {
+        fail fem.InputError.Model { reason: "at2_crack requires at2" }
+    }
+    if model.has_mazars && model.has_plastic {
+        fail fem.InputError.Model { reason: "'mazars' cannot be combined with 'plastic'" }
+    }
+    if model.has_mazars && model.has_hyperelastic {
+        fail fem.InputError.Model { reason: "'mazars' cannot be combined with 'hyperelastic'" }
+    }
+    if model.has_mazars && model.has_expansion {
+        fail fem.InputError.Model { reason: "'mazars' cannot be combined with 'expansion'" }
+    }
+    if !pending_friction.is_empty() {
+        if model.has_hyperelastic {
+            fail fem.InputError.Model { reason: "'friction' cannot be combined with 'hyperelastic'" }
+        }
+        if model.has_plastic {
+            fail fem.InputError.Model { reason: "'friction' cannot be combined with 'plastic'" }
+        }
+        if model.has_mazars {
+            fail fem.InputError.Model { reason: "'friction' cannot be combined with 'mazars'" }
+        }
+        if model.has_expansion {
+            fail fem.InputError.Model { reason: "'friction' cannot be combined with 'expansion'" }
+        }
+    }
+
+    let elements = model.elements()
+    for _ in 0..elements {
+        model.element_young.push(model.young)
+        model.element_poisson.push(model.poisson)
+        model.element_alpha.push(model.alpha)
+        if model.has_plastic {
+            model.element_sy.push(model.plastic_sy)
+            model.element_hardening.push(model.plastic_hardening)
+        }
+    }
+    for m in material_overrides {
+        if m.element >= elements { fail fem.InputError.Line { line: m.line, reason: "element does not exist" } }
+        model.element_young[m.element] = m.young
+        model.element_poisson[m.element] = m.poisson
+    }
+    for x in expansion_overrides {
+        if x.element >= elements { fail fem.InputError.Line { line: x.line, reason: "element does not exist" } }
+        model.element_alpha[x.element] = x.alpha
+    }
+    for p in plastic_overrides {
+        if p.element >= elements { fail fem.InputError.Line { line: p.line, reason: "element does not exist" } }
+        model.element_sy[p.element] = p.sy
+        model.element_hardening[p.element] = p.hardening
+    }
+    for e in 0..elements { model.reference_young = std.num.max(model.reference_young, model.element_young[e]) }
+    if model.has_at2_spectral {
+        for e in 0..elements {
+            let nu = model.element_poisson[e]
+            if !(nu >= 0.0 && nu < 0.5) {
+                fail fem.InputError.Model { reason: "at2_spectral requires 0 <= nu < 0.5" }
+            }
+        }
+    }
+
+    let nodes = model.nodes()
+    if model.has_expansion {
+        for _ in 0..nodes { model.temperature.push(0.0) }
+        let seen: Vec<bool> = Vec.new()
+        for _ in 0..nodes { seen.push(false) }
+        for t in temperatures {
+            if t.node >= nodes { fail fem.InputError.Line { line: t.line, reason: "node does not exist" } }
+            if seen[t.node] { fail fem.InputError.Line { line: t.line, reason: "the temperature of this node is already given" } }
+            seen[t.node] = true
+            model.temperature[t.node] = t.value
+        }
+        for node in 0..nodes {
+            if !seen[node] {
+                let shown = node + 1
+                fail fem.InputError.Model { reason: "missing temperature for node $shown (thermal expansion needs every node)" }
+            }
+        }
+    } else if !temperatures.is_empty() {
+        fail fem.InputError.Model { reason: "'temperature' requires an 'expansion' line" }
+    }
+    for e in 0..model.elements() {
+        for k in 0..3u64 {
+            let node = model.conn[3 * e + k]
+            if node >= nodes {
+                let shown = node + 1
+                fail fem.InputError.Line { line: element_lines[e], reason: "node $shown does not exist" }
+            }
+        }
+    }
+    if !pending_at2_platen.is_empty() && !model.has_at2_spectral {
+        fail fem.InputError.Model { reason: "'at2_platen' requires 'at2_spectral'" }
+    }
+    if !pending_at2_platen.is_empty() {
+        for item in pending_at2_platen {
+            let node = item.node
+            if node > nodes {
+                fail fem.InputError.Line { line: item.line, reason: "node $node does not exist" }
+            }
+            model.at2_platen_nodes.push(node - 1)
+            model.at2_platen_uy.push(item.uy)
+        }
+        for fix in fixes {
+            let node = fix.node + 1
+            let line = seen_at2_platen.lookup(node) ?? 0u64
+            if fix.axis == 1 && line != 0 {
+                fail fem.InputError.Line { line, reason: "at2_platen node $node cannot have a 'fix' on y" }
+            }
+        }
+        for force in forces {
+            let node = force.node + 1
+            let line = seen_at2_platen.lookup(node) ?? 0u64
+            if force.axis == 1 && line != 0 {
+                fail fem.InputError.Line { line, reason: "at2_platen node $node cannot have a 'force' on y" }
+            }
+        }
+    }
+    fem.apply_loads(nodes, DIM, fixes, forces, mut model.fixed, mut model.prescribed, mut model.force)?
+    for spec in pending_friction {
+        let node = spec.node
+        if node >= nodes {
+            let shown = node + 1
+            fail fem.InputError.Line { line: spec.line, reason: "node $shown does not exist" }
+        }
+        let dof = DIM * node
+        if model.fixed[dof] || model.fixed[dof + 1] {
+            let shown = node + 1
+            fail fem.InputError.Line { line: spec.line, reason: "friction node $shown cannot have a 'fix' on x or y" }
+        }
+        model.friction_nodes.push(node)
+        model.friction_gaps.push(spec.gap)
+        model.friction_mus.push(spec.mu)
+    }
+    model
+}

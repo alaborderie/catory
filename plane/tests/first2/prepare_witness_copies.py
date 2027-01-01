@@ -13,15 +13,19 @@ et est créée exclusivement, sans écrasement. Le dossier source est seulement
 lu, sans découverte hors de son arborescence.
 
 L'intégrité des sources plane/fem/workspace reprend exactement la liste et la
-formule d'empreinte de plane/validation/bending.py. La préparation n'accepte
-que les sources plane_strain. La chaîne plane_strain -> j2 -> historical
-est vérifiée en mémoire à partir des sept fixtures de history/c4380be4/.
+formule d'empreinte de plane/validation/bending.py. La préparation travaille sur
+la génération épinglée plane_strain (a5ae2b19) : en mémoire, chaque source
+modifiée depuis est remplacée par sa fixture de history/a5ae2b19/, les sources
+ajoutées depuis sont retirées, et l'arbre obtenu doit avoir exactement
+l'empreinte épinglée. Les deux copies contiennent cette génération, pas les
+sources actuelles. La chaîne plane_strain -> j2 -> historical est ensuite
+vérifiée à partir des sept fixtures de history/c4380be4/.
 La vue J2 rétablit cinq fichiers et retire les deux sources ajoutées,
 plane_strain.blood et plane_strain_tests.blood. La vue historique rétablit
 ensuite nonlinear.blood et plastic_tests.blood.
 
-Chaque archive lue par --source doit fournir ses sept fixtures intactes,
-sans surplus. Les deux copies conservent les sources plane_strain et excluent
+Chaque archive lue par --source doit fournir ses fixtures des deux dossiers,
+intactes et sans surplus. Les deux copies conservent les sources plane_strain et excluent
 les fixtures. Pour un inventaire de sources seul, la planification peut
 utiliser les fixtures publiques du script.
 `validate_source_snapshot` reste strictement historique. Les tests purs en
@@ -75,6 +79,26 @@ PLANE_STRAIN_ADDED_SOURCES = (
     "plane/src/plane_strain_tests.blood",
 )
 REPLACED_SOURCES = J2_REPLACED_SOURCES + PLANE_STRAIN_REPLACED_SOURCES
+# Évolutions postérieures à la génération épinglée plane_strain (a5ae2b19).
+# Une évolution d'une source déjà listée ne demande rien ; la première évolution
+# d'une autre source demande sa fixture ici, un nouvel ajout sa mention.
+PINNED_TAG = "a5ae2b19"
+PINNED_ARCHIVE_PREFIX = f"{HISTORY_ARCHIVE_ROOT}/{PINNED_TAG}"
+LATER_REPLACED_SOURCES = (
+    "plane/src/at2_spectral.blood",
+    "plane/src/at2_spectral_tests.blood",
+    "plane/src/input.blood",
+    "plane/src/main.blood",
+    "plane/src/mechanism.blood",
+    "plane/src/model.blood",
+)
+LATER_ADDED_SOURCES = (
+    "plane/src/axisymmetric.blood",
+    "plane/src/axisymmetric_tests.blood",
+)
+PINNED_FIXTURE_PATHS = tuple(
+    f"{PINNED_ARCHIVE_PREFIX}/{name}" for name in LATER_REPLACED_SOURCES
+)
 HISTORY_FIXTURE_PATHS = tuple(
     f"{HISTORY_ARCHIVE_PREFIX}/{name}" for name in REPLACED_SOURCES
 )
@@ -135,7 +159,22 @@ PLANE_STRAIN_ADDED_SHA256 = {
     ),
 }
 CURRENT_REPLACED_SHA256 = {**J2_REPLACED_SHA256, **PLANE_STRAIN_REPLACED_SHA256}
+PINNED_SHA256 = {
+    "plane/src/at2_spectral.blood": (
+        "095d1a8ec8178b04d07d63f255f16a85372fabf080d06bccd52f06da2b9bdf1a"
+    ),
+    "plane/src/at2_spectral_tests.blood": (
+        "7074eac6ee5d7b0d3f049ed3c8ef4b1730ed14f2cf2ec24ee5cc2f35c748aa12"
+    ),
+    "plane/src/input.blood": PLANE_STRAIN_REPLACED_SHA256["plane/src/input.blood"],
+    "plane/src/main.blood": PLANE_STRAIN_REPLACED_SHA256["plane/src/main.blood"],
+    "plane/src/mechanism.blood": (
+        "2e0a2cfd72941a01615628a87e1ae86c8fc86d999edac820de5f7ba624ab2ae9"
+    ),
+    "plane/src/model.blood": PLANE_STRAIN_REPLACED_SHA256["plane/src/model.blood"],
+}
 HISTORY_ROOT = Path(__file__).resolve().parent / "history" / HISTORY_TAG
+PINNED_ROOT = Path(__file__).resolve().parent / "history" / PINNED_TAG
 EXPECTED_FIXTURE_DIRS = frozenset({"plane", "plane/src"})
 
 WITNESS_COMMIT = "c2242838f0b03f11943cd336cff30a5c55bf067d"
@@ -350,41 +389,53 @@ def source_generation(files: dict[str, bytes]) -> str:
     raise ValueError("génération mixte refusée")
 
 
-def validate_history_fixtures(fixtures: dict[str, bytes]) -> dict[str, bytes]:
-    """Valide les sept fichiers publiés sous history/ et leurs octets historiques."""
+def _validate_fixtures(
+    fixtures: dict[str, bytes], names: tuple[str, ...], digests: dict[str, str]
+) -> dict[str, bytes]:
     if not isinstance(fixtures, dict):
         raise ValueError("fixtures historiques invalides")
-    names = set(fixtures)
-    expected = set(REPLACED_SOURCES)
-    missing = sorted(expected - names)
-    surplus = sorted(names - expected)
+    missing = sorted(set(names) - set(fixtures))
+    surplus = sorted(set(fixtures) - set(names))
     if missing:
         raise ValueError(f"fixture historique manquante: {', '.join(missing)}")
     if surplus:
         raise ValueError(f"surplus de fixtures historiques: {', '.join(surplus)}")
     validated: dict[str, bytes] = {}
-    for name in REPLACED_SOURCES:
+    for name in names:
         check_relative_path(name)
         data = fixtures[name]
         if not isinstance(data, (bytes, bytearray)):
             raise ValueError(f"fixture historique invalide: {name}")
         content = bytes(data)
-        if sha256_bytes(content) != HISTORICAL_REPLACED_SHA256[name]:
+        if sha256_bytes(content) != digests[name]:
             raise ValueError(f"fixture historique altérée: {name}")
         validated[name] = content
     return validated
 
 
+def validate_history_fixtures(fixtures: dict[str, bytes]) -> dict[str, bytes]:
+    """Valide les sept fichiers publiés sous history/c4380be4/."""
+    return _validate_fixtures(fixtures, REPLACED_SOURCES, HISTORICAL_REPLACED_SHA256)
+
+
+def validate_pinned_fixtures(fixtures: dict[str, bytes]) -> dict[str, bytes]:
+    """Valide les fichiers publiés sous history/a5ae2b19/."""
+    return _validate_fixtures(fixtures, LATER_REPLACED_SOURCES, PINNED_SHA256)
+
+
 def validate_archive_history_fixtures(
     files: dict[str, bytes],
-) -> dict[str, bytes]:
-    """Exige les sept fixtures propres à l'archive source, sans altération ni surplus."""
+) -> tuple[dict[str, bytes], dict[str, bytes]]:
+    """Exige les fixtures propres à l'archive source, sans altération ni surplus.
+
+    Rend les fixtures c4380be4 puis les fixtures épinglées a5ae2b19.
+    """
     prefix = HISTORY_ARCHIVE_ROOT + "/"
     present = {
         name: data for name, data in files.items()
         if name == HISTORY_ARCHIVE_ROOT or name.startswith(prefix)
     }
-    expected = set(HISTORY_FIXTURE_PATHS)
+    expected = set(HISTORY_FIXTURE_PATHS + PINNED_FIXTURE_PATHS)
     missing = sorted(expected - set(present))
     surplus = sorted(set(present) - expected)
     if missing:
@@ -395,16 +446,23 @@ def validate_archive_history_fixtures(
         raise ValueError(
             f"surplus de fixtures historiques dans l'archive: {', '.join(surplus)}"
         )
-    validated: dict[str, bytes] = {}
-    for name, path in zip(REPLACED_SOURCES, HISTORY_FIXTURE_PATHS):
-        data = present[path]
-        if not isinstance(data, (bytes, bytearray)):
-            raise ValueError(f"fixture historique d'archive invalide: {path}")
-        content = bytes(data)
-        if sha256_bytes(content) != HISTORICAL_REPLACED_SHA256[name]:
-            raise ValueError(f"fixture historique d'archive altérée: {path}")
-        validated[name] = content
-    return validated
+
+    def take(names, paths, digests):
+        validated: dict[str, bytes] = {}
+        for name, path in zip(names, paths):
+            data = present[path]
+            if not isinstance(data, (bytes, bytearray)):
+                raise ValueError(f"fixture historique d'archive invalide: {path}")
+            content = bytes(data)
+            if sha256_bytes(content) != digests[name]:
+                raise ValueError(f"fixture historique d'archive altérée: {path}")
+            validated[name] = content
+        return validated
+
+    return (
+        take(REPLACED_SOURCES, HISTORY_FIXTURE_PATHS, HISTORICAL_REPLACED_SHA256),
+        take(LATER_REPLACED_SOURCES, PINNED_FIXTURE_PATHS, PINNED_SHA256),
+    )
 
 
 def archive_has_history_fixtures(files: dict[str, bytes]) -> bool:
@@ -415,15 +473,7 @@ def archive_has_history_fixtures(files: dict[str, bytes]) -> bool:
     )
 
 
-def read_history_fixtures(
-    history_dir=None,
-    *,
-    walk=None,
-    is_symlink=None,
-    read_bytes=None,
-) -> dict[str, bytes]:
-    """Lit exclusivement les sept fixtures historiques, sans lien symbolique."""
-    root = HISTORY_ROOT if history_dir is None else Path(history_dir)
+def _read_fixture_tree(root: Path, walk, is_symlink, read_bytes) -> dict[str, bytes]:
     walk = os.walk if walk is None else walk
     is_symlink = (
         (lambda path: path.is_symlink()) if is_symlink is None else is_symlink
@@ -458,7 +508,63 @@ def read_history_fixtures(
             rel = path.relative_to(root).as_posix()
             check_relative_path(rel)
             files[rel] = read_bytes(path)
-    return validate_history_fixtures(files)
+    return files
+
+
+def read_history_fixtures(
+    history_dir=None,
+    *,
+    walk=None,
+    is_symlink=None,
+    read_bytes=None,
+) -> dict[str, bytes]:
+    """Lit exclusivement les sept fixtures historiques, sans lien symbolique."""
+    root = HISTORY_ROOT if history_dir is None else Path(history_dir)
+    return validate_history_fixtures(
+        _read_fixture_tree(root, walk, is_symlink, read_bytes)
+    )
+
+
+def read_pinned_fixtures(
+    history_dir=None,
+    *,
+    walk=None,
+    is_symlink=None,
+    read_bytes=None,
+) -> dict[str, bytes]:
+    """Lit exclusivement les fixtures de la génération épinglée."""
+    root = PINNED_ROOT if history_dir is None else Path(history_dir)
+    return validate_pinned_fixtures(
+        _read_fixture_tree(root, walk, is_symlink, read_bytes)
+    )
+
+
+def restore_pinned_view(
+    files: dict[str, bytes], pinned: dict[str, bytes] | None = None
+) -> dict[str, bytes]:
+    """Ramène en mémoire les sources à la génération épinglée.
+
+    Une source modifiée depuis est remplacée par sa fixture, quel que soit son
+    contenu actuel, et les ajouts postérieurs connus sont retirés. Deux contenus
+    connus restent en place pour que les contrôles suivants les jugent : les
+    octets obsolètes c4380be4 et le fichier de tests avec le témoin intégré.
+    """
+    pinned = (
+        read_pinned_fixtures() if pinned is None else validate_pinned_fixtures(pinned)
+    )
+    view = dict(files)
+    for name in LATER_REPLACED_SOURCES:
+        if name not in view:
+            raise ValueError(f"source requise absente: {name}")
+        digest = sha256_bytes(view[name])
+        if digest == HISTORICAL_REPLACED_SHA256.get(name):
+            continue
+        if name == TESTS_PATH and digest == FINAL_TESTS_SHA:
+            continue
+        view[name] = pinned[name]
+    for name in LATER_ADDED_SOURCES:
+        view.pop(name, None)
+    return view
 
 
 def _restore_j2(files: dict[str, bytes], fixtures: dict[str, bytes]) -> dict[str, bytes]:
@@ -480,9 +586,13 @@ def _restore_historical(
 
 
 def _resolve_plane_strain_snapshot(
-    files: dict[str, bytes], fixtures: dict[str, bytes] | None = None
-) -> tuple[dict[str, bytes], str, dict[str, bytes], dict[str, object], dict[str, bytes]]:
+    files: dict[str, bytes],
+    fixtures: dict[str, bytes] | None = None,
+    pinned: dict[str, bytes] | None = None,
+) -> tuple[dict[str, bytes], str, dict[str, bytes], dict[str, object],
+           dict[str, bytes], dict[str, bytes]]:
     """Vérifie les trois identités successives sans modifier les sources."""
+    files = restore_pinned_view(files, pinned)
     generation = source_generation(files)
     if generation == "historical":
         raise ValueError("génération historique refusée: sources plane_strain requises")
@@ -534,21 +644,25 @@ def _resolve_plane_strain_snapshot(
         raise ValueError("inventaire des sources J2 différent de la vue historique")
     if bending_sources_sha256(historical) != snapshot["sources_sha"]:
         raise ValueError("empreinte historique incohérente")
-    return j2_view, j2_sha, historical, snapshot, active_fixtures
+    return j2_view, j2_sha, historical, snapshot, active_fixtures, files
 
 
 def resolve_j2_view(
-    files: dict[str, bytes], fixtures: dict[str, bytes] | None = None
+    files: dict[str, bytes],
+    fixtures: dict[str, bytes] | None = None,
+    pinned: dict[str, bytes] | None = None,
 ) -> dict[str, bytes]:
     """Retourne la vue J2 vérifiée en mémoire."""
-    return _resolve_plane_strain_snapshot(files, fixtures)[0]
+    return _resolve_plane_strain_snapshot(files, fixtures, pinned)[0]
 
 
 def resolve_historical_view(
-    files: dict[str, bytes], fixtures: dict[str, bytes] | None = None
+    files: dict[str, bytes],
+    fixtures: dict[str, bytes] | None = None,
+    pinned: dict[str, bytes] | None = None,
 ) -> dict[str, bytes]:
     """Retourne la vue historique vérifiée en mémoire."""
-    return _resolve_plane_strain_snapshot(files, fixtures)[2]
+    return _resolve_plane_strain_snapshot(files, fixtures, pinned)[2]
 
 
 def validate_witness_layout(text: str) -> None:
@@ -628,7 +742,10 @@ def verify_isolation(
 
 
 def plan_copies(
-    files: dict[str, bytes], *, fixtures: dict[str, bytes] | None = None
+    files: dict[str, bytes],
+    *,
+    fixtures: dict[str, bytes] | None = None,
+    pinned: dict[str, bytes] | None = None,
 ) -> dict[str, object]:
     """Construit les deux copies Blood sans les fichiers publiés sous history/.
 
@@ -637,24 +754,24 @@ def plan_copies(
     sont ses propres fixtures qui sont vérifiées et utilisées.
     """
     if archive_has_history_fixtures(files):
-        archive_fixtures = validate_archive_history_fixtures(files)
-        if fixtures is not None:
-            checked = validate_history_fixtures(fixtures)
-            if checked != archive_fixtures:
+        own = validate_archive_history_fixtures(files)
+        for given, expected, check in (
+            (fixtures, own[0], validate_history_fixtures),
+            (pinned, own[1], validate_pinned_fixtures),
+        ):
+            if given is not None and check(given) != expected:
                 raise ValueError(
                     "fixtures fournies différentes des fixtures de l'archive"
                 )
-            fixtures = checked
-        else:
-            fixtures = archive_fixtures
+        fixtures, pinned = own
     elif fixtures is not None:
         fixtures = validate_history_fixtures(fixtures)
-    _, j2_sha, _, snapshot, active_fixtures = _resolve_plane_strain_snapshot(
-        files, fixtures
+    _, j2_sha, _, snapshot, active_fixtures, view = _resolve_plane_strain_snapshot(
+        files, fixtures, pinned
     )
     archive_sources_sha = bending_sources_sha256(files)
     final_tests = str(snapshot["final_tests"])
-    reference_spectral = files[SPECTRAL_PATH].decode("utf-8")
+    reference_spectral = view[SPECTRAL_PATH].decode("utf-8")
     mutated_spectral = mutate_spectral(reference_spectral)
     changed = changed_lines(reference_spectral, mutated_spectral)
     if len(changed) != 1:
@@ -669,8 +786,8 @@ def plan_copies(
     # archive entière lue par read_source_files ; ils restent hors des deux
     # copies Blood, sans changer la vue historique rétablie dans plane/src.
     copy_files = {
-        name: data for name, data in files.items()
-        if name not in HISTORY_FIXTURE_PATHS
+        name: data for name, data in view.items()
+        if name not in HISTORY_FIXTURE_PATHS + PINNED_FIXTURE_PATHS
     }
     reference_files = dict(copy_files)
     mutated_files = dict(copy_files)
@@ -695,7 +812,7 @@ def plan_copies(
             else PLANE_STRAIN_ADDED_SHA256[name]
         )
         for copy in (reference_files, mutated_files):
-            if copy[name] != files[name] or sha256_bytes(copy[name]) != expected:
+            if copy[name] != view[name] or sha256_bytes(copy[name]) != expected:
                 raise ValueError(f"source altérée dans une copie Blood: {name}")
     if reference_sources_sha != PLANE_STRAIN_REFERENCE_SOURCES_SHA:
         raise ValueError("empreinte plane_strain des sources de référence inattendue")
@@ -715,6 +832,12 @@ def plan_copies(
 
     manifest = {
         "source_generation": "plane_strain",
+        "restored_to_pinned_sources": [
+            name for name in LATER_REPLACED_SOURCES if files[name] != view[name]
+        ],
+        "removed_later_sources": [
+            name for name in LATER_ADDED_SOURCES if name in files
+        ],
         "j2_sources_sha256": j2_sha,
         "historical_sources_sha256": str(snapshot["sources_sha"]),
         "witness_commit": WITNESS_COMMIT,
@@ -839,10 +962,15 @@ def read_source_files(
                     raise ValueError(f"lien symbolique refusé dans les fixtures: {name}")
             for name in dirnames:
                 rel_dir = (parent / name).relative_to(history).as_posix()
-                if rel_dir not in (HISTORY_TAG, f"{HISTORY_TAG}/plane", f"{HISTORY_TAG}/plane/src"):
+                if rel_dir not in tuple(
+                    f"{tag}{sub}" for tag in (HISTORY_TAG, PINNED_TAG)
+                    for sub in ("", "/plane", "/plane/src")
+                ):
                     raise ValueError(f"surplus de fixtures historiques dans l'archive: {rel_dir}")
             for name in filenames:
-                if (parent / name).relative_to(source).as_posix() not in HISTORY_FIXTURE_PATHS:
+                if (parent / name).relative_to(source).as_posix() not in (
+                    HISTORY_FIXTURE_PATHS + PINNED_FIXTURE_PATHS
+                ):
                     raise ValueError(f"surplus de fixtures historiques dans l'archive: {name}")
         dirnames[:] = sorted(
             name for name in dirnames if name not in IGNORED_COMPONENTS
@@ -896,8 +1024,8 @@ def write_prepared(
 
 def plan_archive_copies(files: dict[str, bytes]) -> dict[str, object]:
     """Vérifie les fixtures propres à l'archive puis planifie ses copies."""
-    fixtures = validate_archive_history_fixtures(files)
-    return plan_copies(files, fixtures=fixtures)
+    fixtures, pinned = validate_archive_history_fixtures(files)
+    return plan_copies(files, fixtures=fixtures, pinned=pinned)
 
 
 def self_check(

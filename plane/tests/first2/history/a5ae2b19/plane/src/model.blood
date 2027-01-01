@@ -1,0 +1,77 @@
+namespace plane;
+
+/// Degrees of freedom per node: dof `DIM * node + axis`, axis 0 = x, 1 = y.
+pub const DIM: u64 = 2
+
+/// Largest number of nodal friction contacts accepted by the contact path.
+pub const MAX_FRICTION_NODES: u64 = 128
+
+/// Nodes and elements are indexed from 0 here; files and messages count from 1.
+/// `coords` and `force` hold `DIM` values per node; `fixed` marks prescribed dofs,
+/// whose value is in `prescribed`. `conn` holds three node indices per element.
+/// `element_young`, `element_poisson` and `element_alpha` hold the properties of
+/// each element, the global values by default; `reference_young` is the largest
+/// element Young modulus, the factor of the assembled stiffness. `has_plastic`
+/// selects the small-strain von Mises path; `element_sy` and `element_hardening`
+/// then hold each element's yield stress and hardening modulus. `fractions`
+/// holds the optional load/displacement fractions, empty when there is none.
+/// `has_hyperelastic` selects the finite-strain plane-stress compressible
+/// neo-Hookean path, incompatible with `plastic` and `expansion`.
+/// `has_mazars` selects the local isotropic Mazars damage path with threshold
+/// `mazars_k0` and branch parameters `mazars_at`, `mazars_bt`, `mazars_ac`,
+/// `mazars_bc`; it is incompatible with `plastic`, `hyperelastic`, `expansion`
+/// and `friction`.
+/// `at2_platen_nodes` and `at2_platen_uy` hold the spectral AT2 frictionless
+/// upper-bound platen conditions in parallel: for each zero-based node, the
+/// actual vertical displacement must not exceed its signed displacement `uy`.
+/// `friction_nodes`, `friction_gaps` and `friction_mus` hold the nodal
+/// unilateral Coulomb contacts against the horizontal plane y = y_node - gap,
+/// normal +y; a node absent from these lists lies outside contact.
+/// SI units.
+pub struct Model {
+    plane_strain: bool,
+    thickness: f64,
+    young: f64,
+    poisson: f64,
+    has_expansion: bool,
+    alpha: f64,
+    reference: f64,
+    reference_young: f64,
+    element_young: Vec<f64>,
+    element_poisson: Vec<f64>,
+    element_alpha: Vec<f64>,
+    has_hyperelastic: bool,
+    has_at2: bool,
+    has_at2_spectral: bool,
+    at2_gc: f64,
+    at2_length: f64,
+    at2_eta: f64,
+    at2_initial: Vec<f64>,
+    at2_platen_nodes: Vec<u64>,
+    at2_platen_uy: Vec<f64>,
+    has_mazars: bool,
+    mazars_k0: f64,
+    mazars_at: f64,
+    mazars_bt: f64,
+    mazars_ac: f64,
+    mazars_bc: f64,
+    has_plastic: bool,
+    plastic_sy: f64,
+    plastic_hardening: f64,
+    element_sy: Vec<f64>,
+    element_hardening: Vec<f64>,
+    friction_nodes: Vec<u64>,
+    friction_gaps: Vec<f64>,
+    friction_mus: Vec<f64>,
+    fractions: Vec<f64>,
+    temperature: Vec<f64>,
+    coords: Vec<f64>,
+    conn: Vec<u64>,
+    fixed: Vec<bool>,
+    prescribed: Vec<f64>,
+    force: Vec<f64>,
+}
+
+pub fn Model.nodes(m: Model) -> u64 { m.coords.len() / DIM }
+
+pub fn Model.elements(m: Model) -> u64 { m.conn.len() / 3 }

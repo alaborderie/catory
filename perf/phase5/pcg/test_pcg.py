@@ -18,6 +18,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 PHASE5 = HERE.parent
@@ -27,6 +28,7 @@ import bench_pcg  # noqa: E402
 
 sys.path.insert(0, str(PHASE5))
 import bench  # noqa: E402
+import campaign_fixture  # noqa: E402
 
 sys.path.insert(0, str(REPOSITORY / "plane" / "validation"))
 import bending  # noqa: E402
@@ -420,13 +422,54 @@ class HarnessChecks(unittest.TestCase):
         with self.assertRaises(bench_pcg.PcgError):
             bench_pcg.campaign_for_commit("0" * 40)
 
-    def test_provenance_refuses_mutated_binary_and_sources(self):
-        current_sha = bending.sources_sha256()
-        campaign = next(
-            name for name, entry in bench_pcg.SOLVER_VERSIONS.items()
-            if entry["sources_sha256"] == current_sha
+    def allow_current_sources(self):
+        """Add the current sources to the allow-list for one test."""
+        name, entry = campaign_fixture.current_campaign(PLANE)
+        commit = entry["commit"]
+        for patcher in (
+            mock.patch.dict(bench_pcg.SOLVER_VERSIONS, {name: entry}),
+            mock.patch.dict(bench_pcg.KNOWN_PLANE_SOURCES,
+                            {commit: entry["sources_sha256"]}),
+            mock.patch.dict(bench_pcg.KNOWN_PLANE_BINARIES,
+                            {commit: entry["binary_sha256"]}),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return name, commit
+
+    @staticmethod
+    def copy_sources(destination):
+        destination.mkdir()
+        shutil.copy2(REPOSITORY / "workspace.blood",
+                     destination / "workspace.blood")
+        ignore = shutil.ignore_patterns(".blood", "__pycache__")
+        shutil.copytree(REPOSITORY / "fem", destination / "fem", ignore=ignore)
+        (destination / "plane").mkdir()
+        shutil.copytree(
+            REPOSITORY / "plane" / "src", destination / "plane" / "src",
+            ignore=ignore,
         )
-        commit = bench_pcg.SOLVER_VERSIONS[campaign]["commit"]
+        return destination
+
+    def test_unpatched_harness_refuses_unlisted_current_sources(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            sources = self.copy_sources(Path(temporary) / "sources")
+            campaign_fixture.make_unlisted(sources)
+            for name, entry in sorted(bench_pcg.SOLVER_VERSIONS.items()):
+                with self.subTest(campaign=name), \
+                        self.assertRaisesRegex(bench_pcg.PcgError, "diverge"):
+                    bench_pcg.provenance(
+                        PLANE, PCG, plane_commit=entry["commit"],
+                        plane_source_dir=sources,
+                    )
+            with self.assertRaisesRegex(bench_pcg.PcgError, "diverge"):
+                bench_pcg.measure_case(
+                    ny=2, repeats=1, pcg_binary=PCG, plane_binary=PLANE,
+                    plane_source_dir=sources,
+                )
+
+    def test_provenance_refuses_mutated_binary_and_sources(self):
+        campaign, commit = self.allow_current_sources()
         _, prov = bench_pcg.provenance(
             PLANE, PCG, plane_commit=commit, plane_source_dir=REPOSITORY,
         )
@@ -447,15 +490,7 @@ class HarnessChecks(unittest.TestCase):
                         plane_source_dir=REPOSITORY,
                     )
             # Mutated source tree is refused by the shared campaign verifier.
-            sources = Path(temporary) / "sources"
-            sources.mkdir()
-            shutil.copy2(REPOSITORY / "workspace.blood", sources / "workspace.blood")
-            ignore = shutil.ignore_patterns(".blood", "__pycache__")
-            shutil.copytree(REPOSITORY / "fem", sources / "fem", ignore=ignore)
-            (sources / "plane").mkdir()
-            shutil.copytree(
-                REPOSITORY / "plane" / "src", sources / "plane" / "src", ignore=ignore
-            )
+            sources = self.copy_sources(Path(temporary) / "sources")
             with open(sources / "plane" / "src" / "main.blood", "ab") as stream:
                 stream.write(b"\n// mutation\n")
             with self.assertRaises(bench_pcg.PcgError):

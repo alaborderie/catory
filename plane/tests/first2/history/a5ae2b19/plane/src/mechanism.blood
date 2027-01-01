@@ -1,0 +1,143 @@
+namespace plane;
+
+/// Largest number of rigid parts the rank test accepts (dense in 3 * parts).
+const MAX_PARTS: u64 = 300
+
+/// Below this, a pivot of the unit-scaled constraint matrix counts as zero.
+const RANK_TOLERANCE: f64 = 1e-9
+
+@derive(Copy)
+pub enum SupportError {
+    Orphan { node: u64 },
+    TooManyParts { parts: u64 },
+    Mechanism,
+}
+
+/// Triangles sharing an edge move as one rigid part under zero strain. Returns
+/// the part of each element, numbered from 0, and the number of parts.
+fn rigid_parts(model: Model, conn: [u64]) -> (Vec<u64>, u64) {
+    let nodes = model.nodes()
+    let parent: Vec<u64> = Vec.new()
+    for e in 0..(conn.len() / 3) { parent.push(e) }
+    let edges: Map<u64, u64> = Map.new()
+    for e in 0..(conn.len() / 3) {
+        for i in 0..3u64 {
+            let a = conn[3 * e + i]
+            let b = conn[3 * e + (i + 1) % 3]
+            let key = std.num.min(a, b) * nodes + std.num.max(a, b)
+            if edges.lookup(key) is .Some(other) {
+                let left = fem.root(mut parent, e)
+                let right = fem.root(mut parent, other)
+                parent[left] = right
+            } else {
+                edges.insert(key, e)
+            }
+        }
+    }
+    fem.classes(mut parent)
+}
+
+/// Centre and half-width of one rigid part. Each part is measured in its own
+/// frame, so a small part far from a large one keeps order-1 rotation arms. This
+/// rescales the rotation unknowns and leaves the rank unchanged.
+@derive(Copy)
+struct Frame { low_x: f64, high_x: f64, low_y: f64, high_y: f64 }
+
+/// Coefficient of the rotation in the displacement along `axis` of `node`.
+fn Frame.arm(f: Frame, model: Model, node: u64, axis: u64) -> f64 {
+    let span = std.num.max(f.high_x * 0.5 - f.low_x * 0.5, f.high_y * 0.5 - f.low_y * 0.5)
+    if axis == 0 {
+        0.0 - (model.coords[DIM * node + 1] - (f.low_y * 0.5 + f.high_y * 0.5)) / span
+    } else {
+        (model.coords[DIM * node] - (f.low_x * 0.5 + f.high_x * 0.5)) / span
+    }
+}
+
+fn frames(model: Model, conn: [u64], part: [u64], parts: u64) -> Vec<Frame> {
+    let out: Vec<Frame> = Vec.new()
+    for _ in 0..parts {
+        out.push(Frame {
+            low_x: std.f64.INFINITY, high_x: std.f64.NEG_INFINITY,
+            low_y: std.f64.INFINITY, high_y: std.f64.NEG_INFINITY,
+        })
+    }
+    for e in 0..(conn.len() / 3) {
+        let p = part[e]
+        for i in 0..3u64 {
+            let node = conn[3 * e + i]
+            let f = out[p]
+            let x = model.coords[DIM * node]
+            let y = model.coords[DIM * node + 1]
+            out[p] = Frame {
+                low_x: std.num.min(f.low_x, x), high_x: std.num.max(f.high_x, x),
+                low_y: std.num.min(f.low_y, y), high_y: std.num.max(f.high_y, y),
+            }
+        }
+    }
+    out
+}
+
+/// Adds `sign` times the displacement along `axis` of a point moved by part `p`,
+/// whose unknowns are two translations and the rotation; `arm` multiplies the latter.
+fn add_motion(mut row: Vec<f64>, p: u64, axis: u64, arm: f64, sign: f64) {
+    row[3 * p + axis] = row[3 * p + axis] + sign
+    row[3 * p + 2] = row[3 * p + 2] + sign * arm
+}
+
+/// Fails unless the supports leave no zero-strain motion, i.e. the stiffness
+/// restricted to free dofs is positive definite. Parts joined at a single node
+/// (hinges) and unused nodes are covered.
+pub fn check_supports(model: Model) -> () fails { SupportError } {
+    check_connected_supports(model, model.conn.view_of(), false)?
+}
+
+/// Removed triangles may leave fully prescribed nodes outside the active
+/// mesh. Such nodes have no unknowns and add no constraints on rigid parts.
+fn check_connected_supports(
+    model: Model, conn: [u64], allow_fixed_orphans: bool,
+) -> () fails { SupportError } {
+    let nodes = model.nodes()
+    let (part, parts) = rigid_parts(model, conn)
+    if parts > MAX_PARTS { fail .TooManyParts { parts } }
+
+    let owners: Vec<Vec<u64>> = Vec.new()
+    for _ in 0..nodes { owners.push(Vec.new()) }
+    for e in 0..(conn.len() / 3) {
+        for i in 0..3u64 {
+            let node = conn[3 * e + i]
+            if !owners[node].contains(part[e]) { owners[node].push(part[e]) }
+        }
+    }
+    for node in 0..nodes {
+        if owners[node].is_empty() {
+            if !allow_fixed_orphans { fail SupportError.Orphan { node } }
+            for axis in 0..DIM {
+                if !model.fixed[DIM * node + axis] { fail SupportError.Orphan { node } }
+            }
+        }
+    }
+    if parts == 0 { return }
+    let frames = frames(model, conn, part.view_of(), parts)
+
+    let size = 3 * parts
+    let t = fem.triangular(size)
+    for node in 0..nodes {
+        if owners[node].is_empty() { continue }
+        let first = owners[node][0]
+        for axis in 0..DIM {
+            if model.fixed[DIM * node + axis] {
+                let row = fem.zeros(size)
+                add_motion(mut row, first, axis, frames[first].arm(model, node, axis), 1.0)
+                t.add_row(mut row)
+            }
+            for k in 1..owners[node].len() {
+                let other = owners[node][k]
+                let row = fem.zeros(size)
+                add_motion(mut row, first, axis, frames[first].arm(model, node, axis), 1.0)
+                add_motion(mut row, other, axis, frames[other].arm(model, node, axis), -1.0)
+                t.add_row(mut row)
+            }
+        }
+    }
+    if t.free_column(RANK_TOLERANCE) is .Some(_) { fail SupportError.Mechanism }
+}

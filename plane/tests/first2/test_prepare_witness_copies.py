@@ -2,7 +2,7 @@
 
 Aucune écriture disque, aucun sous-processus, aucun Blood, aucun verrou, aucune
 donnée d'hôte et aucun chemin privé : seuls les fichiers publics de ce dossier,
-y compris les fixtures sous history/c4380be4, et les sources publiques
+y compris les fixtures sous history/, et les sources publiques
 plane/fem/workspace sont lus en mémoire.
 """
 
@@ -77,7 +77,8 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
 
     def test_bending_source_integrity_and_refusals(self):
         prepare = self.prepare
-        files = public_source_files(prepare)
+        current = public_source_files(prepare)
+        files = prepare.restore_pinned_view(current)
         original = dict(files)
         names = prepare.bending_source_files(files)
         self.assertEqual(names[0], "workspace.blood")
@@ -167,6 +168,10 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
         )
         self.assertEqual(prepare.bending_sources_sha256(files), current_sha)
 
+        self.assertEqual(
+            prepare.resolve_j2_view(current), prepare.resolve_j2_view(files)
+        )
+
         missing = dict(files)
         del missing["workspace.blood"]
         with self.assertRaisesRegex(ValueError, "aucune source"):
@@ -192,6 +197,7 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
         files["README.md"] = b"public\n"
         files["extra/data.bin"] = b"\x00\x01"
         original = dict(files)
+        view = prepare.restore_pinned_view(files)
         plan = prepare.plan_copies(files)
         reference = plan["reference"]
         mutated = plan["mutated"]
@@ -208,8 +214,8 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
         self.assertEqual(mutated["extra/data.bin"], b"\x00\x01")
         fixtures = prepare.read_history_fixtures()
         for name in prepare.REPLACED_SOURCES:
-            self.assertEqual(reference[name], files[name])
-            self.assertEqual(mutated[name], files[name])
+            self.assertEqual(reference[name], view[name])
+            self.assertEqual(mutated[name], view[name])
             self.assertEqual(
                 prepare.sha256_bytes(reference[name]),
                 prepare.CURRENT_REPLACED_SHA256[name],
@@ -246,6 +252,14 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
             prepare.WITNESS_BYTES_SHA,
         )
 
+        for name in prepare.LATER_ADDED_SOURCES:
+            self.assertIn(name, files)
+            self.assertNotIn(name, reference)
+            self.assertNotIn(name, mutated)
+        self.assertEqual(manifest["removed_later_sources"], list(prepare.LATER_ADDED_SOURCES))
+        for name in manifest["restored_to_pinned_sources"]:
+            self.assertIn(name, prepare.LATER_REPLACED_SOURCES)
+            self.assertNotEqual(files[name], view[name])
         for name in prepare.PLANE_STRAIN_ADDED_SOURCES:
             self.assertEqual(reference[name], files[name])
             self.assertEqual(mutated[name], files[name])
@@ -380,6 +394,12 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
         base_plan = prepare.plan_copies(base_files)
 
         files = dict(base_files)
+        view = prepare.restore_pinned_view(base_files)
+        pinned = prepare.read_pinned_fixtures()
+        for name, path in zip(
+            prepare.LATER_REPLACED_SOURCES, prepare.PINNED_FIXTURE_PATHS
+        ):
+            files[path] = pinned[name]
         fixtures = prepare.read_history_fixtures()
         for name, path in zip(
             prepare.REPLACED_SOURCES, prepare.HISTORY_FIXTURE_PATHS
@@ -402,13 +422,13 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
         self.assertEqual(plan["reference"], base_plan["reference"])
         self.assertEqual(plan["mutated"], base_plan["mutated"])
         self.assertEqual(plan["manifest"], base_plan["manifest"])
-        for path in prepare.HISTORY_FIXTURE_PATHS:
+        for path in prepare.HISTORY_FIXTURE_PATHS + prepare.PINNED_FIXTURE_PATHS:
             self.assertIn(path, files)
             self.assertNotIn(path, plan["reference"])
             self.assertNotIn(path, plan["mutated"])
         for name in prepare.REPLACED_SOURCES:
-            self.assertEqual(plan["reference"][name], files[name])
-            self.assertEqual(plan["mutated"][name], files[name])
+            self.assertEqual(plan["reference"][name], view[name])
+            self.assertEqual(plan["mutated"][name], view[name])
             self.assertEqual(
                 prepare.sha256_bytes(plan["reference"][name]),
                 prepare.CURRENT_REPLACED_SHA256[name],
@@ -419,6 +439,13 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
         fixtures = prepare.read_history_fixtures()
         remote = public_source_files(prepare)
         remote["README.md"] = b"public\n"
+        view = prepare.restore_pinned_view(remote)
+        pinned = prepare.read_pinned_fixtures()
+        for name, path in zip(
+            prepare.LATER_REPLACED_SOURCES, prepare.PINNED_FIXTURE_PATHS
+        ):
+            remote[path] = pinned[name]
+        all_paths = prepare.HISTORY_FIXTURE_PATHS + prepare.PINNED_FIXTURE_PATHS
         for name, path in zip(
             prepare.REPLACED_SOURCES, prepare.HISTORY_FIXTURE_PATHS
         ):
@@ -440,21 +467,25 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
         )
         plan = prepare.plan_archive_copies(read_back)
         self.assertEqual(plan["manifest"], manifest)
-        for path in prepare.HISTORY_FIXTURE_PATHS:
+        for path in all_paths:
             self.assertNotIn(path, plan["reference"])
             self.assertNotIn(path, plan["mutated"])
         for name in prepare.REPLACED_SOURCES:
-            self.assertEqual(plan["reference"][name], remote[name])
-            self.assertEqual(plan["mutated"][name], remote[name])
+            self.assertEqual(plan["reference"][name], view[name])
+            self.assertEqual(plan["mutated"][name], view[name])
 
         original_root = prepare.HISTORY_ROOT
         original_read = prepare.read_history_fixtures
+        original_pinned_root = prepare.PINNED_ROOT
+        original_pinned_read = prepare.read_pinned_fixtures
 
         def refuse_local_fixtures(*args, **kwargs):
             raise AssertionError("les fixtures du script ne doivent pas suffire")
 
         prepare.HISTORY_ROOT = Path("/example/absent-script-history")
         prepare.read_history_fixtures = refuse_local_fixtures
+        prepare.PINNED_ROOT = Path("/example/absent-script-pinned")
+        prepare.read_pinned_fixtures = refuse_local_fixtures
         try:
             self.assertEqual(
                 prepare.self_check(
@@ -471,16 +502,19 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
         finally:
             prepare.HISTORY_ROOT = original_root
             prepare.read_history_fixtures = original_read
+            prepare.PINNED_ROOT = original_pinned_root
+            prepare.read_pinned_fixtures = original_pinned_read
 
         cases = []
-        for path in prepare.HISTORY_FIXTURE_PATHS:
+        for path in all_paths:
             altered = dict(remote)
             altered[path] += b" "
             cases.append((path, altered, "fixture historique d'archive altérée"))
             missing = dict(remote)
             del missing[path]
             cases.append((path, missing, "fixture historique absente de l'archive"))
-        for suffix in ("extra.txt", "c4380be4/plane/src/extra.blood", "other/file"):
+        for suffix in ("extra.txt", "c4380be4/plane/src/extra.blood",
+                       "a5ae2b19/plane/src/extra.blood", "other/file"):
             path = prepare.HISTORY_ARCHIVE_ROOT + "/" + suffix
             extra = {**remote, path: b"extra"}
             cases.append((path, extra, "surplus de fixtures historiques dans l'archive"))
@@ -499,7 +533,7 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
 
     def test_integrated_witness_and_altered_other_source_refused(self):
         prepare = self.prepare
-        files = public_source_files(prepare)
+        files = prepare.restore_pinned_view(public_source_files(prepare))
         baseline = files[prepare.TESTS_PATH].decode("utf-8")
         integrated = dict(files)
         integrated[prepare.TESTS_PATH] = prepare.append_witness_test(
@@ -522,7 +556,7 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
 
     def test_witness_and_mutation_refusals_in_memory(self):
         prepare = self.prepare
-        files = public_source_files(prepare)
+        files = prepare.restore_pinned_view(public_source_files(prepare))
         current_tests = files[prepare.TESTS_PATH]
         witness_bytes = prepare.WITNESS_TEST.encode("utf-8")
         if current_tests.endswith(witness_bytes):
@@ -565,7 +599,11 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
             b"\n" + files[prepare.SPECTRAL_PATH]
         )
         with self.assertRaisesRegex(ValueError, "empreinte du solveur"):
-            prepare.plan_copies(shifted_files)
+            prepare.validate_source_snapshot(shifted_files)
+        pinned = prepare.read_pinned_fixtures()
+        pinned[prepare.SPECTRAL_PATH] = shifted_files[prepare.SPECTRAL_PATH]
+        with self.assertRaisesRegex(ValueError, "fixture historique altérée"):
+            prepare.plan_copies(files, pinned=pinned)
 
         shifted_after_validation = spectral.replace(
             prepare.FIRST2_OLD, prepare.FIRST2_OLD, 1
@@ -608,7 +646,7 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
 
     def test_obsolete_and_mixed_generations_in_memory(self):
         prepare = self.prepare
-        files = public_source_files(prepare)
+        files = prepare.restore_pinned_view(public_source_files(prepare))
         fixtures = prepare.read_history_fixtures()
         without_added = dict(files)
         for name in prepare.PLANE_STRAIN_ADDED_SOURCES:
@@ -631,7 +669,8 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
 
     def test_replaced_and_added_source_refusals_in_memory(self):
         prepare = self.prepare
-        files = public_source_files(prepare)
+        files = prepare.restore_pinned_view(public_source_files(prepare))
+        overlaid = set(prepare.LATER_REPLACED_SOURCES)
         for names, modified_message, missing_message in (
             (prepare.REPLACED_SOURCES, "source remplacée modifiée", "source requise absente"),
             (prepare.PLANE_STRAIN_ADDED_SOURCES, "source ajoutée modifiée", "source ajoutée absente"),
@@ -642,6 +681,8 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
                     ("truncated", files[name][:-1]),
                     ("substituted", files[names[index - 1]]),
                 ):
+                    if name in overlaid:
+                        continue
                     with self.subTest(name=name, case=case):
                         self.assert_generation_refused({**files, name: data}, modified_message)
                 with self.subTest(missing=name):
@@ -652,6 +693,63 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
             {**files, **dict.fromkeys(prepare.REPLACED_SOURCES, b"x")},
             "source remplacée modifiée",
         )
+
+    def test_later_edits_of_overlaid_sources_leave_the_copies_unchanged(self):
+        prepare = self.prepare
+        files = public_source_files(prepare)
+        base = prepare.plan_copies(files)
+        later = dict(files)
+        for name in prepare.LATER_REPLACED_SOURCES + prepare.LATER_ADDED_SOURCES:
+            later[name] = files[name] + b"\n// evolution\n"
+        plan = prepare.plan_copies(later)
+        self.assertEqual(plan["reference"], base["reference"])
+        self.assertEqual(plan["mutated"], base["mutated"])
+        for name in prepare.LATER_REPLACED_SOURCES:
+            with self.subTest(missing=name):
+                missing = dict(files)
+                del missing[name]
+                with self.assertRaisesRegex(ValueError, "source requise absente"):
+                    prepare.plan_copies(missing)
+
+    def test_unknown_changes_outside_the_overlay_are_refused(self):
+        prepare = self.prepare
+        files = public_source_files(prepare)
+        overlaid = set(prepare.LATER_REPLACED_SOURCES + prepare.LATER_ADDED_SOURCES)
+        for name in prepare.bending_source_files(files):
+            if name in overlaid:
+                continue
+            with self.subTest(edited=name):
+                with self.assertRaisesRegex(ValueError, "modifiée|intégrité des sources"):
+                    prepare.plan_copies({**files, name: files[name] + b" "})
+        for name in ("plane/src/extra.blood", "fem/extra.blood"):
+            with self.subTest(added=name):
+                with self.assertRaisesRegex(ValueError, "intégrité des sources"):
+                    prepare.plan_copies({**files, name: b"extra\n"})
+
+    def test_pinned_fixture_refusals_in_memory(self):
+        prepare = self.prepare
+        files = public_source_files(prepare)
+        pinned = prepare.read_pinned_fixtures()
+        names = prepare.LATER_REPLACED_SOURCES
+        self.assertEqual(set(pinned), set(names))
+        self.assertEqual(set(prepare.PINNED_SHA256), set(names))
+        for index, name in enumerate(names):
+            for case, data, message in (
+                ("modified", pinned[name] + b" ", "fixture historique altérée"),
+                ("truncated", pinned[name][:-1], "fixture historique altérée"),
+                ("substituted", pinned[names[index - 1]], "fixture historique altérée"),
+                ("missing", None, "fixture historique manquante"),
+            ):
+                with self.subTest(name=name, case=case):
+                    invalid = dict(pinned)
+                    if data is None:
+                        del invalid[name]
+                    else:
+                        invalid[name] = data
+                    with self.assertRaisesRegex(ValueError, message):
+                        prepare.plan_copies(files, pinned=invalid)
+        with self.assertRaisesRegex(ValueError, "surplus de fixtures historiques"):
+            prepare.validate_pinned_fixtures({**pinned, "plane/src/extra.blood": b"x"})
 
     def test_history_fixture_refusals_and_inventory_in_memory(self):
         prepare = self.prepare
@@ -818,6 +916,11 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
             prepare.REPLACED_SOURCES, prepare.HISTORY_FIXTURE_PATHS
         ):
             remote[path] = fixtures[name]
+        pinned = prepare.read_pinned_fixtures()
+        for name, path in zip(
+            prepare.LATER_REPLACED_SOURCES, prepare.PINNED_FIXTURE_PATHS
+        ):
+            remote[path] = pinned[name]
         root = Path("/example/distinct-archive")
         base_walk, _, base_read = simulated_archive_reader(root, remote)
         base_rows = base_walk(root)
@@ -1035,6 +1138,7 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
             "6442450944",
             "4294967296",
             "history/c4380be4",
+            "history/a5ae2b19",
             "source_generation",
             "a5ae2b19745a2a3b8aac4e397843529c78ed90b020a8727875674de84dd61497",
             "55fed97d6ec05722ccea1dca3efb6b1a609ff8ce3568ab1cdf427db5b2fca1c1",
@@ -1048,9 +1152,12 @@ class PrepareWitnessCopiesPublicTests(unittest.TestCase):
             self.prepare.HISTORICAL_REPLACED_SHA256,
             self.prepare.CURRENT_REPLACED_SHA256,
             self.prepare.PLANE_STRAIN_ADDED_SHA256,
+            self.prepare.PINNED_SHA256,
         ):
             for name, digest in inventory.items():
                 self.assertTrue(any(name in line and digest in line for line in readme.splitlines()), name)
+        for name in self.prepare.LATER_ADDED_SOURCES:
+            self.assertIn(name, readme)
         self.assertLess(
             readme.index(self.prepare.EXPECTED_REFERENCE_VERDICT),
             readme.index("run_logged mutated-check"),
