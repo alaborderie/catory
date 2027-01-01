@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cpu:
+    name: CPU tests (Linux x86-64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.14'
+
+      - name: Install build and test dependencies
+        working-directory: ${{ runner.temp }}
+        run: |
+          python3 -m pip install --only-binary=:all: setuptools==80.9.0 numpy==2.4.2
+          curl --fail --location --silent --show-error --retry 3 --max-time 180 \
+            -o blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz
+          echo 'f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  blood.tar.gz' | sha256sum --check
+          mkdir blood
+          tar -xzf blood.tar.gz -C blood
+          ./blood/blood --version
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+          echo "BLOOD=$RUNNER_TEMP/blood/blood" >> "$GITHUB_ENV"
+
+      - name: Build and test the solvers
+        run: |
+          for module in . plane solid thermal damage plastic dynamics contact finite_strain; do
+            make -C "$module" check test
+          done
+          make -C reinforced check lint test verify-tie2d
+          make -C fem check unit
+          (cd fem && python3 -m unittest discover -s tests)
+
+      - name: Check numerical results and provenance
+        run: |
+          (cd plane && python3 -m unittest discover -s validation)
+          for suite in plane/validation/{bilayer,thermoelastic,le1,le1_diagnostic,le1_stage2} \
+                       solid/validation/{scale3d,bending3d} \
+                       thermal/validation/transient_pcg{,/stage4_recovery} \
+                       benchmarks/cohesive plastic/{validation,chain_validation} \
+                       dynamics/validation contact/validation finite_strain/validation \
+                       reinforced/validation/{tie2d_compare,tie2d_reference} perf/pcg; do
+            echo "Testing $suite"
+            python3 -I -m unittest discover -s "$suite"
+          done
+          python3 -I plane/tests/first2/test_prepare_witness_copies.py
+          python3 -I plane/tests/first2/prepare_witness_copies.py --source . --self-check
+
+      - name: Test the Python package and editor with real solvers
+        env:
+          CATORY_EDITOR_REAL_TESTS: '1'
+        run: |
+          for suite in python/tests ui/editor/tests; do
+            echo "Testing $suite"
+            python3 -B -m unittest discover -s "$suite" 2>&1 | tee "$RUNNER_TEMP/tests.log"
+            grep -qx 'OK' "$RUNNER_TEMP/tests.log" || { echo "Unexpected skipped tests in $suite"; exit 1; }
+          done
+          PYTHONPATH=python python3 python/examples/complete_pipeline.py "$RUNNER_TEMP/cantilever.vtu"
+
+      - name: Verify the scientific article
+        run: |
+          python3 -I article/build.py --check
+          python3 -I -m unittest discover -s article

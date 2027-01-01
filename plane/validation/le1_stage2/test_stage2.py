@@ -164,6 +164,11 @@ class RecordedResults(unittest.TestCase):
             raise unittest.SkipTest("results.json not yet generated")
         cls.report = json.loads(RESULTS.read_text())
 
+    def test_published_record_is_unchanged(self):
+        # The two original binaries and their results belong to revision 993a1168.
+        self.assertEqual(hashlib.sha256(RESULTS.read_bytes()).hexdigest(),
+                         "6b02c60bf1ba277ee55def0fe5091be12754d87ebb45c6655eab1191c433583c")
+
     def test_common_case_and_honest_two_verdict_structure(self):
         report = self.report
         self.assertEqual(report["case"]["mesh_pattern"], "diag_cross")
@@ -269,30 +274,37 @@ class RebuildScript(unittest.TestCase):
         if not Path(blood).exists():
             self.skipTest("blood compiler not available")
         raised = json.loads(RESULTS.read_text())["raised_ceiling_binary"]
+        stock_hash = stage2.bending.sources_sha256()
+        patched = stage2.apply_raised_patch()
+        source_hash = stage2.bending.sources_sha256(
+            replaced={"plane/src/input.blood": patched})
         with tempfile.TemporaryDirectory() as folder:
             binary_out = Path(folder) / "plane_raised"
-            done = subprocess.run(
-                [sys.executable, str(HERE / "rebuild_raised.py"),
-                 "--binary-out", str(binary_out)],
-                capture_output=True, text=True,
-            )
+            command = [sys.executable, str(HERE / "rebuild_raised.py"),
+                       "--binary-out", str(binary_out)]
+            # Only the original sources can reproduce the archived build.
+            if stock_hash != raised["stock_source_sha256"]:
+                command.append("--no-check-results")
+            done = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stderr)
             got = json.loads(done.stdout)
-            self.assertEqual(got["source_sha256"], raised["source_sha256"])
-            self.assertEqual(got["binary_sha256"], raised["binary_sha256"])
-            self.assertEqual(got["patched_input_sha256"], raised["patched_input_sha256"])
+            binary_hash = hashlib.sha256(binary_out.read_bytes()).hexdigest()
+            self.assertEqual(got["stock_source_sha256"], stock_hash)
+            self.assertEqual(got["source_sha256"], source_hash)
+            self.assertEqual(got["binary_sha256"], binary_hash)
+            self.assertEqual(got["patched_input_sha256"], hashlib.sha256(patched).hexdigest())
             self.assertEqual([tuple(p) for p in got["patch"]],
                              [(p["old"], p["new"]) for p in raised["patch"]])
             self.assertTrue(got["sidecar_written"])
             sidecar = Path(str(binary_out) + stage2.SIDECAR_SUFFIX)
             self.assertTrue(sidecar.is_file())
             payload = json.loads(sidecar.read_text())
-            self.assertEqual(payload["binary_sha256"], raised["binary_sha256"])
-            self.assertEqual(payload["source_sha256"], raised["source_sha256"])
+            self.assertEqual(payload["binary_sha256"], binary_hash)
+            self.assertEqual(payload["source_sha256"], source_hash)
             self.assertEqual(payload["patch"], raised["patch"])
             env = stage2.binary_environment(binary_out)
-            self.assertEqual(env["solver_sources_sha256"], raised["source_sha256"])
-            self.assertEqual(env["solver_binary_sha256"], raised["binary_sha256"])
+            self.assertEqual(env["solver_sources_sha256"], source_hash)
+            self.assertEqual(env["solver_binary_sha256"], binary_hash)
             self.assertEqual(env["binary_provenance"]["kind"], "raised_ceiling")
             self.assertTrue(env["binary_provenance"]["sidecar_verified"])
 

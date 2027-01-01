@@ -123,6 +123,13 @@ criterion that `diag_cross + E0` now meets.
 
 ## Reproduce
 
+For the recorded build, use [revision 993a1168](https://github.com/alaborderie/catory/commit/993a11687fe7022deb4f851d8c4d34f0d6bb426b)
+and the toolchain recorded in `results.json`. The first command checks those
+hashes by default. On newer solver sources, add `--no-check-results` to that
+command to build a new binary with its own provenance. The tests check the
+published record's digest separately and verify the new binary and its sidecar
+against the current sources. The archived verdict applies to the recorded build.
+
 ```sh
 python3 plane/validation/le1_stage2/rebuild_raised.py --binary-out /tmp/plane_raised
 python3 plane/validation/le1_stage2/stage2.py \
