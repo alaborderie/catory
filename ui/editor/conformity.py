@@ -1,4 +1,4 @@
-"""Diagnostic facultatif des contacts géométriques entre interfaces T3."""
+"""Diagnostic facultatif des contacts géométriques entre interfaces T3/Q4."""
 
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
@@ -31,11 +31,11 @@ class ConformityError(ModelError):
 _KIND_RANK = {"coincident_nodes": 0, "hanging_node": 1, "collinear_edges": 2}
 
 
-def _issue(kind, nodes, cells, coordinates, description):
+def _issue(element, kind, nodes, cells, coordinates, description):
     cells = tuple(sorted(cells))
     message = (
         f"{description}, coordonnées en mètres (m) {coordinates}, "
-        f"cellules T3 {cells}. Ce contact sans liaison peut être un défaut "
+        f"cellules {element} {cells}. Ce contact sans liaison peut être un défaut "
         "de maillage, une fissure volontaire ou un contact ponctuel volontaire. "
         "Aucune soudure automatique."
     )
@@ -59,6 +59,7 @@ def _edge_box(edge, points, main):
 def check_interface_conformity(model) -> tuple[InterfaceIssue, ...]:
     """Liste les contacts sans liaison exacte, sans soudure ni tolérance."""
     model.validate()
+    element = "Q4" if model.quads else "T3"
     points = {}
     coincident = defaultdict(list)
     for node in model.nodes:
@@ -69,32 +70,34 @@ def check_interface_conformity(model) -> tuple[InterfaceIssue, ...]:
 
     node_cells = defaultdict(set)
     edge_cells = defaultdict(set)
-    for triangle in model.triangles:
-        a, b, c = sorted(triangle.nodes)
-        for node_id in (a, b, c):
-            node_cells[node_id].add(triangle.id)
-        for edge in ((a, b), (a, c), (b, c)):
-            edge_cells[edge].add(triangle.id)
+    for cell in model.cells:
+        corners = cell.nodes
+        for node_id in corners:
+            node_cells[node_id].add(cell.id)
+        for a, b in zip(corners, corners[1:] + corners[:1]):
+            edge_cells[min(a, b), max(a, b)].add(cell.id)
 
     issues = []
     for point, ids in coincident.items():
         if len(ids) >= 2:
             nodes = tuple(sorted(ids))
             cells = set().union(*(node_cells[n] for n in nodes))
-            issues.append(_issue("coincident_nodes", nodes, cells, (point,),
-                                 f"Nœuds coïncidents {nodes}"))
+            issues.append(_issue(element, "coincident_nodes", nodes, cells,
+                                 (point,), f"Nœuds coïncidents {nodes}"))
 
     if edge_cells:
         main = _main_axis(points)
         boxes = sorted(_edge_box(edge, points, main) for edge in edge_cells)
         exact = {n: (Fraction(x), Fraction(y)) for n, (x, y) in points.items()}
-        issues.extend(_hanging_nodes(boxes, points, exact, main, node_cells, edge_cells))
-        issues.extend(_collinear_edges(boxes, points, exact, edge_cells))
+        issues.extend(_hanging_nodes(
+            element, boxes, points, exact, main, node_cells, edge_cells))
+        issues.extend(_collinear_edges(element, boxes, points, exact, edge_cells))
 
     return tuple(sorted(issues, key=lambda i: (_KIND_RANK[i.kind], i.nodes, i.cells)))
 
 
-def _hanging_nodes(boxes, points, exact, main, node_cells, edge_cells):
+def _hanging_nodes(element, boxes, points, exact, main, node_cells,
+                   edge_cells):
     ordered = sorted(points, key=lambda n: points[n][main])
     node_mains = [points[n][main] for n in ordered]
     for lo, hi, bottom, top, a, b in boxes:
@@ -109,13 +112,13 @@ def _hanging_nodes(boxes, points, exact, main, node_cells, edge_cells):
                 continue
             if _orient2d_exact(exact[a], exact[b], exact[n]) == 0:
                 yield _issue(
-                    "hanging_node", (n, a, b), node_cells[n] | edge_cells[a, b],
+                    element, "hanging_node", (n, a, b), node_cells[n] | edge_cells[a, b],
                     (point, points[a], points[b]),
                     f"Nœud pendant {n} strictement à l'intérieur de l'arête "
                     f"de nœuds ({a}, {b})")
 
 
-def _collinear_edges(boxes, points, exact, edge_cells):
+def _collinear_edges(element, boxes, points, exact, edge_cells):
     for i, (lo, hi, bottom, top, a, b) in enumerate(boxes):
         for j in range(i + 1, len(boxes)):
             left, right, low, high, c, d = boxes[j]
@@ -131,22 +134,24 @@ def _collinear_edges(boxes, points, exact, edge_cells):
                 first, second = sorted(((a, b), (c, d)))
                 nodes = first + second
                 yield _issue(
-                    "collinear_edges", nodes, edge_cells[first] | edge_cells[second],
+                    element, "collinear_edges", nodes, edge_cells[first] | edge_cells[second],
                     tuple(points[n] for n in nodes),
                     f"Arêtes colinéaires de nœuds {first} et {second} "
                     "avec recouvrement de longueur positive")
 
 
-def _raise_if_issues(issues):
+def _raise_if_issues(issues, element="T3"):
     if issues:
         details = "\n".join(issue.message for issue in issues)
         count = len(issues)
         label = "écart" if count == 1 else "écarts"
         raise ConformityError(
-            f"Interfaces T3 non conformes ({count} {label})\n{details}", issues=issues)
+            f"Interfaces {element} non conformes ({count} {label})\n{details}",
+            issues=issues)
 
 
 def require_interface_conformity(model):
     """Renvoie le modèle inchangé ou lève une erreur regroupant tous les écarts."""
-    _raise_if_issues(check_interface_conformity(model))
+    issues = check_interface_conformity(model)
+    _raise_if_issues(issues, "Q4" if model.quads else "T3")
     return model

@@ -15,14 +15,15 @@ from .model import (
     _loads_strict_json,
 )
 from .solve import (
-    MAX_MODEL_BYTES, MAX_RESULT_BYTES, RESULT_HEADER, RESULT_HEADER_V2,
-    RESULT_HEADER_V3, SolveError, _refuse_path_collision, load_model, parse_factor,
+    MAX_MODEL_BYTES, MAX_RESULT_BYTES, Q4_ENGINE, RESULT_HEADER,
+    RESULT_HEADER_V2, RESULT_HEADER_V3, RESULT_HEADER_V4, SolveError, _refuse_path_collision, load_model, parse_factor,
 )
 
 PROVENANCE_FORMAT = "catory-editor-provenance"
 PROVENANCE_VERSION = 1
 PROVENANCE_VERSION_V2 = 2
 PROVENANCE_VERSION_V3 = 3
+PROVENANCE_VERSION_V4 = 4
 PROVENANCE_INTEGRITY = "unauthenticated-sha256"
 PROVENANCE_ROLES = ("A", "B", "single")
 MAX_BUNDLE_BYTES = 128 * 1024 * 1024
@@ -47,6 +48,8 @@ def _result_bytes(text, version=PROVENANCE_VERSION):
 def parse_result_v1(text, expected_model):
     if expected_model.hypothesis != "plane_stress":
         raise ProvenanceError("résultat V1 incompatible avec les déformations planes")
+    if expected_model.quads:
+        raise ProvenanceError("résultat V1 incompatible avec un maillage Q4")
     return parse_result(text, expected_model)
 
 
@@ -79,24 +82,31 @@ def parse_result(text, expected_model):
         return [float(field) for field in fields]
 
     expect(header)
-    if strain:
+    quad = bool(expected_model.quads)
+    if quad:
+        expect(f"ENGINE {Q4_ENGINE}")
+        expect(f"HYPOTHESIS {expected_model.hypothesis}")
+    elif strain:
         expect("HYPOTHESIS plane_strain")
     elif axisymmetric:
         expect("HYPOTHESIS axisymmetric")
     nodes = len(expected_model.nodes)
-    cells = len(expected_model.triangles)
+    cells = len(expected_model.cells)
     expect(f"NODES {nodes}")
     for node in expected_model.nodes:
         expect(f"{solve._number_text(node.x_m)} {solve._number_text(node.y_m)}")
     expect(f"CELLS {cells}")
-    for cell in expected_model.triangles:
-        expect(f"{cell.n1 - 1} {cell.n2 - 1} {cell.n3 - 1}")
+    for cell in expected_model.cells:
+        expect(" ".join(str(node - 1) for node in cell.nodes))
     try:
         tag, iterations, residual = line().split(" ", 2)
         if tag != "SOLVE" or not iterations.isdecimal():
             raise ProvenanceError("ligne SOLVE invalide")
         result = SimpleNamespace(iterations=int(iterations), residual=float(residual))
-        if strain:
+        if quad:
+            result.engine = Q4_ENGINE
+            result.hypothesis = expected_model.hypothesis
+        elif strain:
             result.hypothesis = "plane_strain"
             tag, energy = line().split(" ", 1)
             if tag != "ENERGY":
@@ -130,6 +140,8 @@ def parse_result(text, expected_model):
 
 
 def _contract(model):
+    if model.quads:
+        return PROVENANCE_VERSION_V4, RESULT_HEADER_V4, "result_v4"
     if model.hypothesis == "plane_strain":
         return PROVENANCE_VERSION_V2, RESULT_HEADER_V2, "result_v2"
     if model.hypothesis == "axisymmetric":
@@ -142,7 +154,8 @@ def compute_binding_sha256(role, factor_hex, model_sha256, result_sha256,
     if type(version) is not int or (version, result_format) not in (
             (PROVENANCE_VERSION, RESULT_HEADER),
             (PROVENANCE_VERSION_V2, RESULT_HEADER_V2),
-            (PROVENANCE_VERSION_V3, RESULT_HEADER_V3)):
+            (PROVENANCE_VERSION_V3, RESULT_HEADER_V3),
+            (PROVENANCE_VERSION_V4, RESULT_HEADER_V4)):
         raise ProvenanceError("version et format du résultat incompatibles")
     binding = (f"{PROVENANCE_FORMAT}\n{version}\n{role}\n{factor_hex}\n"
                f"{model_sha256}\n{result_format}\n{result_sha256}\n")
@@ -295,7 +308,7 @@ def _check_outputs(outputs, inputs):
 def _differences(expected, actual):
     fields = {
         "maillage": (expected.nodes != actual.nodes
-                     or expected.triangles != actual.triangles),
+                     or expected.cells != actual.cells),
         "hypothèse": expected.hypothesis != actual.hypothesis,
         "matériau E_Pa": expected.material.E_Pa != actual.material.E_Pa,
         "matériau nu": expected.material.nu != actual.material.nu,
@@ -326,6 +339,19 @@ def _check_bundle_mechanics(bundle):
         raise ProvenanceError(
             "vérification mécanique indisponible en axisymétrique")
     factor = bundle["factor_value"]
+    if model.quads:
+        from . import q4_solve
+
+        try:
+            constraints, forces = solve.scaled_loads(model, factor)
+            data = solve.validate_result(
+                model, parse_result(bundle["result_text"], model))
+            q4_solve.check_q4_mechanics(model, constraints, forces, data)
+        except (solve.catory.CatoryError, solve.InputError,
+                solve.ResultError, ValueError) as error:
+            raise ProvenanceError(
+                f"vérification mécanique échouée : {error}") from error
+        return
     try:
         constraints, forces = solve.scaled_loads(model, factor)
         plane_model = solve.build_plane_model(model, constraints, forces)
@@ -361,7 +387,8 @@ def verify_bundle(bundle_path, *, model_path, factor_text, expected_role=None,
     if result_path is not None:
         raw = _read(result_path, MAX_RESULT_BYTES, "résultat")
         if sha256(raw).hexdigest() != bundle["result_sha256"]:
-            labels = {RESULT_HEADER_V2: "V2", RESULT_HEADER_V3: "V3"}
+            labels = {RESULT_HEADER_V2: "V2", RESULT_HEADER_V3: "V3",
+                      RESULT_HEADER_V4: "V4"}
             label = labels.get(bundle["result_format"], "V1")
             raise ProvenanceError(f"résultat {label} périmé ou altéré")
     if check_mechanics:
@@ -372,10 +399,12 @@ def verify_bundle(bundle_path, *, model_path, factor_text, expected_role=None,
 
 
 def _match_exact_mesh(first, second):
-    if (len(first.nodes) != len(second.nodes)
-            or len(first.triangles) != len(second.triangles)):
+    noun = first.cell_noun
+    if (first.cell_noun != second.cell_noun
+            or len(first.nodes) != len(second.nodes)
+            or len(first.cells) != len(second.cells)):
         raise ProvenanceError(
-            "correspondance exacte impossible : effectifs de nœuds ou triangles différents")
+            f"correspondance exacte impossible : effectifs de nœuds ou {noun}s différents")
 
     def index_nodes(nodes, role):
         index = {}
@@ -400,22 +429,22 @@ def _match_exact_mesh(first, second):
         node_a_to_b[id_a] = nodes_b[key]
     del nodes_a, nodes_b
 
+    # Un jeu de sommets désigne une seule cellule convexe directe.
     cells_b = {}
-    for cell in second.triangles:
-        key = frozenset((cell.n1, cell.n2, cell.n3))
+    for cell in second.cells:
+        key = frozenset(cell.nodes)
         if key in cells_b:
             raise ProvenanceError(
-                "correspondance exacte impossible : triangle en double dans le modèle B")
+                f"correspondance exacte impossible : {noun} en double dans le modèle B")
         cells_b[key] = cell.id
 
     cell_pairs = []
-    for cell in first.triangles:
-        key = frozenset((node_a_to_b[cell.n1], node_a_to_b[cell.n2],
-                         node_a_to_b[cell.n3]))
+    for cell in first.cells:
+        key = frozenset(node_a_to_b[node] for node in cell.nodes)
         id_b = cells_b.pop(key, None)
         if id_b is None:
             raise ProvenanceError(
-                f"correspondance exacte impossible : triangle {cell.id} "
+                f"correspondance exacte impossible : {noun} {cell.id} "
                 "sans homologue exact (diagonale ou connectivité différente)")
         cell_pairs.append((cell.id, id_b))
     return list(node_a_to_b.items()), cell_pairs
@@ -429,7 +458,7 @@ def _comparison_csv(a, b, *, match_exact=False):
     pairs = None
     if match_exact:
         pairs = _match_exact_mesh(first, second)
-    elif first.nodes != second.nodes or first.triangles != second.triangles:
+    elif first.nodes != second.nodes or first.cells != second.cells:
         raise ProvenanceError("comparaison impossible : maillages ou numérotations différents")
     left = parse_result(a["result_text"], first)
     right = parse_result(b["result_text"], second)

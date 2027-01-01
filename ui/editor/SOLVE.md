@@ -11,8 +11,12 @@ unités SI, le traduit vers l'API Python existante `catory.PlaneModel`, prend le
 verrou partagé `/tmp/catory-heavy.lock` une seule fois, exécute le préflight
 mémoire hôte + tous les ancêtres cgroup v2 sous ce verrou, lance le vrai
 solveur Blood `plane` en élasticité linéaire selon l'hypothèse 2D, valide le
-résultat puis écrit `RESULT.txt` atomiquement. Aucune mécanique n'est
+résultat puis écrit `RESULT.txt` atomiquement. Aucune mécanique T3 n'est
 réimplémentée en Python.
+
+Un modèle Q4 (version 7) suit la même commande avec un autre moteur, décrit dans
+[Maillages Q4](#maillages-q4--catory-editor-result-4). Sauf mention du Q4, ce
+document décrit le calcul T3.
 
 ## Hypothèse du calcul
 
@@ -124,7 +128,8 @@ En déformations planes, la provenance passe en version 2. Le champ
 positions. En axisymétrique, la provenance passe en version 3 avec
 `CATORY-EDITOR-RESULT 3` et `result_v3`. Toute discordance entre hypothèse,
 version, clé et en-tête est refusée. La relecture exige une resérialisation
-identique octet par octet.
+identique octet par octet. La version 4 est celle des maillages Q4, voir
+[leur section](#maillages-q4--catory-editor-result-4).
 
 **SHA-256 non authentifié.** Une réécriture volontaire peut recalculer les
 empreintes. Ce contrôle détecte des erreurs de manipulation et ne prouve
@@ -187,7 +192,8 @@ Le résultat V1 et le paquet de provenance v1 conservent leurs formats.
 
 ## Entrées et facteurs
 
-- `MODEL.json` : contrat strict `catory-editor-model`. La v1 contient nœuds,
+- `MODEL.json` : contrat strict `catory-editor-model` (la v7 est le format
+  Q4, voir le [README](README.md#format-du-modèle-versionné-si)). La v1 contient nœuds,
   triangles T3, matériau `E_Pa`/`nu`, épaisseur `thickness_m`, contraintes,
   charges et groupes. La v2 ajoute `pressures`. La v3 exige les deux listes
   `pressures` et `material_assignments`. La v4 ajoute obligatoirement `hypothesis`
@@ -323,6 +329,57 @@ Il normalise les quatre contraintes par leur maximum absolu avant de calculer
 `sqrt(((sxx-syy)² + (syy-szz)² + (szz-sxx)²)/2 + 3·sxy²)`, puis rétablit
 l'échelle en Pa. Si toutes les composantes sont nulles, le résultat attendu
 est nul.
+
+## Maillages Q4 : `CATORY-EDITOR-RESULT 4`
+
+`plane` ne lit que des `element id n1 n2 n3`. `solve` confie un maillage Q4 à
+`catory.solve_q4` (`ui/editor/q4_solve.py`), en Python dans le processus du
+pont, sous le même verrou et le même préflight mémoire. `CATORY_PLANE` n'est pas
+lu. La taille est refusée au-delà de 300 DDL libres avant la prise du verrou.
+Les refus de la section
+[Maillages Q4 du README](README.md#maillages-q4) s'appliquent avant tout calcul.
+
+```text
+CATORY-EDITOR-RESULT 4
+ENGINE catory.q4
+HYPOTHESIS plane_stress|plane_strain
+NODES n
+x_m y_m                         (n lignes, coordonnées exactes du modèle)
+CELLS m
+a b c d                         (m lignes, quadrangles exacts, 0-based)
+SOLVE 0 residual                (factorisation directe, aucune itération)
+DISPLACEMENTS n
+ux_m uy_m
+REACTIONS n
+rx_N ry_N                       (K u - f, newtons)
+STRESSES m
+sxx_Pa syy_Pa sxy_Pa von_mises_Pa           (plane_stress)
+sxx_Pa syy_Pa szz_Pa sxy_Pa von_mises_Pa    (plane_strain)
+END
+```
+
+Les contraintes sont prises au centre de chaque quadrangle.
+`szz = nu (sxx + syy)` en déformations planes. Il n'y a pas de ligne `ENERGY`.
+Les règles ASCII, d'écriture atomique et de validation sont celles des autres
+formats. La ligne `ENGINE` est obligatoire : un résultat Q4 n'est jamais relu
+comme un résultat `plane`, ni l'inverse.
+
+Avant toute écriture, `solve` contrôle lui-même le résultat contre les charges
+du modèle : appuis (`<= 1e-12` relatif), réactions aux DDL libres et équilibre
+global en forces et en moment (`<= 1e-8` relatif, plus un plancher d'arrondi
+`1e-12 · E · épaisseur · max|u|`). `catory.q4` refuse de son côté un résidu
+relatif au-delà de `1e-10`.
+
+La provenance d'un résultat Q4 est en version 4, avec `result_format`
+`CATORY-EDITOR-RESULT 4` et la clé `result_v4`. `--check-mechanics` ne relance
+aucune résolution : il refait le contrôle ci-dessus, puis recalcule `K u - f` et
+les contraintes au centre avec les raideurs élémentaires de `catory.q4`
+(contraintes à `<= 1e-9` relatif, réactions à `<= 1e-8`, plus l'arrondi). Il
+partage donc ces routines avec le moteur : il détecte un résultat mélangé ou
+retouché, pas une erreur de formulation. La formulation est vérifiée à part par
+`ui/editor/tests/test_q4_editor.py` (patch tests à déformation constante sur
+quadrangles distordus, flexion pure contre la solution exacte sur deux
+maillages).
 
 ## Contrôle facultatif des interfaces T3 avant calcul
 
