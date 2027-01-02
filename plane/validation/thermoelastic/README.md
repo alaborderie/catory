@@ -23,10 +23,11 @@ Sur la base courante :
   binaires Blood reconstruits (`plane/build/plane` et `thermal/build/thermal`)
   et écrit `results.json`. Le JSON contient les erreurs, bilans, ordres,
   hypothèses, seuils et empreintes des sources et des binaires.
-- `results.json` a été rejoué le 1er janvier 2027 sur les sources présentes :
-  toutes les valeurs physiques sont identiques au bit près, seules la
-  liste des sources et les empreintes changent. Les cinq rapports
+- `results.json` a été rejoué le 2 janvier 2027 sur les sources présentes :
+  toutes les valeurs physiques sont identiques au bit près, seules les
+  empreintes et la chaîne d’outils changent (clang 21.1.8 d’Ubuntu, Python 3.14.4). Les six rapports
   précédents sont archivés sous
+  [`history/thermoelastic-5e1abe6c.json`](../history/thermoelastic-5e1abe6c.json),
   [`history/thermoelastic-fa966683.json`](../history/thermoelastic-fa966683.json),
   [`history/thermoelastic-a8926302.json`](../history/thermoelastic-a8926302.json),
   [`history/thermoelastic-8a8b5edb.json`](../history/thermoelastic-8a8b5edb.json),

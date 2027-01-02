@@ -348,10 +348,13 @@ contact `(T, N)` values live in the diagnostics above.
   from the supports as written and subtracted before any load fraction, which then
   scales what is left: scaling first would round a small stretch away next to a large
   translation. When it is not zero, the model is solved in place, with it subtracted,
-  and its fraction is added back to `ux, uy` only; if that fails (a relative
-  displacement can leave the f64 range), the model is solved as given. Stresses,
-  reactions and the solver line come from the in-place field, so they are not reproducible from the printed
-  displacements, which f64 cannot hold finely enough. A shared rigid rotation is not
+  and its fraction is added back to `ux, uy` only. Stresses, reactions and the solver
+  line come from the in-place field, so they are not reproducible from the printed
+  displacements, which f64 cannot hold finely enough. When the solve in place fails,
+  the model is refused: solved as given, the translation would hide the response of
+  any body behind it and could print a zero stress. This also refuses a model whose
+  displacement relative to its supports leaves the f64 range, even if the displacement
+  itself would not. A shared rigid rotation is not
   removed. Nor is anything removed along an axis where the supports of a body include
   zero or both signs, even from a part that only shares a support with the rest: a unit
   triangle held at `x = 1` with a load of `2^-58` (`E = 2`, `nu = 0`), joined at one
@@ -1129,15 +1132,17 @@ convergence order.
 
 The six-level study was replayed with `blood build` of the sources listed in
 `results.json`: `workspace.blood`, `fem/` and `plane/src/`, with the direct solver and
-the parallel PCG merged (SHA-256 of paths, lengths and contents `7f408ec47802ed25...`;
-executable `e8fbb8a3a7a96ddc...`). A test fails when the sources no longer match the
+the parallel PCG merged (SHA-256 of paths, lengths and contents `d1bcf8f87b853a37...`;
+executable `875fd190350de27b...`). A test fails when the sources no longer match the
 recorded hash. Every physical value is bit-identical to the records on sources
+`7f408ec4...` ([archived replay](validation/history/results-7f408ec4.json)),
 `b0370dd3...` ([archived replay](validation/history/results-b0370dd3.json)),
 `ceb88fa8...` ([archived replay](validation/history/results-ceb88fa8.json)),
 `bb320ad9...` ([archived replay](validation/history/results-bb320ad9.json)),
 `c1ad589c...` ([archived replay](validation/history/results-c1ad589c.json)) and
 `a5ae2b19...`, archived as the
-[earlier six-level study](validation/history/results-a5ae2b19.json). The replay ran on a
+[earlier six-level study](validation/history/results-a5ae2b19.json). This replay used Ubuntu
+clang 21.1.8 and Python 3.14.4; the earlier ones used Homebrew clang 23.1.7. It ran on a
 shared machine, so the tables below keep the timings and memory of the `a5ae2b19...` record.
 The combined 256 and 512 run was not replayed: it stays on sources `a5ae2b19...`
 (executable `b9d3893672450242...`). Both reports record

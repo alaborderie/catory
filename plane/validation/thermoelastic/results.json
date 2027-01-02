@@ -32,11 +32,11 @@
     "cpu": "AMD Ryzen 7 3700X 8-Core Processor",
     "physical_cores": 8,
     "logical_cpus": 16,
-    "memory_total": "31719044 kB",
-    "kernel": "Linux 7.0.0-48-generic x86_64",
-    "python": "3.15.3",
+    "memory_total": "32767608 kB",
+    "kernel": "Linux 7.0.0-56-generic x86_64",
+    "python": "3.14.4",
     "blood": "blood 0.0.22 (#22a8a91f, store vintage #97d9c993)",
-    "clang": "Homebrew clang version 23.1.7",
+    "clang": "Ubuntu clang version 21.1.8 (6ubuntu1)",
     "solver_sources": [
       "workspace.blood",
       "fem/balance.blood",
@@ -94,11 +94,11 @@
       "thermal/src/systems.blood",
       "thermal/src/transient.blood"
     ],
-    "solver_sources_sha256": "5e1abe6cf99fc380396894410987f3f363fc06e57547969911246534e82d9534",
-    "plane_sources_sha256": "7f408ec47802ed2572cb20a2e68a20dbf081ea4c8f7a4de936415496d58678a2",
-    "thermal_sources_sha256": "a0b9124a780486dfaaa82516b446254fa0c5a6528c1b252fa5b1faddf30526b0",
-    "plane_binary_sha256": "e8fbb8a3a7a96ddcbeed94895ce35d0cbefee982587a8c7b9774049bce4feb16",
-    "thermal_binary_sha256": "5679f7d5e6cf2d636ca056338409ca36141d14cb752cd406a57ac7ad3298fd9f"
+    "solver_sources_sha256": "71b1ba29b3b581eedba6ff6942a355e4b1aa7d97f7bfdefe4fdf3d2da54af918",
+    "plane_sources_sha256": "d1bcf8f87b853a37405ad79094e4e085a41a7efe298a4731d03ccd3e8d7cacf4",
+    "thermal_sources_sha256": "3dacdecdfb3360dc1f10f55d04bb5c49930bb147d24360bb6d21bb97d912ba79",
+    "plane_binary_sha256": "875fd190350de27ba4d82a0deaca1adf1586ae32d0f5afba53c1064e41a02204",
+    "thermal_binary_sha256": "4c83d1820aa1ce68d494011c285aa68efc679ff9c1e2d77479f7777f1241bf0e"
   },
   "thresholds": {
     "uniform": {
