@@ -5329,22 +5329,74 @@ class TranslatedSupports(Base):
                 for got, want in zip(elements[1], (sxx, 0.0, sxy, math.hypot(sxx, math.sqrt(3) * sxy))):
                     self.close(got, want, abs(sxx), 1e-12)
 
-    def test_a_relative_displacement_out_of_range_is_solved_as_given(self):
-        # Supports at x = 1.2e308 and a load that sends the third corner of the
-        # unit triangle to -1.2e308: the displacement relative to the supports
-        # leaves the f64 range, the displacement and the stress do not.
+    def out_of_range(self):
+        """Supports at x = 1.2e308 and a load that sends the third corner of
+        the unit triangle to -1.2e308: the displacement relative to the
+        supports leaves the f64 range, the displacement does not."""
         fixes = {(0, 0): 1.2e308, (2, 0): 1.2e308, (0, 1): 0.0, (1, 1): 0.0, (2, 1): 0.0}
-        text = model_text([(0, 0), (1, 0), (0, 1)], [(0, 1, 2)], fixes,
-                          {(1, 0): -1.5e307}, 0.03125, 0.0, 4.0)
+        return fixes, {(1, 0): -1.5e307}
+
+    def assert_refused(self, text, options, message):
+        result = run(text, options)
+        self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr[-400:])
+        self.assertIn(message, result.stderr)
+
+    def test_a_relative_displacement_out_of_range_is_refused(self):
+        # As given, the translation would hide every weaker response.
+        text = model_text([(0, 0), (1, 0), (0, 1)], [(0, 1, 2)], *self.out_of_range(),
+                          0.03125, 0.0, 4.0)
         for options in ((), ("--direct",)):
             with self.subTest(options=options):
-                result = run(text, options)
+                self.assert_refused(text, options, "values leave the f64 range")
+
+    def test_a_body_out_of_range_does_not_hide_the_stress_of_another(self):
+        # Alone, the second triangle has sxx = 2^949. Solving both as given
+        # rounded its free displacement to its translation, a zero stress.
+        triangle = [(0, 0), (1, 0), (0, 1)]
+        shift = 1.0625 * 2.0 ** 1023
+        fixes = {(0, 0): shift, (2, 0): shift, (0, 1): 0.0, (1, 1): 0.0, (2, 1): 0.0}
+        forces = {(1, 0): 2.0 ** 950}
+        alone = model_text(triangle, [(0, 1, 2)], fixes, forces, 0.03125, 0.0, 4.0)
+        first_fixes, first_forces = self.out_of_range()
+        first_fixes.update({(n + 3, axis): v for (n, axis), v in fixes.items()})
+        first_forces.update({(n + 3, axis): v for (n, axis), v in forces.items()})
+        both = model_text(triangle + [(x + 3, y) for x, y in triangle],
+                          [(0, 1, 2), (3, 4, 5)], first_fixes, first_forces,
+                          0.03125, 0.0, 4.0)
+        for options in ((), ("--direct",)):
+            with self.subTest(options=options):
+                result = run(alone, options)
                 self.assertEqual(result.returncode, 0, result.stderr[-400:])
-                nodes, elements, _ = parse(result.stdout)
-                for row, want in zip(nodes, (1.2e308, -1.2e308, 1.2e308)):
-                    self.close(row[2], want, 1.2e308, 1e-12)
-                for got, want in zip(elements[0], (-7.5e306, 0.0, 0.0, 7.5e306)):
-                    self.close(got, want, 7.5e306, 1e-12)
+                self.assertEqual(parse(result.stdout)[1],
+                                 [[2.0 ** 949, 0.0, 0.0, 2.0 ** 949]])
+                self.assert_refused(both, options, "values leave the f64 range")
+
+    def test_an_underflow_in_place_is_not_hidden_by_the_translation(self):
+        # A unit triangle sets the scale of the solve. The other, of stiffness
+        # 2^-930, is sheared by an ulp of 1 and pulled so that sxx = 2^-983: a
+        # displacement of 2^-54, below half that ulp. A support at uy = 2^-100
+        # makes one stiffness product underflow.
+        triangle = [(0, 0), (1, 0), (0, 1)]
+        nodes = triangle + [(x + 3, y) for x, y in triangle]
+        soft, ulp = 2.0 ** -930, 2.0 ** -52
+        stress = 2.0 ** -983
+        for shift in (0.0, 1.0):
+            for tiny in (2.0 ** -100, 0.0):
+                fixes = {(n, axis): 0.0 for n in (0, 2) for axis in (0, 1)}
+                fixes.update({(1, 1): 0.0, (3, 0): shift, (5, 0): shift + ulp,
+                              (3, 1): 0.0, (4, 1): tiny, (5, 1): 0.0})
+                text = model_text(nodes, [(0, 1, 2), (3, 4, 5)], fixes,
+                                  {(1, 0): 1.0, (4, 0): soft * 2.0 ** -54},
+                                  1.0, 0.0, 1.0, materials={1: (soft, 0.0)})
+                for options in ((), ("--direct",)):
+                    with self.subTest(shift=shift, tiny=tiny, options=options):
+                        if tiny:
+                            self.assert_refused(text, options, "underflows f64")
+                            continue
+                        result = run(text, options)
+                        self.assertEqual(result.returncode, 0, result.stderr[-400:])
+                        for got, want in zip(parse(result.stdout)[1][1], (stress, 0.0, stress)):
+                            self.close(got, want, stress, 1e-12)
 
     def test_a_pure_translation_has_no_stress_at_all(self):
         nodes, elements = grid(2, 1, 2.0, 1.0)

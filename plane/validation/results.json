@@ -15,11 +15,11 @@
     "cpu": "AMD Ryzen 7 3700X 8-Core Processor",
     "physical_cores": 8,
     "logical_cpus": 16,
-    "memory_total": "31719044 kB",
-    "kernel": "Linux 7.0.0-48-generic x86_64",
-    "python": "3.15.3",
+    "memory_total": "32767608 kB",
+    "kernel": "Linux 7.0.0-56-generic x86_64",
+    "python": "3.14.4",
     "blood": "blood 0.0.22 (#22a8a91f, store vintage #97d9c993)",
-    "clang": "Homebrew clang version 23.1.7",
+    "clang": "Ubuntu clang version 21.1.8 (6ubuntu1)",
     "solver_sources": [
       "workspace.blood",
       "fem/balance.blood",
@@ -66,8 +66,8 @@
       "plane/src/plastic_tests.blood",
       "plane/src/plasticity.blood"
     ],
-    "solver_sources_sha256": "7f408ec47802ed2572cb20a2e68a20dbf081ea4c8f7a4de936415496d58678a2",
-    "solver_binary_sha256": "e8fbb8a3a7a96ddcbeed94895ce35d0cbefee982587a8c7b9774049bce4feb16",
+    "solver_sources_sha256": "d1bcf8f87b853a37405ad79094e4e085a41a7efe298a4731d03ccd3e8d7cacf4",
+    "solver_binary_sha256": "875fd190350de27ba4d82a0deaca1adf1586ae32d0f5afba53c1064e41a02204",
     "requested_thread_environment": {
       "CATORY_THREADS": 1,
       "BLOOD_THREADS": 1
@@ -76,14 +76,14 @@
   "repeat": 3,
   "load_average_before_after": [
     [
-      3.7,
-      4.4,
-      6.5
+      1.6,
+      2.2,
+      2.8
     ],
     [
-      4.2,
-      4.5,
-      6.1
+      2.1,
+      2.1,
+      2.7
     ]
   ],
   "levels": [
@@ -124,7 +124,7 @@
         "max": 0.0
       },
       "peak_rss_MiB": {
-        "median": 3.3,
+        "median": 3.2,
         "min": 3.2,
         "max": 3.3
       },
@@ -157,19 +157,19 @@
       "solver_reported_residual": 4.6414256029164694e-11,
       "identical_output_across_runs": true,
       "wall_s": {
-        "median": 0.01,
-        "min": 0.01,
-        "max": 0.01
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
       },
       "cpu_s": {
-        "median": 0.01,
+        "median": 0.0,
         "min": 0.0,
-        "max": 0.01
+        "max": 0.0
       },
       "peak_rss_MiB": {
         "median": 3.8,
-        "min": 3.8,
-        "max": 3.9
+        "min": 3.7,
+        "max": 3.8
       },
       "model_bytes": 36808,
       "order_u": 1.7476774761094322,
@@ -203,17 +203,17 @@
       "solver_reported_residual": 4.9856118870319475e-11,
       "identical_output_across_runs": true,
       "wall_s": {
-        "median": 0.07,
-        "min": 0.07,
-        "max": 0.07
-      },
-      "cpu_s": {
         "median": 0.06,
         "min": 0.06,
-        "max": 0.07
+        "max": 0.06
+      },
+      "cpu_s": {
+        "median": 0.05,
+        "min": 0.05,
+        "max": 0.05
       },
       "peak_rss_MiB": {
-        "median": 6.0,
+        "median": 5.9,
         "min": 5.8,
         "max": 6.0
       },
@@ -249,19 +249,19 @@
       "solver_reported_residual": 4.9078570281276126e-11,
       "identical_output_across_runs": true,
       "wall_s": {
-        "median": 0.53,
-        "min": 0.53,
-        "max": 0.53
+        "median": 0.43,
+        "min": 0.43,
+        "max": 0.43
       },
       "cpu_s": {
-        "median": 0.53,
-        "min": 0.53,
-        "max": 0.53
+        "median": 0.42,
+        "min": 0.42,
+        "max": 0.43
       },
       "peak_rss_MiB": {
-        "median": 14.2,
-        "min": 14.1,
-        "max": 14.2
+        "median": 14.0,
+        "min": 13.8,
+        "max": 14.1
       },
       "model_bytes": 682153,
       "order_u": 1.814025731846914,
@@ -295,19 +295,19 @@
       "solver_reported_residual": 5.774443737842789e-11,
       "identical_output_across_runs": true,
       "wall_s": {
-        "median": 7.44,
-        "min": 7.16,
-        "max": 7.6
+        "median": 3.84,
+        "min": 3.79,
+        "max": 3.89
       },
       "cpu_s": {
-        "median": 7.43,
-        "min": 7.16,
-        "max": 7.6
+        "median": 3.84,
+        "min": 3.79,
+        "max": 3.89
       },
       "peak_rss_MiB": {
-        "median": 43.8,
-        "min": 43.7,
-        "max": 43.8
+        "median": 44.6,
+        "min": 44.5,
+        "max": 44.6
       },
       "model_bytes": 2994280,
       "order_u": 1.8346580296871555,
@@ -341,19 +341,19 @@
       "solver_reported_residual": 1.2770545845049587e-10,
       "identical_output_across_runs": true,
       "wall_s": {
-        "median": 66.02,
-        "min": 62.45,
-        "max": 66.14
+        "median": 32.68,
+        "min": 32.45,
+        "max": 33.13
       },
       "cpu_s": {
-        "median": 66.01,
-        "min": 62.43,
-        "max": 66.13
+        "median": 32.67,
+        "min": 32.44,
+        "max": 33.13
       },
       "peak_rss_MiB": {
-        "median": 155.8,
-        "min": 155.6,
-        "max": 155.9
+        "median": 155.7,
+        "min": 155.7,
+        "max": 155.7
       },
       "model_bytes": 12851314,
       "order_u": 1.8512208851233627,

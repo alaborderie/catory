@@ -102,7 +102,8 @@ quantity is unchanged. The largest gap between a printed free component and its
 reconstructed value, divided by the norm of the pressure resultant, is 1.69e-15.
 The replay requests one thread (`CATORY_THREADS=1`, `BLOOD_THREADS=1`) and ran on
 a shared machine: the wall and CPU times recorded in it are not a performance
-measurement. The replay on sources `a5ae2b19...`, left both variables
+measurement. The current replay used Ubuntu clang 21.1.8, Python 3.14.4 and Linux 7.0.0-56.
+The replay on sources `a5ae2b19...`, left both variables
 unset and is archived as
 [`history/le1-replay-a5ae2b19.json`](../history/le1-replay-a5ae2b19.json).
 The replay on sources `c1ad589c...`, before the AT2 stability control, is archived as
@@ -112,7 +113,9 @@ on sources `bb320ad9...`, before the fused PCG reductions, is archived as
 on sources `ceb88fa8...`, before the storage-rounding rule of the J2 solver, is archived as
 [`history/le1-replay-ceb88fa8.json`](../history/le1-replay-ceb88fa8.json). The replay
 on sources `b0370dd3...`, before the shared translation of the supports was removed, is archived as
-[`history/le1-replay-b0370dd3.json`](../history/le1-replay-b0370dd3.json).
+[`history/le1-replay-b0370dd3.json`](../history/le1-replay-b0370dd3.json). The replay
+on sources `7f408ec4...`, before a translated model that cannot be solved in place was refused, is archived as
+[`history/le1-replay-7f408ec4.json`](../history/le1-replay-7f408ec4.json).
 The earlier replay on sources `c4380be4...`
 is kept privately and is not linked here. The older replay on sources `ab2ec602...` is archived as
 [`history/le1-replay-ab2ec602.json`](../history/le1-replay-ab2ec602.json).

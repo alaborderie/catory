@@ -182,24 +182,19 @@ pub fn solve_scaled_planned(k: Csr, fixed: [bool], prescribed: [f64], force: [f6
 /// inflate the right-hand side and take digits of `u` away from the strains. The
 /// model is then solved in place, without it, and it is added to `u` only. It is
 /// removed before the fraction, whose rounding would erase a small stretch next
-/// to a large translation. Without one, or when that fails, this is
-/// `solve_scaled_planned` on `fraction * prescribed`, bit for bit.
+/// to a large translation. Without one, this is `solve_scaled_planned` on
+/// `fraction * prescribed`, bit for bit.
+///
+/// A failure in place is returned. Solved as given, the translation would hide
+/// what the solve could not resolve, in every body, and a wrong stress could
+/// pass the residual test.
 pub fn solve_linear_planned(
     k: Csr, fixed: [bool], prescribed: [f64], fraction: f64, force: [f64], effective: Wide,
     stiffness: Wide, method: Method, plan: Plan, rigid: [bool],
 ) -> Solution needs { std.tasks.Tasks } fails { SolveError } {
     let shared = shared_translation(k, fixed, prescribed, rigid)
     if max_abs(shared.view_of()) > 0.0 {
-        let placed: Option<Solution> = try {
-            .Some(solve_in_place(k, fixed, prescribed, shared.view_of(), fraction, force, effective, stiffness, method, plan)?)
-        } catch {
-            SolveError.Range | SolveError.Underflow | SolveError.Breakdown
-            | SolveError.NotConverged { .. } => .None,
-            e => fail e,
-        }
-        // Relative displacements that large are not a weak response: a failure
-        // in place leaves the model as given to be solved.
-        if placed is .Some(solution) { return solution }
+        return solve_in_place(k, fixed, prescribed, shared.view_of(), fraction, force, effective, stiffness, method, plan)?
     }
     let unmoved = zeros(fixed.len())
     let given = supports(fixed, prescribed, unmoved.view_of(), fraction)?
